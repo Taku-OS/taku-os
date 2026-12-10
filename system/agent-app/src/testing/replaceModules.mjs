@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 /**
  * Replaces modules for the code a test file exercises: each [specifier, url, options] entry swaps
  * the module named by `specifier` for the module at `url` (usually a `data:` module of test
- * doubles). `bun test --isolate` (the package's test script) gives every test file its own module
+ * doubles). `bun test --parallel` (the package's test script) gives every test file its own module
  * registry, so a replacement never reaches another file. A relative specifier is resolved from
  * `base`, the test file's `import.meta.url`, and matches every import of that module.
  *

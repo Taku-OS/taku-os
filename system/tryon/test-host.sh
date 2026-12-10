@@ -21,3 +21,6 @@ python3 "$MODULE_ROOT/tests/check-boundaries.py"
 python3 "$MODULE_ROOT/tests/api-pipes/test-credential-pipes.py"
 python3 "$MODULE_ROOT/tests/presentation/test-system-host.py"
 python3 "$MODULE_ROOT/tests/presentation/test-host-failure.py"
+
+# Keep checksum/cache rejection coverage for the modified build dependency downloader.
+python3 "$MODULE_ROOT/tests/test-native-deps.py"

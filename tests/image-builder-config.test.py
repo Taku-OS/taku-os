@@ -8,6 +8,7 @@ import os
 import pathlib
 import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,8 @@ from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT / 'scripts') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'scripts'))
 
 
 def load_module(name, path):
@@ -126,7 +129,10 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn(f'type=bind,source={snapshot},target=/taku,readonly', mounts)
         self.assertIn(f'type=bind,source={self.out},target=/results', mounts)
         self.assertEqual(self.old_status.read_text(), 'preserved Android 16 evidence')
-        self.assertTrue((self.out / 'run-input.json').is_file())
+        inputs = json.loads((self.out / 'run-input.json').read_text())
+        for key in ('ninjaJobs', 'r8SerialGc', 'soongGoMemoryLimitGiB', 'soongGoMaxProcs'):
+            self.assertEqual(inputs[key], config.CONFIG[key])
+        self.assertEqual(inputs['machineProfile'], config.MACHINE)
 
     def test_google_mount_is_frozen_read_only_and_has_no_host_path_in_receipt(self):
         self.out.mkdir(parents=True)
@@ -165,6 +171,7 @@ class BuilderIsolation(unittest.TestCase):
             'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java': 'package org.agentos.runtime;',
             'scripts/audio-build-fixture.sh': 'audio compiler input',
             'scripts/image_build_config.py': 'host only',
+            'tooling/build-machines/fixture-host.json': 'host resources only',
             'docs/user-notes.md': 'unrelated work',
             'system/agent-app/scripts/export-reply-contract.ts': (
                 'const fs=require("node:fs"),p=require("node:path");'
@@ -195,6 +202,7 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
+        self.assertNotIn('tooling/build-machines/fixture-host.json', paths)
         self.assertNotIn('docs/user-notes.md', paths)
         for record in records:
             self.assertEqual(builder.digest(snapshot / record['path']), record['sha256'])
@@ -214,6 +222,26 @@ class BuilderIsolation(unittest.TestCase):
             builder.start(verify=True, snapshot_input=(snapshot, 'a' * 64))
         self.assertEqual(json.loads((self.out / 'run-input.json').read_text())['buildNumber'],
                          '20261020024900')
+
+    def start_with_variant(self, recorded, env, **kwargs):
+        snapshot = self.out / 'snapshots' / ('a' * 64)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / 'input-manifest.json').write_text(json.dumps({'files': []}))
+        (self.out / 'run-input.json').write_text(json.dumps({'buildNumber': '20261020024900', **recorded}))
+        environment = {k: v for k, v in builder.os.environ.items()
+                       if k not in ('TAKU_RELEASE_HARDENED', 'TAKU_BUILD_VARIANT')}
+        environment.update(env)
+        with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
+                mock.patch.dict(builder.os.environ, environment, clear=True), \
+                mock.patch.object(builder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(builder.subprocess, 'check_output', side_effect=['b' * 40, b'']), \
+                mock.patch.object(builder.subprocess, 'Popen'), \
+                mock.patch.object(builder, 'run') as launch, \
+                mock.patch.object(builder, 'ensure_report_server'), \
+                mock.patch.object(builder, 'state'):
+            builder.start(snapshot_input=(snapshot, 'a' * 64), **kwargs)
+        docker = next(call.args for call in launch.call_args_list if call.args[:2] == ('docker', 'run'))
+        return json.loads((self.out / 'run-input.json').read_text()), docker
 
     def lifecycle_fixture(self):
         snapshot = self.out / 'snapshots' / ('a' * 64)
@@ -261,12 +289,32 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn(f'type=volume,source={config.VOLUME},target=/src', launch)
         self.assertEqual((snapshot / 'input-manifest.json').read_text(), json.dumps({'files': []}))
 
-    def camera_lifecycle_fixture(self):
+    def camera_lifecycle_fixture(self, dispatcher=False, hardened_builder=False):
         snapshot = self.lifecycle_fixture()
         receipt = snapshot / builder.CAMERA_RUNTIME / 'runtime-manifest.json'
         receipt.parent.mkdir(parents=True)
         receipt.write_text('recorded camera receipt')
-        records = [{'path': receipt.relative_to(snapshot).as_posix(), 'sha256': builder.digest(receipt)}]
+        tracked = [receipt]
+        build_sh = snapshot / 'image/build.sh'
+        build_sh.parent.mkdir(parents=True, exist_ok=True)
+        if dispatcher:
+            build_sh.write_text((ROOT / 'image/build.sh').read_text())
+            build_cfg = snapshot / 'image/build-config.json'
+            build_cfg.write_text(json.dumps({'devicePack': 'tokay'}))
+            tokay_sh = snapshot / 'image/devices/tokay/build.sh'
+            tokay_sh.parent.mkdir(parents=True, exist_ok=True)
+            tokay_sh.write_text(
+                'TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve)\n'
+                if hardened_builder else '#!/bin/bash\n# legacy pack fixture\n'
+            )
+            tracked.extend([build_sh, build_cfg, tokay_sh])
+        else:
+            build_sh.write_text('#!/bin/bash\n# legacy pre-hardening build.sh fixture\n')
+            tracked.append(build_sh)
+        records = sorted(
+            [{'path': p.relative_to(snapshot).as_posix(), 'sha256': builder.digest(p)} for p in tracked],
+            key=lambda item: item['path'],
+        )
         key = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
         (snapshot / 'input-manifest.json').write_text(json.dumps({'digest': key, 'files': records}))
         run_input = self.out / 'run-input.json'
@@ -645,13 +693,29 @@ class ConfigFailureGates(unittest.TestCase):
         self.script = self.root / 'scripts/image_build_config.py'
         shutil.copy2(ROOT / 'scripts/image_build_config.py', self.script)
         shutil.copy2(ROOT / 'image/source-lock.json', self.root / 'image/source-lock.json')
+        shutil.copytree(ROOT / 'tooling/build-machines', self.root / 'tooling/build-machines')
 
-    def reject(self, changes, message):
-        data = dict(config.CONFIG)
+    def write_product(self, changes):
+        data = dict(config.PRODUCT_CONFIG)
         data.update(changes)
         (self.root / 'image/build-config.json').write_text(json.dumps(data))
+
+    def write_machine(self, name, changes):
+        data = dict(config.MACHINE_CONFIG)
+        data.update(changes)
+        (self.root / 'tooling/build-machines' / (name + '.json')).write_text(json.dumps(data))
+
+    def load(self, machine=None):
+        env = {k: v for k, v in os.environ.items() if k != 'TAKU_BUILD_MACHINE'}
+        if machine is not None:
+            env['TAKU_BUILD_MACHINE'] = machine
+        with mock.patch.dict(os.environ, env, clear=True):
+            return runpy.run_path(str(self.script))
+
+    def reject(self, changes, message, machine=None):
+        self.write_product(changes)
         with self.assertRaisesRegex(ValueError, message):
-            runpy.run_path(str(self.script))
+            self.load(machine)
 
     def test_source_and_both_cache_volumes_must_be_distinct(self):
         for changes in [{'sourceVolume': config.REFERENCE}, {'sourceVolume': config.PREVIOUS},

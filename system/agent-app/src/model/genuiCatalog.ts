@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {TEXT_VARIANTS} from '../feed/feedTokens.ts';
 import {ICONS} from '../feed/feedCatalog.ts';
 import {validUiValue} from './genui.ts';
+import {presetComponents} from './presets.ts';
 
 export const CATALOG_VERSION = 'taku-chat-feed-1';
 const value = z.strictObject({type: z.enum(['text', 'number', 'money', 'boolean', 'instant', 'duration']), value: z.union([z.string(), z.number(), z.boolean(), z.null()]), unit: z.string().optional(), currency: z.string().optional(), scale: z.number().optional(), timeZone: z.string().optional()}).refine(validUiValue);
@@ -20,7 +21,7 @@ const box = {gap: space.optional(), padding: space.optional(), paddingX: space.o
 const control = {disabled: z.boolean().optional(), busy: z.boolean().optional(), selected: z.boolean().optional()};
 const textInput = {value: z.string().nullish(), label: z.string().optional(), placeholder: z.string().optional(), disabled: z.boolean().optional()};
 const components = {
-  Card: {props: z.strictObject({title: z.string().optional(), subtitle: z.string().optional()}), slots: ['default'], description: 'Single canonical Feed card surface.'},
+  Card: {props: z.strictObject({title: z.string().optional(), subtitle: z.string().optional(), surface: z.enum(['card', 'none']).optional(), layout: z.enum(['stack', 'grid']).optional()}), slots: ['default'], description: 'Single canonical Feed card surface. surface none only hosts presets, which draw their own; layout grid lays Panel modules out by their span.'},
   Column: {props: z.strictObject(box), slots: ['default'], description: 'Vertical structural stack with Feed spacing.'},
   Row: {props: z.strictObject(box), slots: ['default'], description: 'Horizontal structural stack; wrap long controls.'},
   Spacer: {props: z.strictObject({size: space.optional(), flex}), slots: [], description: 'Fixed or flexible empty space.'},
@@ -56,7 +57,9 @@ const components = {
   MediaSurface: {props: z.strictObject({...content, image: z.string().optional(), url: z.string().optional()}), slots: [], description: 'Real native image, audio/video, camera or explicitly started capture session; preserve media ownership.'},
   Overlay: {props: z.strictObject({...content, image: z.string().optional()}), slots: ['default'], description: 'Content and child layout over a supplied image.'},
   Progress: {props: z.strictObject(content), slots: [], description: 'Typed numeric progress using config min/max; unknown stays unknown.'},
+  Chart: {props: z.strictObject({title: z.string().optional(), items, kind: z.enum(['bar', 'line', 'ring']).optional()}), slots: [], description: 'Native chart of a collection block\'s numeric, money or duration item values: bar compares items, line shows a trend in item order, ring shows shares of a whole. Bind items to /data/blocksById/<id>/items; unknown values are left out.'},
   Field: {props: z.strictObject({...content, draft: z.union([z.string(), z.number(), z.boolean(), z.null()])}), slots: [], description: 'Controlled typed draft; bind under /ui/fields/<id>/draft.'},
+  ...presetComponents,
 };
 const actions = {
   setState: {params: z.strictObject({statePath: z.string(), value: z.unknown()}), description: 'Update a declared editable field, selection or expansion path through the guarded local store.'},

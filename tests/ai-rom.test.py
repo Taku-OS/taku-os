@@ -66,6 +66,24 @@ def elf_fixture(executable=False):
     return bytes(raw)
 
 
+class MergedBuildGate(unittest.TestCase):
+    def test_runtime_report_is_not_overwritten_by_standalone_gate(self):
+        source = (ROOT / 'image/devices/tokay/build.sh').read_text()
+        function = source[source.index('verify_artifacts() {'):source.index('if [[ "${1:-}" = "--verify-only" ]]')]
+        for restricted in (False, True):
+            with self.subTest(runtimeIntegration=restricted), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'run-input.json').write_text(json.dumps({'runtimeIntegration': {'readyForBuild': True}} if restricted else {}))
+                calls = root / 'calls'
+                script = 'phase() { :; }; python3() { if [[ "$1" == "-c" ]]; then command python3 "$@"; else printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '; fi; };\n'
+                script += function.replace('/results', str(root)) + '\nverify_artifacts\n'
+                result = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = calls.read_text().splitlines()
+                self.assertEqual(sum('/system/ai/verify-rom.py' in line for line in commands), 0 if restricted else 1)
+                self.assertEqual(sum('/image/verify-artifacts.py' in line for line in commands), 1)
+
+
 class BackendEntries(unittest.TestCase):
     def manifest(self, name, tag='activity', action='android.intent.action.MAIN',
                  category='android.intent.category.LAUNCHER'):
@@ -81,22 +99,6 @@ class BackendEntries(unittest.TestCase):
           E: category
             A: android:name="{category}"
 """)
-
-    def test_runtime_report_is_not_overwritten_by_standalone_gate(self):
-        source = (ROOT / 'image/build.sh').read_text()
-        function = source[source.index('verify_artifacts() {'):source.index('if [[ "${1:-}" = "--verify-only" ]]')]
-        for restricted in (False, True):
-            with self.subTest(runtimeIntegration=restricted), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                (root / 'run-input.json').write_text(json.dumps({'runtimeIntegration': {'readyForBuild': True}} if restricted else {}))
-                calls = root / 'calls'
-                script = 'phase() { :; }; python3() { if [[ "$1" == "-c" ]]; then command python3 "$@"; else printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '; fi; };\n'
-                script += function.replace('/results', str(root)) + '\nverify_artifacts\n'
-                result = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                commands = calls.read_text().splitlines()
-                self.assertEqual(sum('/system/ai/verify-rom.py' in line for line in commands), 0 if restricted else 1)
-                self.assertEqual(sum('/image/verify-artifacts.py' in line for line in commands), 1)
 
     def test_bscreen_launcher_allowed(self):
         for name in ('.BScreenActivity', 'BScreenActivity', 'org.agentos.assistant.BScreenActivity'):

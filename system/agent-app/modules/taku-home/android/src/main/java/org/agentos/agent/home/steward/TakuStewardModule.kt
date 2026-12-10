@@ -62,12 +62,8 @@ class TakuStewardModule : Module() {
 
     AsyncFunction("pairedComputers") { reply { bridge.list() } }
 
-    AsyncFunction("discoverComputer") { base: String, timeout: Int ->
-      reply { bridge.discover(base, timeout.toLong()) }
-    }
-
-    AsyncFunction("pairComputer") { base: String, expected: String, code: String, device: String ->
-      reply { bridge.pairDirect(base, expected, code, device) }
+    Function("pairingCode") {
+      "%06d".format(java.util.Locale.US, java.security.SecureRandom().nextInt(1_000_000))
     }
 
     AsyncFunction("removeComputer") { id: String, version: String -> reply { bridge.remove(id, version); JSONObject() } }

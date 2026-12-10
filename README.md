@@ -14,7 +14,7 @@
   <a href="https://trendshift.io/repositories/374755"><img src="https://img.shields.io/badge/Trendshift-Trending-orange" alt="Trendshift"></a>
 </p>
 
-<p align="center"><a href="#get-started">Get started</a> · <a href="https://docs.taku.ai/os/">Docs</a> · <a href="https://github.com/Taku-OS/taku-os/releases">Releases</a> · <a href="https://taku.ai">Website</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">License</a></p>
+<p align="center"><a href="#get-started">Get started</a> · <a href="#community-showcase">Showcase</a> · <a href="https://docs.taku.ai/os/">Docs</a> · <a href="https://github.com/Taku-OS/taku-os/releases">Releases</a> · <a href="https://taku.ai">Website</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">License</a></p>
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
 
@@ -157,6 +157,18 @@ These clips were recorded from the interactive web playground using sample data 
 - **Screenshot to Kyoto travel panel:** [playground-kyoto.mp4](docs/media/cases/playground-kyoto.mp4)
 
 </details>
+
+---
+
+## Community Showcase
+
+Notable third-party repositories, forks, and extensions showcasing what you can build on Taku OS. Listed projects are maintained independently by their authors; review third-party code before running or flashing it.
+
+| Project | Type | Highlights | Author |
+| --- | --- | --- | --- |
+| **[Live Mode Showcase](https://github.com/HotBlackTeaLatte/taku-os)** | System fork | System-level full-duplex multimodal **Live Mode** (`MOSS-Live`, `fal-grok`, `gemini-live`), live screen & camera vision streaming, detached Dynamic Island & power-key sessions, parallel background task delegation by voice, and two-level standby with on-device VAD & bilingual `Hey Taku` wake (source-code showcase). | [@HotBlackTeaLatte](https://github.com/HotBlackTeaLatte) |
+
+> **Built something with Taku OS?** Open a pull request adding your public repository here (updating `README.md`, `README.zh-CN.md`, and `README.ja.md`) or share it in [Discord](https://discord.gg/NYK47Ngucm) / [GitHub Discussions](https://github.com/Taku-OS/taku-os/discussions). Please include a clear README explaining what the case demonstrates and how to explore or run it.
 
 ---
 

@@ -1,10 +1,11 @@
 import {readableIconAsset, type Backdrop} from './feedContrast';
-import React, {useEffect, useLayoutEffect, useRef, type ReactNode} from 'react';
+import React, {useEffect, useLayoutEffect, useMemo, useRef, type ReactNode} from 'react';
 import {ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import Slider from '@react-native-community/slider';
-import Svg, {Path, SvgAst} from 'react-native-svg';
+import Svg, {Path, SvgAst, parse} from 'react-native-svg';
 import {ICONS, type IconName} from './feedCatalog';
-import {accent, containsCjk, content, fills, frosted, main, radii, shell, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
+import {accent, containsCjk, content, frosted, main, radii, shell, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
+import {CardThemeContext, fillColor, palette, toneColor, useCardTheme, usePalette} from './cardTheme';
 import {imageUri, isSvg, useSvgAsset} from './assets';
 import {splitValue} from './value';
 import {hasLinks, linkRuns} from '../chat/replyLinks';
@@ -18,8 +19,8 @@ export function FeedText({text, variant = 'body-md', tone = 'primary', align, li
   /** Web links in the text (`[label](url)`, bare URLs) show their label and open on tap: a chat reply's lines. */
   links?: boolean;
 }) {
-  const runs = links ? linkRuns(text) : null;
-  return <Text accessibilityRole={accessibilityRole} numberOfLines={lines} selectable={selectable} style={[textStyle(variant, containsCjk(text)), {color: tones[tone]},
+  const runs = links ? linkRuns(text) : null, theme = useCardTheme();
+  return <Text accessibilityRole={accessibilityRole} numberOfLines={lines} selectable={selectable} style={[textStyle(variant, containsCjk(text)), {color: toneColor(tone, theme)},
     align ? {textAlign: align} : null, flex != null ? {flex, minWidth: 0} : null, strike && styles.struck]}>
     {runs && hasLinks(runs) ? runs.map((run, index) => run.url
       ? <Text key={index} accessibilityRole="link" accessibilityHint={run.url} suppressHighlighting={false} style={styles.link}
@@ -29,22 +30,26 @@ export function FeedText({text, variant = 'body-md', tone = 'primary', align, li
 }
 
 export function FeedValue({text, size = 'xl', tone = 'primary', selectable}: {text: string; size?: 'lg' | 'xl' | '2xl'; tone?: Tone; selectable?: boolean}) {
-  const number = textStyle(size === '2xl' ? 'heading-2xl' : size === 'lg' ? 'heading-lg' : 'heading-xl');
+  const number = textStyle(size === '2xl' ? 'heading-2xl' : size === 'lg' ? 'heading-lg' : 'heading-xl'), color = toneColor(tone, useCardTheme());
   return <View accessible accessibilityLabel={text} style={styles.valueRow}>
     {splitValue(text).map((part, index) => part.kind === 'number'
-      ? <Text key={index} selectable={selectable} style={[number, styles.valueRun, {color: tones[tone]}]}>{part.text}</Text>
-      : <Text key={index} selectable={selectable} style={[textStyle('body-lg'), styles.valueRun, styles.unit, {color: tones[tone]}]}>{part.text}</Text>)}
+      ? <Text key={index} selectable={selectable} style={[number, styles.valueRun, {color}]}>{part.text}</Text>
+      : <Text key={index} selectable={selectable} style={[textStyle('body-lg'), styles.valueRun, styles.unit, {color}]}>{part.text}</Text>)}
   </View>;
 }
 
-export function FeedImage({src, label, width = '100%', height, aspectRatio, radius = 0, fit = 'cover', onLoad, onError}: {
+/** A bundled monochrome glyph drawn in [color] instead of its dark ink (for dark cards). */
+const tintSvg = (xml: string, color: string) => xml.replace(/(stroke|fill)="(#1B1B1B|#1b1b1b|black|#000000|#000)"/g, `$1="${color}"`);
+
+export function FeedImage({src, label, width = '100%', height, aspectRatio, radius = 0, fit = 'cover', tint, onLoad, onError}: {
   src: string; label?: string; width?: number | `${number}%`; height?: number | `${number}%`; aspectRatio?: number; radius?: number;
-  fit?: 'cover' | 'contain'; onLoad?: () => void; onError?: () => void;
+  fit?: 'cover' | 'contain'; tint?: string; onLoad?: () => void; onError?: () => void;
 }) {
   const mappedUri = imageUri(src);
   const uri = mappedUri ?? (/^(file:\/\/|content:\/\/|data:image\/)/.test(src) ? src : null);
   const svg = mappedUri !== null && isSvg(src);
   const asset = useSvgAsset(svg ? src : undefined);
+  const ast = useMemo(() => asset?.status !== 'ready' ? null : tint ? parse(tintSvg(asset.xml, tint)) ?? asset.ast : asset.ast, [asset, tint]);
   const callbacks = useRef({onLoad, onError});
   useLayoutEffect(() => {callbacks.current = {onLoad, onError};}, [onLoad, onError]);
   useEffect(() => {
@@ -53,7 +58,7 @@ export function FeedImage({src, label, width = '100%', height, aspectRatio, radi
   }, [asset, src, uri]);
   const geometry = {width, height: height ?? (aspectRatio ? undefined : 120), aspectRatio, borderRadius: radius};
   if (svg) return <View accessible={!!label} accessibilityLabel={label} style={[geometry, {overflow: radius ? 'hidden' : 'visible'}]}>
-    {asset?.status === 'ready' ? <SvgAst ast={asset.ast} override={{width: '100%', height: '100%', preserveAspectRatio: fit === 'contain' ? 'xMidYMid meet' : 'none'}}/> : null}
+    {ast ? <SvgAst ast={ast} override={{width: '100%', height: '100%', preserveAspectRatio: fit === 'contain' ? 'xMidYMid meet' : 'none'}}/> : null}
   </View>;
   if (!uri) return <View accessibilityLabel={label} style={geometry}/>;
   return <Image accessibilityLabel={label} source={{uri}} resizeMode={fit} style={geometry} onLoad={onLoad} onError={onError}/>;
@@ -69,15 +74,19 @@ const weatherPaths: Record<string, string> = {
   storm: 'M5 15a3 3 0 0 1 .2-6 5 5 0 0 1 9.7-.8A3.5 3.5 0 1 1 18 15M13 13l-4 5h4l-2 4',
   fog: 'M5 11a3 3 0 0 1 .2-6 5 5 0 0 1 9.7-.8A3.5 3.5 0 1 1 18 11M3 15h18M5 19h14',
 };
-export function FeedIcon({name, tone = 'primary', size = 'small'}: {name: string; tone?: Tone; size?: 'small' | 'medium' | 'large'}) {
-  const pixels = {small: 16, medium: 24, large: 36}[size];
-  if (Object.hasOwn(ICONS, name)) return <FeedImage src={iconRef(name as IconName)} width={pixels} height={pixels}/>;
+// The line sun beside the other line conditions; plain `sun` is the Feed's dotted pixel glyph.
+weatherPaths['weather-sun'] = weatherPaths.sun;
+export function FeedIcon({name, tone = 'primary', size = 'small', pixels: exact}: {name: string; tone?: Tone; size?: 'small' | 'medium' | 'large'; pixels?: number}) {
+  const pixels = exact ?? {small: 16, medium: 24, large: 36}[size], theme = useCardTheme(), color = toneColor(tone, theme);
+  // Bundled glyphs are dark ink: white on a dark card, or when the text beside them is white.
+  const white = theme === 'dark' || tone.startsWith('inverse');
+  if (Object.hasOwn(ICONS, name)) return <FeedImage src={iconRef(name as IconName)} width={pixels} height={pixels} tint={white ? '#FFFFFF' : undefined}/>;
   const path = Object.hasOwn(weatherPaths, name) ? weatherPaths[name] : undefined;
   if (path) return <Svg width={pixels} height={pixels} viewBox="0 0 24 24" accessibilityLabel={name.replace(/-/g, ' ')}>
-    <Path d={path} stroke={tones[tone]} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+    <Path d={path} stroke={color} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" fill="none"/>
   </Svg>;
   return Object.hasOwn(iconPaths, name) || name === 'tree' || name === 'tako' || name === 'panel'
-    ? <Icon name={name as AppIconName} color={tones[tone]} size={pixels}/> : null;
+    ? <Icon name={name as AppIconName} color={color} size={pixels}/> : null;
 }
 
 export function FeedCornerTag({label, tone = 'ai', icon}: {label: string; tone?: 'ai' | 'solid' | 'quiet'; icon?: IconName}) {
@@ -94,11 +103,13 @@ export function FeedCornerTag({label, tone = 'ai', icon}: {label: string; tone?:
   </View>;
 }
 export function FeedTags({items}: {items: string[]}) {
-  return <View style={styles.tags}>{items.map(item => <View key={item} style={styles.chip}><FeedText text={item} variant="body-sm" tone="tertiary"/></View>)}</View>;
+  const colors = usePalette();
+  return <View style={styles.tags}>{items.map(item => <View key={item} style={[styles.chip, {backgroundColor: colors.subtle}]}><FeedText text={item} variant="body-sm" tone="tertiary"/></View>)}</View>;
 }
 export function FeedHeader({title, icon, wordmark, wordmarkWidth, trailing, trailingIcon, count, gap, backdrop = 'light'}: {
   title?: string; icon?: string; wordmark?: string; wordmarkWidth?: number; trailing?: string; trailingIcon?: IconName; count?: string; gap?: 4 | 8; backdrop?: Backdrop;
 }) {
+  const theme = useCardTheme();
   return <View style={styles.header}>
     <View style={[styles.rowCenter, {gap: gap ?? 4}]}>
       {wordmark ? <FeedImage src={wordmark} width={wordmarkWidth ?? 46} height={16} fit="contain" label={title}/>
@@ -107,27 +118,34 @@ export function FeedHeader({title, icon, wordmark, wordmarkWidth, trailing, trai
     </View>
     {count ? <FeedText text={count} variant="heading-lg" tone="secondary"/>
       : trailing ? <View style={[styles.rowCenter, styles.headerTrailing]}>
-        {trailingIcon ? <FeedImage src={readableIconAsset(iconRef(trailingIcon), backdrop)} width={16} height={16}/> : null}<Text numberOfLines={1} style={[textStyle('body-md', containsCjk(trailing)), {color: tones.secondary}, styles.shrink]}>{trailing}</Text>
+        {trailingIcon ? <FeedImage src={readableIconAsset(iconRef(trailingIcon), backdrop)} width={16} height={16} tint={theme === 'dark' ? '#FFFFFF' : undefined}/> : null}<Text numberOfLines={1} style={[textStyle('body-md', containsCjk(trailing)), {color: toneColor('secondary', theme)}, styles.shrink]}>{trailing}</Text>
       </View> : null}
   </View>;
 }
 export function FeedSurface({kind, children}: {kind: 'card' | 'control' | 'sheet'; children: ReactNode}) {
-  return <View style={kind === 'control' ? styles.surfaceControl : kind === 'sheet' ? styles.sheet : styles.surfaceCard}>{children}</View>;
+  const theme = useCardTheme();
+  // A sheet floats over the dark chat as an opaque panel; cards and controls are glass.
+  const dark = theme === 'dark' ? {backgroundColor: kind === 'sheet' ? '#262626' : palette.dark.card} : null;
+  return <View style={[kind === 'control' ? styles.surfaceControl : kind === 'sheet' ? styles.sheet : styles.surfaceCard, dark]}>{children}</View>;
 }
 export function FeedInset({children, fill = 'content-100', radius = radii.xl}: {children: ReactNode; fill?: Fill; radius?: number}) {
-  return <View style={[styles.inset, {backgroundColor: fills[fill], borderRadius: radius}]}>{children}</View>;
+  return <View style={[styles.inset, {backgroundColor: fillColor(fill, useCardTheme()), borderRadius: radius}]}>{children}</View>;
 }
-export function FeedButton({label, variant = 'secondary', appearance = 'light', size = 'lg', icon, flex, busy, selected, disabled, onPress}: FeedControlState & {
+export function FeedButton({label, variant = 'secondary', appearance, size = 'lg', icon, flex, busy, selected, disabled, onPress}: FeedControlState & {
   label: string; variant?: 'primary' | 'secondary'; appearance?: 'light' | 'dark'; size?: 'lg' | 'md'; icon?: 'sparkle'; flex?: number; onPress: () => void;
 }) {
-  const primary = variant === 'primary', inverse = appearance === 'dark' ? !primary : primary;
+  const theme = useCardTheme(), look = appearance ?? theme;
+  const primary = variant === 'primary', inverse = look === 'dark' ? !primary : primary;
   const ink = inverse ? main.surface : main.foreground;
-  const background = appearance === 'dark' ? (primary ? main.surface : surface[200]) : (primary ? main.foreground : content[200]);
+  const background = look === 'dark' ? (primary ? main.surface : surface[200]) : (primary ? main.foreground : content[200]);
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{busy, selected, disabled: disabled || busy}} disabled={disabled || busy} onPress={onPress}
     style={({pressed}) => [styles.button, size === 'md' ? styles.buttonMd : styles.buttonLg, {backgroundColor: background},
-      flex != null ? {flex, minWidth: 0} : {alignSelf: 'stretch'}, selected && styles.selected, (pressed || busy) && styles.pressed, disabled && styles.disabled]}>
-    {busy ? <ActivityIndicator size={size === 'md' ? 12 : 16} color={ink}/> : icon === 'sparkle' ? <FeedIcon name="sparkle"/> : null}
-    <FeedText text={label} variant={size === 'md' ? 'body-md' : 'body-lg'} tone={inverse ? 'inverse' : 'foreground'} lines={1}/>
+      flex != null ? {flex, minWidth: 0} : {alignSelf: 'stretch'}, selected && [styles.selected, {borderColor: palette[look].ink}], (pressed || busy) && styles.pressed, disabled && styles.disabled]}>
+    {/* The label keeps the button's own ink whatever the card's theme. */}
+    <CardThemeContext.Provider value="light">
+      {busy ? <ActivityIndicator size={size === 'md' ? 12 : 16} color={ink}/> : icon === 'sparkle' ? <FeedImage src={`asset:feed/icons/sparkle-${inverse ? 'white' : 'dark'}.svg`} width={16} height={16}/> : null}
+      <FeedText text={label} variant={size === 'md' ? 'body-md' : 'body-lg'} tone={inverse ? 'inverse' : 'foreground'} lines={1}/>
+    </CardThemeContext.Provider>
   </Pressable>;
 }
 export function FeedPressable({label, role = 'button', expanded, onPress, onLongPress, children, disabled, busy, selected}: FeedControlState & {
@@ -141,39 +159,41 @@ export function FeedItem({leading, children, trailing, corner, onPress, label, l
 }) {
   const body = <><View style={[styles.itemLead, layout === 'tile' && styles.tile]}>{leading}{children}</View>{trailing}
     {corner ? <View style={styles.itemCorner}>{corner}</View> : null}</>;
-  return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({pressed}) => [styles.item, layout === 'tile' && styles.tile, pressed && styles.pressed]}>{body}</Pressable>
-    : <View style={[styles.item, layout === 'tile' && styles.tile]}>{body}</View>;
+  const fill = {backgroundColor: usePalette().item};
+  return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({pressed}) => [styles.item, fill, layout === 'tile' && styles.tile, pressed && styles.pressed]}>{body}</Pressable>
+    : <View style={[styles.item, fill, layout === 'tile' && styles.tile]}>{body}</View>;
 }
 export function FeedSelection({label, kind, checked, disabled, children, onPress, compact = false}: {
   label: string; kind: 'checkbox' | 'radio'; checked: boolean | 'mixed'; disabled?: boolean; children: ReactNode; onPress: () => void; compact?: boolean;
 }) {
+  const colors = usePalette();
   return <Pressable accessibilityRole={kind} accessibilityLabel={label} accessibilityState={{checked, selected: checked === true, disabled}} disabled={disabled} onPress={onPress}
-    style={({pressed}) => [styles.checkRow, !compact && styles.selection, pressed && styles.pressed, disabled && styles.disabled]}>
+    style={({pressed}) => [styles.checkRow, !compact && [styles.selection, {backgroundColor: colors.subtle}], pressed && styles.pressed, disabled && styles.disabled]}>
     {compact ? children : <View style={styles.itemBody}>{children}</View>}
-    <View style={[styles.checkbox, kind === 'radio' && styles.radio, checked !== false && styles.checkboxOn]}>
-      {checked !== false ? <Svg width={12} height={12} viewBox="0 0 12 12"><Path d={checked === 'mixed' ? 'M2.5 6h7' : 'M2.5 6.2l2.3 2.3 4.7-5'} stroke="#fff" strokeWidth={1.6} fill="none" strokeLinecap="round" strokeLinejoin="round"/></Svg> : null}
+    <View style={[styles.checkbox, {borderColor: colors.outline}, kind === 'radio' && styles.radio, checked !== false && {backgroundColor: colors.ink, borderColor: colors.ink}]}>
+      {checked !== false ? <Svg width={12} height={12} viewBox="0 0 12 12"><Path d={checked === 'mixed' ? 'M2.5 6h7' : 'M2.5 6.2l2.3 2.3 4.7-5'} stroke={colors.onInk} strokeWidth={1.6} fill="none" strokeLinecap="round" strokeLinejoin="round"/></Svg> : null}
     </View>
   </Pressable>;
 }
-const progressTones = {green: accent.green, brand: accent.brand, foreground: main.foreground};
 export function FeedProgress({value, tone = 'green', label, valueText}: {value: number | null; tone?: 'green' | 'brand' | 'foreground'; label?: string; valueText?: string}) {
+  const colors = usePalette(), fill = {green: accent.green, brand: accent.brand, foreground: colors.ink}[tone];
   const track = <View accessible accessibilityRole="progressbar" accessibilityLabel={label}
-    accessibilityValue={value === null ? {text: valueText ?? 'Unknown'} : {min: 0, max: 100, now: Math.round(value * 100)}} style={styles.track}>
-    {value !== null && <View style={[styles.trackFill, {width: `${Math.max(0, Math.min(1, value)) * 100}%`, backgroundColor: progressTones[tone]}]}/>}</View>;
+    accessibilityValue={value === null ? {text: valueText ?? 'Unknown'} : {min: 0, max: 100, now: Math.round(value * 100)}} style={[styles.track, {backgroundColor: colors.control}]}>
+    {value !== null && <View style={[styles.trackFill, {width: `${Math.max(0, Math.min(1, value)) * 100}%`, backgroundColor: fill}]}/>}</View>;
   return label || valueText ? <View style={styles.stack}>{label && <FeedText text={label} tone="secondary"/>}{track}{valueText && <FeedText text={valueText} variant="body-sm" tone="secondary"/>}</View> : track;
 }
 export function FeedStatus({text, state, children, selectable}: {text: string; state: 'info' | 'pending' | 'error' | 'review'; children?: ReactNode; selectable?: boolean}) {
-  return <View accessibilityRole={state === 'error' || state === 'review' ? 'alert' : undefined} accessibilityLiveRegion="polite" accessibilityState={{busy: state === 'pending'}} style={styles.status}>
+  return <View accessibilityRole={state === 'error' || state === 'review' ? 'alert' : undefined} accessibilityLiveRegion="polite" accessibilityState={{busy: state === 'pending'}} style={[styles.status, {backgroundColor: usePalette().subtle}]}>
     <View style={styles.statusRow}>{state === 'pending' ? <FeedSpinner/> : state === 'error' || state === 'review' ? <FeedIcon name="info" tone="secondary"/> : null}
       <FeedText text={text} variant="body-sm" tone="secondary" selectable={selectable} flex={1}/></View>{children}
   </View>;
 }
 export function FeedPlaceholder({kind}: {kind: 'text' | 'value' | 'item' | 'media' | 'action'}) {
   return <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-    style={[styles.placeholder, kind === 'value' ? styles.placeholderValue : kind === 'item' ? styles.placeholderItem : kind === 'media' ? styles.placeholderMedia : kind === 'action' ? styles.placeholderAction : null]}/>;
+    style={[styles.placeholder, {backgroundColor: usePalette().inset}, kind === 'value' ? styles.placeholderValue : kind === 'item' ? styles.placeholderItem : kind === 'media' ? styles.placeholderMedia : kind === 'action' ? styles.placeholderAction : null]}/>;
 }
 export function FeedMediaFrame({kind, aspectRatio, height, children}: {kind: 'image' | 'audio' | 'video' | 'camera'; aspectRatio?: number; height?: number; children: ReactNode}) {
-  return <View style={[styles.media, {height, aspectRatio: aspectRatio ?? (kind === 'video' ? 16 / 9 : kind === 'camera' ? 3 / 4 : undefined)},
+  return <View style={[styles.media, {backgroundColor: usePalette().inset}, {height, aspectRatio: aspectRatio ?? (kind === 'video' ? 16 / 9 : kind === 'camera' ? 3 / 4 : undefined)},
     (kind === 'video' || kind === 'camera') && styles.nativeMedia]}>{children}</View>;
 }
 export function FeedTextInput({value, onChangeText, onSubmit, onBlur, label, hint, placeholder, mode = 'text', multiline, disabled, secure, keyboardType}: {
@@ -181,29 +201,32 @@ export function FeedTextInput({value, onChangeText, onSubmit, onBlur, label, hin
   mode?: 'text' | 'decimal' | 'search'; multiline?: boolean; disabled?: boolean; secure?: boolean;
   keyboardType?: 'default' | 'email-address' | 'numeric' | 'phone-pad' | 'number-pad' | 'decimal-pad' | 'url';
 }) {
+  const theme = useCardTheme(), colors = palette[theme];
   return <TextInput accessibilityLabel={label ?? placeholder} accessibilityHint={hint} accessibilityRole={mode === 'search' ? 'search' : undefined}
     value={value} onChangeText={onChangeText} onSubmitEditing={onSubmit} onBlur={onBlur} placeholder={placeholder} keyboardType={keyboardType ?? (mode === 'decimal' ? 'decimal-pad' : 'default')}
     returnKeyType={mode === 'search' ? 'search' : undefined} secureTextEntry={secure} multiline={multiline} editable={!disabled}
-    placeholderTextColor={tones.muted} selectionColor={content[300]} cursorColor={main.foreground} selectionHandleColor={main.foreground} underlineColorAndroid="transparent"
-    style={[styles.input, textStyle('body-md', containsCjk(value || placeholder || '')), multiline && styles.multiline, disabled && styles.disabled]}/>;
+    placeholderTextColor={toneColor('muted', theme)} selectionColor={colors.strong} cursorColor={colors.ink} selectionHandleColor={colors.ink} underlineColorAndroid="transparent"
+    style={[styles.input, {color: toneColor('primary', theme), backgroundColor: colors.inset}, textStyle('body-md', containsCjk(value || placeholder || '')), multiline && styles.multiline, disabled && styles.disabled]}/>;
 }
 export function FeedToggle({value, onChange, label, disabled}: {value: boolean; onChange: (value: boolean) => void; label?: string; disabled?: boolean}) {
+  const colors = usePalette();
   return <View style={styles.toggleRow}>{label && <FeedText text={label} flex={1}/>}<Switch accessibilityLabel={label} accessibilityState={{checked: value, disabled}} value={value} disabled={disabled}
-    {...(Platform.OS === 'web' && {activeThumbColor: main.surface})} trackColor={{false: content[300], true: main.foreground}} thumbColor={value ? main.surface : surface[800]}
-    ios_backgroundColor={content[300]} hitSlop={12} onValueChange={onChange}/></View>;
+    {...(Platform.OS === 'web' && {activeThumbColor: main.surface})} trackColor={{false: colors.strong, true: colors.ink}} thumbColor={value ? colors.onInk : surface[800]}
+    ios_backgroundColor={colors.strong} hitSlop={12} onValueChange={onChange}/></View>;
 }
 export function FeedSlider({value, min, max, step, label, disabled, onChange, onComplete}: {
   value: number; min: number; max: number; step?: number; label?: string; disabled?: boolean; onChange?: (value: number) => void; onComplete?: (value: number) => void;
 }) {
+  const colors = usePalette();
   return <Slider accessibilityLabel={label} minimumValue={min} maximumValue={max} step={step ?? 0} value={value} disabled={disabled}
-    minimumTrackTintColor={main.foreground} maximumTrackTintColor={content[300]} thumbTintColor={main.foreground} style={[styles.slider, disabled && styles.disabled]}
+    minimumTrackTintColor={colors.ink} maximumTrackTintColor={colors.strong} thumbTintColor={colors.ink} style={[styles.slider, disabled && styles.disabled]}
     onValueChange={onChange} onSlidingComplete={onComplete}/>;
 }
 export function FeedDivider({direction = 'horizontal'}: {direction?: 'horizontal' | 'vertical'}) {
-  return <View style={direction === 'vertical' ? styles.dividerVertical : styles.divider}/>;
+  return <View style={[direction === 'vertical' ? styles.dividerVertical : styles.divider, {backgroundColor: usePalette().hairline}]}/>;
 }
 export function FeedSpinner({size = 'small'}: {size?: 'small' | 'large'}) {
-  return <ActivityIndicator size={size} color={tones.secondary}/>;
+  return <ActivityIndicator size={size} color={toneColor('secondary', useCardTheme())}/>;
 }
 
 const styles = StyleSheet.create({

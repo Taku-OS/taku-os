@@ -122,7 +122,7 @@ class ShallowReference(unittest.TestCase):
         move = Path.rename
 
         def released_first(path, target):
-            if path == lock:
+            if path.resolve() == lock.resolve():
                 path.unlink()
             return move(path, target)
 

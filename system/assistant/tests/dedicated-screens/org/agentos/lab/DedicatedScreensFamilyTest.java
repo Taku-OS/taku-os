@@ -175,8 +175,7 @@ public final class DedicatedScreensFamilyTest {
         java.util.concurrent.locks.ReentrantLock input=lease.inputLock();
         java.lang.reflect.Field releasing=lease.getClass().getDeclaredField("releasing");releasing.setAccessible(true);
         java.lang.reflect.Method finish=DedicatedScreens.class.getDeclaredMethod("finishTurn",lease.getClass());finish.setAccessible(true);
-        CompletableFuture<Void> finished=new CompletableFuture<>();Thread nextCleanup=null;
-        CountDownLatch cleanupGate=new CountDownLatch(1);
+        CompletableFuture<Void> finished=new CompletableFuture<>();
         input.lock();
         try{
             daemon(()->{try(CleanupWork scope=new CleanupWork(2000)){
@@ -186,14 +185,16 @@ public final class DedicatedScreensFamilyTest {
             finish.invoke(rig.screens,lease); // A normal release completes before the old waiter obtains input.
             JSONObject next=rig.request(1,"next","com.clock");
             rig.tasks.open("com.clock",next.getInt("displayId"));
-            rig.tasks.removeGate=cleanupGate;rig.tasks.removing=new CountDownLatch(1);
-            nextCleanup=rig.screens.turnEnded(session(1));
+            // Arrange the next allocation's releasing state without racing a second input-lock
+            // waiter. ReentrantLock is non-fair: that worker could win and block on the test's
+            // cleanup gate, preventing the old waiter from returning until our assertion timed out.
+            try(CleanupWork.Held held=rig.screens.lock()){releasing.setBoolean(lease,true);}
         }finally{input.unlock();}
         try{
-            finished.get(1,TimeUnit.SECONDS);
+            finished.get(5,TimeUnit.SECONDS);
             check(!rig.tasks.tasks.isEmpty(),"old cleanup rechecks allocation after input wait and leaves the new turn's task untouched");
         }finally{
-            cleanupGate.countDown();if(nextCleanup!=null)nextCleanup.join(5000);
+            finish.invoke(rig.screens,lease);
         }
     }
     static void ledgerLockTimeout()throws Exception {

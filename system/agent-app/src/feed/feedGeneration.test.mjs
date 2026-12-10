@@ -250,21 +250,23 @@ test('prompt length uses UTF16 units and invalid prompts never invoke the model'
   assert.equal(requests, 1);
 });
 
-test('gateway errors keep a safe code without leaking diagnostics or retrying', async () => {
-  const secret = 'https://user:private-password@example.invalid/?api_key=private-token';
-  let requests = 0;
-  await assert.rejects(prepareFeedGeneration({kind: 'prompt', prompt: 'A checklist'}, context, async () => {
-    requests++;
-    throw Object.assign(new Error(secret.repeat(200)), {code: 'MODEL_ROUTE_UNAVAILABLE'});
-  }), error => {
-    rejectWith('MODEL_ROUTE_UNAVAILABLE')(error);
-    assert.ok(!error.message.includes(secret));
-    assert.ok(!error.message.includes('private-token'));
-    assert.deepEqual(feedGenerationFailure(error), {ok: false, code: 'MODEL_ROUTE_UNAVAILABLE', message: error.message});
-    return true;
+for (const code of ['MODEL_ROUTE_UNAVAILABLE', 'MODEL_GATEWAY_NOT_READY', 'MODEL_GATEWAY_INVALID']) {
+  test(`gateway error ${code} keeps its code without leaking diagnostics or retrying`, async () => {
+    const secret = 'https://user:private-password@example.invalid/?api_key=private-token';
+    let requests = 0;
+    await assert.rejects(prepareFeedGeneration({kind: 'prompt', prompt: 'A checklist'}, context, async () => {
+      requests++;
+      throw Object.assign(new Error(secret.repeat(200)), {code});
+    }), error => {
+      rejectWith(code)(error);
+      assert.ok(!error.message.includes(secret));
+      assert.ok(!error.message.includes('private-token'));
+      assert.deepEqual(feedGenerationFailure(error), {ok: false, code, message: error.message});
+      return true;
+    });
+    assert.equal(requests, 1);
   });
-  assert.equal(requests, 1);
-});
+}
 
 test('unsafe or absent gateway codes produce a bounded credential-free failure receipt', async () => {
   for (const code of ['private-token\nAUTH', 'x'.repeat(1000), 'https://user:secret@example.invalid', undefined]) {
