@@ -113,13 +113,13 @@
     "system/audio-engine/src/org/agentos/audio/PcmResampler.kt": "251f56c48baff9dd1248c16956b2952715c1e8a49b6e21920e0fcbb3812b56f8",
     "system/audio-engine/src/org/agentos/audio/PlatformCallCapture.kt": "a081be19abe86b7961d6a34a13c6b6f281888cc5b2ed40fd15bffa5689f67982",
     "system/audio-engine/src/org/agentos/audio/PlatformMediaCapture.kt": "e870cd179976c4995dc289433e0c8881d54739903ecdadb6b6f1b7d3289143cf",
-    "system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt": "2bf43ed1a5c114e39c4419a24d12258402f069cbd6a5b9fa04f1368970514687",
-    "system/audio-engine/src/org/agentos/audio/RobotFastPath.kt": "02341e727a1c7775b0bbc0be28227f9a5675f9ee412586b8f2356ed37c206041",
+    "system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt": "3fdef5b330a8b0c85c2faa15c056b2a28b5e8968ed8d782c840f8245216c53d3",
+    "system/audio-engine/src/org/agentos/audio/RobotFastPath.kt": "ed0aa2bc772f9b88878a07d9b3c0a0ce43bf07ad34a108c481c7725bbf4c2387",
     "system/audio-engine/src/org/agentos/audio/RobotLink.kt": "69c8a7b210ced79920579e9f030e64f8abcb394ef431ac64b8b533de00672d02",
     "system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt": "d8faa02118da6137055fc6a81184ad8e63e3ff9cf3c615161a2032e7c244c8f5",
     "system/audio-engine/src/org/agentos/audio/RobotOwnership.kt": "a108d089176418dff2b466c2231662581aa1a7f28e8b9fbaa071ba2d056cba9d",
-    "system/audio-engine/src/org/agentos/audio/RobotProtocol.kt": "f7d39aafbceb0d7f9c8227a10e7b72e19b3c0f8b07d4b71fcc74b51d12bb30ee",
-    "system/audio-engine/src/org/agentos/audio/RobotSettings.kt": "15b8e075019b867ad5be9b6c2cc3ea82cb3b86ce4ab5449bae5edc705a3f62a8",
+    "system/audio-engine/src/org/agentos/audio/RobotProtocol.kt": "fd063a8ac306d57b998e96b380c10e54bf2c62c68e03938f1bb309542ab5c015",
+    "system/audio-engine/src/org/agentos/audio/RobotSettings.kt": "bb4579cf4e60541a2f6a86951d617d3eb6b719209d6faa86bb35179de4a86112",
     "system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt": "90f34f556f022e3c4c6517001a102a31588cfdb983410624150a0621178dac81",
     "system/audio-engine/src/org/agentos/audio/RobotWire.kt": "4a5ee55d067427db66156c82ce24e833fca429e5642390c8bfa659d7a8ee2b9d",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
@@ -142,12 +142,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "3bd4842ddff654fb96e0e524ee2591a6f3d83c018698f3add910bc3ee18a5348",
+      "sha256": "2ba783384cd3c0b0b890a5a8873373251bdba58720ed03556dd2a69939c8143f",
       "bytes": 35055596
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "b35aff842017e4592755c57cde563755ea6720824d421cb7c4d95ee832dda723",
+      "sha256": "0bb78d09187293ac1ab50665417b1e340beb4446eb4b989d5f24f52e18817443",
       "bytes": 1814849
     },
     {
@@ -2135,7 +2135,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "ff5c941c589d5244e4991bc5f4fef6f21b519abfa4bf5b0ef869ccaf77b3d8a3",
+    "classes.dex": "f0a9d6f5674aabce2c4d8b6d9e3e6bae955fd12ce095fa1766208e0b79a29f62",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
