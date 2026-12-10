@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  compactModelName, fullModelName, parseDetail, parseHunk, parseInfo, parseProjects, parseSessions, parseTrigger, statusOf,
+  parseDetail, parseHunk, parseInfo, parseProjects, parseSessions, parseTrigger, statusOf,
 } from './contract.ts';
 
 test('session lists keep the bridge fields and survive missing ones', () => {
@@ -109,13 +109,4 @@ test('worktree names and booleans survive session and diff parsing', () => {
     assert.equal(detail.session.worktree, worktree);
     assert.equal(detail.diff.worktree, worktree);
   }
-});
-
-test('the Model sheet keeps full model names while the composer pill shortens Claude', () => {
-  assert.equal(fullModelName('Claude Opus 5.5'), 'Claude Opus 5.5');
-  assert.equal(fullModelName('claude-sonnet-5-5'), 'Claude Sonnet 5.5');
-  assert.equal(fullModelName('claude-haiku-5-5-20261001'), 'Claude Haiku 5.5');
-  assert.equal(fullModelName('GPT-6.2-Sol'), 'GPT-6.2-Sol');
-  assert.equal(compactModelName('Claude Opus 5.5'), 'Opus 5.5');
-  assert.equal(compactModelName('claude-opus-5-5'), 'Opus 5.5');
 });

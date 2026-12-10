@@ -25,6 +25,8 @@ class EngineConfig {
         }
     }
 }
+/** The real one asks the platform for its echo canceller; the `capabilities` read is not under test here. */
+internal object AudioCapabilities { fun json(): JSONObject = JSONObject().put("schema", "taku.audio-capabilities/1") }
 /** Arming needs the real service and notification; this host test covers the settings boundary only. */
 internal object AlwaysOnWake {
     var armed = false

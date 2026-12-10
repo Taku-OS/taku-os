@@ -47,6 +47,7 @@ import { TakuCreditsAccount, type TakuAccountState } from "../settings/TakuCredi
 import { ModelRouting } from "../settings/ModelRouting";
 import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
+import { readCardImageFetch, saveCardImageFetch } from "../native/cardImageFetch";
 import { useTakuFonts } from "../theme/useTakuFonts";
 import { colors } from "../theme";
 
@@ -473,6 +474,8 @@ export default function SystemAiScreen() {
   const t = systemAiTextFor(language);
   // The chat's background (Settings.Secure taku_chat_appearance); Dark is the default.
   const chatAppearance = useChatAppearance();
+  // Photos fetched from public pages for cards (Settings.Secure taku_card_image_fetch); on by default.
+  const [cardPhotos, setCardPhotos] = useState(readCardImageFetch);
   const permissionText = permissionTextFor(language);
   const proactiveText = proactiveTextFor(language);
   const accountText = accountTextFor(language);
@@ -840,6 +843,19 @@ export default function SystemAiScreen() {
                 onPress={() => {
                   if (option !== chatAppearance && !saveChatAppearance(option)) ToastAndroid.show(t("appearanceFailed"), ToastAndroid.SHORT);
                 }} />)}
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Label color={palette.ink} medium>{t("cardPhotos")}</Label>
+                  <Label color={palette.sub} size={13}>{t("cardPhotosSubtitle")}</Label>
+                </View>
+                <Switch accessibilityLabel={t("cardPhotos")} value={cardPhotos}
+                  onValueChange={(enabled) => {
+                    const saved = saveCardImageFetch(enabled);
+                    if (saved === null) ToastAndroid.show(t("cardPhotosFailed"), ToastAndroid.SHORT);
+                    else setCardPhotos(saved);
+                  }}
+                  trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
+              </View>
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>Account and connection</Label>

@@ -30,7 +30,36 @@ object StewardComputers {
   internal data class Binding(val computer: Computer, val scope: String, val machineId: String)
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  private fun read(context: Context, key: String) = objects(JSONArray(prefs(context).getString(key, "[]") ?: "[]"))
+
+  @Synchronized private fun read(context: Context, key: String): List<JSONObject> {
+    val raw = prefs(context).getString(key, null) ?: return emptyList()
+    if (StewardSecretBox.isEncrypted(raw)) {
+      return runCatching {
+        objects(JSONArray(StewardSecretBox.decrypt(raw, key)))
+      }.getOrElse {
+        throw StewardBridge.BridgeException("STORAGE_ERROR")
+      }
+    }
+    val rows = runCatching { objects(JSONArray(raw)) }.getOrElse {
+      throw StewardBridge.BridgeException("STORAGE_ERROR")
+    }
+    write(context, key, rows)
+    return rows
+  }
+
+  private fun seal(key: String, values: Collection<JSONObject>): String = runCatching {
+    StewardSecretBox.encrypt(JSONArray(values).toString(), key)
+  }.getOrElse {
+    throw StewardBridge.BridgeException("STORAGE_ERROR")
+  }
+
+  private fun ensureEncrypted(context: Context) {
+    for (key in listOf(LOCAL, RELAY)) {
+      val raw = prefs(context).getString(key, null) ?: continue
+      if (!StewardSecretBox.isEncrypted(raw)) read(context, key)
+    }
+  }
+
   internal fun local(context: Context) = read(context, LOCAL).mapNotNull(::localRecord)
   internal fun relay(context: Context) = read(context, RELAY).mapNotNull { value ->
     val computer = parseComputer(value, emptyList()) ?: return@mapNotNull null
@@ -42,7 +71,9 @@ object StewardComputers {
     fun publish() {
       val generation = android.provider.Settings.Global.getString(context.contentResolver, RelaySessionStore.ACCOUNT_SETTING)
         ?.let { runCatching { JSONObject(it).optString("relayGeneration") }.getOrNull() }
-      trySend(local(context).isNotEmpty() || (prefs.getString(ACTIVE, null).let { it != null && it == generation }))
+      val hasLocal = runCatching { local(context).isNotEmpty() }.getOrDefault(false)
+      val active = prefs.getString(ACTIVE, null).let { it != null && it == generation }
+      trySend(hasLocal || active)
     }
     val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == LOCAL || key == ACTIVE) publish() }
     prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -51,13 +82,24 @@ object StewardComputers {
   }.distinctUntilChanged()
 
   internal fun publishRelay(context: Context, account: RelaySessionStore.Account?) {
-    val visible = account?.takeIf { relay(context).any { binding -> binding.scope == it.scope } }
+    val visible = account?.takeIf {
+      runCatching { relay(context) }.getOrDefault(emptyList()).any { binding -> binding.scope == it.scope }
+    }
     prefs(context).edit().putString(ACTIVE, visible?.generation).apply()
+  }
+
+  /** Explicit recovery escape hatch: wipes unreadable Steward storage and rotates its Keystore key. */
+  @Synchronized internal fun reset(context: Context) {
+    if (!prefs(context).edit().remove(LOCAL).remove(RELAY).remove(ACTIVE).commit()) {
+      throw StewardBridge.BridgeException("STORAGE_ERROR")
+    }
+    runCatching { StewardSecretBox.keyProvider.delete() }
   }
 
   // The Phase 1 mirror has most pairings. Merge any records committed to legacy AsyncStorage
   // before the mirror became available. Re-import after a crash does not overwrite native data.
   @Synchronized internal fun migrateLegacy(context: Context) {
+    ensureEncrypted(context)
     val prefs = prefs(context)
     if (prefs.getBoolean(MIGRATED, false)) return
     // Phase 1 used AsyncStorage 2.x's Android legacy SQLite store. The one-time import
@@ -114,13 +156,13 @@ object StewardComputers {
     val (removed, kept) = read(context, RELAY).partition {
       scope != null && it.optString("scope") == scope && it.optString("computerId") == id
     }
-    if (!prefs(context).edit().putString(LOCAL, JSONArray(local).toString())
-        .putString(RELAY, JSONArray(kept).toString()).commit()) throw StewardBridge.BridgeException("STORAGE_ERROR")
+    if (!prefs(context).edit().putString(LOCAL, seal(LOCAL, local))
+        .putString(RELAY, seal(RELAY, kept)).commit()) throw StewardBridge.BridgeException("STORAGE_ERROR")
     return removed.map { it.getString("machineId") }
   }
 
   private fun write(context: Context, key: String, values: Collection<JSONObject>) {
-    if (!prefs(context).edit().putString(key, JSONArray(values).toString()).commit()) {
+    if (!prefs(context).edit().putString(key, seal(key, values)).commit()) {
       throw StewardBridge.BridgeException("STORAGE_ERROR")
     }
   }
@@ -216,24 +258,30 @@ internal class StewardBridge private constructor(private val context: Context) {
 
   /** Check pairings when the worker consumes the snapshot, which can lag behind account changes. */
   fun syncIsland(json: String) {
-    val pairedIds = StewardComputers.local(context).mapTo(mutableSetOf()) { it.id }
-    relayBindings(relay.publishedAccount()).mapTo(pairedIds) { it.computer.id }
+    val pairedIds = runCatching { StewardComputers.local(context).mapTo(mutableSetOf()) { it.id } }.getOrElse { mutableSetOf() }
+    runCatching { relayBindings(relay.publishedAccount()) }.getOrDefault(emptyList()).mapTo(pairedIds) { it.computer.id }
     StewardIsland.sync(context, json, pairedIds)
   }
 
   private fun invalidate(account: RelaySessionStore.Account?) {
     if (account != null) {
-      val localIds = StewardComputers.local(context).mapTo(mutableSetOf()) { it.id }
-      val ids = relayBindings(account).mapTo(mutableSetOf()) { it.computer.id }
-      for (id in ids) disconnect(id)
+      val localIds = runCatching { StewardComputers.local(context).mapTo(mutableSetOf()) { it.id } }.getOrDefault(emptySet())
+      val ids = runCatching { relayBindings(account).mapTo(mutableSetOf()) { it.computer.id } }.getOrNull()
+      if (ids != null) {
+        for (id in ids) disconnect(id)
+        synchronized(media) { media.values.removeAll { it.id in ids } }
+      } else {
+        networkChanged()
+        synchronized(media) { media.clear() }
+      }
       machines = null
-      synchronized(media) { media.values.removeAll { it.id in ids } }
       synchronized(pendingPair) { pendingPair.clear() }
       StewardComputers.publishRelay(context, null)
       RelayPreviewProvider.clear(context)
+      val clearedIds = ids ?: emptySet()
       StewardIsland.dispatch {
-        StewardNotifications.cancelRemoved(context, ids, ids + localIds)
-        StewardIsland.removeComputers(context, ids - localIds)
+        StewardNotifications.cancelRemoved(context, clearedIds, clearedIds + localIds)
+        StewardIsland.removeComputers(context, clearedIds - localIds)
       }
     }
     changed(accountChanged = true)
@@ -321,22 +369,23 @@ internal class StewardBridge private constructor(private val context: Context) {
     if (version(id, account) != expected) fail("ERR_SESSION_REPLACED")
     selections[id]?.takeIf { it.version == expected && it.until > SystemClock.elapsedRealtime() }?.let { return it.transport }
     val local = StewardComputers.local(context).firstOrNull { it.id == id }
+    val links = account?.let { active ->
+      StewardComputers.relay(context).filter { it.scope == active.scope && it.computer.id == id }
+    }.orEmpty()
     var problem: Exception = BridgeException("UNREACHABLE")
     fun tryPeer(transport: StewardTransport, computer: StewardComputers.Computer): StewardTransport? {
       return try { verify(transport, computer); transport }
       catch (e: Exception) { problem = e; null }
     }
-    for (url in local?.urls.orEmpty()) {
-      val origin = StewardComputers.localOrigin(url) ?: continue
-      tryPeer(DirectBridgeTransport(origin, local?.token), local!!)?.let { return remember(id, expected, it) }
-    }
-    if (account != null) {
-      for (link in StewardComputers.relay(context).filter { it.scope == account.scope && it.computer.id == id }) {
-        try {
-          val route = relay.route(account, machine(account, link.machineId), "steward")
-          tryPeer(RelayBridgeTransport(relay, route, link.computer.token), link.computer)?.let { return remember(id, expected, it) }
-        } catch (e: Exception) { problem = e }
+    for (candidate in orderedCandidates(local, links)) {
+      val transport = when (candidate) {
+        is TransportCandidate.Direct -> tryPeer(DirectBridgeTransport(candidate.origin, local!!.token), local)
+        is TransportCandidate.Relay -> try {
+          val route = relay.route(account!!, machine(account, candidate.binding.machineId), "steward")
+          tryPeer(RelayBridgeTransport(relay, route, candidate.binding.computer.token), candidate.binding.computer)
+        } catch (e: Exception) { problem = e; null }
       }
+      if (transport != null) return remember(id, expected, transport)
     }
     throw problem
   }
@@ -551,7 +600,22 @@ internal class StewardBridge private constructor(private val context: Context) {
     return relay.route(account, machine(account, machineId), "preview")
   }
 
+  internal sealed interface TransportCandidate {
+    data class Direct(val origin: HttpUrl) : TransportCandidate
+    data class Relay(val binding: StewardComputers.Binding) : TransportCandidate
+  }
+
   companion object {
+    internal fun orderedCandidates(
+      local: StewardComputers.Computer?,
+      links: List<StewardComputers.Binding>,
+    ): List<TransportCandidate> {
+      val origins = local?.urls.orEmpty().mapNotNull(StewardComputers::localOrigin)
+      val (loopback, lan) = origins.partition(StewardComputers::loopback)
+      return loopback.map(TransportCandidate::Direct) +
+        links.map(TransportCandidate::Relay) +
+        lan.map(TransportCandidate::Direct)
+    }
     internal fun <T> confirmOpenPairing(info: JSONObject, code: String?, confirm: (String) -> T): T {
       val pin = code ?: fail("STEWARD_PAIR_REQUIRED")
       val active = info.opt("pairingActive") as? Boolean

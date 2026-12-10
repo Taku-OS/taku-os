@@ -42,7 +42,8 @@ files are rejected.
 - Models and per-file manifest: `/system_ext/etc/taku-audio/models/`
 - CLI bridge: `/system_ext/etc/taku-audio/taku-audio-bridge.jar`
 - Engine permission policy: `/system_ext/etc/permissions/privapp-permissions-org.agentos.audio.xml`
-- Assistant routing policy: `/system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml`
+- Assistant routing policy: `/system_ext/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml` (TakuAssistant's own
+  `/system_ext/etc/permissions/TakuAssistant.xml` grants the same permission on every product)
 
 JNI libraries are stored uncompressed in the APK, with 16 KB ZIP and ELF
 alignment and `extractNativeLibs=false`. Android loads them directly without

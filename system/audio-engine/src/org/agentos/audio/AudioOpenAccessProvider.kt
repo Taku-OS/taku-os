@@ -57,8 +57,15 @@ class AudioOpenAccessProvider : ContentProvider() {
                     else LiveTransitionLog.shared(appContext).read().put("wake", wake)
                 return envelope(JSONObject().put("ok", true).put("result", result))
             }
-            if (method != "settings") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
+            if (method != "settings" && method != "capabilities") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
             if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
+            if (method == "capabilities") {
+                // Read-only hardware facts (no settings, keys or session data); same gate as settings reads.
+                if (!arg.isNullOrEmpty()) throw AudioSettings.failure("INVALID_ARGUMENT")
+                if (!isTrustedCaller(appContext, callerUid) && !isControlGranted(appContext, callerUid))
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
+                return envelope(JSONObject().put("ok", true).put("result", AudioCapabilities.json()))
+            }
             val command = AudioSettings.decode(arg)
             if (!isTrustedCaller(appContext, callerUid)) {
                 // A key replaced by an app would route the user's dictation or Live Talk audio

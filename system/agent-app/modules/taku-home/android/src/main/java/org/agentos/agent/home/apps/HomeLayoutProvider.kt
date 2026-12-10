@@ -25,7 +25,7 @@ class HomeLayoutProvider : ContentProvider() {
     val surfPlacement = method == "webapps/place" || method == "webapps/unplace"
     val allowed = if (surfPlacement) {
       appCtx != null && HomeWebApps.isSurfCaller(appCtx, callingPackage, callerUid)
-    } else appCtx == null || org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)
+    } else appCtx != null && org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)
     if (!allowed) {
       val message = if (surfPlacement) "Web app placement requires the signed Surf package" else "Home layout access denied by App Permission Center"
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", message).toString())

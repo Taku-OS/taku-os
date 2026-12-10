@@ -923,6 +923,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         audio.resumeClock()
         if(!announced) { announced = true; sink.ready() }
         sink.live(LiveAudioEvent.Mic(false))
+        sink.live(audio.duplex.event())
         // Mic(false) reads as active to Live Talk; a reconnect during hot standby restates the real state.
         if(standbyState == LiveStandbyPolicy.HOT) sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.HOT, "reconnected"))
         if(tracker != null) {

@@ -416,7 +416,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     if(purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId)
                     if(request.interruptible || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
-                        if(!android.media.audiofx.AcousticEchoCanceler.isAvailable())throw AudioFailure("AEC_UNAVAILABLE","This device has no echo cancellation. Use turn-taking mode")
+                        // Live Talk without AEC opens in turn-taking (LiveDuplex); interruptible reading still needs AEC.
+                        if(request.interruptible && !AudioCapabilities.aecAvailable())throw AudioFailure("AEC_UNAVAILABLE","This device has no echo cancellation. Use turn-taking mode")
                     }
                     // An explicit session takes the microphone from passive wake listening.
                     val requestKey=params.optString("requestKey")
@@ -831,7 +832,6 @@ class AudioEngineService : Service(), LiveVideoHost {
                     if(dictationStatus!=null)reasons.addAll(dictationStatus.unavailableReasons)
                     else if(language !in supported)reasons.add("UNSUPPORTED_LANGUAGE")
                     if(purpose=="DICTATION" || purpose=="CALL_TRANSLATE" || purpose=="LIVE_TALK")required.add("RECORD_AUDIO")
-                    if(purpose=="LIVE_TALK" && !android.media.audiofx.AcousticEchoCanceler.isAvailable())reasons.add("AEC_UNAVAILABLE")
                     if(media){required.add("CAPTURE_AUDIO_OUTPUT");required.add("MODIFY_AUDIO_ROUTING")}
                     if(purpose=="CALL_TRANSLATE")required.add("CALL_AUDIO_INTERCEPTION")
                     val missing=required.filter{!permissions.optBoolean(it)}
@@ -856,16 +856,17 @@ class AudioEngineService : Service(), LiveVideoHost {
                         .put("registered",true).put("configured",configured).put("modelResourcesReady",modelReady)
                         .put("available",reasons.isEmpty()).put("unavailableReasons",org.json.JSONArray(reasons)).put("missingPermissions",org.json.JSONArray(missing))
                         .put("requiredPermissions",org.json.JSONArray(required)).put("sourceChecked",false).put("requiresActiveSource",media)
+                    if(purpose=="LIVE_TALK")row.put("duplex",AudioCapabilities.liveTalkDuplex()).put("degradedReasons",org.json.JSONArray(if(AudioCapabilities.aecAvailable())emptyList() else listOf(LiveDuplex.AEC_UNAVAILABLE)))
                     if(dictationStatus!=null)row.put("processing",dictationStatus.processing).put("maxCaptureMs",dictationStatus.maxCaptureMs ?: JSONObject.NULL).put("drainTimeoutMs",dictationStatus.drainTimeoutMs)
                     availability.put(row)
                 }
             }
         }
-        val interruption=JSONObject().put("registered",true).put("experimental",true).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable())
+        val interruption=JSONObject().put("registered",true).put("experimental",true).put("echoCancelerAvailable",AudioCapabilities.aecAvailable())
             .put("requiresMicrophone",true).put("readyRecognitionLanguages",languages).put("qualityVerified",false)
         return JSONObject().put("speechInterruption",interruption).put("availability",availability).put("permissions",permissions).put("consumerAuthorized",authorizedConsumer(uid,snapshot))
             .put("dictation",JSONObject().put("assistant-entry",dictationView.toJson()))
-            .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable()).put("qualityVerified",false)
+            .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",AudioCapabilities.aecAvailable()).put("duplex",AudioCapabilities.liveTalkDuplex()).put("qualityVerified",false)
                 .put("video",JSONObject().put("providers",org.json.JSONArray().put(AudioProfiles.LIVE_MOSS))
                     .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")))
             .put("resourceState",JSONObject().put("busy",resource.busy).put("purpose",resource.purpose).put("profileId",resource.profileId).put("phase",resource.phase?.name ?: "Idle")

@@ -2,6 +2,8 @@
 """Package contract tests, not simulated phone acceptance."""
 import hashlib,io,json,pathlib,struct,subprocess,sys,tempfile,unittest,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tests'))
+import apk_signing_fixture
 BUILD_NUMBER='20261020010000'
 BUILD_TIMESTAMP='1792458000'
 # Pixel products retain a stock fingerprint independently of our build number.
@@ -37,7 +39,7 @@ sBbmg2OAUNLEMO6nwmocSdN2ClirfxqCzJOLSDE4QyS9BAH6EhY6UFcOaE0=
 -----END CERTIFICATE-----
 '''
 class ArtifactBoundary(unittest.TestCase):
-    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>'):
+    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         base=pathlib.Path(temp.name);product=base/'product';results=base/'results';results.mkdir()
         if run_input:
@@ -61,7 +63,7 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
             z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n')
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
-            z.writestr('META/apkcerts.txt','name="TakuAssistant.apk" certificate="platform.x509.pem"\n')
+            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')))
             if certificate is not None:
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)
@@ -100,8 +102,13 @@ class ArtifactBoundary(unittest.TestCase):
                 entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
                 if entry != omit:
                     z.write(ROOT / 'tooling/app-kit' / name, entry)
-            z.writestr('SYSTEM/etc/resolv.conf','nameserver 127.0.0.1\n')
+            if omit != 'resolver':
+                z.writestr('SYSTEM_EXT/etc/resolv.conf','nameserver 127.0.0.1\n')
             if google:z.writestr('PRODUCT/priv-app/NexusLauncher/NexusLauncher.apk',b'forbidden package fixture')
+        # Core platform modules share the image platform key (image/core/core-artifacts.json).
+        platform_signers={name:AOSP_TEST_CERTIFICATE for name in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')}
+        platform_signers.update(signers or {})
+        apk_signing_fixture.sign_archive_apks(folder/'target.zip',platform_signers)
         with zipfile.ZipFile(product/'test-ota.zip','w') as z:
             metadata={'pre-device':device,'ota-type':'AB','post-build':BUILD_FINGERPRINT,
                       'post-build-incremental':BUILD_NUMBER,'post-timestamp':BUILD_TIMESTAMP,
@@ -206,6 +213,19 @@ class ArtifactBoundary(unittest.TestCase):
                 p,r=self.invoke(vbmeta_flags=flags)
                 self.assertNotEqual(p.returncode,0);self.assertIn('cannot measure OTA baseline',p.stderr)
                 self.assertFalse((r/'baseline-receipt.json').exists())
+    def variant_fixture(self,hardened,system='',system_ext='ro.adb.secure=1\n',extra=None,vbmeta_flags=0,variant='userdebug'):
+        product,results=self.fixture(variant=variant,vbmeta_flags=vbmeta_flags)
+        path=results/'run-input.json';inputs=json.loads(path.read_text());inputs['releaseHardened']=hardened
+        path.write_text(json.dumps(inputs))
+        target=next((product/'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+        with zipfile.ZipFile(target) as archive:contents={name:archive.read(name) for name in archive.namelist()}
+        contents['SYSTEM/build.prop']+=system.encode()
+        contents['SYSTEM_EXT/etc/build.prop']=system_ext.encode()
+        for name,data in (extra or {}).items():contents[name]=data.encode()
+        with zipfile.ZipFile(target,'w') as archive:
+            for name,data in contents.items():archive.writestr(name,data)
+        result=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
+        return result,results
     def test_verity_flag_is_separate_from_boot_verification(self):
         p,r=self.invoke(vbmeta_flags=1);self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(json.loads((r/'baseline-receipt.json').read_text())['signingEvidence']['vbmetaFlags'],1)
@@ -234,10 +254,14 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
         p,_=self.invoke(extra_entries={'SYSTEM_EXT/bin/taku-rea-mcp':b'leak'})
         self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
+        for cam_path in ('SYSTEM_EXT/framework/taku-camera-effect.apk', 'SYSTEM_EXT/etc/init/taku-camera-effect.rc'):
+            p,_=self.invoke(extra_entries={cam_path:b'leak'})
+            self.assertNotEqual(p.returncode,0);self.assertIn('dev/RE artifacts',p.stderr)
         p,_=self.invoke(init_rc_text='service taku_magpie /system_ext/bin/magpie\n    seclabel u:r:su:s0\n')
         self.assertNotEqual(p.returncode,0);self.assertIn('u:r:su:s0',p.stderr)
         p,_=self.invoke(assistant_manifest=b'<manifest><receiver android:name=".JevTestTrigger"/></manifest>')
         self.assertNotEqual(p.returncode,0);self.assertIn('JevTestTrigger',p.stderr)
+
     def test_android_16_and_inconsistent_platform_versions_are_rejected(self):
         for release,sdk in [('16','36'),('17','36'),('16','37'),(None,'37'),('17',None)]:
             with self.subTest(release=release,sdk=sdk):

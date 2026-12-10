@@ -51,6 +51,7 @@ class IslandPublisherService : Service() {
   private var lastExpansionRequest = 0L
   private var lastRequest = IslandMode.Hidden
   private var lastExpandedCandidate: String? = null
+  private var lastExpandedCharacter: String? = null
   private var postedTag: String? = null
   private val pollObservation = MutableStateFlow<PollSendObservation?>(null)
   private data class Presentation(val state: AssistantState, val voice: VoiceState,
@@ -183,6 +184,22 @@ class IslandPublisherService : Service() {
 
   private fun publish(snapshot: Presentation) {
     val (state, voice, observation, overlayIdentity, screenUsable) = snapshot
+    state.characterTryOn?.let { character ->
+      if (screenUsable && character.useSystemIsland) {
+        publishCharacter(CharacterIslandCard(character))
+      } else {
+        manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true }
+          .forEach { manager.cancel(it.tag, ID) }
+        fingerprint = null
+        postedTag = null
+        lastExpandedCharacter = null
+      }
+      hiddenApplied = false
+      lastRequest = IslandMode.Hidden
+      lastExpandedCandidate = null
+      return
+    }
+    lastExpandedCharacter = null
     if (candidateOwnsResultPresentation(state, overlayIdentity)) {
       // A candidate overlay replaces assistant cards only; a detached Live capsule keeps running beside it.
       manager.activeNotifications.filter { it.id == ID && LiveIslandCard.assistantCardCancellable(it.tag) }
@@ -337,6 +354,45 @@ class IslandPublisherService : Service() {
     }
   }
 
+  private fun publishCharacter(card: CharacterIslandCard) {
+    val tag = "$TAG:${card.token}"
+    val payload = card.payload().toString()
+    val value = tag + payload
+    if (fingerprint != value) {
+      manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true && it.tag != tag }
+        .forEach { manager.cancel(it.tag, ID) }
+      val icon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
+      val notification = Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle("Taku")
+        .setContentText(card.body).setContentIntent(characterAction(card, "open")).setOnlyAlertOnce(true)
+        .setCategory(Notification.CATEGORY_SERVICE).setOngoing(true)
+      val actions = Bundle()
+      for ((id, label) in card.actions) {
+        val action = Notification.Action.Builder(null as Icon?, label, characterAction(card, id)).build()
+        actions.putParcelable(id, action)
+        notification.addAction(action)
+      }
+      notification.addExtras(Bundle().apply {
+        putString("taku.island.v2", payload)
+        putBundle("taku.island.pics", Bundle().apply { putParcelable("taku", icon) })
+        putBundle("taku.island.actions", actions)
+      })
+      runCatching { manager.notify(tag, ID, notification.build()) }.onSuccess {
+        fingerprint = value
+        postedTag = tag
+      }.onFailure { android.util.Log.w("TakuIsland", "Character card unavailable", it) }
+    }
+    if (fingerprint == value && lastExpandedCharacter != card.token) {
+      lastExpandedCharacter = card.token
+      SystemIslandBridge.request(this, "expand", card.token)
+    }
+  }
+
+  private fun characterAction(card: CharacterIslandCard, action: String): PendingIntent =
+    PendingIntent.getBroadcast(this, 0, Intent(this, IslandActionReceiver::class.java)
+      .setAction(CHARACTER_ISLAND_ACTION).setData(Uri.parse(card.actionIdentity(action)))
+      .putExtra("requestId", card.requestId).putExtra("characterAction", action),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
   /**
    * Expansion whose acceptance delivers a pending handed-off reveal. A reveal is only asked for, and
    * only counts as delivered, while the screen is on and unlocked: SystemUI can accept a card on a
@@ -344,6 +400,7 @@ class IslandPublisherService : Service() {
    */
   private fun requestExpand() {
     val session = AssistantSession.get(this)
+    if (session.state.value.characterTryOn != null) return
     if (session.state.value.revealPending && !deviceUsable()) return
     SystemIslandBridge.request(this, "expand") { accepted ->
       if (accepted) scope.launch { if (deviceUsable()) session.revealShown() }

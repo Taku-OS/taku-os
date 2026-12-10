@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
+import {replaceModules} from '../testing/replaceModules.mjs';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 
 const runtime = {current: null, native: null};
 globalThis[Symbol.for('taku.live-talk.lifecycle-test')] = runtime;
 const mock = source => `data:text/javascript,${encodeURIComponent(`const runtime = globalThis[Symbol.for('taku.live-talk.lifecycle-test')];\n${source}`)}`;
-const hookUrl = new URL('./useLiveTalk.ts', import.meta.url).href;
 const react = mock(`
   export const useRef = initial => runtime.current.ref(initial);
   export const useState = initial => runtime.current.state(initial);
@@ -21,12 +20,7 @@ const reactNative = mock(`
     addEventListener: (_event, listener) => { runtime.appState.listeners.add(listener); return {remove: () => runtime.appState.listeners.delete(listener)}; },
   };
 `);
-registerHooks({resolve(specifier, context, nextResolve) {
-  if (context.parentURL === hookUrl && specifier === 'react') return {url: react, shortCircuit: true};
-  if (context.parentURL === hookUrl && specifier === 'expo') return {url: expo, shortCircuit: true};
-  if (context.parentURL === hookUrl && specifier === 'react-native') return {url: reactNative, shortCircuit: true};
-  return nextResolve(specifier, context);
-}});
+await replaceModules(import.meta.url, [['react', react, {overlay: true}], ['expo', expo], ['react-native', reactNative]]);
 const {useLiveTalk} = await import('./useLiveTalk.ts');
 const same = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
 let sequence = 0;

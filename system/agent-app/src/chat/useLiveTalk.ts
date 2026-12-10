@@ -52,6 +52,9 @@ export type LiveTalkState = {
   lastError?: string | null;
   /** The setup page that fixes `error`: `fal` when Live Talk needs a fal key. */
   setup?: 'fal' | null;
+  /** `turn-taking` when the device has no working echo cancellation: the mic listens only between replies. */
+  duplex?: 'full-duplex' | 'turn-taking';
+  degradedReason?: string | null;
 };
 type Snapshot = {liveTalk: LiveTalkState | null};
 type Bridge = {

@@ -43,9 +43,11 @@ PY
 "$KOTLINC" system/audio-engine/tests/live-audio-io/fakes/*.kt system/audio-engine/tests/live-audio-io/LiveAudioIoRouteTest.kt \
   system/audio-engine/tests/live-audio-io/LiveAudioIoCaptureTest.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveAudioIo.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt \
-  system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-audio-io.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar org.agentos.audio.LiveAudioIoRouteTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar org.agentos.audio.LiveAudioIoCaptureTestKt
+  system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
+  system/audio-engine/src/org/agentos/audio/AudioCapabilities.kt \
+  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-audio-io.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LiveAudioIoRouteTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LiveAudioIoCaptureTestKt
 # Live connect timing hooks against the real OkHttp 4.12 jar (WebSocket calls ignore EventListener).
 python3 system/audio-engine/network/prepare.py
 LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-engine/out/network/okio-jvm-3.6.0.jar"
@@ -57,7 +59,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
   system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/live-driver/MossLiveReconnectTest.kt \
-  system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt \
+  system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/live-driver/MossLiveCueTest.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
@@ -70,6 +72,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt \
+  system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/basic-driver.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/basic-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.BasicLiveContextTestKt
 # Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).

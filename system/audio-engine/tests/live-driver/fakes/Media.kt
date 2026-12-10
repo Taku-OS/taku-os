@@ -18,6 +18,7 @@ internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, 
     fun remember(turn: LiveOutputTurn) {}; fun chunkPlayed(ack: PlaybackChunkAck) {}; fun turnPlayed(turn: LiveOutputTurn) {}
   }
   var active = false; var speaking = false; var prepared = false; var capturing = false
+  val duplex = LiveDuplex()
   var outputRate = rate; var prepares = 0; var reconfigures = 0; var released = 0
   var routeMs: Long? = null; var recordAecMs: Long? = null; var trackMs: Long? = null
   val outputs = ArrayDeque<LiveOutputTurn>()

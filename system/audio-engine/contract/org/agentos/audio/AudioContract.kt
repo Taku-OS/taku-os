@@ -71,6 +71,8 @@ sealed interface LiveAudioEvent {
      * or product name); [reason] is `device_added`, `device_removed` or `platform_changed`.
      */
     data class Route(val device: String, val reason: String) : LiveAudioEvent
+    /** `full-duplex` with echo cancellation, else `turn-taking` with the reason it degraded. */
+    data class Duplex(val mode: String, val reason: String?) : LiveAudioEvent
 }
 sealed interface LiveAudioCommand {
     data class Mute(val muted: Boolean) : LiveAudioCommand

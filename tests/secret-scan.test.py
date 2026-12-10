@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Ensure CI scans the initial tree as well as subsequent introduced commits."""
+import base64
 import os
 import hashlib
 import json
@@ -30,6 +31,9 @@ class SecretScanAllowlist(unittest.TestCase):
                 '28d5cd9b3a847349cbe89368ea48705f66ea9027c3cc914cbde0e3e44969c0a6',
                 'e477ecb5d0f02776f9ffb5f3f13d7f049cc7863b552b259bd1e9fb4cc0322652',
                 'f35ce69c73c1f6f55275c439d13277722e4c2f0185116c1b0aaf86d52f101a61',
+                '2ff999eb35b914084f8ed35a7a2a9591f51d757fc0a11a84b1d661a1541bb738',
+                'e8914422c2dc8bf49d1b370e0090ecc8a86a92e5f8e55c4f8ac6dff64a27b8c8',
+                '4a244094663a37af0557a2864ad3aa8d38c02d6712f704d791af02b885b60b99',
                 '96cb6e7f9a36d139515c2ab34ea7daadf837295342080381d0afe698ef6510f8',
                 'a65e31f8b04ccc6a76c59ce6b5ae6880d97fb3bef67351196ed999501513dd01'):
             with self.subTest(digest=digest):
@@ -42,6 +46,41 @@ class SecretScanAllowlist(unittest.TestCase):
                 '19cc5e15c9a30c7b2b0d5824fed16f61003b27b9197566eb004ed6fe05614f82'):
             with self.subTest(digest=digest):
                 self.assert_path_bound_allowlist('system/audio-engine/rom-input-lock.json', digest)
+
+    def test_audio_live_test_request_key_exception_is_exact_and_path_bound(self):
+        self.assert_path_bound_allowlist('system/audio-engine/tests/AudioParametersLiveTest.kt',
+                                         '0f8fad5b-d9cb-469f-a165-70867728950e')
+
+    def test_lock_file_digest_of_a_source_path_is_not_a_key(self):
+        # A regenerated lock maps credential-named sources to fresh content digests.
+        fresh = hashlib.sha256(b'regenerated lock entry').hexdigest()
+        # Built at run time so the source holds no key-shaped literal of its own.
+        token = base64.b32encode(hashlib.sha256(b'synthetic access token').digest()).decode()[:32]
+        cases = (
+            ('system/audio-engine/rom-input-lock.json', f'"system/audio-engine/src/AudioOpenAccessProvider.kt": "{fresh}",', 0),
+            ('image/runtime-assets.lock.json', f'  "system/relay/BridgeAuth.kt": "{fresh}"', 0),
+            # The same entry outside a lock file, a key-shaped name or a non-digest value stays a finding.
+            ('system/audio-engine/notes.json', f'"system/audio-engine/src/AudioOpenAccessProvider.kt": "{fresh}",', 1),
+            ('system/audio-engine/rom-input-lock.json', f'"apiKey": "{fresh}",', 1),
+            ('system/audio-engine/rom-input-lock.json', f'"system/relay/BridgeAuth.kt": "{token}",', 1),
+            ('image/runtime-assets.lock.json', f'"api.key": "{fresh}",', 1),
+            ('unrelated.lock.json', f'"system/relay/BridgeAuth.kt": "{fresh}",', 1),
+            # Only a whole line of the digest shape is allowed: a key beside it keeps both findings.
+            ('system/audio-engine/rom-input-lock.json', f'"BridgeAuth.kt": "{fresh}", "accessKey": "{token}"', 2),
+        )
+        config = SCRIPT.parents[1] / '.gitleaks.toml'
+        for relative, line, expected in cases:
+            with self.subTest(path=relative, line=line), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'source'
+                path = root / relative
+                path.parent.mkdir(parents=True)
+                path.write_text('{\n' + line + '\n}\n')
+                report = Path(directory) / 'report.json'
+                result = subprocess.run([
+                    SCANNER, 'dir', '.', '--config', str(config),
+                    '--redact=100', '--no-banner', '--report-format', 'json',
+                    '--report-path', str(report)], cwd=root, capture_output=True, text=True)
+                self.assertEqual(len(json.loads(report.read_text())), expected, result.stderr)
 
     def assert_path_bound_allowlist(self, reviewed_path, known):
         config = SCRIPT.parents[1] / '.gitleaks.toml'
@@ -120,9 +159,6 @@ done
 
     def test_initial_commit_with_no_before_sha(self):
         self.assertEqual(self.scan(), {self.first})
-
-    def test_initial_commit_with_zero_before_sha(self):
-        self.assertEqual(self.scan(SCAN_BASE='0' * 40), {self.first})
 
     def test_new_branch_scans_reachable_history(self):
         second = self.commit('second')

@@ -84,6 +84,8 @@ android_app {
     platform_apis: true,
     certificate: "platform",
     privileged: true,
+    // Installed beside the APK as system_ext/etc/permissions/TakuAssistant.xml.
+    privapp_allowlist: "system/assistant/privapp-permissions.xml",
     system_ext_specific: true,
     required: ["taku-assistant-default-permissions"],
     optimize: { enabled: false },

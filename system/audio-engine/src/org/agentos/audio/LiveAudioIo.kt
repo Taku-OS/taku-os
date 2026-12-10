@@ -101,6 +101,8 @@ internal class LiveAudioIo(
     @Volatile private var player: AudioTrack? = null
     @Volatile private var routeDevice = 0
     private var echo: AcousticEchoCanceler? = null
+    /** Full duplex with AEC, else turn-taking; read by the driver to report the mode. */
+    val duplex = LiveDuplex()
     private var oldMode = AudioManager.MODE_NORMAL
     private var oldDevice: AudioDeviceInfo? = null
     private var routeOwned = false
@@ -168,13 +170,14 @@ internal class LiveAudioIo(
     }
 
     /**
-     * Takes focus, the communication route, a hardware echo-cancelled recorder and the output track,
-     * without starting the recorder: no microphone indicator and no buffer that fills before the
-     * provider is ready. Runs on the owning worker only; [release] undoes every step taken.
+     * Takes focus, the communication route, a recorder (hardware echo-cancelled when the device can)
+     * and the output track, without starting the recorder: no microphone indicator and no buffer that
+     * fills before the provider is ready. Runs on the owning worker only; [release] undoes every step taken.
      */
     fun prepare() {
         check(!prepared) { "Live audio is already prepared" }
-        if(!AcousticEchoCanceler.isAvailable()) throw AudioFailure("AEC_UNAVAILABLE", "This device cannot enable echo cancellation")
+        // No AEC no longer ends Live Talk: the session degrades to turn-taking and says why.
+        duplex.begin(AudioCapabilities.aecAvailable())
         val began = SystemClock.elapsedRealtime()
         oldMode = manager.mode; oldDevice = manager.communicationDevice
         if(oldMode == AudioManager.MODE_IN_CALL || oldMode == AudioManager.MODE_IN_COMMUNICATION)
@@ -209,10 +212,15 @@ internal class LiveAudioIo(
             AudioFormat.ENCODING_PCM_16BIT, maxOf(6400, minimum))
         recorder = capture
         if(capture.state != AudioRecord.STATE_INITIALIZED) throw AudioFailure("CAPTURE_FAILED", "Microphone could not initialize")
-        // Hardware echo cancellation only; no software canceller is substituted.
-        echo = AcousticEchoCanceler.create(capture.audioSessionId)
-        if(echo?.setEnabled(true) != AudioEffect.SUCCESS || echo?.enabled != true)
-            throw AudioFailure("AEC_UNAVAILABLE", "Microphone echo cancellation could not be enabled")
+        // Hardware echo cancellation only; no software canceller is substituted. Without it the
+        // session runs turn-taking (LiveDuplex).
+        if(duplex.mode == LiveDuplex.FULL) {
+            echo = runCatching { AcousticEchoCanceler.create(capture.audioSessionId) }.getOrNull()
+            if(!runCatching { echo?.setEnabled(true) == AudioEffect.SUCCESS && echo?.enabled == true }.getOrDefault(false)) {
+                echo?.let { runCatching { it.release() } }; echo = null
+                duplex.degrade(LiveDuplex.AEC_ENABLE_FAILED)
+            }
+        }
         val recordReady = SystemClock.elapsedRealtime()
         recordAecMs = recordReady - routed
         player = buildTrack(outputRate)
@@ -353,7 +361,7 @@ internal class LiveAudioIo(
         if(!allowed()) { stopNow(); return }
         voicedFrames = 0; quietFrames = 0; noiseRms = 100.0
         resumeClock()
-        Log.i("AudioLive", "captureReady monotonicMs=$lastHealthCheck source=VOICE_COMMUNICATION rate=16000 aec=${echo?.enabled} captureBufferFrames=${capture.bufferSizeInFrames} outputBufferFrames=${track.bufferSizeInFrames} outputRate=$outputRate playbackBoundMs=8000 uploadBoundBytes=48000")
+        Log.i("AudioLive", "captureReady monotonicMs=$lastHealthCheck source=VOICE_COMMUNICATION rate=16000 aec=${echo?.enabled} duplex=${duplex.mode} reason=${duplex.reason} captureBufferFrames=${capture.bufferSizeInFrames} outputBufferFrames=${track.bufferSizeInFrames} outputRate=$outputRate playbackBoundMs=8000 uploadBoundBytes=48000")
     }
 
     /** Restarts the capture stall clock after the worker intentionally paused capture (reconnect). */
@@ -393,7 +401,11 @@ internal class LiveAudioIo(
         if(now - lastHealthCheck >= 1000) {
             lastHealthCheck = now
             if(capture.activeRecordingConfiguration?.isClientSilenced == true) throw AudioFailure("CAPTURE_SILENCED", "Microphone capture was silenced")
-            if(echo?.enabled != true) throw AudioFailure("AEC_UNAVAILABLE", "Echo cancellation stopped")
+            if(duplex.mode == LiveDuplex.FULL && !runCatching { echo?.enabled == true }.getOrDefault(false) && duplex.degrade(LiveDuplex.AEC_STOPPED)) {
+                Log.w("AudioLive", "duplexDegraded monotonicMs=$now reason=${duplex.reason}")
+                if(speaking) setSpeech(false)
+                listener.emit(duplex.event())
+            }
         }
         repeat(5) {
             if(!allowed()) return
@@ -405,6 +417,8 @@ internal class LiveAudioIo(
             if(count < 0) throw AudioFailure("CAPTURE_FAILED", "Live microphone capture failed")
             if(count == 0) return
             capturedFrames += count / 2
+            // Turn-taking drains the microphone during replies but never treats them as user speech.
+            if(!duplex.listens(outputs.isNotEmpty() || queuedBytes > 0, now) { resetVoice(); if(speaking) setSpeech(false) }) return@repeat
             detectSpeech(captureBuffer, count)
             if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
         }

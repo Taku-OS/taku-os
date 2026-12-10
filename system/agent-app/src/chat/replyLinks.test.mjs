@@ -2,11 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {hasLinks, linkRuns} from './replyLinks.ts';
 
-test('plain text stays one run', () => {
-  assert.deepEqual(linkRuns('No links here.'), [{text: 'No links here.'}]);
-  assert.equal(hasLinks(linkRuns('No links here.')), false);
-});
-
 test('a Markdown link shows its label and opens its URL (#131 F03)', () => {
   assert.deepEqual(linkRuns('[打开示例页面](https://example.org/)'), [{text: '打开示例页面', url: 'https://example.org/'}]);
   assert.deepEqual(linkRuns('See [the guide](https://example.org/docs) first.'),

@@ -14,7 +14,7 @@
   <a href="https://trendshift.io/repositories/374755"><img src="https://img.shields.io/badge/Trendshift-Trending-orange" alt="Trendshift"></a>
 </p>
 
-<p align="center"><a href="#はじめる">はじめる</a> · <a href="https://docs.taku.ai/os/">ドキュメント（英語）</a> · <a href="https://github.com/Taku-OS/taku-os/releases">リリース</a> · <a href="https://taku.ai">公式サイト</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">ライセンス</a></p>
+<p align="center"><a href="#はじめる">はじめる</a> · <a href="#コミュニティショーケース">ショーケース</a> · <a href="https://docs.taku.ai/os/">ドキュメント（英語）</a> · <a href="https://github.com/Taku-OS/taku-os/releases">リリース</a> · <a href="https://taku.ai">公式サイト</a> · <a href="https://discord.gg/NYK47Ngucm">Discord</a> · <a href="LICENSE">ライセンス</a></p>
 
 <p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 日本語</p>
 
@@ -157,6 +157,18 @@ https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
 - **スクリーンショットから京都旅行パネル：** [playground-kyoto.mp4](docs/media/cases/playground-kyoto.mp4)
 
 </details>
+
+---
+
+## コミュニティショーケース
+
+Taku OS 上で構築された注目のサードパーティ製ケースリポジトリ、フォーク、拡張プロジェクトを紹介します。掲載プロジェクトはそれぞれの作者によって独自にメンテナンスされており、実行やフラッシュの前にご自身でコードを確認してください。
+
+| プロジェクト | 種別 | 主な特徴 | 作者 |
+| --- | --- | --- | --- |
+| **[Live Mode ショーケース](https://github.com/HotBlackTeaLatte/taku-os)** | システムフォーク | OS レベルの全二重マルチモーダル **Live Mode**（`MOSS-Live`、`fal-grok`、`gemini-live`）、画面・カメラのリアルタイム映像ストリーミング、Dynamic Island や電源ボタン長押しによる独立セッション、音声からの並列バックグラウンドタスク委任、端末内 VAD とバイリンガル `Hey Taku` ウェイクによる 2 段階スタンバイ（ソースコード展示リポジトリ）。 | [@HotBlackTeaLatte](https://github.com/HotBlackTeaLatte) |
+
+> **Taku OS で何か作りましたか？** 公開リポジトリをこの一覧に追加する Pull Request（`README.md`、`README.zh-CN.md`、`README.ja.md` の 3 ファイルを更新）を送るか、[Discord](https://discord.gg/NYK47Ngucm) / [GitHub Discussions](https://github.com/Taku-OS/taku-os/discussions) で共有してください。リポジトリの README にデモ内容と確認・実行手順を明記していただけると助かります。
 
 ---
 

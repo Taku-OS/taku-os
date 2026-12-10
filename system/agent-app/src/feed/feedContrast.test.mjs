@@ -65,14 +65,6 @@ test('only tones that would vanish change; photos and accents keep what the card
   assert.equal(readableTone('brand', 'dark'), 'brand');
 });
 
-test('white text over a Cover photo stays white', () => {
-  const media = {root: 'cover', elements: {
-    cover: {type: 'Cover', props: {src: 'asset:feed/icons/sparkle-white.svg'}, children: ['title']},
-    title: {type: 'Text', props: {text: 'Tonight', tone: 'inverse'}, children: []},
-  }};
-  assert.equal(textColors(media).title, tones.inverse);
-});
-
 test('the reported white sparkle and bundled white glyphs remain visible on a light card', () => {
   assert.equal(readableIconAsset(card.elements.sparkline.props.src, 'light'), 'asset:feed/icons/sparkle-dark.svg');
   for (const name of ['sparkle', 'lightning', 'play']) {

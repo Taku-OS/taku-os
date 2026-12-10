@@ -59,5 +59,6 @@ rm -rf "$OUT/chain-classes"; mkdir -p "$OUT/chain-classes"
 compile_jvm "$OUT/chain-classes" "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES" -Xfriend-paths="$OUT/classes" -nowarn \
   "$AUDIO"/tests/live-driver/fakes/*.kt "$AUDIO"/tests/live-driver-basic/fakes/*.kt \
   "$AUDIO"/contract/org/agentos/audio/*.kt "$AUDIO/src/org/agentos/audio/MossWireProtocol.kt" "$AUDIO/src/org/agentos/audio/GrokLiveDriver.kt" \
+  "$AUDIO/src/org/agentos/audio/LiveDuplex.kt" \
   "$MODULE/tests/live-provider-chain/GrokStopChainTest.kt"
 "$JDK/bin/java" -cp "$OUT/chain-classes:$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.audio.GrokStopChainTestKt

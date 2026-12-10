@@ -157,6 +157,8 @@ internal data class SurfSession(
     val browserChrome: Boolean,
     /** The BScreen allocation whose agent created this session, until that allocation ends. */
     val agentAllocation: String? = null,
+    /** Non-default display ID for ephemeral BScreen UI sessions (e.g. standalone Shortcuts). */
+    val ephemeralDisplayId: Int? = null,
 )
 
 internal data class SurfState(
@@ -178,19 +180,24 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                     return@runCatching SurfState()
                 }
                 val sessions = root.getJSONArray("sessions")
+                val parsed = List(sessions.length()) { index ->
+                    val value = sessions.getJSONObject(index)
+                    if (value.optBoolean("ephemeral", false)) return@List null
+                    SurfSession(
+                        value.getString("sessionId"), value.nullableString("recoverableUrl"),
+                        value.nullableString("initialUrl"),
+                        value.nullableString("title"), value.getLong("usedAt"),
+                        value.nullableString("webAppId"), value.optBoolean("browserChrome"),
+                        value.nullableString("agentAllocationId"),
+                    )
+                }.filterNotNull()
+                val rawActive = root.nullableString("activeSessionId")
+                val active = rawActive?.takeIf { id -> parsed.any { it.id == id } }
+                    ?: parsed.maxByOrNull { it.usedAt }?.id
                 SurfState(
                     root.nullableString("userAgentOverride"),
-                    List(sessions.length()) { index ->
-                        val value = sessions.getJSONObject(index)
-                        SurfSession(
-                            value.getString("sessionId"), value.nullableString("recoverableUrl"),
-                            value.nullableString("initialUrl"),
-                            value.nullableString("title"), value.getLong("usedAt"),
-                            value.nullableString("webAppId"), value.optBoolean("browserChrome"),
-                            value.nullableString("agentAllocationId"),
-                        )
-                    },
-                    root.nullableString("activeSessionId"),
+                    parsed,
+                    active,
                 )
             }
             main.post { callback(result) }
@@ -206,7 +213,8 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                         .putNullable("recoverableUrl", it.recoverableUrl).putNullable("initialUrl", it.initialUrl)
                         .putNullable("title", it.title)
                         .put("usedAt", it.usedAt).putNullable("webAppId", it.webAppId)
-                        .put("browserChrome", it.browserChrome).putNullable("agentAllocationId", it.agentAllocation))
+                        .put("browserChrome", it.browserChrome).putNullable("agentAllocationId", it.agentAllocation)
+                        .put("ephemeral", it.ephemeralDisplayId != null))
                 }
                 val bytes = JSONObject().putNullable("userAgentOverride", state.override)
                     .putNullable("activeSessionId", state.activeId).put("sessions", sessions)

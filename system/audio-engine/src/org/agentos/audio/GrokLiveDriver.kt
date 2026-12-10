@@ -395,6 +395,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
         connected = true; connectDeadline = 0
         if(!announced) { announced = true; sink.ready() }
         sink.live(LiveAudioEvent.Mic(false))
+        sink.live(io.duplex.event())
     }
 
     private fun providerId(value: JSONObject, key: String): String = value.optString(key).also {

@@ -102,6 +102,10 @@ internal data class LiveTalkSnapshot(
   val standbyReason: String? = null,
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
   val lockScreenMode: Boolean = false,
+  /** `full-duplex`, or `turn-taking` when the device has no working echo cancellation. */
+  val duplex: String = "full-duplex",
+  /** Why the session is in turn-taking (`AEC_UNAVAILABLE`, `AEC_ENABLE_FAILED`, `AEC_STOPPED`), else null. */
+  val degradedReason: String? = null,
 ) {
   val open get() = lifecycle != "closed"
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
@@ -123,6 +127,7 @@ internal data class LiveTalkSnapshot(
     .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("standbyState", standby).put("lockScreenMode", lockScreenMode)
     .put("wakeMode", wakeMode ?: JSONObject.NULL).put("wakeWord", wakeWord ?: JSONObject.NULL)
     .put("standbyReason", standbyReason ?: JSONObject.NULL)
+    .put("duplex", duplex).put("degradedReason", degradedReason ?: JSONObject.NULL)
 }
 
 internal class LiveTalk(
@@ -901,6 +906,12 @@ internal class LiveTalk(
       val nextVideo = LiveVideoView(source, active, masked, reason, phase)
       update(s) { it.copy(video = nextVideo) }
       noteVideo(s, nextVideo)
+      return
+    }
+    if (kind == "Duplex") {
+      // The engine reports the mode at every capture start and once if AEC fails mid-session.
+      val mode = value.optString("mode", "full-duplex")
+      update(s) { it.copy(duplex = mode, degradedReason = value.optString("reason").takeIf { mode == "turn-taking" && it.isNotBlank() && it != "null" }) }
       return
     }
     if (kind == "Mic") {
