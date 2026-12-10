@@ -597,7 +597,7 @@ class TakuAgentModule : Module() {
     }.runOnQueue(appContext.backgroundCoroutineScope)
 
     AsyncFunction("readMenuApp") { packageName: String ->
-      appContext.reactContext?.let { MenuAppLaunch.read(it.packageManager, packageName) }
+      appContext.reactContext?.let { MenuAppLaunch.read(it, packageName) }
     }.runOnQueue(appContext.backgroundCoroutineScope)
 
     AsyncFunction("openMenuApp") { packageName: String ->

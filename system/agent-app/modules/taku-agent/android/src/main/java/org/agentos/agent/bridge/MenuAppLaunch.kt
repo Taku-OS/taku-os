@@ -2,6 +2,8 @@ package org.agentos.agent.bridge
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.net.Uri
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -12,14 +14,29 @@ import android.util.Base64
 import java.io.ByteArrayOutputStream
 
 internal object MenuAppLaunch {
-  private val packagePattern = Regex("org\\.agentos\\.(?:generated|localapp)\\.menu\\.m[a-f0-9]{32}")
   private const val OPEN_ACTION = "org.agentos.generated.menu.OPEN"
   private const val TEMPLATE_VERSION = "org.agentos.generated.menu.TEMPLATE_VERSION"
 
   private fun action() = Intent(OPEN_ACTION).addCategory(Intent.CATEGORY_DEFAULT)
 
-  private fun resolve(packages: PackageManager, packageName: String): ActivityInfo? {
-    if (!packagePattern.matches(packageName)) return null
+  private fun localCertificate(context: Context): ByteArray? {
+    val packages = context.packageManager
+    val installer = MenuAppTrust.INSTALLER
+    val provider = packages.resolveContentProvider(installer, PackageManager.MATCH_SYSTEM_ONLY) ?: return null
+    if (provider.packageName != installer || packages.checkSignatures(installer, "android") != PackageManager.SIGNATURE_MATCH) return null
+    return context.contentResolver.query(Uri.parse("content://$installer/signer"), null, null, null, null)?.use {
+      if (it.count == 1 && it.moveToFirst()) it.getBlob(it.getColumnIndexOrThrow("certificate")) else null
+    }
+  }
+
+  private fun resolve(context: Context, packageName: String): ActivityInfo? {
+    val packages = context.packageManager
+    val trusted = MenuAppTrust.accepts(packageName,
+      source = { packages.getInstallSourceInfo(packageName).installingPackageName },
+      signer = { packages.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        .signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray() },
+      deviceSigner = { localCertificate(context) })
+    if (!trusted) return null
     val candidates = packages.queryIntentActivities(action().setPackage(packageName),
       PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_META_DATA)
     return candidates.asSequence().map { it.activityInfo }.firstOrNull {
@@ -28,8 +45,9 @@ internal object MenuAppLaunch {
     }
   }
 
-  fun read(packages: PackageManager, packageName: String): Map<String, String>? {
-    val activity = resolve(packages, packageName) ?: return null
+  fun read(context: Context, packageName: String): Map<String, String>? {
+    val packages = context.packageManager
+    val activity = resolve(context, packageName) ?: return null
     val label = activity.loadLabel(packages).toString().trim().take(160)
     return buildMap {
       put("title", label.takeUnless { it == packageName || it == activity.name }.orEmpty())
@@ -62,7 +80,7 @@ internal object MenuAppLaunch {
   }
 
   fun open(host: Activity, packageName: String): Boolean {
-    val activity = resolve(host.packageManager, packageName) ?: return false
+    val activity = resolve(host, packageName) ?: return false
     return try {
       host.startActivity(action().setClassName(activity.packageName, activity.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
       true
