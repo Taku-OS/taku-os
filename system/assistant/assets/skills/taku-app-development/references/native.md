@@ -1,6 +1,30 @@
 # On-device native Java development
 
-The development image includes the build helper. Prepare the compiler and signing files in `/data/local/agentos/light-app-lab/toolchain/` and the native tools and libraries in the adjacent `native/` directory before building.
+Choose this path for native Android capabilities or a standalone APK. For lightweight
+tools, including menus, use an available Web or Mini-App shell.
+
+```sh
+kit=/system_ext/etc/taku/app-kit
+sh "$kit/install-toolchain.sh" --check
+sh "$kit/install-toolchain.sh" --install
+sh "$kit/install-toolchain.sh" --verify
+```
+
+Run from the authorized system or development shell. The ARM64 toolchain installs at
+`/data/local/agentos/toolchain/`. Until a release is pinned, use
+`--install --archive /absolute/path/to/toolchain.tar.gz`. The same flag prewarms a demo
+device offline. Verification checks installed files against the ROM's SHA-256 list.
+Set `TOOLCHAIN_DIR` for a unified root, or `APP_KIT_TOOLCHAIN_DIR` and `APP_KIT_NATIVE_DIR`
+for split paths. Devices with only the legacy setup use `/data/local/agentos/light-app-lab/`.
+
+Exit 69 identifies missing build files. Exit 78 means the tools are present and the device
+needs its signing identity. Existing development setups can set `APP_KIT_SIGNING_DIR` to
+their private signing directory. Keep keys outside the tool package. Automatic per-device
+signing and controlled installation require separate support.
+
+On a hardened image, report a native execution denial even when the checksum check passes.
+The Agent worker policy does not grant native execution from the runtime data directory.
+Use an available lightweight shell when it can fulfill the request.
 
 Write the application's own `AndroidManifest.xml` and `src/<package>/MainActivity.java`. Set `<uses-sdk android:targetSdkVersion="…"/>` to the device's API level (`getprop ro.build.version.sdk`) and follow that level's permission and foreground-service rules: Play Protect blocks apps built for an older Android (`INSTALL_FAILED_VERIFICATION_FAILURE`), and the helper stops before compiling with `BUILD_STATUS=target_sdk_missing` or `BUILD_STATUS=target_sdk_too_old` when the manifest targets less. It reads the value from the manifest as aapt2 linked it, so any valid XML spelling works. The minimal helper uses Android framework classes, Java 16 or earlier, ECJ, D8, aapt2/aapt, zipalign and a dedicated development signature. It does not establish support for arbitrary Gradle/AndroidX dependencies.
 

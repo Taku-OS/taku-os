@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 
 const builder = fileURLToPath(new URL('../tooling/app-kit/menu-app/build.sh', import.meta.url));
 const compilerFiles = ['ecj.jar', 'd8.dex', 'android.jar', 'android.classes.jar',
-  'apksigner.dex', 'debug.pk8', 'debug.x509.pem'];
+  'apksigner.dex'];
 const nativeTools = ['aapt', 'aapt2', 'zipalign'];
 
 function fixture(t) {
@@ -27,7 +27,7 @@ function fixture(t) {
 function provisionToolchain(compiler, native) {
   mkdirSync(compiler);
   mkdirSync(join(native, 'lib'), {recursive: true});
-  for (const name of compilerFiles) writeFileSync(join(compiler, name), '');
+  for (const name of [...compilerFiles, 'debug.pk8', 'debug.x509.pem']) writeFileSync(join(compiler, name), '');
   for (const name of nativeTools) writeFileSync(join(native, name), '#!/bin/sh\nexit 99\n', {mode: 0o755});
 }
 
@@ -45,8 +45,7 @@ test('preflight and build report every missing dependency before creating a proj
     const lines = result.stderr.trimEnd().split('\n');
     assert.deepEqual(lines.filter(line => line.startsWith('APP_KIT_MISSING=')), expected);
     assert.ok(lines.includes('APP_KIT_STATUS=missing_files'));
-    assert.match(result.stderr, /APP_KIT_TOOLCHAIN_DIR/);
-    assert.match(result.stderr, /APP_KIT_NATIVE_DIR/);
+    assert.match(result.stderr, /install-toolchain.sh --install/);
     assert.deepEqual(readdirSync(root), ['menu.json']);
   }
 });
@@ -98,13 +97,12 @@ pm() { echo "package:$PACKAGE"; }
 cmd() { echo 22.00 > "$TMPDIR/uptime"; echo "$PACKAGE/.MainActivity"; }
 `;
   const script = readFileSync(builder, 'utf8')
-    .replace('LAB=/data/local/agentos/light-app-lab', 'LAB="$TMPDIR"')
     .replace('BUILDER="$KIT/../build-native.sh"', 'BUILDER="$TMPDIR/build-native.sh"')
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', commands)
     .replace('/proc/uptime', '"$TEST_UPTIME"');
   const run = clockPath => spawnSync('sh', ['-c', script, builder, 'menu.json'], {
     cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root, TEST_UPTIME: clockPath,
+    env: {PATH: process.env.PATH, TMPDIR: root, TAKU_AGENTOS_ROOT: root, TEST_UPTIME: clockPath,
       APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
   });
   const receipt = /^taku-menu-app:org\.agentos\.generated\.menu\.m[0-9a-f]{32}\n$/;

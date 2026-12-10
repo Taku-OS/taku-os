@@ -6,26 +6,23 @@ data. Confirm names, printed prices and what is actually visible in the original
 Preserve the user's request. While processing the request use the existing
 `assistant/app-build` lifecycle and current thread/turn described in the skill.
 
-Before preparing build inputs or looking up posts, check the device's build files:
+For a lightweight menu, use an available Web or Mini-App shell. Render the dishes, order
+list and totals there and update the content without rebuilding Java. When the user needs
+a separately installed APK or the native Chat launch action, run preflight before looking
+up posts or preparing native build inputs.
 
 ```sh
-sh /system_ext/etc/taku/app-kit/menu-app/build.sh --check-env
+kit=/system_ext/etc/taku/app-kit
+sh "$kit/menu-app/build.sh" --check-env
 ```
 
-A clean development ROM ships the template. APK generation on Android API 36+
-also needs separately provisioned files. The default directory
-`/data/local/agentos/light-app-lab/toolchain` holds ECJ, D8, the Android jars,
-apksigner and the development key and certificate. Its sibling `native/` holds
-executable `aapt`, `aapt2`, `zipalign` and their libraries in `lib/`. For
-custom locations, export `APP_KIT_TOOLCHAIN_DIR` and/or `APP_KIT_NATIVE_DIR`
-as absolute paths for both the check and the build. Each replaces its default.
-
-Exit 0 (`APP_KIT_STATUS=files_present`) allows the workflow below to continue.
-Exit 69 lists every missing path in an `APP_KIT_MISSING` line on stderr. If
-the builder is absent or files are missing, stop the build workflow. Tell the
-user which paths are missing and give them a menu directly in Chat, with dish
-names, printed prices and suggestions based on their request. Clear the
-app-build marker and finish without an installation receipt.
+On ARM64, exit 69 lists missing build files. For missing compiler tools, run
+`sh "$kit/install-toolchain.sh" --install` once and repeat preflight.
+A demo device can be prewarmed with `--install --archive /absolute/path/to/toolchain.tar.gz`.
+Exit 78 means the device needs a separate signing identity. See [native.md](native.md)
+for paths and overrides. Exit 0 (`APP_KIT_STATUS=files_present`) allows APK generation
+on API 36+. If setup remains incomplete, use an available shell or give the user the menu,
+prices and ordering suggestions in Chat. Clear the build marker and omit the APK receipt.
 
 1. Identify the restaurant branch from the photo or independently confirmed location/name
    and address. When the photo includes capture location, use it for a physical menu only,

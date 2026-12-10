@@ -6,20 +6,9 @@ if [ "$#" -ne 1 ] || { [ "$1" != --check-env ] && [ ! -f "$1" ]; }; then
   exit 2
 fi
 
-LAB=/data/local/agentos/light-app-lab
 KIT=$(CDPATH= cd "$(dirname "$0")" && pwd)
 BUILDER="$KIT/../build-native.sh"
-export APP_KIT_TOOLCHAIN_DIR="${APP_KIT_TOOLCHAIN_DIR:-$LAB/toolchain}"
-export APP_KIT_NATIVE_DIR="${APP_KIT_NATIVE_DIR:-$LAB/native}"
-for directory in "$APP_KIT_TOOLCHAIN_DIR" "$APP_KIT_NATIVE_DIR"; do
-  case "$directory" in /*) ;; *) echo "Expected absolute app-kit directory: $directory" >&2; exit 2;; esac
-done
-
-missing=false
-missing_path() {
-  printf 'APP_KIT_MISSING=%s PATH=%s\n' "$1" "$2" >&2
-  missing=true
-}
+. "$KIT/../build-environment.sh"
 
 for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$KIT/src/MenuData.java" "$KIT/src/MenuDishArtwork.java" \
@@ -29,20 +18,7 @@ for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$BUILDER"; do
   [ -f "$prerequisite" ] && [ -r "$prerequisite" ] || missing_path rom_file "$prerequisite"
 done
-for file in ecj.jar d8.dex android.jar android.classes.jar apksigner.dex debug.pk8 debug.x509.pem; do
-  path="$APP_KIT_TOOLCHAIN_DIR/$file"
-  [ -f "$path" ] && [ -r "$path" ] || missing_path toolchain_file "$path"
-done
-for native in aapt aapt2 zipalign; do
-  path="$APP_KIT_NATIVE_DIR/$native"
-  [ -f "$path" ] && [ -x "$path" ] || missing_path executable "$path"
-done
-[ -d "$APP_KIT_NATIVE_DIR/lib" ] && [ -x "$APP_KIT_NATIVE_DIR/lib" ] || missing_path library_dir "$APP_KIT_NATIVE_DIR/lib"
-if [ "$missing" = true ]; then
-  echo 'APP_KIT_STATUS=missing_files' >&2
-  echo 'Use the development ROM menu template and provision the separate Android build tools. Set APP_KIT_TOOLCHAIN_DIR and APP_KIT_NATIVE_DIR for custom locations.' >&2
-  exit 69
-fi
+check_build_environment "$KIT/.."
 if [ "$1" = --check-env ]; then
   echo 'APP_KIT_STATUS=files_present'
   exit 0

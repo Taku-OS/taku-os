@@ -4,31 +4,22 @@ The development ROM installs the manifest, Java sources, web template and build
 scripts under `/system_ext/etc/taku/app-kit`. Run the menu builder from an
 Android shell with permission to read the input and install for the active user.
 
-The template ships on a clean development ROM. Building an APK also requires a
-separately provisioned [native toolchain](../README.md#java-native-apk-path).
-By default the builder looks under `/data/local/agentos/light-app-lab`.
-Its `toolchain/` directory supplies
-`ecj.jar`, `d8.dex`, `android.jar`, `android.classes.jar`, `apksigner.dex`,
-`debug.pk8` and `debug.x509.pem`. Its `native/` directory supplies executable
-`aapt`, `aapt2` and `zipalign` with their shared libraries in `native/lib/`.
-To use another installation, export `APP_KIT_TOOLCHAIN_DIR` and/or
-`APP_KIT_NATIVE_DIR` as absolute paths in the calling shell. Each override
-replaces its corresponding default, including during packaging and signing.
-Builds write temporary projects under `light-app-lab/generated/`.
+For a lightweight ordering experience, prefer an available Web or Mini-App shell.
+The fixed native template serves requests for a separately installed APK or
+its Android launch action. Builds write temporary projects under `light-app-lab/generated/`.
 
 ```sh
-builder=/system_ext/etc/taku/app-kit/menu-app/build.sh
-sh "$builder" --check-env && sh "$builder" /path/to/menu.json
+kit=/system_ext/etc/taku/app-kit
+sh "$kit/install-toolchain.sh" --install
+sh "$kit/menu-app/build.sh" --check-env && sh "$kit/menu-app/build.sh" /path/to/menu.json
 ```
 
-The read-only preflight checks the ROM files, readable compiler and signing
-files, executable native tools and their library directory. It returns 0 with
-`APP_KIT_STATUS=files_present` when these paths are present. Running the tools
-requires compatible Android binaries and libraries on an API 36+ device.
-Both invocations return 69 for missing files, list every missing or inaccessible
-path on stderr and stop before creating a project. Exit 2 indicates invalid
-arguments or a relative override. If the tools are missing, report the paths
-and present the dishes, prices and ordering suggestions directly in Chat.
+Preflight checks the ROM template, compiler files, native executables, library directory
+and then the device's signing identity. It returns 0 with `APP_KIT_STATUS=files_present`
+when these paths are present. Exit 69 identifies missing build files. Exit 78 identifies
+missing signing files. Both stop before creating a project. Exit 2 indicates invalid
+arguments or a relative override. See the [native toolchain instructions](../README.md#install-the-compiler-on-demand)
+for offline prewarming, overrides and legacy paths. Execution requires Android API 36+.
 
 On a successful build, stdout contains one line of the form
 `taku-menu-app:org.agentos.generated.menu.m` followed by 32 lowercase hexadecimal

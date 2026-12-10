@@ -1,15 +1,17 @@
 #!/system/bin/sh
 # Native Android app compiler for the explicitly prepared development environment.
 set -eu
-LAB=/data/local/agentos/light-app-lab
-TOOLS="${APP_KIT_TOOLCHAIN_DIR:-$LAB/toolchain}"
-NATIVE="${APP_KIT_NATIVE_DIR:-$LAB/native}"
+KIT=$(CDPATH= cd "$(dirname "$0")" && pwd)
+. "$KIT/build-environment.sh"
+TOOLS=$APP_KIT_TOOLCHAIN_DIR
+NATIVE=$APP_KIT_NATIVE_DIR
 INSTALL_ONLY=false
 if [ "${1:-}" = --install-only ]; then
   INSTALL_ONLY=true
   shift
 fi
 PROJECT="${1:?Pass the generated application project directory}"
+check_build_environment "$KIT"
 if [ "$INSTALL_ONLY" = false ]; then
   DISPLAY="${TAKU_APP_DISPLAY:?Select the development display explicitly}"
   case "$DISPLAY" in ''|*[!0-9]*) echo 'Invalid display ID' >&2; exit 2;; esac
@@ -52,7 +54,7 @@ dalvikvm -Xmx512m -cp "$TOOLS/d8.dex" com.android.tools.r8.D8 --lib "$TOOLS/andr
 cp build/dex/classes.dex build/classes.dex
 (cd build && native_tool aapt add -f unsigned.apk classes.dex)
 native_tool zipalign -f 4 build/unsigned.apk build/aligned.apk
-dalvikvm -cp "$TOOLS/apksigner.dex" com.android.apksigner.ApkSignerTool sign --key "$TOOLS/debug.pk8" --cert "$TOOLS/debug.x509.pem" --out build/app.apk build/aligned.apk
+dalvikvm -cp "$TOOLS/apksigner.dex" com.android.apksigner.ApkSignerTool sign --key "$APP_KIT_SIGNING_DIR/debug.pk8" --cert "$APP_KIT_SIGNING_DIR/debug.x509.pem" --out build/app.apk build/aligned.apk
 dalvikvm -cp "$TOOLS/apksigner.dex" com.android.apksigner.ApkSignerTool verify --verbose build/app.apk
 ACTIVITY=$(native_tool aapt dump badging build/app.apk | sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p")
 PACKAGE=$(native_tool aapt dump badging build/app.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
