@@ -85,7 +85,7 @@ On `NOT_FOUND`, check the placed widgets again. If the widget is present but has
 
 Shelf access requires a trusted caller (shell, system, the widget app or a platform-signed app). Each caller can attempt 30 pin or add-link operations per minute; excess requests return `RATE_LIMITED`. The shelf keeps up to 256 records, including pinned slots and live queues. Missing titles and covers on the shelf retry automatically after 15 minutes.
 
-When a session supplies a title and artist without a video ID, Video Window searches YouTube Music for an official match. It caches the match once YouTube provides an embed URL. After a failed lookup, a later session update can retry after 15 minutes. To correct a match, pass an 11-character video ID or an HTTPS watch or youtu.be URL. A manual link takes precedence.
+When a session supplies a title and artist without a video ID, Video Window searches YouTube Music for an official match. It caches the match once YouTube provides an embed URL. After a failed lookup, Video Window retries after 15 minutes if the active track still needs a match. To correct a match, pass an 11-character video ID or an HTTPS watch or youtu.be URL. A manual link takes precedence.
 
 ```sh
 taku_call "$L" widgets/link-mv '{"videoId":"Zi_XLOBDo_Y","title":"Billie Jean","artist":"Michael Jackson"}'

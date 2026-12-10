@@ -91,7 +91,13 @@ public final class MusicControlTest {
         ArrayDeque<Runnable> workers = new ArrayDeque<>();
         AtomicInteger attempts = new AtomicInteger();
         AtomicLong clock = new AtomicLong();
-        VideoLookup lookup = new VideoLookup((title, artist) -> attempts.incrementAndGet() == 1 ? null : VIDEO, workers::add, clock::get);
+        Bindings.save(ctx, 21, "entry", "");
+        Bindings.save(ctx, 22, "video", Sessions.Y);
+        ArrayDeque<Runnable> wakeups = new ArrayDeque<>();
+        VideoLookup lookup = new VideoLookup((title, artist) -> attempts.incrementAndGet() == 1 ? null : VIDEO, workers::add, clock::get, (task, delay) -> {
+            equal(VideoLookup.COOLDOWN_MS, delay);
+            wakeups.add(task);
+        });
         VideoSource.Track track = VideoSource.current(song);
         lookup.request(ctx, track);
         lookup.request(ctx, track);
@@ -100,8 +106,9 @@ public final class MusicControlTest {
         workers.remove().run();
         for (int i = 0; i < 100; i++) lookup.request(ctx, track);
         equal(0, workers.size());
+        equal(1, wakeups.size());
         clock.addAndGet(VideoLookup.COOLDOWN_MS);
-        lookup.request(ctx, track);
+        wakeups.remove().run();
         workers.remove().run();
         equal(2, attempts.get());
         equal("youtube/" + VIDEO, VideoSource.widgetDescriptor(ctx, song));

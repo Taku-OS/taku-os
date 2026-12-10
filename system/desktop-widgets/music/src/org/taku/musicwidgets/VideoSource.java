@@ -27,7 +27,8 @@ final class VideoSource {
 
     private static final String SEARCH_ENTRIES = "search_entries_v1";
     private static final VideoLookup LOOKUP = new VideoLookup(YouTubeMusicSearch::find,
-        java.util.concurrent.Executors.newSingleThreadExecutor(), android.os.SystemClock::elapsedRealtime);
+        java.util.concurrent.Executors.newSingleThreadExecutor(), android.os.SystemClock::elapsedRealtime,
+        new android.os.Handler(android.os.Looper.getMainLooper())::postDelayed);
     private static final Pattern YOUTUBE_ID = Pattern.compile("[A-Za-z0-9_-]{11}");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern TRAILING_BRACKET = Pattern.compile("^(.+?)\\s*(?:\\([^()]*\\)|\\[[^\\[\\]]*\\])\\s*$");
