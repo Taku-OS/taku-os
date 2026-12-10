@@ -83,3 +83,5 @@ These are the engineering docs for this repository. For user-facing installation
 - [PR #193 merged-main verification](reviews/efficient-ci-pr193-2026-12-09/README.md): CI security review, restored negative tests, Feed regression and published APK pin
 
 - [PR #139 merged-main review](reviews/live-tryon-pr139-2026-12-10/README.md): CR resolution, LIVE access boundaries, manual tests and isolated emulator evidence
+
+- [PR #140 merged-main verification](reviews/character-tryon-pr140-2026-12-10/README.md): Character CR fixes, Home session ownership, device probes and APK pin

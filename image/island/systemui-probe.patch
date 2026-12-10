@@ -135,7 +135,7 @@
                  }
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandAccessPolicy.java
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,113 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -144,7 +144,8 @@
 +/**
 + * Who may call which island provider operation. Pure rules; Android identity lookups live in
 + * IslandProvider. Agents and ADB (UID 0/1000/2000), SystemUI itself and platform-signed packages
-+ * are trusted. Ordinary third-party apps may only learn whether their own package can publish,
++ * are trusted. Actions that require the user's consent still require the card. Ordinary
++ * third-party apps may only learn whether their own package can publish,
 + * unless the App Permission Center grants them {@code taku.control}. That grant reaches only the
 + * activities the caller's own UID published: other apps' activities are invisible to it and cannot
 + * be operated, so it can never fire another app's action or send a {@code RemoteInput} reply on
@@ -202,6 +203,12 @@
 +     */
 +    public static String target(int scope, Integer ownerUid) {
 +        return ownerUid != null && owns(scope, ownerUid) ? null : NOT_FOUND;
++    }
++
++    /** A trusted command may operate the card, but only the user can confirm the preview. */
++    public static boolean allowsAction(boolean fromUi, boolean takuPublisher, String token, String action) {
++        return fromUi || !takuPublisher || token == null || !token.startsWith("entry:character:")
++                || !"confirm".equals(action);
 +    }
 +
 +    /**
@@ -1903,7 +1910,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,488 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2245,7 +2252,8 @@
 +     * that UID published, folds the open card only when it is one of them, and never moves between
 +     * other apps' activities.
 +     */
-+    fun command(method: String, arg: String?, extra: String?, scope: Int = IslandAccessPolicy.ALL_ACTIVITIES): JSONObject {
++    fun command(method: String, arg: String?, extra: String?,
++        scope: Int = IslandAccessPolicy.ALL_ACTIVITIES, fromUi: Boolean = false): JSONObject {
 +        val scoped = scope != IslandAccessPolicy.ALL_ACTIVITIES
 +        if (scoped && IslandAccessPolicy.tier(method).let { it == IslandAccessPolicy.Tier.GLOBAL || it == IslandAccessPolicy.Tier.ADMIN })
 +            return IslandRuntime.error(IslandAccessPolicy.DENIED)
@@ -2258,6 +2266,7 @@
 +        return when (method) {
 +            "capabilities" -> JSONObject().put("ok", true).put("protocol", IslandPolicy.PROTOCOL_VERSION)
 +                .put("enabled", policy.enabled).put("presentationAttached", presentation != null)
++                .put("characterConfirmFromUiOnly", true)
 +                .put("takuProducer", IslandRuntime.producerStatus)
 +                .put("compiledAndDeviceVerified", false)
 +                .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed", "setLockScreen")))
@@ -2312,6 +2321,10 @@
 +                val activity = requireActivity(arg)
 +                val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
 +                val id = request.getString("id")
++                val token = activity.expanded.optJSONObject("assistant")?.optString("token")
++                require(IslandAccessPolicy.allowsAction(fromUi, activity.packageName == IslandPayload.TAKU_PACKAGE, token, id)) {
++                    "user_confirmation_required"
++                }
 +                val native = activity.nativeActions[id]
 +                val app = if (native == null) activity.actions[id] else null
 +                // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
@@ -4317,7 +4330,7 @@
 +    }
 +
 +    private fun invoke(method: String, arg: String?, extra: String? = null) {
-+        val result = engine.command(method, arg, extra)
++        val result = engine.command(method, arg, extra, fromUi = true)
 +        if (!result.optBoolean("ok")) Toast.makeText(context, result.optString("error"), Toast.LENGTH_SHORT).show()
 +    }
 +

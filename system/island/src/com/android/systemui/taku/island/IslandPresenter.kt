@@ -510,7 +510,7 @@ class IslandPresenter @Inject constructor(
     }
 
     private fun invoke(method: String, arg: String?, extra: String? = null) {
-        val result = engine.command(method, arg, extra)
+        val result = engine.command(method, arg, extra, fromUi = true)
         if (!result.optBoolean("ok")) Toast.makeText(context, result.optString("error"), Toast.LENGTH_SHORT).show()
     }
 
