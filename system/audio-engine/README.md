@@ -353,6 +353,11 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   the user, except for a routine that is just no longer running with MOZI on its feet, which is
   context only. With the record readable a later `stop_epoch` still counts: a result that would
   send the model on (arrived, fallen, blocked) is `ROBOT_STOPPED` (`stopped_after_finish`) instead.
+  The same rule holds for every result, also the one of a call that waited for its task: when the
+  `stop_epoch` in the task's record or in a heartbeat answered since is later than the one in the
+  `202` that accepted the motion, and the phone issued no stop itself, arrived, fallen, blocked and
+  recovered are answered `ROBOT_STOPPED` with no next step and no stall reminder (a recovery's own
+  advance of the counter is already in its `202`, so it is not taken for a stop).
   A task the gateway reports as `preempted` is not told. A late result is told
   once and only for the motion that still held the robot when it ended: never after a stop of any
   kind (the user's, `robot_stop`, picture, lock, standby, one owed for a lost command), after the

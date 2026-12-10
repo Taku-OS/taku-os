@@ -155,7 +155,10 @@ internal class RobotOwnership<R> {
             internal set
         /** The gateway's id of the task this call started, kept by the caller to read how the task ended. */
         @Volatile var taskId = ""
-        /** The gateway's `stop_epoch` when it accepted that task, or -1: a later one means the robot was stopped there since. */
+        /**
+         * The gateway's `stop_epoch` in its answer accepting that task, or -1: a later one means the robot was stopped there since.
+         * It is the value after the request took effect, so the advance a recovery makes by starting is already in it.
+         */
         @Volatile var epoch = -1L
     }
 

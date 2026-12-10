@@ -300,6 +300,37 @@ internal object MossRobotProtocol {
         return Result(out.put("next", next), follow)
     }
 
+    /** The gateway's stop counter in a robot [state] (a heartbeat's, or the one a task's record carries), or null. */
+    fun stopEpoch(state: JSONObject?): Long? = (state?.opt("stop_epoch") as? Number)?.toLong()
+
+    /**
+     * The robot was stopped at the robot since the gateway accepted a motion under stop counter
+     * [accepted] (-1: not known, so nothing can be said): one of the counters [seen] since is later.
+     * The phone's own stop is not meant here; the caller's stop fence answers for that one. Besides
+     * that stop the phone advances the counter in one way only, by starting a recovery, and the
+     * gateway's answer to that request already carries the advanced value, which is the [accepted]
+     * of that call. Every other advance was made at the robot: its stop button or dashboard (a stop,
+     * a reset, a mode change), the watchdog, another client.
+     */
+    fun stoppedAtRobot(accepted: Long, vararg seen: Long?): Boolean = accepted >= 0L && seen.any { it != null && it > accepted }
+
+    /**
+     * The result of [tool]'s finished [task], for a call that waited for it and for a motion that
+     * outlived its call alike: [taskResult], unless the robot was [stopped] at the robot since the
+     * motion was accepted ([stoppedAtRobot]). A stopped robot is not sent on: a result that would ask
+     * for a next step (arrived, fallen, blocked, recovered) is `ROBOT_STOPPED` (`stopped_after_finish`)
+     * with no [Follow], and says so when MOZI lies on the floor; `robot_recover` is then the user's
+     * call. A result that asks for nothing stays the gateway's own. [state] stands in when the record
+     * carries none.
+     */
+    fun finished(tool: String, task: JSONObject, stopped: Boolean, state: JSONObject? = null): Result {
+        val result = taskResult(tool, task)
+        if(!stopped || result.follow == Follow.None) return result
+        val now = task.optJSONObject("state") ?: state
+        return failure(tool, RobotCodes.STOPPED, "stopped_after_finish", now).also {
+            it.output.put("motion_finished", true).put("next", NEXT_STOPPED + if(fallen(now)) NEXT_LYING else "") }
+    }
+
     /** The answer for a call that failed before or without a task outcome. [error] is the gateway's own code, never the token. */
     fun failure(tool: String, code: String, error: String = "", state: JSONObject? = null, detail: String = ""): Result {
         val out = JSONObject().put("ok", false).put("tool", tool).put("code", code)
@@ -446,9 +477,10 @@ internal object MossRobotProtocol {
 
     /**
      * The late result of [tool]'s motion. [task] is the gateway's finished `Task`, read after the
-     * motion ended: the result is then exactly [taskResult]. [stopped]: the gateway's stop counter
-     * moved on since it accepted the motion, so the robot was stopped there (its stop button, the
-     * watchdog, another client), during the motion or after it.
+     * motion ended: the result is then [finished], the same as for a call that waited for its task.
+     * [stopped]: the gateway's stop counter moved on since it accepted the motion ([stoppedAtRobot]),
+     * so the robot was stopped there (its stop button, the watchdog, another client), during the
+     * motion or after it.
      *
      * Without the record (the gateway no longer has the task, or could not be asked) why the motion
      * ended is not known, and the robot's posture does not tell: MOZI lies on the floor after a fall
@@ -456,18 +488,12 @@ internal object MossRobotProtocol {
      * and nothing asks the model to move: [stopped] or the watchdog's status is a stop
      * (`ROBOT_STOPPED`), motors off are motors off, and anything else is `outcome: unknown` with the
      * posture, for the model to tell the user and wait. A fall or an arrival is never made up, and no
-     * such result has a [Follow]. With the record a [stopped] robot is not sent on either: a result
-     * that would ask for a next step is `ROBOT_STOPPED` (`stopped_after_finish`) instead.
+     * such result has a [Follow]. With the record a [stopped] robot is not sent on either ([finished]).
      */
     fun late(tool: String, task: JSONObject?, state: JSONObject?, stopped: Boolean = false): Late {
         fun aloud(result: Result) = Late(result, true)
         if(task != null) {
-            val result = taskResult(tool, task)
-            if(stopped && result.follow != Follow.None) {
-                val now = task.optJSONObject("state") ?: state
-                return aloud(failure(tool, RobotCodes.STOPPED, "stopped_after_finish", now).also {
-                    it.output.put("motion_finished", true).put("next", NEXT_STOPPED + if(fallen(now)) NEXT_LYING else "") })
-            }
+            val result = finished(tool, task, stopped, state)
             val aloud = result.follow != Follow.None || !result.output.optBoolean("ok")
             // A silent note asks for nothing, so it must not tell the model to speak.
             if(!aloud) result.output.put("next", NEXT_LATE_QUIET)
