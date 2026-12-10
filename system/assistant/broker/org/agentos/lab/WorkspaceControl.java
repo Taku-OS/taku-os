@@ -38,6 +38,13 @@ final class WorkspaceControl {
         String action=request.getString("action");
         if (action.equals("previewUser"))
             return new JSONObject().put("userId", PhoneExecutionScreens.DEVICE_HOST.currentUser());
+        if (action.equals("frame")) {
+            String thread = request.getString("threadId"), key = request.getString("screenKey"), generation = request.getString("generation");
+            String allocation = request.has("allocationId") ? request.getString("allocationId") : null;
+            DedicatedScreens registry = DedicatedScreensOnDevice.shared();
+            PhoneExecutionScreens.Lease frameLease = registry.exact(thread, key, generation, allocation);
+            return frame(frameLease.screenHandle());
+        }
         if(action.equals("inspectUi"))return WorkspaceInspection.workspace(request);
         if(action.equals("list"))return request.has("threadId")?list(request.getString("threadId")):list();
         if(action.equals("configure"))return configure(request.getJSONObject("patch"));
@@ -301,15 +308,33 @@ final class WorkspaceControl {
             }catch(Exception error){socket.close();throw error;}
         }
         byte[] call(String command)throws Exception {
+            return call(command, 65536);
+        }
+        byte[] call(String command, int maxSize)throws Exception {
             output.write((command+"\n").getBytes(StandardCharsets.UTF_8));output.flush();int size=input.readInt();
-            if(size<1||size>65536)throw new IOException("INVALID_WORKSPACE_RESPONSE");
+            if(size<0||size>maxSize)throw new IOException("INVALID_WORKSPACE_RESPONSE");
             byte[] data=new byte[size];input.readFully(data);return data;
         }
         JSONObject status()throws Exception {
-            JSONObject meta=new JSONObject(new String(call("status"),StandardCharsets.UTF_8));
+            byte[] raw = call("status", 65536);
+            if (raw.length == 0) throw new IOException("INVALID_WORKSPACE_RESPONSE");
+            JSONObject meta=new JSONObject(new String(raw,StandardCharsets.UTF_8));
             Credentials peer=socket.getPeerCredentials();screen.validateLive(meta,peer.getPid(),peer.getUid());return meta;
         }
         public void close()throws IOException{socket.close();}
+    }
+    static JSONObject frame(PhoneExecutionScreens.Screen screen) throws Exception {
+        try (Channel channel = new Channel(screen)) {
+            JSONObject meta = channel.status();
+            byte[] jpeg = channel.call("frame", 4_000_000);
+            String encoded = jpeg.length == 0 ? "" : java.util.Base64.getEncoder().encodeToString(jpeg);
+            return new JSONObject()
+                    .put("width", meta.getInt("width"))
+                    .put("height", meta.getInt("height"))
+                    .put("displayId", meta.getInt("displayId"))
+                    .put("frameSequence", meta.optLong("frameSequence", -1L))
+                    .put("frameBase64", encoded);
+        }
     }
     static int coordinate(JSONObject input,String field,int limit)throws Exception {
         Object v=input.get(field);if(!(v instanceof Integer)||((Integer)v)<0||((Integer)v)>=limit)throw new IOException("INVALID_WORKSPACE_COORDINATE");return (Integer)v;
