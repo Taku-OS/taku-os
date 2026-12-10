@@ -29,6 +29,7 @@ Invalid baseline sessions were re-run; later rounds report them and score the re
 | 3 | r3a_recover_arg | | | | | 2/4 | | | | |
 | 3 | r3b_recover_short | | | | | 0/3 | | | | |
 | 3 | x_recover_turn (engine change) | | | | | **3/3** | | | | |
+| 4 | c3_fix = c3 + #218 (engine fix as in the PR) | | | | | **4/4** | 9/9 | 0 | | |
 | recapture | baseline (subset) | | 79.3 | | 1/3 | | 2/2 | 0 | 2 | |
 | recapture | c3_compact (subset) | | 83.3 | | 1/3 | | 3/3 | 0 | 0 | |
 
@@ -114,8 +115,14 @@ robot_stop is only for the robot; taku_agent action=stop still ends this convers
 Robot commands never go through taku_agent or taku_agent_submit, and phone tasks never go through robot_* tools.
 ```
 
-Recommended together with the engine change in `variants/x_recover_turn.patch` (fall results get a fresh
-turn). Both are suggestions for #208/#209; nothing here changes those PRs.
+Recommended together with the engine change, now a draft PR: #218 (fall results get a fresh turn while no
+stop came since the call ran). With #218 as merged code plus c3 (`variants/c3_fix.patch`), `robot_recover`
+came in 4/4 falls within 1.5-3.0 s and every stop still held (9/9). Both are suggestions for #208/#209;
+nothing here changes those PRs.
+
+Harness note: until this commit `build.sh` used `git apply`, which inside the repo silently skips patches
+in `diff --git` form; every variant above was a plain unified diff and is verified applied (the built
+sources contain the edits), only the first c3_fix build was affected and was discarded and re-run.
 
 ## How far this is from the phone
 

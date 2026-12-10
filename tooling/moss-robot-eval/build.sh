@@ -12,7 +12,7 @@ files=(MossWireProtocol MossLiveDriver LiveStandbyPolicy LiveLink LiveConnectTim
   LiveAudioIo LiveCaptureClock LiveAudioRoute)
 mkdir -p "$work/src/system/audio-engine/src/org/agentos/audio"
 for f in "${files[@]}"; do cp "$engine/src/org/agentos/audio/$f.kt" "$work/src/system/audio-engine/src/org/agentos/audio/"; done
-if [ -f "$here/variants/$variant.patch" ]; then (cd "$work/src" && git apply -p1 "$here/variants/$variant.patch"); fi
+if [ -f "$here/variants/$variant.patch" ]; then (cd "$work/src" && patch -p1 --forward --batch -s < "$here/variants/$variant.patch"); fi  # patch, not git apply: inside the repo git apply skips paths outside the cwd
 KOTLINC="${KOTLINC:-$repo/out/toolchains/kotlin-2.3.20/kotlinc/bin/kotlinc}"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
 cp_="$net/json-20240303.jar:$net/okhttp-4.12.0.jar:$net/okio-jvm-3.6.0.jar"

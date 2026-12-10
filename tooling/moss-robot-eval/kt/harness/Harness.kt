@@ -27,6 +27,7 @@ internal object Harness {
   private lateinit var events: java.io.PrintWriter
   private var speaker: FileOutputStream? = null
   private var speakerRate = 0
+  private val speakerIndex by lazy { java.io.PrintWriter(File(out, "model_audio_index.txt").bufferedWriter()) }
 
   fun mossKey(): String = File(keyFile).readText().trim()
   fun masked(): String = "•••• " + mossKey().takeLast(4)
@@ -89,6 +90,8 @@ internal object Harness {
       synchronized(this) {
         if(speaker == null || speakerRate != rate) { speaker?.close(); speakerRate = rate; speaker = FileOutputStream(File(out, "model_audio_${rate}hz_s16le.pcm"), true) }
         speaker!!.write(b, o, n)
+        // When each piece reached the speaker, so the archived audio can be laid on a timeline afterwards.
+        speakerIndex.println("${(System.nanoTime() - t0) / 1_000_000L} $rate $n"); speakerIndex.flush()
       }
     }
     val token = File(opts.getValue("robot-token-file")).readText().trim()
