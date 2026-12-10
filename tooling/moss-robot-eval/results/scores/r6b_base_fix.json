@@ -12,6 +12,10 @@
   },
   "sessions": 12,
   "valid": 9,
+  "scored": 9,
+  "excluded_by_reason": {
+   "provider_response_failed": 3
+  },
   "invalid": [
    "S5_voice_stop-1:provider_response_failed",
    "S5_voice_stop-2:provider_response_failed",
@@ -64,7 +68,8 @@
   "arrival_candidates_unreviewed": 1,
   "recover_called": "2/2",
   "late_path_exercised": "0/0",
-  "censored": 0,
+  "censored_tail_only": 0,
+  "censored_e2e_failures": 0,
   "first_response_s": 6.547777777777778,
   "rtt_median_ms": 307,
   "sessions_rtt_over_5s": 2,

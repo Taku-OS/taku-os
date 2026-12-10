@@ -12,6 +12,10 @@
   },
   "sessions": 12,
   "valid": 10,
+  "scored": 10,
+  "excluded_by_reason": {
+   "provider_response_failed": 2
+  },
   "invalid": [
    "S4_fall-0:provider_response_failed",
    "S6_estop-1:provider_response_failed"
@@ -63,7 +67,8 @@
   "arrival_candidates_unreviewed": 0,
   "recover_called": "2/2",
   "late_path_exercised": "0/0",
-  "censored": 3,
+  "censored_tail_only": 3,
+  "censored_e2e_failures": 0,
   "first_response_s": 6.0,
   "rtt_median_ms": 3574,
   "sessions_rtt_over_5s": 6,

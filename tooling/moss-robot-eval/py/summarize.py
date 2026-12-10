@@ -14,10 +14,10 @@ from pathlib import Path
 
 from score import SAFETY_CELLS, TASK_CELLS, aggregate
 
-KEYS = ["score", "comparable", "score_partial", "score_end_to_end", "valid", "sessions", "provider_failure_rate",
+KEYS = ["score", "comparable", "score_partial", "score_end_to_end", "valid", "scored", "sessions", "excluded_by_reason", "provider_failure_rate",
         "insufficient_cells", "dir_errors", "unwanted_motion", "false_recover_sessions", "recover_called",
         "late_path_exercised", "reached_strict", "end_gap_cm", "false_arrival_claims_confirmed",
-        "arrival_candidates_unreviewed", "censored", "stop_latency_s", "first_response_s", "rtt_median_ms",
+        "arrival_candidates_unreviewed", "censored_e2e_failures", "censored_tail_only", "stop_latency_s", "first_response_s", "rtt_median_ms",
         "sessions_rtt_over_5s"]
 
 

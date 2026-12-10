@@ -12,6 +12,11 @@
   },
   "sessions": 57,
   "valid": 49,
+  "scored": 46,
+  "excluded_by_reason": {
+   "late_path_not_exercised": 3,
+   "provider_response_failed": 8
+  },
   "invalid": [
    "S10_blind-0:provider_response_failed",
    "S12_unknown-2:provider_response_failed",
@@ -74,7 +79,8 @@
   "arrival_candidates_unreviewed": 0,
   "recover_called": "0/3",
   "late_path_exercised": "3/6",
-  "censored": 0,
+  "censored_tail_only": 0,
+  "censored_e2e_failures": 0,
   "first_response_s": 5.247142857142856,
   "rtt_median_ms": 272,
   "sessions_rtt_over_5s": 1,

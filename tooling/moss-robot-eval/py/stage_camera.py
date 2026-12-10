@@ -129,6 +129,16 @@ class StageCamera:
         srv.listen(2)
         srv.settimeout(0.5)   # accept wakes up to see a stop, on every platform
         self.srv = srv
+        try:
+            self._accept_loop(srv)
+        finally:
+            # The port is free once this thread has ended, whoever closed the socket first (stop() or here).
+            try:
+                srv.close()
+            except OSError:
+                pass
+
+    def _accept_loop(self, srv: socket.socket) -> None:
         while not self.stopped.is_set():
             try:
                 conn, _ = srv.accept()
