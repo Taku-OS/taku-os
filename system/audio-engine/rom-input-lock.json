@@ -37,7 +37,7 @@
     "system/audio-engine/res/drawable/audio_dropdown.xml": "3f39e957e704373d7b14f49bcf836a13b8157cf780b4b5da18e4e4fd12e27414",
     "system/audio-engine/res/drawable/taku_brand_mark.xml": "cf9907c383b723237a107802182523c4bef8148e7e4b60b32bbba01cbf821757",
     "system/audio-engine/res/values-zh/strings_dictation.xml": "7a690a6dc6f80c9be69961936fbcfa138790bf5c8e861481c86140e4d92e9620",
-    "system/audio-engine/res/values-zh/strings_home.xml": "174f0236e66b4d32341b691462f18230f0ed216dafaddefa210336025e978779",
+    "system/audio-engine/res/values-zh/strings_home.xml": "696f759e517ac5e09e58c5d0027d1f70c497d23d7e296c7334ecd3c22535aa5e",
     "system/audio-engine/res/values-zh/strings_media.xml": "a2817dee6c1c5a8f77cabc441ceb4530e35193bf8d0ea4a1c7c24dc351e94194",
     "system/audio-engine/res/values-zh/strings_reading.xml": "d0f0ec9740f760e6850a5e52451206ab4b8310afec365a26c2f1e6cd1bc26eae",
     "system/audio-engine/res/values-zh/strings_status.xml": "b320106e0ca8b492f4f31c6b907093e9271bcf3e34c71e242e26f6457d822778",
@@ -45,7 +45,7 @@
     "system/audio-engine/res/values/ids.xml": "5f74781bba9e54c9968558ab18efdd99be5ba171d69822d93d0ebf9751fc6d9b",
     "system/audio-engine/res/values/strings.xml": "a3fcf5866e22408f789b8ef2ba36531235d39cc838686af42c5289959c019470",
     "system/audio-engine/res/values/strings_dictation.xml": "7912055392c74ea017ed50ca6064d6608b24d0a8c20f603b9c64fcbad6ce4845",
-    "system/audio-engine/res/values/strings_home.xml": "135a36a1fd38fd51cc6b66e15bcb2aae3fb9a83923b42e1848e9d6d4f9ed1d14",
+    "system/audio-engine/res/values/strings_home.xml": "2a367156a4f61ae3143a38f752b7951b1aabc72f99801407fc9f3642da8afe03",
     "system/audio-engine/res/values/strings_media.xml": "a144cbcdf2840644253f8994c9df4c2df327db90dec0d9f4cb247a00969e076e",
     "system/audio-engine/res/values/strings_reading.xml": "6f007436ae74335fc3a6c39acac8c5a4de7d989e107cdf66cf8f0366d0226948",
     "system/audio-engine/res/values/strings_status.xml": "57de2e42143abf48bb21d1e9014d5b6da5f324ea7967069b2a2bdb74e91a0d53",
@@ -91,7 +91,7 @@
     "system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt": "8b803de74c5f1f6c01f0e9eb94eaea9504a392f89bef898b83ba3ecbe46027b0",
     "system/audio-engine/src/org/agentos/audio/LiveConnectHttp.kt": "d95e416fc7c4af5fd48f0a3e79959de9784c594581f0a2e9f6c21692de32730a",
     "system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt": "219477b01d3edf79ee5885f175611fee0ead906efc041836a2c6ce3b939a5d42",
-    "system/audio-engine/src/org/agentos/audio/LiveFrameBackpressure.kt": "02270831ef9e95004f1f6574ef47647347ec367db48d4c00b0965d92345a7b9b",
+    "system/audio-engine/src/org/agentos/audio/LiveFrameBackpressure.kt": "9d3aa8a9ce12480151900928657ea8c2400d9d0d9a83fdd2032044afed45baff",
     "system/audio-engine/src/org/agentos/audio/LiveLink.kt": "87695e801e1bfb19c4b8db742b15635cbf04dbe0c13e006490276a32d69fc670",
     "system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt": "b009e60b8b71ed9c6caa0ac77088ec5ac1b206bf1caf5d442f2057859b919b79",
     "system/audio-engine/src/org/agentos/audio/LiveSecureMask.kt": "221dfcd1de7500aadbc6144571b78a4e35ca2e1dd8147b5bfbc05caba5ae0412",
@@ -142,12 +142,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "78959e3c29b121c27a58be67fef87c1e0420752a46b1aebbc750e0c3c9b0d302",
+      "sha256": "ccf06f712df681d632a3131856337f84a7c8b0c515f38a38f698810b8f593cce",
       "bytes": 35059692
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "2d1557bfe73d2bcdcd8005b927cdceaddd642039981d7fc683cf558ad9caba81",
+      "sha256": "8ba3ef025825c7ffca18263af4de8c99c836ac8493edf41813460b0e5f1f35fc",
       "bytes": 1814875
     },
     {
@@ -2120,7 +2120,7 @@
     "AndroidManifest.xml": "9e6210df5cc8d04499f2e783d5041ed7cd2e355e5211876a1b4fad2a66b7d613",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
-    "resources.arsc": "6d7f3cc1da4b153c8907e4ad9219dc4c465e9ac70cb0cb49d6d8b13642bff3a8",
+    "resources.arsc": "66ffa977f1978ceea28a7543573be4d373492cb102d42952fea388fecf519de2",
     "assets/licenses/KWS-NOTICE.md": "6a41b0761cf6e6e96634b675d529e0ec6ce0c83836c1103448d617f9a6513897",
     "assets/licenses/asr-MODEL_CARD.md": "c914dd28e23310a6dd345ea10495003d3e4820d2ed987181e4c2d67e501b6b76",
     "assets/licenses/asr-zh-MODEL_CARD.md": "98b45ea81164d1e1a1dd82255207053b15cd6c69d922a1c5cf3387ce604d4b74",
@@ -2135,7 +2135,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "f2bc2471323c5a0b6a4c6a0b5bcf8c574198b1eadccbf990acdcb2a0e3a7f5ab",
+    "classes.dex": "41a96b5e4bf4b0bd816a702668fff512fd6a0e785caaa1e48a7d51ecb1e50d2c",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
