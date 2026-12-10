@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
-"""Verify a completed Pixel 9 build; never equate archive presence with boot."""
+"""Verify a completed Pixel 9 build; never equate archive presence with boot.
+
+Runs the two verifier layers: image/core/verify-core-artifacts.py (Core modules,
+platform signatures, 16 KB alignment, no device leakage, sizes) and
+image/devices/tokay/verify-device-artifacts.py (tokay identity, partitions, OTA
+device), then binds the build identity and OTA baseline into the receipt.
+"""
 import datetime,hashlib,io,json,pathlib,runpy,ssl,struct,sys,tempfile,zipfile
+REPOSITORY=pathlib.Path(__file__).resolve().parents[1]
+device_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/verify-device-artifacts.py'),run_name='tokay_device_gate')
+core_gate=runpy.run_path(str(REPOSITORY/'image/core/verify-core-artifacts.py'),run_name='core_gate')
 EXPECTED_ANDROID_RELEASE='17'
 EXPECTED_ANDROID_SDK='37'
 product=pathlib.Path(sys.argv[1]);results=pathlib.Path(sys.argv[2])
@@ -21,6 +30,9 @@ google_services_integration=None
 google_apps_integration=None
 carrier_defaults_integration=None
 agent_ui_integration=None
+release_variant_evidence=None
+core_integration=None
+device_integration=None
 with zipfile.ZipFile(packages[0]) as archive:
     names=set(archive.namelist())
     audio_root=pathlib.Path(__file__).resolve().parents[1]/'system/audio-engine'
@@ -42,12 +54,7 @@ with zipfile.ZipFile(packages[0]) as archive:
     system=properties('SYSTEM/build.prop')
     product_props=properties('PRODUCT/etc/build.prop')
     vendor=properties('VENDOR/build.prop')
-    # Lineage's reusable system partition identifies itself as generic. Device
-    # identity is defined by the product/vendor partitions and OTA pre-device.
-    if (system.get('ro.product.system.device') not in ('generic','tokay')
-            or product_props.get('ro.product.product.device')!='tokay'
-            or vendor.get('ro.product.vendor.device')!='tokay'):
-        raise SystemExit('Wrong target device')
+    device_gate['verify_identity'](system,product_props,vendor)
     build_type=system.get('ro.build.type')
     expected_variant=run_input.get('buildVariant')
     if build_type not in ('user','userdebug') or product_props.get('ro.product.build.type')!=build_type:
@@ -55,10 +62,12 @@ with zipfile.ZipFile(packages[0]) as archive:
     if expected_variant and build_type!=expected_variant:
         raise SystemExit(f'Target-files build variant {build_type} differs from requested {expected_variant}')
     for prop_name, prop_map in [('SYSTEM/build.prop', system), ('PRODUCT/etc/build.prop', product_props), ('VENDOR/build.prop', vendor)]:
-        if build_type == 'user' and prop_map.get('ro.debuggable') not in (None, '0'):
-            raise SystemExit(f'Hardened user build must not set ro.debuggable=1 ({prop_name})')
-        if prop_map.get('ro.adb.secure') == '0':
-            raise SystemExit(f'Hardened build must not set ro.adb.secure=0 ({prop_name})')
+        debuggable_val = prop_map.get('ro.debuggable')
+        if build_type == 'user' and debuggable_val not in (None, '0'):
+            raise SystemExit(f'Hardened user build must not set ro.debuggable={debuggable_val} ({prop_name})')
+        adb_secure_val = prop_map.get('ro.adb.secure')
+        if adb_secure_val == '0':
+            raise SystemExit(f'Hardened build must not set ro.adb.secure={adb_secure_val} ({prop_name})')
     # This is the ROM platform contract, independent of the Agent APK's targetSdk.
     release=system.get('ro.build.version.release')
     sdk=system.get('ro.build.version.sdk')
@@ -110,9 +119,7 @@ with zipfile.ZipFile(packages[0]) as archive:
                         'archive':entry,'certificate':certificate,'derSha256':hashlib.sha256(der).hexdigest()})
         except (zipfile.BadZipFile,UnicodeError,ValueError) as error:
             raise SystemExit('Invalid target-files OTA certificate evidence: '+str(error))
-    required=['IMAGES/'+p+'.img' for p in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']]
-    missing=[p for p in required if p not in names]
-    if missing:raise SystemExit('Missing images: '+str(missing))
+    device_integration=device_gate['verify_archive'](archive)
     with archive.open('IMAGES/vbmeta.img') as image:vbmeta_header=image.read(256)
     if len(vbmeta_header)!=256 or vbmeta_header[:4]!=b'AVB0':
         raise SystemExit('Invalid root vbmeta header')
@@ -120,30 +127,44 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
-    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/bin/taku-display-lock','/bin/taku-display-migrate','/taku-device','/device-probe.sh','/taku-runtime-start','/bin/taku-netguard','/bin/codex-aarch64-unknown-linux-musl','/bin/codex-code-mode-host','/bin/magpie','/bin/taku-magpie-gate','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
-        if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
-    forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz')
-    dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]
-    if dev_leaks:raise SystemExit('Hardened build must not include dev/RE artifacts: '+str(dev_leaks))
+    # dev / release-preview / user (image/release_variant.py). Candidates recorded before
+    # the switch existed carry no releaseHardened and keep hardened defaults from main.
+    is_hardened=True if build_type=='user' else run_input.get('releaseHardened',True)
+    if 'releaseHardened' in run_input:
+        if not isinstance(run_input['releaseHardened'],bool):
+            raise SystemExit('Invalid run-input releaseHardened')
+        import release_variant
+        try:
+            release_variant_evidence=release_variant.verify_target_files(
+                archive.read,names,run_input['releaseHardened'],misc_info,vbmeta_flags,build_variant=build_type)
+        except ValueError as error:
+            raise SystemExit(str(error))
+    if is_hardened:
+        forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz','taku-camera-effect')
+        dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]
+        if dev_leaks:raise SystemExit('Hardened build must not include dev/RE artifacts: '+str(dev_leaks))
     for init_rc in sorted(n for n in names if n.startswith('SYSTEM_EXT/etc/init/') and n.endswith('.rc')):
+        if not is_hardened and init_rc.endswith('/taku-godmode.rc'):
+            continue
         rc_text=archive.read(init_rc).decode('utf-8',errors='replace')
         if 'u:r:su:s0' in rc_text or 'seclabel u:r:su:' in rc_text:
             raise SystemExit('Hardened init rc must not reference u:r:su:s0: '+init_rc)
-    for entry in (
-        'SYSTEM_EXT/etc/default-permissions/taku-assistant.xml',
-        'SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk',
-        'SYSTEM_EXT/etc/default-permissions/taku-notebook.xml',
-    ):
-        if entry not in names:
-            raise SystemExit('Missing Taku integration: '+entry)
-    # Gesture navigation (one bottom handle) is the default mode; TakuGestureOverlay moves the
-    # assistant from the corner swipe to the handle's double tap (image/taku-core.mk).
-    if 'com.android.internal.systemui.navbar.gestural' not in product_props.get('ro.boot.vendor.overlay.theme','').split(';'):
-        raise SystemExit('Gesture navigation is not the default navigation mode')
-    for suffix in ['/NavigationBarModeGesturalOverlay.apk','/TakuGestureOverlay.apk']:
-        if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing navigation integration: '+suffix)
+    # Core modules (including gesture navigation as the default mode), platform
+    # signer consistency, 16 KB alignment, device leakage and sizes. The platform
+    # key is the one in this build tree; release keys are bound per product line
+    # by image/core/signing_keys.py after signing.
+    platform_certificate=pathlib.Path.cwd()/'build/make/target/product/security/platform.x509.pem'
+    expected_platform=None
+    if platform_certificate.is_file():
+        expected_platform=hashlib.sha256(ssl.PEM_cert_to_DER_cert(platform_certificate.read_text())).hexdigest()
+    try:
+        core_integration=core_gate['verify_archive'](
+            archive,expected_platform_sha256=expected_platform,
+            tryon_preinstall=bool(run_input.get('tryonPreinstall')))
+    except core_gate['CoreViolation'] as error:
+        raise SystemExit(str(error))
     # Package presence alone does not prove that this source snapshot's Agent was built.
-    repository=pathlib.Path(__file__).resolve().parents[1]
+    repository=REPOSITORY
     # Historical baselines did not contain the independent Home APK. New frozen
     # inputs declare it explicitly; omission from either the image or run-input
     # must not silently fall back to the old native home.
@@ -203,7 +224,10 @@ with zipfile.ZipFile(packages[0]) as archive:
                 if ('Lorg/agentos/lab/'+runtime_class+';').encode() not in dex:
                     raise SystemExit('Missing current Agent runtime class: '+runtime_class)
     except (zipfile.BadZipFile,KeyError) as error:raise SystemExit('Current Agent package contents missing: '+str(error))
-    if b'nameserver 127.0.0.1' not in archive.read('SYSTEM/etc/resolv.conf'):
+    if 'SYSTEM/etc/resolv.conf' in names:
+        raise SystemExit('Core resolver configuration must not be installed in system')
+    if ('SYSTEM_EXT/etc/resolv.conf' not in names
+            or b'nameserver 127.0.0.1' not in archive.read('SYSTEM_EXT/etc/resolv.conf')):
         raise SystemExit('Missing loopback resolver configuration')
     if run_input.get('integrationProfile') in ('updater-canary','taku-branding-v1'):
         branded=run_input['integrationProfile']=='taku-branding-v1'
@@ -263,7 +287,7 @@ for p in ota:
     with zipfile.ZipFile(p) as archive:
         if archive.testzip():raise SystemExit('OTA archive failed CRC')
         metadata=dict(line.split('=',1) for line in archive.read('META-INF/com/android/metadata').decode().splitlines() if '=' in line)
-        if metadata.get('pre-device')!='tokay':raise SystemExit('Wrong OTA device')
+        device_gate['verify_ota_metadata'](metadata)
         if metadata.get('post-sdk-level')!=EXPECTED_ANDROID_SDK:
             raise SystemExit('Wrong OTA Android platform: expected post-sdk-level='+EXPECTED_ANDROID_SDK+
                              ', got '+str(metadata.get('post-sdk-level')))
@@ -312,6 +336,11 @@ if google_services_integration:receipt['googleServicesIntegration']=google_servi
 if google_apps_integration:receipt['googleAppsIntegration']=google_apps_integration
 if carrier_defaults_integration:receipt['carrierDefaultsIntegration']=carrier_defaults_integration
 if agent_ui_integration:receipt['agentUiIntegration']=agent_ui_integration
+if release_variant_evidence:
+    receipt['releaseVariant']=release_variant_evidence
+    state['releaseVariant']=release_variant_evidence['variant']
+receipt['coreVerification']=core_integration
+receipt['deviceVerification']=device_integration
 receipt_path=results/'baseline-receipt.json'
 receipt_bytes=(json.dumps(receipt,indent=2)+'\n').encode()
 temporary=receipt_path.with_suffix('.tmp');temporary.write_bytes(receipt_bytes);temporary.replace(receipt_path)

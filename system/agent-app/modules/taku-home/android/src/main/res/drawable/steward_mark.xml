@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- My projects: the Taku spark (design-v3 taku-spark.svg), monochrome for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M7.47863 0.354816C7.66522 -0.118281 8.33477 -0.118281 8.52135 0.354816L9.82184 3.65224C10.2776 4.80775 11.1922 5.72242 12.3478 6.17815L15.6452 7.47863C16.1183 7.66522 16.1183 8.33477 15.6452 8.52135L12.3478 9.82184C11.1922 10.2776 10.2776 11.1922 9.82184 12.3478L8.52135 15.6452C8.33477 16.1183 7.66522 16.1183 7.47863 15.6452L6.17815 12.3478C5.72242 11.1922 4.80775 10.2776 3.65224 9.82184L0.354816 8.52135C-0.118281 8.33477 -0.118281 7.66522 0.354816 7.47863L3.65224 6.17815C4.80775 5.72242 5.72242 4.80775 6.17815 3.65224L7.47863 0.354816Z" />
+</vector>

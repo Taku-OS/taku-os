@@ -52,6 +52,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
     private var editingAddress = false
 
     private val address = Button(context).apply {
+        id = R.id.surf_address_bar
         isAllCaps = false
         letterSpacing = 0f
         textSize = 16f
@@ -70,6 +71,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         setOnClickListener { beginAddressEdit() }
     }
     private val addressEditor = EditText(context).apply {
+        id = R.id.surf_address_editor
         hint = context.getText(R.string.surf_chrome_address)
         textSize = 16f
         typeface = style.body
@@ -235,8 +237,12 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(style.dp(12), style.dp(6), style.dp(12), style.dp(6))
         addView(addressEditor, LayoutParams(0, WRAP_CONTENT, 1f))
-        val go = style.action(context.getText(R.string.surf_chrome_go), primary = true, ::submitAddress)
-        val cancel = style.action(context.getText(R.string.surf_chrome_cancel), primary = false) { cancelAddressEdit() }
+        val go = style.action(context.getText(R.string.surf_chrome_go), primary = true, ::submitAddress).apply {
+            id = R.id.surf_address_go
+        }
+        val cancel = style.action(context.getText(R.string.surf_chrome_cancel), primary = false) { cancelAddressEdit() }.apply {
+            id = R.id.surf_address_cancel
+        }
         for (button in arrayOf(go, cancel)) {
             button.minWidth = style.dp(48)
             button.setPaddingRelative(style.dp(12), style.dp(8), style.dp(12), style.dp(8))
@@ -281,7 +287,9 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 isAccessibilityHeading = true
                 gravity = Gravity.CENTER
             }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(style.action(context.getText(R.string.surf_chrome_enter_address), primary = true, ::beginAddressEdit),
+            addView(style.action(context.getText(R.string.surf_chrome_enter_address), primary = true, ::beginAddressEdit).apply {
+                id = R.id.surf_enter_address
+            },
                 LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
                     topMargin = style.dp(16)
                 })

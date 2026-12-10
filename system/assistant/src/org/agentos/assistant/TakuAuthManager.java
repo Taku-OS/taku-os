@@ -144,6 +144,28 @@ final class TakuAuthManager {
     private Double cachedCreditsBalance;
     private long creditsUpdatedAtMs;
     private long sessionGeneration;
+    private java.util.function.Consumer<TakuAccountStore.Session> relayRetirement = session -> {};
+
+    private java.util.function.Consumer<TakuAccountStore.Session> relayActivation = session -> {};
+
+    void setRelayLifecycle(java.util.function.Consumer<TakuAccountStore.Session> retire,
+            java.util.function.Consumer<TakuAccountStore.Session> activate) {
+        synchronized (lock) {
+            relayRetirement = retire;
+            relayActivation = activate;
+        }
+    }
+
+    TakuAccountStore.Session relaySession() {
+        ensureUnlockedLoaded();
+        synchronized (lock) {
+            return unlocked && unlockedSupplier.getAsBoolean() ? currentSession : null;
+        }
+    }
+
+    private void retireRelayLocked() {
+        if (currentSession != null) relayRetirement.accept(currentSession);
+    }
     private CompletableFuture<String> refreshInFlight;
 
     TakuAuthManager(
@@ -462,6 +484,7 @@ final class TakuAuthManager {
             // The session file goes in the same transition as the generation bump, so a
             // concurrent sign-in can never save first and then lose its file to this logout.
             store.clear();
+            retireRelayLocked();
             sessionGeneration++;
             staleFlight = refreshInFlight;
             refreshInFlight = null;
@@ -511,10 +534,12 @@ final class TakuAuthManager {
         CompletableFuture<String> staleFlight;
         synchronized (lock) {
             store.save(session);
+            retireRelayLocked();
             sessionGeneration++;
             staleFlight = refreshInFlight;
             refreshInFlight = null;
             currentSession = session;
+            relayActivation.accept(session);
             brokerDirty = true;
             pendingPkce = null;
             transientOffline = false;
@@ -577,7 +602,8 @@ final class TakuAuthManager {
                             resolvedExpiry,
                             baseSession.userId,
                             email,
-                            clock.getAsLong());
+                            clock.getAsLong(),
+                            baseSession.relayGeneration);
             synchronized (lock) {
                 if (generation != sessionGeneration || refreshInFlight != flight) {
                     flight.completeExceptionally(new IOException("ERR_NOT_SIGNED_IN"));
@@ -606,6 +632,7 @@ final class TakuAuthManager {
                 } catch (Exception ignored) {
                     // Keep transitioning to expired regardless of disk state.
                 }
+                retireRelayLocked();
                 sessionGeneration++;
                 currentSession = null;
                 cachedCreditsBalance = null;
@@ -715,6 +742,7 @@ final class TakuAuthManager {
                 .put("providerRegistered", providerRegistered && currentSession != null)
                 .put("transientOffline", transientOffline)
                 .put("priorityHint", PRIORITY_HINT);
+        out.put("relayGeneration", currentSession == null ? JSONObject.NULL : currentSession.relayGeneration);
         if (currentSession != null && (STATE_SIGNED_IN.equals(authState) || STATE_REFRESHING.equals(authState))) {
             out.put("email", currentSession.email);
         } else {

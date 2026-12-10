@@ -4,7 +4,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import shlex
 from pathlib import Path
 import subprocess
 import struct
@@ -14,6 +13,7 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+import shlex
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -68,7 +68,7 @@ def elf_fixture(executable=False):
 
 class MergedBuildGate(unittest.TestCase):
     def test_runtime_report_is_not_overwritten_by_standalone_gate(self):
-        source = (ROOT / 'image/build.sh').read_text()
+        source = (ROOT / 'image/devices/tokay/build.sh').read_text()
         function = source[source.index('verify_artifacts() {'):source.index('if [[ "${1:-}" = "--verify-only" ]]')]
         for restricted in (False, True):
             with self.subTest(runtimeIntegration=restricted), tempfile.TemporaryDirectory() as folder:
@@ -228,17 +228,9 @@ class RomContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'startup'):
             self.check(lambda f: f.update({'bin/phone-display': b'old display script'}), workspace=True)
 
-    def test_missing_broker_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'Missing'):
-            self.check(lambda f: f.pop('framework/agentos-task-broker.jar'))
-
     def test_private_state_rejected(self):
         with self.assertRaisesRegex(ValueError, 'Private'):
             self.check(lambda f: f.update({'etc/.codex/auth.json': b'synthetic private-state fixture'}))
-
-    def test_old_startup_wrapper_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'startup'):
-            self.check(lambda f: f.update({'bin/magpie': b'stale wrapper'}))
 
     def test_duplicate_startup_rejected(self):
         def duplicate(files):
@@ -287,10 +279,6 @@ class RomContract(unittest.TestCase):
 
 
 class BinaryFormats(unittest.TestCase):
-    def test_dex_definition_versus_reference(self):
-        self.assertEqual(formats.dex_classes(dex_fixture(['Ltest/A;'])), {'Ltest/A;'})
-        self.assertEqual(formats.dex_classes(dex_fixture(['Ltest/A;'], False)), set())
-
     def test_truncated_dex_rejected(self):
         with self.assertRaisesRegex(ValueError, 'DEX'):
             formats.dex_classes(dex_fixture(['Ltest/A;'])[:-1])

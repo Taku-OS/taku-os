@@ -326,7 +326,7 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch", "stage_draft", "discard_staged_draft", "understand_video"}) {
+        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
@@ -334,26 +334,6 @@ public final class NativeBridgeRoutingTest {
         awaitCleanup();
         check(PhoneNativeTools.executions.get() == before + 4, "Only Notebook reads reached the runtime");
         NativeBridge.setPhonePermission(thread, "ask");
-        int stage = request++;
-        NativeBridge.request(server, call(stage, thread, turn, "stage_draft",
-                new JSONObject().put("packageName", "com.zhiliaoapp.musically").put("text", "Nice clip")));
-        JSONObject stagePending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
-        check(!server.replies.containsKey(stage) && stagePending.getString("method").equals("phone/action/requestApproval")
-                && stagePending.getJSONObject("params").getString("reason").contains("input method"),
-                "stage_draft asks approval with IME draft reason");
-        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
-        check(!server.replies.get(stage).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
-                "Declining stage_draft never executes it");
-        int video = request++;
-        NativeBridge.request(server, call(video, thread, turn, "understand_video",
-                new JSONObject().put("url", "https://www.tiktok.com/@scout2015/video/6718335390845095173").put("question", "What happens?")));
-        JSONObject videoPending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
-        check(!server.replies.containsKey(video) && videoPending.getString("method").equals("phone/action/requestApproval")
-                && videoPending.getJSONObject("params").getString("reason").contains("video analysis"),
-                "understand_video asks approval with cloud video analysis reason");
-        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
-        check(!server.replies.get(video).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
-                "Declining understand_video never executes it");
         int open = request++;
         JSONObject source = new JSONObject().put("id", "a".repeat(64)).put("destination", "source");
         NativeBridge.request(server, call(open, thread, turn, "notebook_open", source));

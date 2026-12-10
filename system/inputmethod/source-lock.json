@@ -60,8 +60,7 @@
     "app/src/main/java/org/fcitx/fcitx5/android/ui/main/MainFragment.kt": "285ae448464ef9f80d378accfff6474519d4671ca3624ed52a7917d102681b92",
     "app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt": "a2267af1414cdc55f26927398173c4a9cf832d3ce01d2a49217e82299306f080",
     "app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt": "d8662a8b7f20841a5cae576cf51536b2fe9a438caf8dbdd16bbc3424edfe444b",
-    "app/src/main/java/org/fcitx/fcitx5/android/input/ai/StagedDraft.kt": "0adfaa8b5cd3926a20243f2f8bda17794834cb385f2144f57e529a61bee33b1f",
-    "app/src/test/java/org/fcitx/fcitx5/android/input/ai/StagedDraftTest.kt": "facf9829a02987106a44bcb99de6cd8aeb893f50a8c994a344d451f886204aa6"
+    "app/src/main/java/org/fcitx/fcitx5/android/input/ai/StagedDraft.kt": "0adfaa8b5cd3926a20243f2f8bda17794834cb385f2144f57e529a61bee33b1f"
   },
   "topLevelSubmodules": [
     "lib/fcitx5/src/main/cpp/fcitx5",

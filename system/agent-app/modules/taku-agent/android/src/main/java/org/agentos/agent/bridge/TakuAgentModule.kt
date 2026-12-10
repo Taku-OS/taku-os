@@ -490,6 +490,20 @@ class TakuAgentModule : Module() {
         JSONObject().put("ok", false).put("code", e.message).toString()
       }
     }
+    /** Whether cards may show photos fetched from public pages; see [CardImageFetch]. */
+    Function("cardImageFetch") {
+      val context = appContext.reactContext?.applicationContext ?: return@Function true
+      CardImageFetch.read(context)
+    }
+    /** Saves the card photo setting; answers `{ok, enabled}` or `{ok:false, code}`. */
+    Function("setCardImageFetch") { enabled: Boolean ->
+      try {
+        val context = appContext.reactContext?.applicationContext ?: throw IllegalStateException("SETTINGS_WRITE_FAILED")
+        JSONObject().put("ok", true).put("enabled", CardImageFetch.write(context, enabled)).toString()
+      } catch (e: IllegalStateException) {
+        JSONObject().put("ok", false).put("code", e.message).toString()
+      }
+    }
     OnStartObserving("onChatAppearance") {
       val context = appContext.reactContext?.applicationContext ?: return@OnStartObserving
       appearanceObserver?.let { context.contentResolver.unregisterContentObserver(it) }
@@ -577,6 +591,7 @@ class TakuAgentModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("call") { action: String, params: String ->
+      if (action == "relayControl") throw IOException("UNSUPPORTED_ACTION")
       val context = appContext.reactContext ?: throw IOException("Agent UI is not ready")
       callGateway(context.contentResolver, action, params, null)
     }.runOnQueue(appContext.backgroundCoroutineScope)

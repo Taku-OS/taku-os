@@ -208,6 +208,10 @@ public final class DedicatedScreensLifecycleTest {
                 if (failLists || attempt <= listFailures) throw new IOException("injected task query failure");
                 return parts.tasks.list();
             }
+            public List<AppActivity> appActivities() throws IOException {
+                if (failLists) throw new IOException("injected task query failure");
+                return parts.tasks.appActivities();
+            }
             public void remove(int id) throws Exception {
                 int attempt = removes.incrementAndGet();
                 if (failRemoves || attempt == removeFailureAt) throw new IOException("injected task removal failure");

@@ -150,6 +150,64 @@ state for shell callers; unknown methods answer `{ok:false,code:"UNKNOWN_METHOD"
 
 Long-pressing the desktop card opens the Unpin menu. Normal input, selection and action taps keep their existing behavior. The menu uses the shared card's native Unpin operation and displays its errors. A root runs one read at a time and coalesces invalidations received during that read into the latest pending read. Starting directory observation is idempotent. The initial directory replay is retained: it can include a commit that arrived while the root was starting, and the root coalesces it with its initial read.
 
+## My projects
+
+Home ships one built-in page and one Feed card for My projects (Codex and Claude Code sessions on
+the user's computers, served by each computer's Taku bridge). Neither is an Assistant Panel or a
+published FeedCard: they need no Assistant change, never appear in `panels/list`, the Panel
+navigation projection or `feed/list`, and cannot be unpinned or removed.
+
+* **Page.** `HomePagerOrder` places it after the app pages and before the Panel pages
+  (`builtins = 1`, key `builtin:my-projects`). Compose mounts the RN root **`TakuMyProjects`**
+  with props `{bottomInset}` while the page is on screen or one page away, like a Panel page.
+* **Feed card.** When at least one computer is paired, the first card under the pinned row is the shared glass frame around the RN root
+  **`TakuMyProjectsCard`**, sized by `TakuSteward.reportFeedCardHeight`. Its one action, Open Panel,
+  starts `HomeActivity` with action `org.agentos.agent.action.OPEN_MY_PROJECTS`, which scrolls the
+  pager to the page.
+* **Native module `TakuSteward`** (`steward/`): `notify(json)` posts one standard notification per
+  bridge `notification_trigger` of kind `approval_requested`, `question_asked`, `review_ready` or
+  `run_failed` (deduplicated by `eventId`; tag `steward:<computerId>:<sessionId>`), `cancelSession`,
+  `pairedComputers` (public pairing metadata), `openMyProjects`, `openSession`
+  (starts `StewardSessionActivity` with extras `computerId`, `sessionId`, `openDiff`),
+  `closeSession`, `pickImage`, `notificationsAllowed`, `requestNotifications`, `deviceName`.
+* **Session window.** `StewardSessionActivity` mounts the RN root **`TakuStewardSession`** (props
+  `{computerId, sessionId, openDiff}`) on the shared ReactHost with its own light theme
+  (`Theme.TakuStewardSession`, window `#C6D3E8`, dark status icons). It never starts `MainActivity`
+  or the Expo Router stack: from Home it stacks on Home's task, from a lock-screen card it starts
+  its own task, and one Back (header button or system edge swipe) finishes it. The Model and
+  Changes sheets are RN modals that take Back while open. Lock-screen Open session / Review diff
+  open the same activity.
+* **Lock-screen card.** Private visibility with a public version, the provider mark as large icon,
+  the computer as sub text and at most two authentication-required actions: `Open session` first,
+  then the primary (`Approve once`, `Reply`, `Review diff`). Approve once broadcasts to
+  `StewardActionReceiver`, which verifies the paired computer and submits the original approval ID.
+  Expired requests dismiss only their own card. An unreachable computer leaves Open session available.
+* **Network.** The taku-agent release network policy permits plain HTTP only to `127.0.0.1`, `localhost` and
+  `*.local` (the bridge over USB `adb reverse` or mDNS); other release destinations require HTTPS. Debug builds permit LAN IPs and Metro.
+  For a paired request, the phone verifies a fresh HMAC challenge for the paired origin and caches
+  the result for up to 60 seconds. USB pairing may also save a verified mDNS origin. The phone
+  signs the method, path and body of each request, including events, images and notification actions.
+  The paired secret is never used as an HTTP bearer on these paths. Local pairing and content
+  still need a trusted transport. A bridge without proof support must be updated.
+* **Relay.** `taku-relay://pair?code=XXXX-XXXX` opens My projects with a short-lived pairing code.
+  The same confirmation screen handles scanned and typed codes. Approval links the computer to
+  the Taku account. The app verifies an existing Steward pairing with a challenge, or asks for
+  the computer's separate six-digit Steward code. The native store deduplicates by `computerId`.
+  My projects pairs over Relay only: its setup prompt opens the bridge's pairing with a code from the
+  phone, which binds the computer once it appears on the account. Disconnect (`removeComputer`)
+  drops only this phone's LAN record or Relay binding; Unlink revokes the machine on the account.
+  `bridgeRequest`, `openBridgeStream` and private media handles are shared by LAN and Relay.
+  The stream resumes with `Last-Event-ID`. A failed write is checked on the original session
+  before a user retries it. Relay signs Gate requests with ES256 DPoP and sends the bridge
+  signature in `Steward-Authorization`. Session and pairing secrets stay in native code.
+* **Preview.** The `preview` target uses a private WebView process and data directory. The
+  activity consumes a one-use native handle for the same-origin attach URL. It requires a
+  preview CSP that restricts resources and connections to the same origin, with explicit
+  `object-src 'none'`, `base-uri 'none'`, and a restricted `form-action`. The preview serves
+  production or staging HTTPS targets only, with file and content URL access blocked.
+  Account changes and unlink close affected previews. Exiting clears the preview WebView state.
+  The target's deployed CSP and same-origin WebSocket behavior require live verification.
+
 ## Agent access
 
 `content call --uri content://org.agentos.agent.home-feed --method <method> --arg '<json>'`
@@ -485,3 +543,23 @@ or crashing spec (never a blank card).
 * **Ask Taku handoff**. The Feed creates a conversation and saves the prompt as its editable draft.
   The Feed opens `org.agentos.agent/.MainActivity` with the saved `threadId` after the commit.
   A successful action returns the `threadId`, `draft`, and `eventCursor`. The handoff never submits a request.
+
+
+## TikTok character confirmation
+
+A real bottom navigation gesture on TikTok captures the current screen through
+Android's assistant. The reference is bound to that hold or text entry and is
+never returned as pixels through the Home provider. A matching outfit request
+opens the native card. Only the user's `Try on` action may hand the current
+reference to Try-On and open the front camera.
+
+Trusted Taku callers can read the current metadata with `assistant/get`.
+`assistant/character-request` opens the confirmation for the fresh invocation.
+`assistant/character-cancel` accepts the current request ID and returns
+`STALE_REQUEST` for a replaced request. Calling `assistant/character-confirm`
+returns `USER_CONFIRMATION_REQUIRED`. The SystemUI Island command likewise
+requires the user to confirm through the card. Home shows its own confirmation
+overlay on SystemUI versions without that protection.
+Run `scripts/test-character-tryon.sh` for host-side matching and invocation-admission checks.
+
+The Home Assistant provider is trusted-only because its session, draft and character reference are global. Ordinary applications remain denied even with `taku.root` or `taku.control`; authenticated system gesture delivery has its dedicated path.

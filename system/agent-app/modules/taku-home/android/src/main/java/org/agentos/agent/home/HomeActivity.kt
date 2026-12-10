@@ -63,6 +63,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
    * its own projection and stops at `PANEL_NOT_FOUND` rather than inventing a page.
    */
   private var panelRequest by mutableStateOf<Pair<String, Int>?>(null)
+  /** `OPEN_MY_PROJECTS` (the Feed card's Open Panel): bumped per request so asking twice still scrolls. */
+  private var myProjectsRequest by mutableIntStateOf(0)
   private var openAttempt = 0
   private var resetOnResume = false
   /** The pending home reset comes from resuming after screen-off, not from a Home press. */
@@ -114,6 +116,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     val repo = FeedRepository.get(this)
     requestPanel(intent)
+    requestMyProjects(intent)
     if (savedInstanceState == null) requestAssistant(intent)
     HomeRole.claim(this)
     window.decorView.addOnLayoutChangeListener(edgeExclusion)
@@ -172,6 +175,13 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         }
         // The id was valid when navigation was accepted; our projection may just be behind.
         controller.refreshPanels()
+      }
+      LaunchedEffect(myProjectsRequest) {
+        if (myProjectsRequest == 0) return@LaunchedEffect
+        controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
+        controller.dismissWorkspaceTakeover()
+        controller.assistant.closeEntry()
+        pager.animateScrollToPage(controller.myProjectsPage)
       }
       // Selection is an ID: a directory change re-anchors the pager on the same Panel, or on a
       // surviving neighbour when it is gone. Nothing is reported until the pager settles on it.
@@ -262,6 +272,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       return
     }
     val assistantEntry = requestAssistant(intent)
+    if (requestMyProjects(intent)) { resetOnResume = false; return }
     if (!requestPanel(intent) && !assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) { resetAfterScreenOff = false; homeSignal++ }
   }
 
@@ -284,6 +295,13 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       return true
     }
     return false
+  }
+
+  private fun requestMyProjects(intent: Intent?): Boolean {
+    if (intent?.action != org.agentos.agent.home.steward.MyProjectsHome.ACTION_OPEN) return false
+    intent.action = null
+    myProjectsRequest++
+    return true
   }
 
   private fun requestPanel(intent: Intent?): Boolean {

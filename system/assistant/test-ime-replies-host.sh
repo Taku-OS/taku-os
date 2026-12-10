@@ -17,20 +17,11 @@ PY
  system/assistant/broker/org/agentos/lab/ImeReplyJson.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
  system/assistant/broker/org/agentos/lab/ImeReplyReuse.java \
- system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
- system/assistant/broker/org/agentos/lab/ImeDraftStore.java \
- system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
- system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
- system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/tests/org/agentos/lab/ImeReplyJsonTest.java \
  system/assistant/tests/org/agentos/lab/ImeReplyErrorTest.java \
- system/assistant/tests/org/agentos/lab/ImeReplyReuseTest.java \
- system/assistant/tests/org/agentos/lab/ImeDraftStoreTest.java \
- system/assistant/tests/org/agentos/lab/VideoUnderstandClientTest.java
+ system/assistant/tests/org/agentos/lab/ImeReplyReuseTest.java
 {
  "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeReplyJsonTest
  "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeReplyErrorTest
  "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeReplyReuseTest
- "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeDraftStoreTest
- "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.VideoUnderstandClientTest
 } | tee "$out/result.txt"

@@ -128,11 +128,11 @@ take effect in a newly built image, or through the component installation comman
 
 ### Image controller
 
-The full image build currently targets Pixel 9. Its controller is `python3 scripts/pixel9-image.py`. Before you start, read the [image project](../image/README.md) and [build-config.json](../image/build-config.json) to check the amd64 Linux Docker builder, resource limits, pinned inputs and output directory.
+The full image build currently targets Pixel 9. Its controller is `python3 scripts/pixel9-image.py`. Before you start, read the [image project](../image/README.md) and [build-config.json](../image/build-config.json) to check the amd64 Linux Docker builder, pinned inputs and output directory. Resource limits come from a [machine profile](build-machines.md).
 
 Prepare runtime assets with `python3 scripts/prepare-image-assets.py`, which reads [runtime-assets.lock.json](../image/runtime-assets.lock.json). Then run the controller through `start`, `status` and `logs`, `verify`, and `export`.
 
-Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile, pinned runtime source-build script and pinned release assets are publicly accessible, though a complete ROM cold build from anonymous inputs has not yet passed; see [open-source readiness](archive/open-source-readiness.md). Existing release input hashes must not be edited to bless an unbuilt component.
+Run `python3 scripts/doctor.py --rom --network` first. The Dockerfile, pinned runtime source-build script and pinned release assets are served without credentials. The network probe downloads one byte of each locked asset and fails when the published size differs from the lock; `prepare-image-assets.py` then verifies every SHA-256. A complete ROM cold build from anonymous inputs has not yet passed; see [open-source readiness](archive/open-source-readiness.md) for the boundaries recorded before publication. Existing release input hashes must not be edited to bless an unbuilt component.
 
 ## Common problems
 

@@ -74,7 +74,7 @@ class RuntimeReceipt(unittest.TestCase):
             for n,r in self.contents.items():z.writestr(n,r)
         with zipfile.ZipFile(data) as z:
             self.report['memoryPrivappAllowlist']=policy['verify'](z,self.entries[policy['SOURCE']],['android.permission.DUMP'])
-            self.report['privilegedPermissionAudit']=policy['audit'](z,policy['permission_definitions'](tree),badging)
+            self.report['privilegedPermissionAudit']=policy['audit'](z,policy['permission_definitions'](tree),lambda name:badging(z.read(name)))
         self.report['permissionExtractionToolSha256']='a'*64
         self.assertTrue(self.check())
         with tempfile.TemporaryDirectory() as folder:
