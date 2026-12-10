@@ -64,6 +64,9 @@ fun main() {
     val audioMax = LiveFrameBackpressure.AUDIO_MAX; val gate = LiveFrameBackpressure.VIDEO_GATE; val hold = LiveFrameBackpressure.HOLD_MAX
     // What may wait when a picture goes in (the gate), what the microphone adds while it is sent (the hold), and one tool answer.
     val held = gate + hold + 2_000 + 2 * AUDIO_MESSAGE
+    val limit = LiveFrameBackpressure.frameLimit()
+    check(limit == 72_000 && limit + gate + LiveFrameBackpressure.CONTROL_RESERVE == audioMax + LiveFrameBackpressure.EXTRA_MAX) {
+        "the largest picture and what may wait behind it are one sum: $limit" }
     // Without video the rule is the old one: more than 48000 queued bytes end the session.
     LiveFrameBackpressure().let { plain ->
         check(plain.audioAllowed(0, 0) && plain.audioAllowed(audioMax, 0) && !plain.audioAllowed(audioMax + 1, 0)) { "the microphone's limit alone" }
@@ -90,23 +93,41 @@ fun main() {
         check(ended == null && link.pictures >= 5 && link.worstAudio <= held) { "$rate B/s: ended=$ended pictures=${link.pictures} worst=${link.worstAudio}" }
     }
     Link(2_000_000).let { fast ->
-        check(fast.talk(30, native = 90_000) == null && fast.pictures == 30 && fast.largest == 90_000L) {
-            "a fast connection sends every picture, full size from the second on: ${fast.pictures} sent, largest ${fast.largest}" }
+        check(fast.talk(30, native = 400_000) == null && fast.pictures == 30 && fast.largest == limit.toLong() && fast.pressure.budget() == limit) {
+            "a fast connection sends every picture, up to the largest picture from the second on: ${fast.pictures} sent, largest ${fast.largest}" }
     }
     // A connection that cannot carry the microphone still ends, with or without pictures, in bounded time.
     for(native in listOf(0, 90_000)) Link(30_000).let { dead ->
         val ended = dead.talk(60, native = native)
         check(ended != null && ended < 5_000 && dead.audio > audioMax) { "a 30 kB/s connection ends for the microphone's own backlog (pictures=$native): $ended" }
     }
-    // A connection that slows down after a full picture was admitted: the audio that piles up behind that one picture is
-    // forgiven while it comes back down, the session lasts, and the pictures that follow are sized to the slower connection.
-    for(slower in listOf(60_000L, 70_000L, 120_000L)) Link(2_000_000).let { fading ->
-        check(fading.talk(10, native = 90_000) == null && fading.pressure.budget() >= 90_000)
+    // CON608-R2-M2: a connection that slows down after the largest picture was admitted. However fast it was measured, a
+    // picture is never larger than the audio that may wait behind it, so on any connection that still carries the
+    // microphone (and the tool answers: about 47.2 kB/s) the session lasts, and the next pictures are sized to it.
+    for(slower in listOf(48_000L, 50_000L, 60_000L, 70_000L, 120_000L)) Link(2_000_000).let { fading ->
+        check(fading.talk(10, native = 400_000) == null && fading.pressure.budget() == limit && fading.largest == limit.toLong())
+        // The largest picture goes in, and the connection slows down under it.
+        fading.pass(200); check(fading.control(AUDIO_MESSAGE) && fading.picture(limit) && fading.picturesQueued == 1)
         fading.rate = slower
-        val ended = fading.talk(60, native = 90_000)
-        check(ended == null) { "a connection that slowed to $slower B/s with a full picture on its way ended after $ended ms" }
-        check(fading.pressure.budget() < 90_000 && fading.worstAudio <= audioMax + LiveFrameBackpressure.EXTRA_MAX) {
-            "the budget follows the slower connection (${fading.pressure.budget()}) and the forgiven backlog stays bounded (${fading.worstAudio})" }
+        val ended = fading.talk(120, native = 400_000)
+        check(ended == null) { "a connection that slowed to $slower B/s under the largest picture ended after $ended ms with ${fading.audio} bytes of audio queued" }
+        check(fading.pressure.budget() < limit && fading.worstAudio <= audioMax + LiveFrameBackpressure.EXTRA_MAX) {
+            "$slower B/s: the budget follows the slower connection (${fading.pressure.budget()}) and the forgiven backlog stays bounded (${fading.worstAudio})" }
+    }
+    // The same with a tool answer and a burst of control messages queued right behind the picture: the reserve covers them.
+    Link(2_000_000).let { burst ->
+        check(burst.talk(10, native = 400_000) == null)
+        burst.pass(200); check(burst.picture(limit))
+        burst.rate = 50_000
+        check(burst.control(6_000) && burst.control(6_000)) { "tool answers go in behind the picture" }
+        val ended = burst.talk(120, native = 400_000)
+        check(ended == null) { "a burst of tool answers behind the largest picture on a slowed connection ended after $ended ms" }
+    }
+    // A picture one byte over the limit is never admitted, whatever the connection showed.
+    Link(2_000_000).let { over ->
+        check(over.talk(10, native = 400_000) == null)
+        over.pass(200)
+        check(!over.picture(limit + 1) && over.picture(limit)) { "the limit is exact" }
     }
     // A connection that dies with a picture on its way: the forgiveness is bounded, and the session ends.
     Link(2_000_000).let { dying ->
@@ -131,7 +152,7 @@ fun main() {
     }
 
     // The accounting itself: a picture waiting, whole or partly sent, is never the microphone's backlog.
-    for(left in listOf(0L, 60_000L, 90_000L)) Link(0, LiveFrameBackpressure(holdMax = 400_000, extraMax = 0)).let { flow ->
+    for(left in listOf(0L, 60_000L, 90_000L)) Link(0, LiveFrameBackpressure(holdMax = 400_000, extraMax = 0, frameMax = 400_000)).let { flow ->
         check(flow.picture(90_000) && flow.pressure.dropped == 0) { "a picture goes on an empty queue" }
         for(i in 1..48) check(flow.control(1_000)) { "its bytes are not the microphone's backlog" }
         check(!flow.picture(80_000) && flow.pressure.dropped == 1) { "no second picture behind it, nor on a queue that is not keeping up" }
@@ -139,7 +160,7 @@ fun main() {
         check(flow.control(1) && flow.audio == audioMax + 1) { "$left bytes sent: a backlog of exactly 48000 is allowed" }
         check(!flow.control(1)) { "$left bytes sent: one byte more of microphone backlog ends the session" }
     }
-    Link(0, LiveFrameBackpressure(holdMax = 400_000, extraMax = 0)).let { flow ->
+    Link(0, LiveFrameBackpressure(holdMax = 400_000, extraMax = 0, frameMax = 400_000)).let { flow ->
         check(flow.picture(90_000) && flow.control(3_000))
         flow.rate = 89_000; flow.pass(1_000)
         check(flow.picturesQueued == 1 && !flow.picture(80_000)) { "while any of the picture waits, the next one is dropped" }
@@ -148,7 +169,7 @@ fun main() {
     }
     LiveFrameBackpressure().let { limits ->
         check(!limits.video(0, hold.toInt() + 1, 0) && limits.video(0, hold.toInt(), 0)) { "the budget is the limit" }
-        check(!LiveFrameBackpressure(holdMax = 1_000_000).video(0, LiveFrameBackpressure.FRAME_MAX + 1, 0)) { "an oversized picture is dropped whatever the connection" }
+        check(!LiveFrameBackpressure(holdMax = 1_000_000).video(0, limit + 1, 0) && LiveFrameBackpressure(holdMax = 1_000_000).budget() == limit) { "an oversized picture is dropped whatever the connection" }
         check(!limits.video(gate + 1, 100, 0) && limits.video(gate, 100, 0)) { "a picture goes only on an all but empty queue" }
     }
     check(LiveFrameBackpressure.fileBytes(24_000) == (24_000 - LiveFrameBackpressure.WIRE_OVERHEAD) * 3 / 4 && LiveFrameBackpressure.fileBytes(10) == 0) { "the capture's budget is the file size that fits the wire budget" }
@@ -164,7 +185,7 @@ fun main() {
     var ended = 0; var sent = 0
     repeat(4_000) { run ->
         val forgiving = run % 2 == 0
-        val link = Link(0, LiveFrameBackpressure(holdMax = if(random.nextBoolean()) hold else 400_000, extraMax = if(forgiving) LiveFrameBackpressure.EXTRA_MAX else 0))
+        val link = Link(0, LiveFrameBackpressure(holdMax = if(random.nextBoolean()) hold else 400_000, extraMax = if(forgiving) LiveFrameBackpressure.EXTRA_MAX else 0, frameMax = 400_000))
         val pictures = run % 4 != 3
         for(step in 0 until 300) {
             when(random.nextInt(5)) {
@@ -185,6 +206,6 @@ fun main() {
     check(ended > 100 && sent > 1_000) { "the sweep reached both outcomes: ended=$ended pictures=$sent" }
     println("PASS LiveFrameBackpressure: pictures are sized to what the connection sends (small until measured), go one at a time on a nearly empty queue and are otherwise dropped; " +
         "a 50-400 kB/s connection keeps microphone, tool answers and pictures for a minute with at most ${held / 1000} kB of audio waiting, under the 48 kB limit (CON608-R1-M2); " +
-        "a connection that slows down under a full picture is forgiven the audio behind it while it comes back down, a dead or starved one ends within the bound; " +
+        "no picture is larger than the audio that may wait behind it (72 kB), so a connection that slows down under the largest picture lasts as long as it carries the microphone (CON608-R2-M2), and a dead or starved one ends within the bound; " +
         "without a picture the session ends exactly when the backlog passes 48000 ($ended of 4000 random runs ended)")
 }

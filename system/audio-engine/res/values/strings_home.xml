@@ -53,7 +53,7 @@
     <string name="audio_home_remove_gemini_key_summary">Removing the key stops any active Gemini Live session. You need a key to start another Gemini Live session.</string>
     <string name="audio_home_robot_section">Robot remote control</string>
     <string name="audio_home_robot_enable">Control a robot in Live Talk</string>
-    <string name="audio_home_robot_enable_summary">With MOSS-Live, Live Talk watches the robot through the rear camera and moves it for you. The robot stops when Live Talk ends, pauses, loses its connection, or the phone locks. Changes apply the next time you open Live Talk.</string>
+    <string name="audio_home_robot_enable_summary">With MOSS-Live or Gemini Live, Live Talk watches the robot through the rear camera and moves it for you. The robot stops when Live Talk ends, pauses, loses its connection, or the phone locks. Changes apply the next time you open Live Talk.</string>
     <string name="audio_home_robot_endpoint">Robot address</string>
     <string name="audio_home_robot_endpoint_value">Robot address: %1$s</string>
     <string name="audio_home_robot_endpoint_hint">http://192.168.1.20:8785</string>

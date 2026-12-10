@@ -487,7 +487,10 @@ token, the frame rate and the switch, and applies to the next Live Talk session.
   long as it takes to send. A picture is therefore sized to the connection: the engine measures how
   fast earlier pictures left and compresses the next one (softer, then smaller) so that at most
   about half a second of microphone audio waits behind it. A new connection starts with small
-  pictures (about 18 kB) and reaches full size on a fast one. A picture goes out only when the
+  pictures (about 18 kB) and reaches full size on a fast one. No picture is ever larger than 72 kB
+  as sent, however fast the connection was measured: that is what may wait behind a picture in all,
+  less a reserve for tool answers, so a connection that slows down under the largest picture lasts
+  as long as it still carries the microphone. A picture goes out only when the
   socket's queue is nearly empty, one at a time; one that is over the budget or meets a busy queue
   is dropped, never queued. The bytes of a picture still waiting are not counted against the
   microphone's 48,000-byte backlog allowance. If the connection slows down after a picture was

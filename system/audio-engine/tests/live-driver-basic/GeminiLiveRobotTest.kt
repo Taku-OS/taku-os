@@ -181,8 +181,10 @@ fun main() {
     check(busy.driver.pictures().size == 1 && audio() == null) { "no second picture while the first is still in the queue" }
     // The picture left within 20 ms: the connection is fast, and the capture may send full pictures.
     SystemClock.now += 20; socket.queuedBytes = 0
-    check(audio() == null && busy.capture.pictureBudget == LiveFrameBackpressure.fileBytes(LiveFrameBackpressure.FRAME_MAX)) { "a fast connection earns full-size pictures: ${busy.capture.pictureBudget}" }
-    busy.picture(bytes = 60_000)
+    check(audio() == null && busy.capture.pictureBudget == LiveFrameBackpressure.fileBytes(LiveFrameBackpressure.frameLimit())) { "a fast connection earns full-size pictures: ${busy.capture.pictureBudget}" }
+    busy.picture(bytes = 80_000)
+    check(busy.driver.pictures().size == 1) { "a picture larger than the audio that may wait behind it never goes, however fast the connection" }
+    busy.picture(bytes = 50_000)
     val size = socket.messages.last { "\"video\"" in it }.length.toLong()
     check(busy.driver.pictures().size == 2 && size > LiveFrameBackpressure.AUDIO_MAX) { "one full picture alone is larger than the microphone's whole allowance ($size bytes)" }
     socket.queuedBytes = size
@@ -198,7 +200,7 @@ fun main() {
     SystemClock.now += 4_000; socket.queuedBytes = 0
     check(audio() == null && busy.capture.pictureBudget < LiveFrameBackpressure.fileBytes(size.toInt()) && busy.capture.pictureBudget >= first) {
       "a slow connection gets smaller pictures again: ${busy.capture.pictureBudget}" }
-    busy.picture(bytes = 60_000)
+    busy.picture(bytes = 50_000)
     check(busy.driver.pictures().size == 2) { "a full picture is not put in front of the microphone on a slow connection" }
     busy.picture(bytes = 12_000)
     check(busy.driver.pictures().size == 3) { "a small one still goes" }

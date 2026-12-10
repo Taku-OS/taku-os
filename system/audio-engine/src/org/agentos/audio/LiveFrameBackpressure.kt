@@ -31,10 +31,18 @@ package org.agentos.audio
  * backlog keeps going down ([SLACK] of play), until it is back under [audioMax]. A backlog that grows
  * again, or passes the bound, ends the session: that connection does not carry the microphone.
  *
+ * The forgiveness and the largest picture belong together ([frameLimit]). On any connection that still
+ * carries the microphone, no more audio is produced while a picture is sent than the picture has
+ * bytes. So a picture is never larger than what may wait in all ([audioMax] plus [extraMax]) less what
+ * may already wait when it goes in ([gate]) and a reserve for tool answers: however much the connection
+ * slows down under the largest picture, as long as it carries the microphone at all, the session lasts.
+ *
  * Worker thread only. Times are elapsed-realtime milliseconds.
  */
-internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, private val gate: Long = VIDEO_GATE, private val frameMax: Int = FRAME_MAX,
-    private val holdMax: Long = HOLD_MAX, private val extraMax: Long = EXTRA_MAX) {
+internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, private val gate: Long = VIDEO_GATE, private val holdMax: Long = HOLD_MAX,
+    private val extraMax: Long = EXTRA_MAX,
+    /** The largest picture ever admitted, however fast the connection was measured; see [frameLimit]. */
+    private val frameMax: Int = frameLimit(audioMax, extraMax, gate)) {
     /** Bytes handed to the socket on this connection. */
     private var enqueued = 0L
     /** Where the last picture ends in that count; 0 once it has left. */
@@ -80,10 +88,10 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
         val left = picture(queued, now)
         // A picture is on its way: what queued up behind it since is forgiven, up to the bound.
         if(left > 0L) return queued - left <= audioMax + minOf(behind, extraMax)
-        if(queued <= audioMax) { relief = 0L; return true }
-        if(queued > relief) return false
-        // Still over the limit after a picture: allowed while it keeps coming down.
-        relief = minOf(relief, queued + SLACK)
+        if(queued > audioMax && queued > relief) return false
+        // Still coming down after a picture: allowed while it keeps doing so. The forgiveness ends once the backlog is
+        // clear of the limit by the play it is given, not the moment it touches the limit, or a tool answer would end it there.
+        if(relief > 0L) { relief = minOf(relief, queued + SLACK); if(relief <= audioMax) relief = 0L }
         return true
     }
 
@@ -134,8 +142,14 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
         const val AUDIO_MAX = 48_000L
         /** A picture goes out only while less than this waits: a few audio messages at most, so the connection is keeping up. */
         const val VIDEO_GATE = 8_000L
-        /** A picture larger than this (base64, as sent) is not a 640 px JPEG any more and is dropped. */
-        const val FRAME_MAX = 400_000
+        /** Room kept for tool answers and other control messages queued behind the largest picture. */
+        const val CONTROL_RESERVE = 16_000L
+        /**
+         * The largest picture, in bytes as sent, that a connection which slows down to just carrying the microphone
+         * still survives: everything that may wait, less what may wait already and the control reserve.
+         */
+        fun frameLimit(audioMax: Long = AUDIO_MAX, extraMax: Long = EXTRA_MAX, gate: Long = VIDEO_GATE): Int =
+            (audioMax + extraMax - gate - CONTROL_RESERVE).coerceAtLeast(0L).toInt()
         /** The audio that may wait behind one picture: half the microphone's allowance, so the other half is left for the connection's own hiccups. */
         const val HOLD_MAX = 24_000L
         /** The most audio forgiven behind a picture beyond [AUDIO_MAX]: as much again, about a second and a half of microphone. */
