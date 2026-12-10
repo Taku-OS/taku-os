@@ -1,11 +1,13 @@
 /**
  * Connector page (Figma 4-1, node 1725:4288, titled Connector): the connected apps first, then the
- * remaining apps by category, and the search field pinned at the bottom. Each row ends in its
- * connection state instead of the plugin list's + and More: Connect, Authorize (the user started
- * signing in but has not finished, or must sign in again) or Connected (tap to disconnect).
+ * remaining apps by category, and the search field pinned at the bottom. Two or more connected
+ * apps stand as the design's strip of logos, each opening its app's sheet; a single one, and the
+ * matches of a search, are rows. Each row ends in its connection state instead of the plugin
+ * list's + and More: Connect, Authorize (the user started signing in but has not finished, or
+ * must sign in again) or Connected.
  */
 import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle} from 'react-native';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -21,6 +23,7 @@ import {languageFor} from '../i18n';
 import {containsChinese} from '../theme';
 import {AgentGatewayError} from '../native/agent';
 import {useTakuFonts} from '../theme/useTakuFonts';
+import {installedStrip} from '../plugins/marketModel';
 import {SectionTitle} from '../plugins/PluginUi';
 import {ConnectorLogo} from './ConnectorLogo';
 import {ConnectorSheet} from './ConnectorSheet';
@@ -50,6 +53,8 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
   const [busyId, setBusyId] = useState(authorizing);
   // The app whose sheet is open: a row opens it, and so does the row's button, which also starts the sign-in.
   const [sheetId, setSheetId] = useState(sheet);
+  // See all: the connected strip opened into rows.
+  const [allConnected, setAllConnected] = useState(false);
   // `taku-agent://connectors?status=failed`: the browser came back from a sign-in that did not finish.
   const returned = useLocalSearchParams<{status?: string}>().status === 'failed';
   const [notice, setNotice] = useState('');
@@ -108,6 +113,9 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
   const said = notice || (returned && !dismissedReturn ? t('connectorAuthorizeFailed') : '');
   const message = said === service ? '' : said;
   const connected = connectedApps(connectors.apps, query, language);
+  // Figma 4-1 Installed: seven cells, the last a "+N" when there are more. Logos carry no names, so a search lists rows.
+  const strip = installedStrip(connected);
+  const asStrip = !searching && connected.length >= 2;
   const sections = connectorSections(connectors.apps, query, language);
   const headerBottom = insets.top + 64;
   // Figma 4-1 Bottom: the 48 dp search field 16 dp above the gesture bar (or the keyboard).
@@ -150,8 +158,21 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
           </View>
         </Pressable>}
         {connected.length > 0 && <View style={styles.section}>
-          <SectionTitle title={t('connectedCountTitle').replace('{n}', String(connected.length))} language={language}/>
-          <View style={styles.rows}>{connected.map(row)}</View>
+          <SectionTitle title={t('connectedCountTitle').replace('{n}', String(connected.length))} language={language}
+            action={asStrip && strip.more ? {label: t(allConnected ? 'showLess' : 'seeAll'), onPress: () => setAllConnected(open => !open)} : undefined}/>
+          {asStrip && !allConnected
+            ? <View testID="connectors-strip" style={styles.strip}>
+              {strip.shown.map(app => <Pressable key={app.id} testID={`connector-tile-${app.id}`} accessibilityRole="button" accessibilityLabel={app.name}
+                onPress={() => setSheetId(app.id)} style={({pressed}) => [styles.stripCell, pressed && styles.pressed]}>
+                <ConnectorTile app={app} style={styles.fill}/>
+              </Pressable>)}
+              {strip.more > 0 && <Pressable testID="connectors-strip-more" accessibilityRole="button" accessibilityLabel={t('seeAll')} onPress={() => setAllConnected(true)}
+                style={({pressed}) => [styles.stripCell, styles.moreTile, pressed && styles.pressed]}>
+                <Text style={[chatType.bodyLgMedium(), styles.secondary]}>+{strip.more}</Text>
+              </Pressable>}
+              {Array.from({length: Math.max(0, 7 - strip.shown.length - (strip.more ? 1 : 0))}, (_, index) => <View key={`gap-${index}`} style={styles.stripCell}/>)}
+            </View>
+            : <View style={styles.rows}>{connected.map(row)}</View>}
         </View>}
         {sections.map(section => <View key={section.key} style={styles.section}>
           <SectionTitle title={section.title} language={language}/>
@@ -178,27 +199,31 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
   </View>;
 }
 
+/** The app's logo on the logo's own ground (connectorTileColor), with the glass edge of Glass/Compact Surfaces: 44 dp in a row, its cell's size in the strip. */
+function ConnectorTile({app, style}: {app: ConnectorApp; style?: StyleProp<ViewStyle>}) {
+  const ground = connectorTileColor(app);
+  return <View style={[styles.tile, {backgroundColor: ground}, style]}>
+    <ConnectorLogo app={app} size={28}/>
+    <GlassRim radius={12} ink={ground === '#FFFFFF' ? '#000000' : '#FFFFFF'}/>
+  </View>;
+}
+
 /**
- * Figma 4-1 row: a 44 dp tile with the app's logo on the logo's own ground and the glass edge of
- * Glass/Compact Surfaces, a Body/lg name over a Body/sm line (the connected account when there
- * is one), and the state button at the end.
+ * Figma 4-1 row: the app's 44 dp tile, a Body/lg name over a Body/sm line saying what Taku can do
+ * with the app (the same line connected or not; the account is in the app's sheet), and the state
+ * button at the end.
  */
 function ConnectorRow({app, language, busy, onOpen, onPress}: {app: ConnectorApp; language: Language; busy: boolean; onOpen: () => void; onPress: () => void}) {
   const t = chatText(language);
-  const caption = app.state === 'connected' && app.accountLabel ? app.accountLabel
-    : app.needsAttention ? t('connectorReconnect') : connectorDescription(app, language);
+  const caption = app.needsAttention ? t('connectorReconnect') : connectorDescription(app, language);
   const button = connectorButton(app, busy);
   const label = t(button === 'connected' ? 'connectorConnected' : button === 'authorizing' ? 'connectorAuthorizing'
     : button === 'authorize' ? 'connectorAuthorize' : 'connectorConnect');
-  const ground = connectorTileColor(app);
   const attention = button === 'authorize' || button === 'authorizing';
   return <View style={styles.row}>
     <Pressable testID={`connector-row-${app.id}`} accessibilityRole="button" accessibilityLabel={app.name} onPress={onOpen}
       style={({pressed}) => [styles.rowMain, pressed && styles.pressed]}>
-      <View style={[styles.tile, {backgroundColor: ground}]}>
-        <ConnectorLogo app={app} size={28}/>
-        <GlassRim radius={12} ink={ground === '#FFFFFF' ? '#000000' : '#FFFFFF'}/>
-      </View>
+      <ConnectorTile app={app} style={styles.rowTile}/>
       <View style={styles.rowText}>
         <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(app.name)), styles.primary]}>{app.name}</Text>
         <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(caption)), styles.tertiary]}>{caption}</Text>
@@ -228,8 +253,14 @@ const styles = themedStyles(() => StyleSheet.create({
   row: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12},
   rowMain: {flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12},
   rowText: {flex: 1, minWidth: 0, height: 44, justifyContent: 'space-between'},
-  // Figma 1725:4378: a 44 dp tile with 12 dp corners; its ground is the logo's own (connectorTileColor).
-  tile: {width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
+  // Figma 1725:4378: a tile with 12 dp corners, 44 dp in a row; its ground is the logo's own (connectorTileColor).
+  tile: {borderRadius: 12, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
+  rowTile: {width: 44, height: 44},
+  // Figma 1725:4321: seven square cells 12 dp apart across the page; the "+N" cell is Surface/200.
+  strip: {flexDirection: 'row', gap: 12},
+  stripCell: {flex: 1, aspectRatio: 1},
+  fill: {flex: 1},
+  moreTile: {alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: chatColors.fillControl},
   // Mobile Button 32 (design system 4090:291): 32 dp pill, 12 dp sides, 4 dp between icon and label.
   button: {height: 32, paddingHorizontal: 12, borderRadius: 9999, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center'},
   // Secondary: Fills/Control background. Attention: Actions/Attention. Disabled: Fills/Tag background.

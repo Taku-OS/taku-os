@@ -22,6 +22,8 @@ export const homeColors = {
   surfaceRaised: surface(0.8), surfaceGlass: surface(0.48), fillControl: content(0.08), hairline: content(0.08),
   /** Fills/Tag background: the ground of a disabled Mobile Button. */
   tagFill: content(0.04),
+  /** The same ground as it looks on a sheet (Fills/Tag background over the raised surface), opaque: for a button that content can lie behind. */
+  tagFillSolid: '#F5F5F5',
   inverse: '#1B1B1B', send: '#FF5A1F', shadow: content(0.16),
   /**
    * Taku Bot (sidebar 0-0 1725:3040): a Main/Surface/Secondary face with Main/Foreground eyes; its
@@ -55,7 +57,7 @@ const dark = {
   composer: 'rgba(32,32,32,0.64)', glass: 'rgba(32,32,32,0.64)', chip: surface(0.08), placeholder: surface(0.36),
   // 2-1 current row Surface/100; 3-1-2 / 3-3 overlay Content/800; 1-2 field Content/500; white pill; #FF4856.
   selection: surface(0.06), scrim: content(0.8), fieldInset: content(0.36), pill: '#FFFFFF', pillText: '#1B1B1B', destructive: '#FF4856',
-  surfaceRaised: '#262626', surfaceGlass: surface(0.08), fillControl: surface(0.08), hairline: surface(0.16), tagFill: surface(0.04),
+  surfaceRaised: '#262626', surfaceGlass: surface(0.08), fillControl: surface(0.08), hairline: surface(0.16), tagFill: surface(0.04), tagFillSolid: '#2F2F2F',
   // One native tint over the existing cross-window blur, never another opaque React layer.
   // 88 % rather than the design's Content/900 (92 %): a trial so a little more of what lies behind
   // shows through the frost (#E0 = 224/255).

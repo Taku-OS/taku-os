@@ -9,7 +9,7 @@ import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
 import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
-import {createFixtureConnectorGateway} from '../connectors/fixtureGateway';
+import {createFixtureConnectorGateway, type FixtureConnectorVariant} from '../connectors/fixtureGateway';
 import {AgentGatewayError} from '../native/agent';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
@@ -49,13 +49,14 @@ export default function ComponentsPage() {
 }
 
 /**
- * `?connectors=connected|signed-out|new|unavailable[&sheet=<app id>][&fail=connect|permit]`: the Connector page on a deterministic
+ * `?connectors=connected|single|many|signed-out|new|unavailable[&sheet=<app id>][&fail=connect|permit]`: the Connector page on a deterministic
  * fixture (never on-device), optionally with one app's sheet open, and with connecting or saving a permission failing as it does offline.
  */
 function ConnectorsShot({variant, sheet, fail}: {variant: string; sheet: string; fail: string}) {
   const [gateway] = useState(() => {
     const offline = () => new AgentGatewayError('offline', 'OFFLINE');
-    return createFixtureConnectorGateway(variant === 'signed-out' || variant === 'new' || variant === 'unavailable' ? variant : 'connected',
+    const known: readonly FixtureConnectorVariant[] = ['single', 'many', 'signed-out', 'new', 'unavailable'];
+    return createFixtureConnectorGateway(known.find(name => name === variant) ?? 'connected',
       fail === 'connect' ? {connect: offline} : fail === 'permit' ? {permit: offline} : {});
   });
   // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.

@@ -21,13 +21,16 @@ const tools: [name: string, risk: ConnectorTool['risk']][] = [
   ['SEND_ITEM', 'high_risk'], ['DELETE_ITEM', 'high_risk'],
 ];
 
+export type FixtureConnectorVariant = 'connected' | 'single' | 'many' | 'new' | 'signed-out' | 'unavailable';
+
 /**
  * `connected`: Gmail, Google Calendar and Notion connected and Slack waiting to be authorized;
+ * `single`: only Gmail connected; `many`: the first nine apps connected, more than the strip holds;
  * `new`: signed in with nothing connected; `signed-out`: no Taku account; `unavailable`: signed in
  * while the connector service fails, so nothing is known about the connections.
  * [faults] makes connect or permit fail with the error it returns, to show how a failure reads.
  */
-export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'signed-out' | 'unavailable' = 'connected',
+export function createFixtureConnectorGateway(variant: FixtureConnectorVariant = 'connected',
   faults: {connect?: () => Error; permit?: () => Error} = {}): ConnectorGateway {
   const apps: ConnectorApp[] = catalog.map(([id, name, category]) => ({id, name, category, state: 'available'}));
   const find = (id: string) => apps.find(app => app.id === id);
@@ -37,6 +40,8 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
     Object.assign(find('notion')!, {state: 'connected'});
     Object.assign(find('slack')!, {state: 'authorizing'});
   }
+  if (variant === 'single') Object.assign(find('gmail')!, {state: 'connected', accountLabel: 'ada@example.com'});
+  if (variant === 'many') apps.slice(0, 9).forEach(app => Object.assign(app, {state: 'connected', accountLabel: 'ada@example.com'}));
   const signedIn = variant !== 'signed-out';
   const permissions: Record<string, Partial<Record<ConnectorRisk, ConnectorPolicy>>> = {};
   return {

@@ -6,13 +6,15 @@
  * is being opened); a sign-in that could not be started says why above that button, which tries
  * again. The button stays at the foot of the sheet, and the content scrolls above it. Connected, it shows the account, the permission chosen for each kind of tool
  * with a menu to change it, every tool the app offers, and what the permissions mean; More holds
- * Disconnect.
+ * Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
+ * sheet's content under them.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, BackHandler, Easing, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
-import {RoundButton} from '../chat/ChatOverlays';
+import {GlassMenu, RoundButton, type MenuItem} from '../chat/ChatOverlays';
+import {GlassBackdropHost} from '../chat/GlassBackdrop';
 import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {containsChinese} from '../theme';
@@ -24,7 +26,8 @@ import {useConnectorDetail, type ConnectorGateway} from './repository';
 
 type Language = 'en' | 'zh';
 type ViewHandle = React.ComponentRef<typeof View>;
-type Menu = {kind: 'more'} | {kind: 'policy'; risk: ConnectorRisk; top: number; right: number};
+/** An open menu and where it hangs in the window: one kind of tool's choices, or More when [risk] is null. */
+type Menu = {risk: ConnectorRisk | null; top: number; right: number};
 
 const riskKeys = {read: 'connectorRiskRead', write: 'connectorRiskWrite', high_risk: 'connectorRiskHigh'} as const;
 const policyKeys = {allow: 'connectorPolicyAllow', ask: 'connectorPolicyAsk', block: 'connectorPolicyBlock'} as const;
@@ -55,7 +58,8 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
   const shown = useRef(opening);
   const closing = useRef(false);
   const dragStart = useRef(0);
-  const sheetRef = useRef<ViewHandle>(null);
+  const moreRef = useRef<ViewHandle>(null);
+  const screen = useWindowDimensions();
 
   const settle = (target: number) => {
     shown.current = target;
@@ -111,35 +115,46 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [half, full, extent, shift]);
 
-  const openPolicy = (risk: ConnectorRisk, anchor: ViewHandle | null) => {
-    if (!anchor || !sheetRef.current) return;
-    sheetRef.current.measureInWindow((sheetX, sheetY, sheetWidth) => {
-      anchor.measureInWindow((x, y, width, anchorHeight) => {
-        setMenu({kind: 'policy', risk, top: y - sheetY + anchorHeight + 4, right: Math.max(16, sheetWidth - (x - sheetX + width))});
-      });
-    });
-  };
+  /** Hangs a menu of [rows] rows under its button, flush with the button's right edge, or over it when there is no room below. */
+  const openMenu = (risk: ConnectorRisk | null, anchor: ViewHandle | null, rows: number) => anchor?.measureInWindow((x, y, width, anchorHeight) => {
+    // The glass menu: 8 dp padding, 40 dp rows, 4 dp apart.
+    const menuHeight = 16 + rows * 40 + (rows - 1) * 4, below = y + anchorHeight + 4;
+    setMenu({risk, top: below + menuHeight <= screen.height - bottomInset - 16 ? below : Math.max(topInset + 8, y - 4 - menuHeight),
+      right: Math.max(16, screen.width - (x + width))});
+  });
 
   const button = connectorSheetButton(app, busy);
   const ground = connectorTileColor(app);
   const description = connectorDescription(app, language);
   const risks = detail ? connectorRisks.filter(risk => detail.counts[risk] > 0 || detail.tools.length === 0) : [];
   const total = detail?.tools.length ?? 0;
+  const menuRisk = menu?.risk;
+  const menuItems: MenuItem[] = !menu ? [] : !menuRisk
+    ? [{key: 'connector-disconnect', label: t('disconnect'), icon: 'trash', destructive: true, onPress: () => { setMenu(null); onDisconnect(); }}]
+    : (detail?.options[menuRisk] ?? []).map((policy: ConnectorPolicy) => {
+      const selected = detail?.permissions[menuRisk] === policy;
+      return {key: `connector-policy-${menuRisk}-${policy}`, label: t(policyKeys[policy]), selected, ...(selected ? {icon: 'stepDone' as const} : {}),
+        onPress: () => { setMenu(null); void permit(menuRisk, policy); }};
+    });
   return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
     <Animated.View style={[styles.scrim, {opacity: shift.interpolate({inputRange: [0, Math.max(1, half)], outputRange: [1, 0], extrapolate: 'clamp'})}]}>
       <Pressable testID="connector-sheet-scrim" accessibilityLabel={t('closeSheet')} style={StyleSheet.absoluteFill} onPress={dismiss}/>
     </Animated.View>
     <Animated.View style={[styles.anchor, {transform: [{translateY: shift}]}]} pointerEvents="box-none">
-      <Animated.View ref={sheetRef} collapsable={false} testID={`connector-sheet-${app.id}`} accessibilityViewIsModal style={[styles.sheet, {height: extent}]}>
+      <Animated.View testID={`connector-sheet-${app.id}`} accessibilityViewIsModal style={[styles.sheet, {height: extent}]}>
         <GlassRim radius={40}/>
         <View {...drag.panHandlers} testID="connector-sheet-handle" accessibilityRole="adjustable" accessibilityLabel={app.name} style={styles.handleZone}>
           <View style={styles.handle}/>
         </View>
         <View style={styles.header}>
           <RoundButton icon="close" label={t('closeSheet')} onPress={dismiss} testID="connector-sheet-close"/>
-          {connected && <RoundButton icon="more" label={t('moreActions')} onPress={() => setMenu(current => current?.kind === 'more' ? null : {kind: 'more'})} testID="connector-sheet-more"/>}
+          {connected && <View ref={moreRef} collapsable={false}>
+            <RoundButton icon="more" label={t('moreActions')} onPress={() => openMenu(null, moreRef.current, 1)} testID="connector-sheet-more"/>
+          </View>}
         </View>
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.body} onScrollBeginDrag={() => setMenu(null)}>
+        {/* The menus hang over this content; the host blurs it under them. */}
+        <GlassBackdropHost style={styles.scroll}>
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.body}>
           <View style={styles.hero}>
             <View style={[styles.tile, {backgroundColor: ground}]}>
               <ConnectorLogo app={app} size={44}/>
@@ -163,7 +178,7 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                 {!detail && loading && <ActivityIndicator color={chatColors.textTertiary} style={styles.cardRow}/>}
                 {risks.map((risk, index) => <PolicyRow key={risk} first={index === 0} language={language} label={t(riskKeys[risk])} count={detail!.tools.length ? detail!.counts[risk] : undefined}
                   value={t(policyKeys[detail!.permissions[risk]])} choosable={detail!.options[risk].length > 1} testID={`connector-policy-${risk}`}
-                  onPress={anchor => { if (menu?.kind === 'policy' && menu.risk === risk) setMenu(null); else openPolicy(risk, anchor); }}/>)}
+                  onPress={anchor => openMenu(risk, anchor, detail!.options[risk].length)}/>)}
                 {total > 0 && <Pressable testID="connector-tools-toggle" accessibilityRole="button" accessibilityState={{expanded: toolsOpen}} onPress={() => setToolsOpen(open => !open)}
                   style={({pressed}) => [styles.cardRow, styles.between, styles.rule, pressed && styles.pressed]}>
                   <Text style={[chatType.bodyLg(language === 'zh'), styles.secondary]}>{toolsOpen ? t('connectorHideTools') : t('connectorShowTools').replace('{n}', String(total))}</Text>
@@ -185,6 +200,11 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
           </>}
           {!!error && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{t(connectorErrorKey(error))}</Text>}
         </ScrollView>
+        {menu && <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setMenu(null)}>
+          <Pressable testID="connector-menu-scrim" accessibilityLabel={t('closeSheet')} style={StyleSheet.absoluteFill} onPress={() => setMenu(null)}/>
+          <GlassMenu testID="connector-menu" style={[styles.menu, {top: menu.top, right: menu.right}]} items={menuItems}/>
+        </Modal>}
+        </GlassBackdropHost>
         <View style={[styles.footer, {paddingBottom: bottomInset + 16}]}>
           {!!connectError && <Text testID="connector-sheet-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{connectError}</Text>}
           <Pressable testID={`connector-sheet-${button}`} accessibilityRole="button" accessibilityState={{disabled: button === 'connected' || busy, busy}}
@@ -198,24 +218,6 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
             </Text>
           </Pressable>
         </View>
-        {menu && <Pressable accessibilityLabel={t('closeSheet')} style={StyleSheet.absoluteFill} onPress={() => setMenu(null)}/>}
-        {menu?.kind === 'more' && <View accessibilityRole="menu" style={[styles.menu, styles.moreMenu]}>
-          <GlassRim radius={24}/>
-          <Pressable testID="connector-sheet-disconnect" accessibilityRole="menuitem" onPress={() => { setMenu(null); onDisconnect(); }}
-            style={({pressed}) => [styles.menuRow, pressed && styles.pressed]}>
-            <ChromeIcon name="trash" size={20}/>
-            <Text style={[chatType.bodyLg(language === 'zh'), styles.destructive]}>{t('disconnect')}</Text>
-          </Pressable>
-        </View>}
-        {menu?.kind === 'policy' && detail && <View accessibilityRole="menu" style={[styles.menu, {top: menu.top, right: menu.right}]}>
-          <GlassRim radius={24}/>
-          {detail.options[menu.risk].map((policy: ConnectorPolicy) => <Pressable key={policy} testID={`connector-policy-${menu.risk}-${policy}`} accessibilityRole="menuitem"
-            accessibilityState={{selected: detail.permissions[menu.risk] === policy}} onPress={() => { setMenu(null); void permit(menu.risk, policy); }}
-            style={({pressed}) => [styles.menuRow, pressed && styles.pressed]}>
-            <View style={styles.check}>{detail.permissions[menu.risk] === policy && <ChromeIcon name="stepDone" size={16} color={chatColors.textPrimary}/>}</View>
-            <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t(policyKeys[policy])}</Text>
-          </Pressable>)}
-        </View>}
       </Animated.View>
     </Animated.View>
   </View>;
@@ -267,11 +269,9 @@ const styles = themedStyles(() => StyleSheet.create({
   actionPrimary: {backgroundColor: chatColors.pill},
   actionAttention: {backgroundColor: chatColors.brand},
   actionSecondary: {backgroundColor: chatColors.fillControl},
-  actionDisabled: {backgroundColor: chatColors.tagFill},
-  menu: {position: 'absolute', minWidth: 182, padding: 8, borderRadius: 24, backgroundColor: chatColors.backdropFallback, overflow: 'hidden'},
-  moreMenu: {top: 72, right: 16},
-  menuRow: {height: 44, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 16},
-  check: {width: 20, alignItems: 'center'},
+  // Disabled: Fills/Tag background as it looks on the sheet, opaque, so nothing shows through the button.
+  actionDisabled: {backgroundColor: chatColors.tagFillSolid},
+  menu: {position: 'absolute'},
   pressed: {opacity: 0.7},
   grow: {flex: 1, minWidth: 0},
   center: {textAlign: 'center'},
@@ -281,6 +281,5 @@ const styles = themedStyles(() => StyleSheet.create({
   placeholder: {color: chatColors.placeholder},
   onPrimary: {color: chatColors.pillText},
   onAttention: {color: ATTENTION_INK},
-  destructive: {color: chatColors.destructive},
   error: {color: chatColors.textError},
 }));
