@@ -22,6 +22,7 @@ object AudioParameters {
             "audio.live.context" -> setOf("sessionId","text")
             "audio.live.snapshot" -> setOf("sessionId")
             "audio.live.standby" -> setOf("sessionId","mode","callId")
+            "audio.live.robot" -> setOf("sessionId","action","reason")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
         }
         if(params.keys().asSequence().any{it !in keys})invalid("Audio parameters contain an unknown field")
@@ -51,7 +52,7 @@ object AudioParameters {
                 }
                 if(length>12000)invalid("History may contain at most 12000 characters")
             }
-            if(params.has("video") && (purpose!="LIVE_TALK" || params.opt("video") !in listOf("none","screen")))invalid("Initial video applies only to Live Talk and must be none or screen")
+            if(params.has("video") && (purpose!="LIVE_TALK" || params.opt("video") !in listOf("none","screen","camera")))invalid("Initial video applies only to Live Talk and must be none, screen or camera")
             if(params.has("interruptible") && (params.opt("interruptible") !is Boolean || purpose!="SPEAK"))invalid("Voice interruption accepts a boolean only for the reading purpose")
             val language=string(params,"language","zh-CN")
             val call=purpose=="CALL_TRANSLATE"
@@ -112,12 +113,13 @@ object AudioParameters {
                     if(result.length>12000)invalid("Tool result is too long")
                     try{JSONObject(result)}catch(_: Exception){invalid("Tool result must be a JSON object encoded as a string")}
                 }
-                "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen"))invalid("Video source must be none or screen")
+                "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen","camera"))invalid("Video source must be none, screen or camera")
                 "audio.live.standby" -> {
                     if(string(params,"mode","") !in listOf("hot","cold","wake"))invalid("Standby mode must be hot, cold or wake")
                     if(params.has("callId") && string(params,"callId","").let { it.isBlank() || it.length>256 })invalid("Invalid tool call identifier")
                 }
                 "audio.live.keyframe" -> if(!string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Invalid keyframe reason")
+                "audio.live.robot" -> if(string(params,"action","")!="stop" || !string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Robot action must be stop with a reason")
                 "audio.live.context" -> {
                     val text=string(params,"text","")
                     if(text.isBlank() || text.length>4000)invalid("Live context must contain 1–4000 characters")

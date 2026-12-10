@@ -9,9 +9,11 @@ import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {VoiceEffect} from '../native/VoiceEffect';
 import {VoiceIcon} from '../chat/VoiceIcon';
 import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
-import {useLiveTalk} from '../chat/useLiveTalk';
+import {useLiveTalk, type LiveVideoState} from '../chat/useLiveTalk';
+import {LiveViewfinder} from '../native/LiveViewfinder';
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
-import {formatLiveTemplate, liveConnectionBanner, liveStandbyHint, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from '../chat/liveVideo';
+import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
+  liveViewfinderNote, liveViewfinderShown, liveViewfinderSize, nextVideoSource, toggleVideoSource, type LivePreview, type LiveVideoSource} from '../chat/liveVideo';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
@@ -853,12 +855,20 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const standbyHint = liveStandbyHint(voice);
   const coldStandby = voice?.standbyState === 'cold_standby';
   const wakeLive = () => { void live.wake().catch(error => onVoiceFailure(failureOf(error?.code))); };
-  const liveVideoInfo = liveVideoStatus(voice?.video);
+  // The source last asked for: robot mode opens with the camera, so a failure there is a camera failure.
+  const [videoWanted, setVideoWanted] = useState<LiveVideoSource | null>(null);
+  const liveVideoInfo = liveVideoStatus(voice?.video, videoWanted ?? (liveRobotStopShown(voice) ? 'camera' : undefined));
   const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted);
   const videoSwitching = voice?.video?.phase === 'switching';
-  const selectVideoSource = (target: 'none' | 'screen') => {
+  const selectVideoSource = (target: LiveVideoSource) => {
+    setVideoWanted(target);
     void live.setVideo(target).catch(error => onVoiceFailure(failureOf(error?.code)));
   };
+  // Robot mode: the link state as the engine reports it, the viewfinder, and the emergency stop.
+  const robotInfo = liveRobotStatus(voice?.robot, voice?.robotStopError);
+  // A stop that did not get through is the capsule's `robotStopError`; the rejection itself needs no toast.
+  const robotStop = () => { void live.robotStop().catch(() => {}); };
+  const viewfinderShown = liveViewfinderShown(voice?.video);
   const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
   // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
   const falPrompted = useRef<string | null>(null);
@@ -1200,6 +1210,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>}
     {voice ? <View style={[styles.livePanel, {bottom: composerBottom}]} onLayout={event => setComposerBox(event.nativeEvent.layout.height)}>
       <View style={styles.liveTranscript}>
+        {/* Robot mode: the link state the engine reported, then the camera viewfinder for aiming at the robot. */}
+        {robotInfo && <View testID="live-talk-robot-status" accessible accessibilityLiveRegion="polite" accessibilityLabel={ct(robotInfo.key)} style={styles.liveRobotCapsule}>
+          <View style={[styles.statusDot, {backgroundColor: robotInfo.tone === 'error' ? baseColors.error : robotInfo.tone === 'warn' ? baseColors.attention : baseColors.successDot}]}/>
+          <Label role="caption" style={robotInfo.tone === 'error' ? {color: colors.error} : undefined}>{ct(robotInfo.key)}</Label>
+        </View>}
+        {viewfinderShown && <LiveViewfinderCard video={voice.video} epoch={voice.cameraEpoch ?? 0} language={language} window={dimensions}/>}
         {/* Waveform plus visible connection, signal, video and actionable error status. */}
         {/* In cold standby the waveform and the hint below reconnect on a tap. */}
         <Pressable testID="live-talk-wave" accessible accessibilityRole={coldStandby ? 'button' : undefined} disabled={!coldStandby}
@@ -1229,9 +1245,25 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             liveVideoInfo.tone === 'error' ? {color: colors.error} : styles.secondary]}>
             {ct(liveVideoInfo.key)}
           </Label>}
+        {videoSupported && <View style={styles.liveVideoPills}>
+          {liveVideoChips(voice.robotMode).map(chip => {
+            const on = voice.video?.source === chip && !!voice.video?.active;
+            return <Pressable key={chip} testID={`live-talk-video-${chip}`} accessibilityRole="button" disabled={videoSwitching} hitSlop={8}
+              accessibilityState={{selected: voice.video?.source === chip && (on || videoSwitching), disabled: videoSwitching}}
+              onPress={() => selectVideoSource(toggleVideoSource(chip, voice.video))}
+              style={[styles.liveVideoPill, on && styles.liveVideoPillActive, videoSwitching && {opacity: 0.6}]}>
+              <Label role="caption" style={on ? styles.liveVideoPillTextActive : styles.secondary}>{ct(chip === 'screen' ? 'liveVideoScreenChip' : 'liveVideoCameraChip')}</Label>
+            </Pressable>;
+          })}
+        </View>}
         {liveDisconnected &&
           <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk} style={styles.liveActionPill}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
       </View>
+      {/* Emergency stop: one tap, no confirmation, on screen for the whole robot-mode conversation, connected or not. */}
+      {liveRobotStopShown(voice) && <Pressable testID="live-talk-robot-stop" accessibilityRole="button" accessibilityLabel={ct('liveRobotStop')} onPress={robotStop}
+        style={({pressed}) => [styles.liveRobotStop, pressed && {opacity: 0.7}]}>
+        <Label role="label" style={styles.liveRobotStopText}>{ct('liveRobotStopShort')}</Label>
+      </Pressable>}
       <View style={styles.liveControls}>
         <View style={styles.liveControlGroup}>
           <Pressable accessibilityRole="button" accessibilityLabel="More tools" onPress={openSidebar} style={styles.liveControl}><VoiceIcon name="plusLive"/></Pressable>
@@ -1317,6 +1349,26 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
 }
 
 /** Slides the sidebar out to the left and the conversation back, then calls [done]. */
+/**
+ * The camera viewfinder card of Live Talk. The Audio Engine draws the camera onto the native surface;
+ * until it does (starting, paused, or refused) the card stays black with one line saying why. A refused
+ * preview can be asked for again with a tap. Its state lives and dies with the card.
+ */
+function LiveViewfinderCard({video, epoch, language, window}: {video: LiveVideoState | undefined; epoch: number; language: Language; window: {width: number; height: number}}) {
+  const ct = chatText(language);
+  const [preview, setPreview] = useState<LivePreview | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const note = liveViewfinderNote(video, preview);
+  return <Pressable testID="live-talk-viewfinder" accessible accessibilityRole={note?.retry ? 'button' : 'image'}
+    accessibilityLabel={ct(note ? note.key : 'liveViewfinder')} disabled={!note?.retry}
+    onPress={() => { setPreview(null); setAttempt(value => value + 1); }} style={[styles.liveViewfinder, liveViewfinderSize(window)]}>
+    <LiveViewfinder active={liveViewfinderActive(video)} epoch={epoch} attempt={attempt} onPreviewState={event => setPreview(event.nativeEvent)} style={StyleSheet.absoluteFill}/>
+    {note && <View style={styles.liveViewfinderNote}>
+      <Label testID="live-talk-viewfinder-status" role="caption" style={[styles.center, {color: note.tone === 'error' ? colors.error : baseColors.white}]}>{ct(note.key)}</Label>
+    </View>}
+  </Pressable>;
+}
+
 function slideSidebarOut(drawer: Animated.Value, done: () => void) {
   Keyboard.dismiss();
   Animated.timing(drawer, {toValue: 0, duration: chatMotion.drawerCloseMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true})
@@ -1328,6 +1380,16 @@ const styles = themedStyles(() => StyleSheet.create({
   livePanel: {position: 'absolute', left: 16, right: 16},
   liveTranscript: {alignItems: 'center', gap: 14, marginBottom: 20},
   liveActionPill: {paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.12)'},
+  liveVideoPills: {flexDirection: 'row', alignItems: 'center', gap: 10},
+  liveVideoPill: {paddingHorizontal: 14, paddingVertical: 6, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.08)'},
+  liveVideoPillActive: {backgroundColor: 'rgba(255,255,255,0.92)'},
+  liveVideoPillTextActive: {color: '#111111'},
+  liveRobotCapsule: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: layout.radius, backgroundColor: 'rgba(255,255,255,0.08)'},
+  // The engine draws the camera here; until it does the card is plain black with a line of status.
+  liveViewfinder: {borderRadius: layout.radius, overflow: 'hidden', backgroundColor: '#000000'},
+  liveViewfinderNote: {position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', padding: layout.gap},
+  liveRobotStop: {minHeight: 64, marginBottom: layout.gutter, borderRadius: layout.radius, alignItems: 'center', justifyContent: 'center', backgroundColor: baseColors.error},
+  liveRobotStopText: {color: baseColors.white, fontSize: 20, lineHeight: 26, letterSpacing: 1},
   liveControls: {flexDirection: 'row', justifyContent: 'space-between'},
   liveControlGroup: {flexDirection: 'row', gap: 16},
   liveControl: {width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)'},

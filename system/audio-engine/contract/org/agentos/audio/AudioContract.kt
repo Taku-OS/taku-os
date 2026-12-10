@@ -8,7 +8,7 @@ data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATI
     val targetLanguage: String = "zh-CN", val targetPackage: String = "", val output: String = "CAPTIONS", val originalAudio: String = "KEEP",
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
     val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
-    /** Live Talk only: the video source the user chose earlier in this conversation (`none` or `screen`), or null for the default. */
+    /** Live Talk only: the video source the user chose earlier in this conversation (`none`, `screen` or `camera`), or null for the default. */
     val video: String? = null)
 
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
@@ -38,10 +38,10 @@ sealed interface LiveAudioEvent {
      */
     data class ToolCancelled(val callId: String, val reason: String) : LiveAudioEvent
     /**
-     * Video sharing state. [source] is `none` or `screen`; [masked] means frames are
+     * Video sharing state. [source] is `none`, `screen` or `camera`; [masked] means frames are
      * withheld for privacy (locked device or `FLAG_SECURE`); [phase] is `off`, `switching`,
      * `active`, `paused`, `masked` or `error`; [reason] explains a stop or pause (`DEVICE_LOCKED`,
-     * `FLAG_SECURE`, `NETWORK_THROTTLED`, `VIDEO_UNSUPPORTED`, `PERMISSION_DENIED`, `CAPTURE_FAILED`, ...).
+     * `FLAG_SECURE`, `NETWORK_THROTTLED`, `VIDEO_UNSUPPORTED`, `PERMISSION_DENIED`, `CAMERA_UNAVAILABLE`, `CAPTURE_FAILED`, ...).
      */
     data class Video(
         val source: String,
@@ -71,6 +71,9 @@ sealed interface LiveAudioEvent {
      * or product name); [reason] is `device_added`, `device_removed` or `platform_changed`.
      */
     data class Route(val device: String, val reason: String) : LiveAudioEvent
+    /** Robot link state for Live Talk robot mode. [state]: connecting, ready, moving, fallen, stopped, unreachable, unauthorized.
+     *  [reason]: error code from section 2 or "" ; [motion]: active tool (robot_execute_motion, ...) or "". */
+    data class Robot(val state: String, val reason: String = "", val motion: String = "") : LiveAudioEvent
 }
 sealed interface LiveAudioCommand {
     data class Mute(val muted: Boolean) : LiveAudioCommand
@@ -88,6 +91,8 @@ sealed interface LiveAudioCommand {
      * and the receipt never counts as conversation activity.
      */
     data class SetStandby(val mode: String, val callId: String? = null) : LiveAudioCommand
+    /** Emergency stop from the GUI or the Agent: sends /api/robot/stop at once, ahead of any queued work. */
+    data class RobotStop(val reason: String) : LiveAudioCommand
 }
 data class LiveHistoryTurn(val role: String, val text: String)
 data class DictationBackend(

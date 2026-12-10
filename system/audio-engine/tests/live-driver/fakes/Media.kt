@@ -58,8 +58,9 @@ internal class LiveVideoIo(context: Context, val listener: Listener) {
   }
   /** Tokens of every start, in order, so tests can replay callbacks of an earlier capture instance. */
   val captures = mutableListOf<Long>()
+  var fps = 0
   init { last = this }
-  fun start(source: String, codec: String, capture: Long) { captures.add(capture); listener.started(capture, source) }
+  fun start(source: String, codec: String, capture: Long, fps: Int = 0) { captures.add(capture); this.fps = fps; listener.started(capture, source) }
   fun requestKeyframe() {}; fun stop() {}; fun release() {}
   companion object { const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"; var hash: Long? = 0L; fun screenHash(context: Context): Long? = hash
     var last: LiveVideoIo? = null }

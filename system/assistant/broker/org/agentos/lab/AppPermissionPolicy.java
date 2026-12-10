@@ -885,7 +885,12 @@ public final class AppPermissionPolicy {
      */
     static JSONObject resolveAppIdentity(int uid) {
         try {
-            Object pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+            // Looked up for every resolution: ActivityThread.getPackageManager() keeps its first proxy
+            // for the life of the process, and that proxy is dead once system_server restarts.
+            Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "package");
+            if (binder == null) return null;
+            Object pm = Class.forName("android.content.pm.IPackageManager$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
             Class<?> api = Class.forName("android.content.pm.IPackageManager");
             String[] packages = (String[]) api.getMethod("getPackagesForUid", int.class).invoke(pm, uid);
             if (packages == null || packages.length != 1 || !Store.isValidPackageName(packages[0])) return null;

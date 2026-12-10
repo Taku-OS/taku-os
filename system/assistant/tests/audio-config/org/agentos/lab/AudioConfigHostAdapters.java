@@ -21,12 +21,20 @@ final class SystemAi {
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }
 final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
 final class ByokProviders {
+  static final String MOSS_FILE = "moss.json", GEMINI_FILE = "gemini-live.json";
+  boolean hasKeyFile(String name) { return false; }
   JSONObject falSettings() { return new JSONObject().put("configured", false); }
   JSONObject geminiSettings() { return falSettings(); }
+  JSONObject mossSettings() { return falSettings(); }
+  JSONObject robotSettings() { return new JSONObject().put("configured", true).put("masked", "•••• wxyz"); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   JSONObject falCredential() { throw new AssertionError("credential read"); }
   JSONObject liveCredential() { throw new AssertionError("credential read"); }
+  void mossControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  void robotControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  JSONObject mossCredential() { throw new AssertionError("credential read"); }
+  JSONObject robotCredential() { throw new AssertionError("credential read"); }
 }
 final class MagpieSettings {
   static String binding(String app, String type) { return ""; }

@@ -29,6 +29,11 @@ class TakuVoiceModule : Module() {
   private var chatOwner: String? = null
   private var ownedChat: ChatVoiceSession? = null
   private var liveWatcher: Job? = null
+  /**
+   * The emergency stop's own queue. Expo runs every other async function of every module on one
+   * thread, where e.g. `assistant/live-text` may wait seconds for Taku Audio: a stop never queues there.
+   */
+  private val robotStopQueue = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   private val context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -78,6 +83,11 @@ class TakuVoiceModule : Module() {
       // Off the UI thread: the provider marshals state changes to it, and live-text waits for Taku Audio's reply.
       context.contentResolver.call(android.net.Uri.parse("content://org.agentos.agent.home-assistant"), method, params, null)?.getString("result")
     }
+    // `assistant/live-robot-stop` on its own queue: the same provider call the Agent makes, answered with
+    // the stop's real outcome. It waits off the UI thread and behind no other native call.
+    AsyncFunction("liveRobotStop") { params: String ->
+      context.contentResolver.call(android.net.Uri.parse("content://org.agentos.agent.home-assistant"), "assistant/live-robot-stop", params, null)?.getString("result")
+    }.runOnQueue(robotStopQueue)
     OnStartObserving("onLiveTalk") {
       liveWatcher?.cancel()
       liveWatcher = scope.launch {
@@ -115,6 +125,7 @@ class TakuVoiceModule : Module() {
         session.leave(owner)
       }
       scope.cancel()
+      robotStopQueue.cancel()
     }
   }
 }

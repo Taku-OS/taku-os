@@ -36,12 +36,14 @@ const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'l
 }});
 
 function environment(t, threadId = '') {
-  const actions = [], selected = [], listeners = new Set();
+  const actions = [], stops = [], selected = [], listeners = new Set();
   let current = snapshot(null, false), initialResolve;
   const initial = new Promise(resolve => { initialResolve = resolve; });
   runtime.native = {
     liveState: () => initial,
     liveAction: async (method, params) => { actions.push([method, JSON.parse(params)]); return '{"ok":true}'; },
+    // The emergency stop has its own native function (its own queue); it is recorded as the action it performs.
+    liveRobotStop: async params => { actions.push(['assistant/live-robot-stop', JSON.parse(params)]); stops.push(JSON.parse(params)); return '{"ok":true}'; },
     addListener: (_event, listener) => { listeners.add(listener); return {remove: () => listeners.delete(listener)}; },
   };
   const select = id => { selected.push(id); host.threadId = id; host.dirty = true; };
@@ -74,7 +76,7 @@ function environment(t, threadId = '') {
   };
   host.render(); t.after(() => host.remove());
   return {
-    host, actions, selected, listeners,
+    host, actions, stops, selected, listeners,
     emit(value) { current = value; for (const listener of listeners) listener({json: JSON.stringify(current)}); },
     initial(value) { initialResolve(JSON.stringify(value)); },
     async settle() {
@@ -120,6 +122,66 @@ test('explicit stop ends Live Talk while unmount only removes its subscription',
   env.host.remove(); await env.settle();
   assert.equal(env.listeners.size, 0);
   assert.equal(env.actions.length, 1);
+});
+
+test('robot mode: the snapshot carries the robot link, and E-Stop and the camera go to the native session', async t => {
+  const env = environment(t, 'current');
+  // Before any snapshot there is no session to name: the stop is still sent, without one.
+  await env.host.result.robotStop();
+  assert.deepEqual(env.actions.splice(0), [['assistant/live-robot-stop', {}]]);
+  const live = snapshot('current');
+  env.emit({liveTalk: {...live.liveTalk, provider: 'moss-live'}}); await env.settle();
+  assert.equal(env.host.result.state.robot, undefined);
+  env.emit({liveTalk: {...snapshot('current').liveTalk, provider: 'moss-live', robot: null}}); await env.settle();
+  assert.equal(env.host.result.state.robot, null);
+  const moving = {state: 'moving', reason: '', motion: 'robot_execute_motion'};
+  env.emit({liveTalk: {...snapshot('current').liveTalk, provider: 'moss-live', robot: moving,
+    video: {source: 'camera', active: true, masked: false, reason: null, phase: 'active'}}}); await env.settle();
+  assert.deepEqual(env.host.result.state.robot, moving);
+  assert.equal(env.host.result.state.video.source, 'camera');
+  await env.host.result.setVideo('camera');
+  await env.host.result.robotStop();
+  assert.deepEqual(env.actions, [
+    ['assistant/live-set-video', {sessionId: 'live-1', source: 'camera'}],
+    ['assistant/live-robot-stop', {sessionId: 'live-1'}],
+  ]);
+  // The page showing another conversation still stops the robot of the running session: one press, one call.
+  env.host.threadId = 'another'; env.host.render(); await env.settle();
+  assert.equal(env.host.result.active, false);
+  await env.host.result.setVideo('camera');
+  await env.host.result.robotStop();
+  assert.deepEqual(env.actions.slice(2), [['assistant/live-robot-stop', {sessionId: 'live-1'}]]);
+  // Every stop went through the dedicated native function, none through the shared liveAction queue.
+  assert.equal(env.stops.length, 3);
+});
+
+test('E-Stop never waits behind another native call', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current')); await env.settle();
+  // A live-text still waiting for Taku Audio holds the shared queue.
+  let release;
+  runtime.native.liveAction = () => new Promise(resolve => { release = () => resolve('{"ok":true}'); });
+  const pending = env.host.result.setVideo('camera');
+  await env.host.result.robotStop();
+  assert.deepEqual(env.stops, [{sessionId: 'live-1'}]);
+  release(); await pending;
+});
+
+test('the snapshot says robot mode is on for the conversation and when a stop did not get through', async t => {
+  const env = environment(t, 'current');
+  env.emit({liveTalk: {...snapshot('current').liveTalk, lifecycle: 'disconnected', provider: 'moss-live', robot: null, robotMode: true,
+    robotStopError: 'ROBOT_UNREACHABLE', cameraEpoch: 3}}); await env.settle();
+  assert.equal(env.host.result.state.robotMode, true);
+  assert.equal(env.host.result.state.robot, null);
+  assert.equal(env.host.result.state.robotStopError, 'ROBOT_UNREACHABLE');
+  assert.equal(env.host.result.state.cameraEpoch, 3);
+});
+
+test('a refused E-Stop rejects with the native code instead of looking sent', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current')); await env.settle();
+  runtime.native.liveRobotStop = async () => '{"ok":false,"code":"ROBOT_UNREACHABLE","message":"The robot gateway did not answer"}';
+  await assert.rejects(env.host.result.robotStop(), error => error.code === 'ROBOT_UNREACHABLE');
 });
 
 test('delayed initial state cannot overwrite a native handoff event', async t => {

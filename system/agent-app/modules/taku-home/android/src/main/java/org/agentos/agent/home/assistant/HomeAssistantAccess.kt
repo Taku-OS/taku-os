@@ -16,6 +16,8 @@ internal object HomeAssistantAccess {
   private val CONTROL_METHODS = setOf(
     "assistant/get", "system/open", "assistant/hint", "assistant/expand", "assistant/collapse",
     "assistant/dismiss", "assistant/close-input", "assistant/open-conversation",
+    // The robot's emergency stop only ever stops motion; Taku Audio's own `robot stop` asks for the same scope.
+    "assistant/live-robot-stop",
   )
 
   /**

@@ -11,6 +11,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.view.Surface
 import java.io.FileNotFoundException
 import org.json.JSONObject
 
@@ -57,17 +58,34 @@ class AudioOpenAccessProvider : ContentProvider() {
                     else LiveTransitionLog.shared(appContext).read().put("wake", wake)
                 return envelope(JSONObject().put("ok", true).put("result", result))
             }
+            if (method == "preview") return envelope(preview(appContext, callerUid, arg, extras))
+            if (method == "robot") {
+                // Reading the robot link and stopping the robot: the same caller rule as the other controls.
+                if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
+                if (!isTrustedCaller(appContext, callerUid) && !isControlGranted(appContext, callerUid))
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
+                return envelope(RobotOpenAccess.call(appContext, arg))
+            }
             if (method != "settings") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
             if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
             val command = AudioSettings.decode(arg)
             if (!isTrustedCaller(appContext, callerUid)) {
                 // A key replaced by an app would route the user's dictation or Live Talk audio
                 // to that app's provider account, so Fal, Gemini and MOSS keys stay with trusted callers.
+                // The robot token likewise: whoever sets it decides which gateway the robot obeys.
                 if (command.isCredential) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice credential changes require Taku Audio settings"))
                 }
                 if (!isControlGranted(appContext, callerUid)) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
+                }
+                // The robot address decides where the saved pairing token is sent (`robot status` alone would carry it
+                // there), so setting, changing or clearing it is a credential change. A granted app may switch robot
+                // control on or off and set the frame rate: a patch without `endpoint` never touches the address, and
+                // one that names it must name it exactly as it is saved.
+                if (command is AudioSettingsCommand.ConfigureLiveRobot && command.endpoint != null &&
+                    command.endpoint != AudioSettings.execute(appContext, AudioSettingsCommand.Read).live.robot.endpoint) {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Robot address changes require Taku Audio settings"))
                 }
             }
             val result = AudioSettings.execute(appContext, command)
@@ -80,6 +98,32 @@ class AudioOpenAccessProvider : ContentProvider() {
         } finally {
             Binder.restoreCallingIdentity(identity)
         }
+    }
+
+    /**
+     * Live Talk viewfinder: `attach` hands over a `Surface` (extras `surface`, `width`, `height`) the
+     * engine draws the camera picture on while the camera is the Live video source; `detach` ends it.
+     * The picture is live camera content, so an App Permission Center grant is not enough: only the
+     * CLI callers of [AudioSocket.isCallerAuthorized] and platform components may attach.
+     */
+    private fun preview(context: Context, callerUid: Int, arg: String?, extras: Bundle?): JSONObject {
+        // The caller is checked before anything in its bundle is unparcelled: a refused caller's extras are never read.
+        if (!AudioSocket.isCallerAuthorized(callerUid) && !isTrustedCaller(context, callerUid)) {
+            return JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "The camera viewfinder is limited to Taku system components")
+        }
+        val surface = if (arg == "attach") extras?.getParcelable("surface", Surface::class.java) else null
+        if (arg == "detach" && (extras == null || extras.isEmpty)) {
+            LiveViewfinder.detach()
+            return JSONObject().put("ok", true)
+        }
+        val width = extras?.getInt("width") ?: 0
+        val height = extras?.getInt("height") ?: 0
+        if (surface == null || width !in 1..MAX_PREVIEW_SIDE || height !in 1..MAX_PREVIEW_SIDE) {
+            surface?.release()
+            throw AudioSettings.failure("INVALID_ARGUMENT")
+        }
+        val code = LiveViewfinder.attach(surface, width, height) ?: return JSONObject().put("ok", true)
+        return JSONObject().put("ok", false).put("code", code).put("message", "The camera is not the Live Talk video source right now")
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
@@ -101,6 +145,7 @@ class AudioOpenAccessProvider : ContentProvider() {
     }
 
     private fun envelope(value: JSONObject) = Bundle().apply { putString("result", value.toString()) }
+    private companion object { const val MAX_PREVIEW_SIDE = 8192 }
     override fun getType(uri: Uri) = "application/json"
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
         throw UnsupportedOperationException("Use the settings method")

@@ -30,23 +30,34 @@ class EngineConfig(private val update: (JSONObject) -> Unit, private val unavail
     }
     private val closed = AtomicBoolean()
     @Volatile private var socket: LocalSocket? = null
+    /** Why the stream last ended (the kind of failure and its message; never settings content), or null while it runs. */
+    @Volatile var lastError: String? = null
+        private set
     fun start() {
         Thread({
             while (!closed.get()) {
                 try {
                     LocalSocket().use { local ->
-                        socket = local; local.connect(LocalSocketAddress("taku-audio-config"))
+                        socket = local
+                        // close() ran before it could see this socket: no subscription is opened for a closed stream.
+                        if (closed.get()) return@use
+                        local.connect(LocalSocketAddress("taku-audio-config"))
                         val peerUid = local.peerCredentials.uid
                         check(peerUid == 0 || peerUid == Process.SYSTEM_UID)
                         local.outputStream.write("{\"op\":\"subscribe\"}\n".toByteArray())
                         val input = local.inputStream.bufferedReader()
                         while (!closed.get()) {
-                            val line = input.readLine() ?: break
+                            val line = input.readLine() ?: run { lastError = "the configuration service closed the stream"; null } ?: break
                             require(line.length <= 65536)
-                            update(JSONObject(line))
+                            val snapshot = JSONObject(line)
+                            lastError = null
+                            update(snapshot)
                         }
                     }
-                } catch (_: Exception) { }
+                } catch (error: Exception) {
+                    // A JSON error could quote the line it failed on; only its kind is kept then.
+                    lastError = error.javaClass.simpleName + if(error is java.io.IOException) error.message?.let { ": $it" }.orEmpty() else ""
+                }
                 socket = null
                 if (!closed.get()) {
                     unavailable()

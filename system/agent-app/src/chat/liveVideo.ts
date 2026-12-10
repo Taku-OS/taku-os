@@ -1,11 +1,24 @@
 import type {ChatTextKey} from './chatText';
-import type {LiveTalkState, LiveVideoState} from './useLiveTalk';
+import type {LiveRobotState, LiveTalkState, LiveVideoState} from './useLiveTalk';
 
-export type LiveVideoSource = 'none' | 'screen';
+export type LiveVideoSource = 'none' | 'screen' | 'camera';
 
-/** The video button toggles screen sharing on and off. */
+/** The video button toggles screen sharing on, and whatever is being shared (screen or camera) off. */
 export function nextVideoSource(current: LiveVideoSource): LiveVideoSource {
   return current === 'none' ? 'screen' : 'none';
+}
+
+/**
+ * The source chips under the video status. The video button already shares the screen, so a plain
+ * conversation only gains the Camera chip; robot mode, which opens with the camera, offers both.
+ */
+export function liveVideoChips(robotMode: boolean | null | undefined): ('screen' | 'camera')[] {
+  return robotMode ? ['screen', 'camera'] : ['camera'];
+}
+
+/** A source chip turns its own source on, or off again when it is the one running. */
+export function toggleVideoSource(chip: 'screen' | 'camera', video: LiveVideoState | null | undefined): LiveVideoSource {
+  return video?.source === chip && video.phase !== 'error' ? 'none' : chip;
 }
 
 /** Video is offered only by providers whose engine driver streams frames, on a live, unmuted connection. */
@@ -19,12 +32,17 @@ export function liveVideoLabel(current: LiveVideoSource, supported: boolean) {
   return current === 'none' ? 'liveVideoShareScreen' as const : 'liveVideoStop' as const;
 }
 
-/** Human-visible status for the current Live video state, including switching, throttle, privacy mask and errors. */
-export function liveVideoStatus(video: LiveVideoState | null | undefined): {key: ChatTextKey; tone: 'normal' | 'warn' | 'error'} | null {
+/**
+ * Human-visible status for the current Live video state, including switching, throttle, privacy mask and errors.
+ * A failed request is reported with source `none`; [wanted] is the source that was asked for, so a camera
+ * failure is not described as a screen sharing one.
+ */
+export function liveVideoStatus(video: LiveVideoState | null | undefined, wanted?: LiveVideoSource): {key: ChatTextKey; tone: 'normal' | 'warn' | 'error'} | null {
   if (!video) return null;
+  const camera = video.source === 'camera' || (video.source === 'none' && wanted === 'camera');
   const phase = video.phase ?? (video.active ? 'active' : video.masked ? 'masked' : video.reason === 'NETWORK_THROTTLED' ? 'paused' : video.reason ? 'error' : 'off');
   if (phase === 'switching') {
-    return {key: 'liveVideoSwitchingScreen', tone: 'normal'};
+    return {key: video.source === 'camera' ? 'liveVideoSwitchingCamera' : 'liveVideoSwitchingScreen', tone: 'normal'};
   }
   if (phase === 'paused' || video.reason === 'NETWORK_THROTTLED') {
     return {key: 'liveVideoThrottled', tone: 'warn'};
@@ -35,13 +53,111 @@ export function liveVideoStatus(video: LiveVideoState | null | undefined): {key:
     return {key: 'liveVideoMasked', tone: 'normal'};
   }
   if (phase === 'error' || (video.source === 'none' && !!video.reason)) {
-    if (video.reason === 'PERMISSION_DENIED') return {key: 'liveVideoPermissionDenied', tone: 'error'};
+    if (video.reason === 'CAMERA_UNAVAILABLE') return {key: 'liveVideoCameraUnavailable', tone: 'error'};
+    if (video.reason === 'PERMISSION_DENIED') return {key: camera ? 'liveVideoCameraPermission' : 'liveVideoPermissionDenied', tone: 'error'};
     return {key: 'liveVideoFailed', tone: 'error'};
   }
   if (phase === 'active' && video.source !== 'none') {
-    return {key: 'liveVideoSharingScreen', tone: 'normal'};
+    return {key: video.source === 'camera' ? 'liveVideoSharingCamera' : 'liveVideoSharingScreen', tone: 'normal'};
   }
   return null;
+}
+
+export type LiveTone = 'normal' | 'warn' | 'error';
+
+const ROBOT_STATES: Record<string, {key: ChatTextKey; tone: LiveTone}> = {
+  connecting: {key: 'liveRobotConnecting', tone: 'normal'},
+  ready: {key: 'liveRobotReady', tone: 'normal'},
+  moving: {key: 'liveRobotMoving', tone: 'normal'},
+  fallen: {key: 'liveRobotFallen', tone: 'error'},
+  stopped: {key: 'liveRobotStopped', tone: 'warn'},
+  unreachable: {key: 'liveRobotUnreachable', tone: 'error'},
+  unauthorized: {key: 'liveRobotUnauthorized', tone: 'error'},
+};
+const ROBOT_REASONS: Record<string, {key: ChatTextKey; tone: LiveTone}> = {
+  ROBOT_DISABLED: {key: 'liveRobotDisabled', tone: 'warn'},
+  ROBOT_NOT_CONFIGURED: {key: 'liveRobotNotConfigured', tone: 'warn'},
+  ROBOT_UNREACHABLE: {key: 'liveRobotUnreachable', tone: 'error'},
+  ROBOT_UNAUTHORIZED: {key: 'liveRobotUnauthorized', tone: 'error'},
+  ROBOT_STOPPED: {key: 'liveRobotStopped', tone: 'warn'},
+  ROBOT_NOT_READY: {key: 'liveRobotNotReady', tone: 'warn'},
+  ROBOT_REJECTED: {key: 'liveRobotRejected', tone: 'warn'},
+  CAMERA_UNAVAILABLE: {key: 'liveRobotCamera', tone: 'error'},
+};
+/** States that are the whole story: no reason code describes the robot better. */
+const ROBOT_FINAL = new Set(['fallen', 'unreachable', 'unauthorized']);
+
+/**
+ * The robot capsule: the link state the Audio Engine reported, as short copy with a tone. A reason
+ * code the engine attached (a refused command) is shown in place of `connecting`, `ready`, `moving`
+ * or `stopped`. An emergency stop that did not get through ([stopError], the snapshot's
+ * `robotStopError`) comes before everything else, with or without a link report: the robot may
+ * still be moving. Otherwise null without a report or for a state this app does not know: no state
+ * is shown before the engine says so.
+ */
+export function liveRobotStatus(robot: LiveRobotState | null | undefined, stopError?: string | null): {key: ChatTextKey; tone: LiveTone} | null {
+  if (stopError) return {key: 'liveRobotStopFailed', tone: 'error'};
+  if (!robot) return null;
+  const byState = ROBOT_STATES[robot.state];
+  if (byState && ROBOT_FINAL.has(robot.state)) return byState;
+  const byReason = robot.reason ? ROBOT_REASONS[robot.reason] : undefined;
+  if (byReason) return byReason;
+  if (robot.state === 'moving' && robot.motion === 'robot_recover') return {key: 'liveRobotRecovering', tone: 'normal'};
+  return byState ?? null;
+}
+
+/**
+ * The emergency stop button is on screen for the whole robot-mode conversation: from the settings
+ * read (`robotMode`), not from link reports, which are missing exactly while connecting, reconnecting
+ * or disconnected. A link report alone also shows it.
+ */
+export function liveRobotStopShown(state: Pick<LiveTalkState, 'robotMode' | 'robot'> | null | undefined): boolean {
+  return !!state && (state.robotMode === true || !!state.robot);
+}
+
+/** What the viewfinder's surface answered: `attached`, `idle`, or `error` with Taku Audio's code. */
+export type LivePreview = {state: 'attached' | 'idle' | 'error'; code: string};
+
+/** The viewfinder card is on screen while the camera is the Live video source (starting, running or masked). */
+export function liveViewfinderShown(video: LiveVideoState | null | undefined): boolean {
+  return video?.source === 'camera';
+}
+
+/** The engine draws the preview only while the camera is really running; the surface is lent for exactly that time. */
+export function liveViewfinderActive(video: LiveVideoState | null | undefined): boolean {
+  return video?.source === 'camera' && video.active && !video.masked;
+}
+
+/**
+ * What the viewfinder card says over its dark background while there is no picture: the camera is
+ * starting, paused, or the engine refused the preview (`retry` then offers another attempt). Null
+ * once the engine draws onto the surface.
+ */
+export function liveViewfinderNote(video: LiveVideoState | null | undefined, preview: LivePreview | null | undefined):
+  {key: ChatTextKey; tone: LiveTone; retry: boolean} | null {
+  if (!liveViewfinderShown(video)) return null;
+  if (!liveViewfinderActive(video)) {
+    return video?.masked ? {key: 'liveViewfinderPaused', tone: 'normal', retry: false} : {key: 'liveVideoSwitchingCamera', tone: 'normal', retry: false};
+  }
+  if (preview?.state === 'error') {
+    if (preview.code === 'PERMISSION_DENIED') return {key: 'liveVideoCameraPermission', tone: 'error', retry: true};
+    if (preview.code === 'CAMERA_UNAVAILABLE') return {key: 'liveVideoCameraUnavailable', tone: 'error', retry: true};
+    return {key: 'liveViewfinderFailed', tone: 'error', retry: true};
+  }
+  return preview?.state === 'attached' ? null : {key: 'liveVideoSwitchingCamera', tone: 'normal', retry: false};
+}
+
+/**
+ * The viewfinder card's size in dp. The engine draws the upright frame it sends, which is 9:16 with
+ * the phone upright and 16:9 on its side, so the card follows the window's orientation.
+ */
+export function liveViewfinderSize(window: {width: number; height: number}): {width: number; height: number} {
+  if (window.width > window.height) {
+    const height = Math.round(Math.min(Math.max(window.height * 0.42, 120), 220));
+    return {width: Math.round(height * 16 / 9), height};
+  }
+  const height = Math.round(Math.min(Math.max(window.height * 0.34, 180), 340));
+  return {width: Math.round(height * 9 / 16), height};
 }
 
 export type LiveConnectionBanner = {

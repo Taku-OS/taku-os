@@ -58,8 +58,9 @@ fun main() {
     val before = EngineConfig.requests.size
     val keywords = JSONArray(listOf("Hey Taku"))
     val invalid = listOf(
-        wake(), wake("alwaysOnWake" to false, "wakeMode" to "speech"), wake("keywords" to keywords),
-        wake("wakeMode" to "speech", "keywords" to keywords), wake("alwaysOnWake" to "true", "wakeMode" to "speech", "keywords" to keywords), wake("alwaysOnWake" to false, "wakeMode" to "loud", "keywords" to keywords),
+        wake(), wake("alwaysOnWake" to "true", "wakeMode" to "speech", "keywords" to keywords), wake("alwaysOnWake" to false, "wakeMode" to "loud", "keywords" to keywords),
+        wake("alwaysOnWake" to JSONObject.NULL), wake("wakeMode" to "loud"), wake("wakeMode" to 1), wake("keywords" to "Hey Taku"), wake("keywords" to JSONArray()),
+        wake("keywords" to JSONObject.NULL), wake("wakeMode" to "speech", "mode" to "speech"), wake("hotTimeoutSec" to 30),
         wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray()), wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray(listOf("Hello"))),
         wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray(listOf("Hey Taku", "Hey Taku"))),
         wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to keywords, "enabled" to true),
@@ -84,13 +85,72 @@ fun main() {
     check(call(2000, JSONObject().put("action", "wakeControl").put("mode", "resume").toString()).getString("code") == "WAKE_NOT_ARMED") { "wakeControl without an armed listener" }
     println("PASS AudioOpenAccessProviderTest: configureWake and wakeControl are gated by taku.control and validated before the broker")
 
+    // configureLiveStandby and configureWake are patches: every non-empty subset of their fields decodes to a command
+    // with exactly those fields, and exactly those reach the broker. Nothing else is read into the request.
+    fun subsets(fields: List<Pair<String, Any>>) = (1 until (1 shl fields.size)).map { mask -> fields.filterIndexed { index, _ -> mask and (1 shl index) != 0 } }
+    AlwaysOnWake.armed = false
+    val standbyFields = listOf<Pair<String, Any>>("enabled" to false, "hotTimeoutSec" to 30, "coldTimeoutSec" to 120, "lockScreenWakeEnabled" to false)
+    check(subsets(standbyFields).size == 15)
+    for (subset in subsets(standbyFields)) {
+        val arg = JSONObject().put("action", "configureLiveStandby").apply { subset.forEach { (k, v) -> put(k, v) } }
+        val given = subset.toMap()
+        check(AudioSettings.decode(arg.toString()) == AudioSettingsCommand.ConfigureLiveStandby(given["enabled"] as Boolean?, given["hotTimeoutSec"] as Int?,
+            given["coldTimeoutSec"] as Int?, given["lockScreenWakeEnabled"] as Boolean?)) { "decode $arg" }
+        EngineConfig.standby = AudioLiveStandby(enabled = true, hotTimeoutSec = 15, coldTimeoutSec = 60, lockScreenWakeEnabled = true)
+        val sent = EngineConfig.requests.size
+        answer = call(2000, arg.toString())
+        check(answer.getBoolean("ok") && EngineConfig.requests.size == sent + 1) { "one request for $arg: $answer" }
+        check(EngineConfig.requests.last().let { it.keySet() == given.keys + setOf("op", "action") && given.all { (k, v) -> it.get(k) == v } }) { "only the given fields are forwarded: ${EngineConfig.requests.last()}" }
+        val saved = answer.getJSONObject("result").getJSONObject("live").getJSONObject("standby")
+        for ((field, old) in listOf<Pair<String, Any>>("enabled" to true, "hotTimeoutSec" to 15, "coldTimeoutSec" to 60, "lockScreenWakeEnabled" to true))
+            check(saved.get(field) == (given[field] ?: old)) { "$field after $arg: $saved" }
+    }
+    val wakeFields = listOf<Pair<String, Any>>("alwaysOnWake" to true, "wakeMode" to "speech", "keywords" to JSONArray(listOf("嘿 Taku")))
+    check(subsets(wakeFields).size == 7)
+    for (subset in subsets(wakeFields)) {
+        val arg = JSONObject().put("action", "configureWake").apply { subset.forEach { (k, v) -> put(k, v) } }
+        val given = subset.toMap()
+        check(AudioSettings.decode(arg.toString()) == AudioSettingsCommand.ConfigureWake(given["alwaysOnWake"] as Boolean?, given["wakeMode"] as String?,
+            if ("keywords" in given) listOf("嘿 Taku") else null)) { "decode $arg" }
+        EngineConfig.standby = AudioLiveStandby(alwaysOnWake = false, wakeMode = "keyword", keywords = WakeKeywords.defaults)
+        val sent = EngineConfig.requests.size
+        answer = call(2000, arg.toString())
+        check(answer.getBoolean("ok")) { "$arg: $answer" }
+        // The engine reads the stored wake settings first (what a failed arming goes back to), then sends the patch.
+        check(EngineConfig.requests.drop(sent).map { it.getString("action") } == listOf("read", "configureWake")) { "requests for $arg" }
+        check(EngineConfig.requests.last().keySet() == given.keys + setOf("op", "action")) { "only the given fields are forwarded: ${EngineConfig.requests.last()}" }
+        val saved = answer.getJSONObject("result").getJSONObject("live").getJSONObject("standby")
+        check(saved.getBoolean("alwaysOnWake") == ("alwaysOnWake" in given) && saved.getString("wakeMode") == (if ("wakeMode" in given) "speech" else "keyword") &&
+            saved.getJSONArray("keywords").toString() == JSONArray(if ("keywords" in given) listOf("嘿 Taku") else WakeKeywords.defaults).toString()) { "merged after $arg: $saved" }
+        check(AlwaysOnWake.controlled.last() == ("alwaysOnWake" in given)) { "the listener follows the merged switch after $arg" }
+    }
+    // No field, an unknown field, a wrong type or null, and a value out of its own range are refused before the broker.
+    val reached = EngineConfig.requests.size
+    fun standby(vararg pairs: Pair<String, Any>) = JSONObject().put("action", "configureLiveStandby").apply { pairs.forEach { (k, v) -> put(k, v) } }.toString()
+    for (arg in listOf(standby(), standby("alwaysOnWake" to true), standby("enabled" to true, "fps" to 4), standby("enabled" to "true"), standby("enabled" to JSONObject.NULL),
+        standby("hotTimeoutSec" to 4), standby("hotTimeoutSec" to 121), standby("coldTimeoutSec" to 14), standby("coldTimeoutSec" to 601), standby("hotTimeoutSec" to 15.5),
+        standby("hotTimeoutSec" to "15"), standby("lockScreenWakeEnabled" to 1), standby("enabled" to true, "hotTimeoutSec" to 15, "coldTimeoutSec" to 60, "lockScreenWakeEnabled" to true, "extra" to 1))) {
+        answer = call(2000, arg)
+        check(answer.getString("code") == "INVALID_ARGUMENT") { "rejected $arg: $answer" }
+    }
+    for (build in listOf({ AudioSettings.liveStandby() }, { AudioSettings.wake() }, { AudioSettings.liveStandby(hotTimeoutSec = 200) }, { AudioSettings.wake(mode = "loud") },
+        { AudioSettings.wake(keywords = emptyList()) }, { AudioSettings.wake(keywords = listOf("Hello")) }))
+        try { build(); error("accepted") } catch (e: AudioSettingsFailure) { check(e.code == "INVALID_ARGUMENT") }
+    check(EngineConfig.requests.size == reached) { "refused patches never reach the broker" }
+    // The caller rule is the one of every ordinary setting: a granted app may send a patch, an app without the grant may not.
+    permissions.allowed = true
+    check(call(thirdParty, standby("hotTimeoutSec" to 20)).getBoolean("ok") && call(thirdParty, wake("wakeMode" to "keyword")).getBoolean("ok")) { "granted app" }
+    permissions.allowed = false
+    check(call(thirdParty, standby("hotTimeoutSec" to 20)).getString("code") == "PERMISSION_DENIED" && call(thirdParty, wake("wakeMode" to "keyword")).getString("code") == "PERMISSION_DENIED") { "app without the grant" }
+    println("PASS standby and wake patches: all 15 and 7 field subsets decode and are forwarded exactly; an empty, unknown, mistyped or out-of-range patch is INVALID_ARGUMENT")
+
     // A failed arm rolls back only what that request read: alone it restores the previous wake settings, and
     // when another caller (GUI vs Agent) saves wake settings meanwhile, the later successful write survives.
     val original = AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults)
     AudioSettings.execute(context, original)
     AlwaysOnWake.onControl = { enabled -> if (enabled) throw IllegalStateException("service refused") }
-    val refused = runCatching { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku"))) }
-    check((refused.exceptionOrNull() as? AudioSettingsFailure)?.code == "CONFIG_UNAVAILABLE") { "refused arm reported: $refused" }
+    val refusedArm = runCatching { AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku"))) }
+    check((refusedArm.exceptionOrNull() as? AudioSettingsFailure)?.code == "CONFIG_UNAVAILABLE") { "refused arm reported: $refusedArm" }
     check(EngineConfig.standby.let { !it.alwaysOnWake && it.wakeMode == "keyword" && it.keywords == WakeKeywords.defaults }) {
         "refused arm leaves the previous settings: ${EngineConfig.standby}"
     }
@@ -118,6 +178,52 @@ fun main() {
     }
     println("PASS AudioOpenAccessProviderTest: a failed wake arm restores its own read and never a later caller's saved settings")
 
+    // The same with patches. `failing` is refused at the service step while `later` is sent by another caller;
+    // only the first request's arming is refused. Whatever `later` saved stays, and the listener ends where the
+    // saved switch is.
+    fun race(start: AudioLiveStandby, failing: AudioSettingsCommand.ConfigureWake, later: AudioSettingsCommand.ConfigureWake, expect: AudioLiveStandby, what: String) {
+        EngineConfig.standby = start; AlwaysOnWake.armed = start.alwaysOnWake
+        val inControl = java.util.concurrent.CountDownLatch(1)
+        val saved = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicReference<Thread>()
+        AlwaysOnWake.onControl = { enabled ->
+            if (enabled && Thread.currentThread() === first.get()) {
+                inControl.countDown()
+                saved.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                throw IllegalStateException("service refused")
+            }
+        }
+        val outcome = java.util.concurrent.atomic.AtomicReference<Result<AudioSettingsSnapshot>>()
+        val laterOutcome = java.util.concurrent.atomic.AtomicReference<Result<AudioSettingsSnapshot>>()
+        val a = Thread { outcome.set(runCatching { AudioSettings.execute(context, failing) }) }
+        first.set(a); a.start()
+        check(inControl.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "$what: the first request reached the service step" }
+        val b = Thread { laterOutcome.set(runCatching { AudioSettings.execute(context, later) }); saved.countDown() }
+        b.start()
+        a.join(5_000); b.join(5_000)
+        check(!a.isAlive && !b.isAlive) { "$what: both wake requests finished" }
+        AlwaysOnWake.onControl = null
+        check((outcome.get().exceptionOrNull() as? AudioSettingsFailure)?.code == "CONFIG_UNAVAILABLE") { "$what: the refused arm is reported: ${outcome.get()}" }
+        check(laterOutcome.get().isSuccess) { "$what: the later request succeeds: ${laterOutcome.get()}" }
+        check(EngineConfig.standby.let { it.alwaysOnWake == expect.alwaysOnWake && it.wakeMode == expect.wakeMode && it.keywords == expect.keywords }) { "$what: ${EngineConfig.standby}" }
+        check(AlwaysOnWake.controlled.last() == expect.alwaysOnWake && AlwaysOnWake.armed == expect.alwaysOnWake) { "$what: the listener matches the saved switch" }
+    }
+    val off = AudioLiveStandby(alwaysOnWake = false, wakeMode = "keyword", keywords = WakeKeywords.defaults)
+    val on = off.copy(alwaysOnWake = true)
+    // A refused patch that also set the mode, while another caller saves the mode and the keywords.
+    race(off, AudioSettings.wake(enabled = true, mode = "speech"), AudioSettings.wake(mode = "speech", keywords = listOf("Hey Taku")),
+        off.copy(wakeMode = "speech", keywords = listOf("Hey Taku")), "a refused switch-and-mode patch against a later mode-and-keywords patch")
+    // Two patches of different fields: the keywords stay, and the later patch does not arm from the switch that is going back.
+    race(off, AudioSettings.wake(enabled = true), AudioSettings.wake(keywords = listOf("嘿 Taku")),
+        off.copy(keywords = listOf("嘿 Taku")), "a refused switch patch against a later keywords patch")
+    // A single-field patch refused on a listener that is on, while an old client sends every field.
+    race(on, AudioSettings.wake(mode = "speech"), AudioSettingsCommand.ConfigureWake(true, "speech", listOf("Hey Taku")),
+        on.copy(wakeMode = "speech", keywords = listOf("Hey Taku")), "a refused mode patch against a later full save")
+    // An old client's full save refused, while a single field is patched.
+    race(off, AudioSettingsCommand.ConfigureWake(true, "speech", listOf("嘿 Taku")), AudioSettings.wake(keywords = listOf("Hey Taku")),
+        off.copy(keywords = listOf("Hey Taku")), "a refused full save against a later keywords patch")
+    AlwaysOnWake.armed = false
+    println("PASS AudioOpenAccessProviderTest: a refused wake patch or full save never undoes what a later patch or full save stored, and the listener follows the saved switch")
     // The notification's Stop only turns listening off. It reads mode and keywords inside the wake lock, so a
     // change saved by the GUI or an Agent while Stop waits is kept rather than written back to an older value.
     AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
@@ -143,19 +249,20 @@ fun main() {
     check(EngineConfig.requests.count { it.optString("action") == "configureWake" } == writes) { "Stop with listening already off saves nothing" }
     println("PASS AudioOpenAccessProviderTest: notification Stop turns listening off and keeps the latest saved wake mode and keywords")
 
-    // The Taku Audio page edits one field at a time. A page that last read keyword + both keywords turns the
+    // The Taku Audio page edits one field at a time, with the commands its controls send (AudioSettingsEdits:
+    // a configureWake patch of that field). A page that last read keyword + both keywords turns the
     // switch on after an Agent saved speech + one keyword: the Agent's mode and keywords are kept.
     AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults))
     AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "speech", listOf("嘿 Taku")))
-    AudioSettings.execute(context, AudioSettingsCommand.EditWake(enabled = true))
+    AudioSettings.execute(context, AudioSettingsEdits.wakeEnabled(true))
     check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("嘿 Taku") }) {
         "page switch keeps the newer saved mode and keywords: ${EngineConfig.standby}"
     }
-    AudioSettings.execute(context, AudioSettingsCommand.EditWake(keywords = listOf("Hey Taku")))
+    AudioSettings.execute(context, AudioSettingsEdits.wakeKeywords(listOf("Hey Taku")))
     check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "speech" && it.keywords == listOf("Hey Taku") }) {
         "page keyword choice keeps the saved switch and mode: ${EngineConfig.standby}"
     }
-    AudioSettings.execute(context, AudioSettingsCommand.EditWake(mode = "keyword"))
+    AudioSettings.execute(context, AudioSettingsEdits.wakeMode("keyword"))
     check(EngineConfig.standby.let { it.alwaysOnWake && it.wakeMode == "keyword" && it.keywords == listOf("Hey Taku") }) {
         "page mode choice keeps the saved switch and keywords: ${EngineConfig.standby}"
     }
@@ -167,7 +274,7 @@ fun main() {
     val agent = Thread({ AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "speech", listOf("Hey Taku"))) }, "agent")
     agent.start()
     check(agentSaving.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Agent save reached the service step" }
-    val page = Thread { AudioSettings.execute(context, AudioSettingsCommand.EditWake(enabled = true)) }
+    val page = Thread { AudioSettings.execute(context, AudioSettingsEdits.wakeEnabled(true)) }
     page.start()
     Thread.sleep(100)
     agentRelease.countDown()
@@ -198,4 +305,40 @@ fun main() {
     check(live(2000, "transitions").getJSONObject("result").has("wake")) { "transitions view carries wake state" }
     for (arg in listOf(null, "", "counters")) check(live(2000, arg).getString("code") == "INVALID_ARGUMENT") { "unknown live view $arg" }
     println("PASS AudioOpenAccessProviderTest: live ear exposes wake front-end counters behind taku.control")
+
+    // `preview`: the camera viewfinder. Live camera content, so a taku.control grant is not enough.
+    fun surfaceExtras(surface: android.view.Surface?, width: Int, height: Int) = android.os.Bundle().apply {
+        surface?.let { putParcelable("surface", it) }; putInt("width", width); putInt("height", height)
+    }
+    fun preview(uid: Int, arg: String?, extras: android.os.Bundle?): JSONObject {
+        Binder.caller = uid
+        return JSONObject(provider.call("preview", arg, extras).getString("result")!!)
+    }
+    permissions.allowed = true
+    val refused = android.view.Surface()
+    val refusedExtras = surfaceExtras(refused, 720, 1280)
+    answer = preview(thirdParty, "attach", refusedExtras)
+    check(answer.getString("code") == "PERMISSION_DENIED" && LiveViewfinder.attached.isEmpty()) { "granted app refused: $answer" }
+    check(refusedExtras.reads == 0 && !refused.released) { "a refused caller's bundle is never unparcelled: ${refusedExtras.reads} reads" }
+    check(preview(thirdParty, "detach", null).getString("code") == "PERMISSION_DENIED" && LiveViewfinder.detached == 0) { "detach is gated too" }
+    for (uid in listOf(0, 1000, 2000, platform)) {
+        val surface = android.view.Surface()
+        answer = preview(uid, "attach", surfaceExtras(surface, 720, 1280))
+        check(answer.getBoolean("ok") && answer.length() == 1 && LiveViewfinder.attached.last() == Triple(surface, 720, 1280) && !surface.released) { "uid $uid attaches: $answer" }
+    }
+    check(preview(platform, "detach", null).getBoolean("ok") && LiveViewfinder.detached == 1) { "detach reaches the viewfinder" }
+    // No camera running: the engine's own answer is passed on and the surface is not kept.
+    LiveViewfinder.code = "CAMERA_UNAVAILABLE"
+    val unused = android.view.Surface()
+    answer = preview(platform, "attach", surfaceExtras(unused, 720, 1280))
+    check(!answer.getBoolean("ok") && answer.getString("code") == "CAMERA_UNAVAILABLE" && unused.released) { "camera off: $answer" }
+    LiveViewfinder.code = null
+    val attachedBefore = LiveViewfinder.attached.size
+    val malformed = android.view.Surface()
+    for ((arg, extras) in listOf<Pair<String?, android.os.Bundle?>>("attach" to null, "attach" to surfaceExtras(null, 720, 1280),
+        "attach" to surfaceExtras(malformed, 0, 1280), "attach" to surfaceExtras(malformed, 720, 9000), "detach" to surfaceExtras(null, 1, 1),
+        "start" to null, null to null))
+        check(preview(2000, arg, extras).getString("code") == "INVALID_ARGUMENT") { "malformed preview $arg" }
+    check(malformed.released && LiveViewfinder.attached.size == attachedBefore && LiveViewfinder.detached == 1) { "malformed calls never reach the viewfinder" }
+    println("PASS AudioOpenAccessProviderTest: preview attach/detach limited to CLI and platform callers; camera-off and malformed calls refused")
 }

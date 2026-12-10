@@ -33,7 +33,7 @@ internal object LiveIslandCard {
     val output: String?,
     val task: String?,
     val standby: String = "active",
-    /** Shared video: `none` or `screen`; [videoMasked] means frames are withheld. */
+    /** Shared video: `none`, `screen` or `camera`; [videoMasked] means frames are withheld. */
     val videoSource: String = "none",
     val videoActive: Boolean = false,
     val videoMasked: Boolean = false,
@@ -52,9 +52,12 @@ internal object LiveIslandCard {
     /** In cold standby, what reconnects: `speech`, or (`keyword`, the default) saying [wakeWord]. */
     val wakeMode: String? = null,
     val wakeWord: String? = null,
+    /** The robot link state the Audio Engine reported (`moving`, `stopped`, `unreachable`, ...); null outside robot mode. */
+    val robot: String? = null,
   ) {
-    /** The screen is being sent right now; the capsule must always say so (D1). */
+    /** The screen or the camera is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
+    val camera get() = sharing && videoSource == "camera"
     /**
      * The conversation is reconnecting: Live Talk's own retry (`connecting`, phase `reconnecting`) or a
      * reconnect inside the Audio Engine, which keeps the conversation `active` and reports it only as
@@ -68,12 +71,23 @@ internal object LiveIslandCard {
     }
   }
 
+  /** What the capsule says about the robot; null when its state needs no word here (`connecting`, `ready`). */
+  private fun robotStatus(view: View): Pair<String, String>? = when (view.robot) {
+    "moving" -> "Robot moving" to "机器人移动中"
+    "fallen" -> "Robot fell" to "机器人跌倒"
+    "stopped" -> "Robot stopped" to "机器人已停止"
+    "unreachable", "unauthorized" -> "Robot offline" to "机器人离线"
+    else -> null
+  }
+
   /** Short capsule text (SystemUI allows 1–16 characters). */
   fun status(view: View): String = view.text(when {
     view.reconnecting -> "Reconnecting" to "重连中"
     view.lifecycle == "connecting" -> "Connecting" to "连接中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Disconnected" to "已断开"
+    view.camera -> "Camera on" to "相机已开启"
     view.sharing -> "Sharing" to "共享中"
+    robotStatus(view) != null -> robotStatus(view)!!
     view.muted -> "Muted" to "已静音"
     view.standby != "active" -> "Standby" to "待机"
     view.playback == "speaking" -> "Speaking" to "说话中"
@@ -84,6 +98,7 @@ internal object LiveIslandCard {
   fun title(view: View): String = view.text(when {
     view.reconnecting -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Taku Live disconnected" to "Taku 实时语音已断开"
+    view.camera -> "Taku Live · camera on" to "Taku 实时语音 · 相机已开启"
     view.sharing -> "Taku Live · sharing screen" to "Taku 实时语音 · 正在共享屏幕"
     view.videoMasked && view.videoReason == "FLAG_SECURE" -> "Taku Live · protected screen" to "Taku 实时语音 · 受保护画面"
     view.muted -> "Taku Live · microphone paused" to "Taku 实时语音 · 麦克风已暂停"
@@ -108,6 +123,8 @@ internal object LiveIslandCard {
     })
     view.videoMasked && view.videoReason == "FLAG_SECURE" -> view.text("Screen sharing is paused for protected content." to "当前内容受保护，屏幕共享已暂停。")
     view.videoReason == "NETWORK_THROTTLED" && !view.videoActive -> view.text("Video paused due to slow network; audio continues." to "网络较慢，视频已暂停，语音继续。")
+    view.camera && view.input.isNullOrBlank() && view.output.isNullOrBlank() -> view.text(
+      "Taku sees through the back camera. Open the conversation to stop." to "Taku 正在通过后置相机观看。打开对话可停止。")
     view.sharing && view.input.isNullOrBlank() && view.output.isNullOrBlank() -> view.text(
       "Taku sees your screen. Open the conversation to stop." to "Taku 正在看你的屏幕。打开对话可停止。")
     !view.output.isNullOrBlank() && view.playback == "speaking" -> view.output

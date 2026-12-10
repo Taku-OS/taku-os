@@ -168,12 +168,20 @@ and audio status. Opening it starts no recording or inference. OpenRouter
 keys and global AI remain in Taku AI.
 
 Use the same root settings owner as the Audio GUI through standard device-local
-content calls. No assistant permission or private socket access is needed.
+content calls. No private socket access is needed.
 
-The provider is exported without a caller permission. Any installed device-local
-app can use these settings commands, including replacing or removing a fal or
-Gemini key, selecting the Live Talk provider, and changing voice policy. Public
-reads return only masked key status. The runtime credential channel stays private.
+The provider is exported, and it checks the caller of every call itself. Root,
+system, shell (UID 0, 1000, 2000), Taku Audio and platform-signed components may
+use every command. Any other app needs a `taku.control` grant from App
+Permission Center (`content://org.agentos.assistant.permissions`) and gets
+`PERMISSION_DENIED` without it. Even with the grant, an app cannot save or remove
+a key or the robot token (`saveFalKey`, `removeFalKey`, `saveLiveKey`,
+`removeLiveKey`, `saveMossKey`, `removeMossKey`, `saveRobotToken`,
+`removeRobotToken`) and cannot change the robot gateway address; those also
+return `PERMISSION_DENIED`. With the grant it can read, select the Live Talk
+provider and translation model, and change voice policy, standby, wake, reading
+and dictation settings. Reads return only masked key status. The runtime
+credential channel stays private.
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
@@ -187,6 +195,9 @@ content call --uri content://org.agentos.audio.open-access --method settings --a
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeLiveKey"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeMossKey"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveRobotToken","key":"ROBOT_GATEWAY_TOKEN"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeRobotToken"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeFalKey"}'
 ```
 
@@ -247,8 +258,11 @@ of the running engine process (reset when it restarts): `source`
 | `removeLiveKey` | None. Removes only the Gemini key. |
 | `saveMossKey` | `key`, one string containing a MOSS-Live API key. |
 | `removeMossKey` | None. Removes only the MOSS-Live key. |
-| `configureLiveStandby` | `enabled`, `lockScreenWakeEnabled` (booleans), `hotTimeoutSec` (integer 5–120), `coldTimeoutSec` (integer 15–600). |
-| `configureWake` | `alwaysOnWake` (boolean), `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords` (a unique nonempty subset of `["Hey Taku","嘿 Taku"]`). |
+| `configureLiveRobot` | Any one, two or all three of `enabled` (boolean), `endpoint` (string) and `fps` (integer 1–5); a field left out keeps its saved value. An `endpoint` that differs from the saved address is for trusted callers only. See Live Talk camera and robot remote control below. |
+| `saveRobotToken` | `key`, one string containing the robot gateway's bearer token (1–256 printable ASCII characters, no commas, not trimmed). Trusted callers only. |
+| `removeRobotToken` | None. Removes only the robot gateway token. Trusted callers only. |
+| `configureLiveStandby` | Any one or more of `enabled`, `lockScreenWakeEnabled` (booleans), `hotTimeoutSec` (integer 5–120) and `coldTimeoutSec` (integer 15–600); a field left out keeps its saved value. |
+| `configureWake` | Any one or more of `alwaysOnWake` (boolean), `wakeMode` (`keyword` or `speech`; `speech` applies to cold standby only) and `keywords` (a unique nonempty subset of `["Hey Taku","嘿 Taku"]`); a field left out keeps its saved value, and `keywords`, when sent, replaces the whole list. |
 | `wakeControl` | `mode`: `pause` or `resume` for an armed always-on listener. |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, `voiceId`, and `speed`. |
@@ -260,9 +274,22 @@ The shared root validator accepts `zh-CN` and `en-US`. It accepts `voiceId` as
 the language followed by `-local-` and one to three digits. The GUI offers its
 narrower shipped VoiceCatalog choices. Use a voice available on that page.
 `speed` is a finite JSON number from 0.5 through 2.0. Reset removes only the
-selected language's override. Missing fields, extra fields, unknown actions,
-wrong JSON types, invalid voices, and invalid values fail before any write.
+selected language's override. Missing fields (except in the three patch actions
+below), extra fields, unknown actions, wrong JSON types, invalid voices, and
+invalid values fail before any write.
 The API cannot select arbitrary operations, providers, files, or runtime sessions.
+
+`configureLiveStandby` and `configureWake` are patches, like
+`configureLiveRobot`. Send only the field you are changing; sending back the
+others from an earlier read can undo a change made on the Taku Audio page in
+between. A field left out keeps its saved value, or the default a read reports
+when nothing is saved. The merged value is validated as a whole and saved in one
+step. A command with none of its fields is `INVALID_ARGUMENT`:
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveStandby","lockScreenWakeEnabled":false}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureWake","alwaysOnWake":false}'
+```
 
 Always-on wake (`configureWake` with `alwaysOnWake:true`) starts microphone
 listening, so it has preconditions the other actions do not. The phone must be
@@ -295,7 +322,7 @@ and `dictation`.
 `reading` maps language IDs to `{voiceId,speed}`. `fal` contains `configured`,
 `masked`, `model`, `models` with `{id,name}` entries, `realtimeAvailable:false`, and
 `error`, which is null, `KEY_UNREADABLE`, or `MODEL_UNREADABLE`. `masked` is null
-when no readable key exists. Both key setters trim whitespace at the ends,
+when no readable key exists. The fal, Gemini and MOSS key setters trim whitespace at the ends,
 require 1 through 4096 characters, and reject internal whitespace, control
 characters, and commas. Reading or saving settings makes no provider validation
 call and does not require OpenRouter or a model catalog refresh. Key replacement
@@ -313,6 +340,118 @@ ROM builds pre-grant `RECORD_AUDIO` and `POST_NOTIFICATIONS` to `org.agentos.aud
 (`fixed="false"`), and `audio.capabilities` reports `CAPTURE_VIDEO_OUTPUT` alongside
 microphone permissions. Never pass API keys via `adb shell content call` on
 shared logs; configure keys through Taku Audio settings (`org.agentos.audio/.AudioHomeActivity`).
+
+### Live Talk camera and robot remote control
+
+With MOSS-Live, Live Talk can send the phone's back camera instead of the screen
+and drive a MOZI robot through its HTTP gateway. Taku Audio's page and these
+commands build the same settings commands, so the validation is the same.
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":false}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","fps":2}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","endpoint":"http://192.168.1.20:8785"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":false,"endpoint":""}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveRobotToken","key":"ROBOT_GATEWAY_TOKEN"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeRobotToken"}'
+content call --uri content://org.agentos.audio.open-access --method robot --arg status
+content call --uri content://org.agentos.audio.open-access --method robot --arg stop
+content call --uri content://org.agentos.agent.home-assistant --method assistant/live-get
+content call --uri content://org.agentos.agent.home-assistant --method assistant/live-set-video --arg '{"sessionId":"SESSION_ID","source":"camera"}'
+content call --uri content://org.agentos.agent.home-assistant --method assistant/live-robot-stop
+```
+
+`live.robot` in the snapshot is `{enabled, endpoint, tokenConfigured, tokenMasked, fps}`,
+by default `false`, `""`, `false`, null and 4. `configureLiveRobot` is a patch:
+it takes any one, two or all three of `enabled`, `endpoint` and `fps`, and a
+field left out keeps its saved value. Send only the field you are changing;
+sending back the others from an earlier read can undo a change made on the Taku
+Audio page in between. The merged value is validated as a whole and saved in one
+step. A command with none of the three fields is `INVALID_ARGUMENT`:
+
+| Field | Rule |
+| --- | --- |
+| `enabled` | JSON boolean. `true` returns `INVALID_ARGUMENT` while the address, sent or saved, is empty; so does clearing the address while robot control stays on. |
+| `endpoint` | `http://` or `https://`, a host (DNS name, IPv4 address or bracketed IPv6 address) and an optional port (1–65535); at most 200 printable ASCII characters without spaces; `""` clears it. A path other than a single trailing `/`, a query, a fragment or a `user@` part is refused. Plain `http` only for loopback (`127.0.0.0/8`, `localhost`, `[::1]`), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local (`169.254.0.0/16`, `[fe80::…]`) and `.local` names; `https` for any host. Saved and returned in canonical form: scheme and host in lower case, the trailing `/` dropped. |
+| `fps` | JSON integer 1–5: camera frames per second sent in robot mode. |
+
+`saveRobotToken` takes the bearer token the gateway prints at startup: 1 through
+256 printable ASCII characters (`0x21`–`0x7E`) without commas. It is not trimmed,
+so a space or line break at either end returns `INVALID_ARGUMENT`. The token is
+write-only. A read returns `tokenConfigured` and `tokenMasked`: `"•••• "` plus the
+last four characters for a token longer than eight characters, `"••••"` alone
+for a shorter one, null without a readable token. No command returns the token,
+and it is kept out of snapshots, logs and error messages. It is stored in the
+private root credential store beside the voice keys; the address, switch and
+`fps` are stored with the other audio settings. Saving or removing the token
+leaves those three unchanged. A refused command saves nothing.
+
+Robot mode runs only when `enabled` is true, `endpoint` is nonempty,
+`tokenConfigured` is true and `live.profileId` is `moss-live`. A changed setting
+reaches the Audio Engine through the same settings subscription as the other
+voice settings and applies to the next Live Talk session. A running robot
+session stops the robot and ends its robot mode when robot control is turned
+off, another Live provider is selected, the address changes, or the token is
+saved or removed.
+
+Method `robot` with `status` returns `{ok:true,result:{state,reason,endpoint,enabled}}`.
+`state` is `off` (`reason` `ROBOT_DISABLED` or `ROBOT_NOT_CONFIGURED`) when robot
+mode cannot run, else the link state `connecting`, `ready`, `moving`, `fallen`,
+`stopped`, `unreachable` or `unauthorized`, with `reason` `""` or a code from the
+table. `stop` sends the gateway's stop now (up to three tries, 250 ms apart) and
+returns `{ok:true,result:{action:"stop",state}}` once the gateway confirmed it;
+there `state` is the gateway's robot state object (`mozi_mode`, `is_moving`,
+`fallen`, `active_motion`, `active_gesture`, `vision_only`, `nav_status`, as
+sent) or null. An unconfirmed stop is `{ok:false,code,message}`. Agents have no
+command that moves the robot: the gateway's motion routes, `gesture` included,
+are called only by the Audio Engine for the model.
+
+`assistant/live-robot-stop` is the same emergency stop through Taku Agent.
+`sessionId` is optional. Success adds `result.robotStop` as `{ok:true,via,state}`:
+`via` is `session` (the open Live Talk session sent the stop; `state` is null and
+the outcome follows in `result.liveTalk.robot`) or `provider` (Taku Audio's
+`robot stop` confirmed it; `state` is the gateway state object). A failure
+carries the `robot stop` code or `ENGINE_UNAVAILABLE`. `assistant/live-get`
+reports `result.liveTalk.robot` as `{state,reason,motion}` or null, plus
+`robotMode`, `robotStopError` and `cameraEpoch`. `assistant/live-set-video`
+accepts `source` `none`, `screen` or `camera`; `screen` and `camera` need an
+awake, unlocked phone (`DEVICE_LOCKED`). See "Live Talk camera and robot remote
+control" in [Taku open access](../taku-open-access/SKILL.md) for the state
+table, the session fields and what to do after each code.
+
+| Code | Meaning |
+| --- | --- |
+| `ROBOT_DISABLED` | `live.robot.enabled` is false, or the Live provider is not `moss-live`. |
+| `ROBOT_NOT_CONFIGURED` | The gateway address is empty, or no token can be read (none saved, unreadable, or Voice AI is switched off). |
+| `ROBOT_UNREACHABLE` | The gateway did not answer usably: connection failure, timeout, a 5xx reply, or a stop that is still unconfirmed. |
+| `ROBOT_UNAUTHORIZED` | The gateway refused the token (401 or 403). The token it printed at startup has to be saved again. |
+| `ROBOT_STOPPED` | A stop ended or pre-empted the motion, or the user's stop still holds until the user gives a new instruction. |
+| `ROBOT_NOT_READY` | The robot cannot move now, for example fallen, disarmed or in emergency stop. |
+| `ROBOT_REJECTED` | The gateway or the phone refused the request (other 4xx, or an argument out of range). |
+| `CAMERA_UNAVAILABLE` | The camera cannot be opened, or a robot motion was refused because the camera picture is not being sent. |
+| `ENGINE_UNAVAILABLE` | `assistant/live-robot-stop` only: Taku Audio did not answer. |
+| `PERMISSION_DENIED` | The caller lacks the grant, or an app tried to save or remove the token or to change the address. |
+| `INVALID_ARGUMENT` | A field is missing, extra, of the wrong type or out of range; nothing was saved. |
+
+UID 0, 1000 and 2000 and platform-signed components call these directly. A
+third-party app (UID 10000 or higher without the platform signature) needs a
+`taku.control` grant from App Permission Center
+(`content://org.agentos.assistant.permissions`, default `deny`) for `read`,
+`robot` `status` / `stop` and for a `configureLiveRobot` that has no `endpoint`
+or repeats the saved address, changing only `enabled` or `fps`. It always gets
+`PERMISSION_DENIED` for `saveRobotToken`, `removeRobotToken` and a
+`configureLiveRobot` whose `endpoint` sets, changes or clears the saved address,
+because the address decides where the token is sent. `assistant/live-robot-stop` needs `taku.control`; `assistant/live-get`,
+`assistant/live-set-video` and the other `assistant/live-*` actions need
+`taku.root`.
+
+Not available: reading the token back; the camera viewfinder (method `preview`
+needs an `android.view.Surface` in its extras, which `content call` cannot pass,
+and it is limited to trusted callers); the camera frames;
+robot pose, obstacle or range data; and direct robot motion commands, which only
+the Live Talk model issues.
 
 You can select any provider before saving its key. The selection applies to
 the next Live Talk open, including reconnect. Live Talk has no automatic provider

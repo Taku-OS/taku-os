@@ -5,11 +5,17 @@ import {settleEntryWake} from './liveEntryWake.ts';
 
 type Caption = {text: string; final: boolean};
 export type LiveVideoState = {
-  source: 'none' | 'screen';
+  source: 'none' | 'screen' | 'camera';
   active: boolean;
   masked: boolean;
   reason: string | null;
   phase?: 'off' | 'switching' | 'active' | 'paused' | 'masked' | 'error';
+};
+/** The robot link as the Audio Engine reports it in robot mode; `reason` is an engine code or empty, `motion` the running robot tool or empty. */
+export type LiveRobotState = {
+  state: 'connecting' | 'ready' | 'moving' | 'fallen' | 'stopped' | 'unreachable' | 'unauthorized' | (string & {});
+  reason: string;
+  motion: string;
 };
 export type LiveConnectionState = {
   phase: 'idle' | 'connecting' | 'handshaking' | 'connected' | 'reconnecting' | 'disconnected' | 'failed';
@@ -36,8 +42,16 @@ export type LiveTalkState = {
   task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null} | null;
   /** All tasks this session tracks (older ones keep running beside the newest, at most 8). */
   tasks?: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null}[];
-  /** Shared screen; `masked` means frames are withheld for privacy. */
+  /** Shared screen or camera; `masked` means frames are withheld for privacy. */
   video?: LiveVideoState;
+  /** Robot mode: the robot link; null or absent outside robot mode, before the engine's first report and while not connected. */
+  robot?: LiveRobotState | null;
+  /** This conversation runs in robot mode (Taku Audio's setting read at entry, or a reported robot link); it holds while reconnecting or disconnected. */
+  robotMode?: boolean;
+  /** The code of the last emergency stop that did not get through; null once one does or the robot reports another state. */
+  robotStopError?: string | null;
+  /** Bumped whenever the engine reports the camera starting or running: the viewfinder lends its surface again. */
+  cameraEpoch?: number;
   /** Connection phase, auto-reconnect attempts, RTT and signal quality. */
   connection?: LiveConnectionState;
   /** Two-level standby reported by the Audio Engine. */
@@ -57,6 +71,8 @@ type Snapshot = {liveTalk: LiveTalkState | null};
 type Bridge = {
   liveState(): Promise<string>;
   liveAction(method: string, params: string): Promise<string>;
+  /** `assistant/live-robot-stop` on its own native queue, never behind another call. */
+  liveRobotStop(params: string): Promise<string>;
   addListener(event: 'onLiveTalk', listener: (event: {json: string}) => void): {remove(): void};
 };
 const native = requireOptionalNativeModule<Bridge>('TakuVoice');
@@ -72,7 +88,8 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   }, []);
   const action = useCallback(async (method: string, params: object) => {
     if (!native) throw new Error('Live Talk is not available');
-    const response = JSON.parse(await native.liveAction(method, JSON.stringify(params)));
+    const body = JSON.stringify(params);
+    const response = JSON.parse(await (method === 'assistant/live-robot-stop' ? native.liveRobotStop(body) : native.liveAction(method, body)));
     if (!response?.ok) throw Object.assign(new Error(response?.message || 'Live Talk did not respond'), {code: response?.code});
     accept(response.result);
   }, [accept]);
@@ -122,10 +139,16 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
     state, active,
     start: () => action('assistant/live-start', {threadId}),
     stop: () => { if (active && state) stopSession(state.sessionId); },
-    setVideo: (source: 'none' | 'screen') => state && active
+    setVideo: (source: 'none' | 'screen' | 'camera') => state && active
       ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),
     toggleMic: () => state && active
       ? action('assistant/live-set-mic', {sessionId: state.sessionId, muted: !state.muted}) : Promise.resolve(),
+    /**
+     * Emergency stop for the robot. It names the session the snapshot shows when there is one, and is
+     * sent without one too: native stops the robot through Taku Audio either way, so a press is never
+     * dropped. It rejects with the real code (`ROBOT_UNREACHABLE`, ...) when the stop did not get through.
+     */
+    robotStop: () => action('assistant/live-robot-stop', state ? {sessionId: state.sessionId} : {}),
     /** Reconnects a cold standby now (the page's tap-to-reconnect). */
     wake: () => state && active && state.standbyState === 'cold_standby' ? wake(state.sessionId) : Promise.resolve(),
   };

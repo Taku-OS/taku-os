@@ -37,16 +37,34 @@ final class AudioConfigBridge {
   new ArrayBlockingQueue<>(REQUEST_QUEUE),r->{Thread t=new Thread(r,"audio-config-peer");t.setDaemon(true);return t;});
  static final Semaphore SUBSCRIPTIONS=new Semaphore(MAX_SUBSCRIPTIONS);
  private static void closeQuietly(LocalSocket socket){try{socket.close();}catch(IOException ignored){}}
- private static boolean trusted(int uid)throws Exception {
-  Object pm=Class.forName("android.app.ActivityThread").getDeclaredMethod("getPackageManager").invoke(null);
+ /** The two package manager answers the caller check needs. */
+ interface Packages { String[] forUid(int uid)throws Exception; int signatures(int uid,int other)throws Exception; }
+ interface PackagesLookup { Packages get()throws Exception; }
+ /**
+  * Asks the service manager for the package manager on every check. ActivityThread.getPackageManager()
+  * keeps its first proxy for the life of the process; once system_server restarts that proxy is dead,
+  * every check throws, and the engine gets no answer until the broker itself is restarted.
+  */
+ static final PackagesLookup SYSTEM_PACKAGES=()->{
+  Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"package");
+  if(binder==null)throw new IOException("The package manager is not registered");
   Class<?> api=Class.forName("android.content.pm.IPackageManager");
-  String[] packages=(String[])api.getMethod("getPackagesForUid",int.class).invoke(pm,uid);
-  if(packages==null||packages.length!=1||!packages[0].equals("org.agentos.audio"))return false;
-  for(Method method:api.getMethods())if(method.getName().equals("checkUidSignatures")) {
-   Object result=method.getParameterCount()==2?method.invoke(pm,uid,1000):method.invoke(pm,uid,1000,0);
-   return ((Integer)result)==0;
-  }
-  return false;
+  Object pm=Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface",android.os.IBinder.class).invoke(null,binder);
+  return new Packages(){
+   @Override public String[] forUid(int uid)throws Exception{return (String[])api.getMethod("getPackagesForUid",int.class).invoke(pm,uid);}
+   @Override public int signatures(int uid,int other)throws Exception{
+    for(Method method:api.getMethods())if(method.getName().equals("checkUidSignatures"))
+     return (Integer)(method.getParameterCount()==2?method.invoke(pm,uid,other):method.invoke(pm,uid,other,0));
+    return -3; // PackageManager.SIGNATURE_NO_MATCH
+   }
+  };
+ };
+ /** Only the platform-signed audio host; a failed lookup or call refuses this connection and is not remembered. */
+ static boolean trusted(int uid,PackagesLookup lookup)throws Exception {
+  Packages packages=lookup.get();
+  String[] names=packages.forUid(uid);
+  if(names==null||names.length!=1||!names[0].equals("org.agentos.audio"))return false;
+  return packages.signatures(uid,1000)==0;
  }
  private static JSONObject audioSettings()throws Exception {
   File file=new File(SystemAi.ROOT,"audio-settings.json");
@@ -156,23 +174,107 @@ final class AudioConfigBridge {
   }
   return target.put("alwaysOnWake",enabled).put("wakeMode",mode).put("keywords",words);
  }
- private static synchronized void configureWake(JSONObject request)throws Exception {
+ private static final List<String> STANDBY_FIELDS=List.of("enabled","hotTimeoutSec","coldTimeoutSec","lockScreenWakeEnabled");
+ private static final List<String> WAKE_FIELDS=List.of("alwaysOnWake","wakeMode","keywords");
+ /**
+  * configureLiveStandby and configureWake are patches of the one saved liveStandby value: the request
+  * carries any of its command's fields, and a field it leaves out keeps the saved value, or the default
+  * a read reports when nothing valid is saved. keywords, when present, replaces the whole list. Read,
+  * merge, validation of the merged value and the write share this class's monitor with every other
+  * writer of audio-settings.json, so a caller holding an old snapshot cannot put back a field it did
+  * not mean to change, and two patches of different fields both land.
+  */
+ private static synchronized void patchStandby(JSONObject request,List<String> fields)throws Exception {
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
-  JSONObject value=wakeFields(request,standby(current));
+  JSONObject merged=standby(current);
+  for(String field:fields)if(request.has(field))merged.put(field,request.get(field));
+  JSONObject value=wakeFields(merged,standbyValue(merged));
   if(value.toString().equals(String.valueOf(current.optJSONObject("liveStandby"))))return;
   current.put("liveStandby",value).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
- private static synchronized void configureStandby(JSONObject request)throws Exception {
-  JSONObject value=standbyValue(request);
+ /**
+  * Live Talk robot remote control: the gateway address, the on/off switch and the camera frame rate
+  * are saved here; the gateway's bearer token stays with the voice keys and is only reported masked.
+  */
+ private static final List<String> ROBOT_FIELDS=List.of("enabled","endpoint","fps");
+ static final int ROBOT_FPS_MIN=1,ROBOT_FPS_MAX=5,ROBOT_FPS_DEFAULT=4,ROBOT_ENDPOINT_MAX=200;
+ private static final java.util.regex.Pattern ROBOT_ENDPOINT=java.util.regex.Pattern.compile(
+  "(https?)://(\\[[0-9A-Fa-f:.]{2,45}\\]|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([1-9][0-9]{0,4}))?");
+ private static final java.util.regex.Pattern IPV4=java.util.regex.Pattern.compile("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})");
+ /** The saved value or the defaults (off, no address, 4 fps), with the token only as configured/masked. */
+ static JSONObject robot(JSONObject audio,JSONObject token)throws Exception {
+  JSONObject value=savedRobot(audio);
+  return new JSONObject().put("enabled",value.get("enabled")).put("endpoint",value.get("endpoint"))
+   .put("tokenConfigured",token.optBoolean("configured")).put("tokenMasked",token.isNull("masked")?JSONObject.NULL:token.get("masked"))
+   .put("fps",value.get("fps"));
+ }
+ private static JSONObject savedRobot(JSONObject audio)throws Exception {
+  JSONObject saved=audio.optJSONObject("liveRobot");
+  // An unreadable saved value falls back to the defaults; it must never break the settings snapshot.
+  if(saved!=null)try{return robotValue(saved);}catch(AudioConfigFailure invalid){}
+  return new JSONObject().put("enabled",false).put("endpoint","").put("fps",ROBOT_FPS_DEFAULT);
+ }
+ private static JSONObject robotValue(JSONObject request)throws Exception {
+  Object enabled=request.opt("enabled"),endpoint=request.opt("endpoint"),fps=request.opt("fps");
+  if(!(enabled instanceof Boolean)||!(endpoint instanceof String)||!(fps instanceof Integer)||(Integer)fps<ROBOT_FPS_MIN||(Integer)fps>ROBOT_FPS_MAX)
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Robot control needs an on/off switch, a gateway address and 1–5 camera frames per second");
+  String address=robotEndpoint((String)endpoint);
+  if((Boolean)enabled&&address.isEmpty())
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Enter the robot gateway address before turning robot control on");
+  return new JSONObject().put("enabled",enabled).put("endpoint",address).put("fps",fps);
+ }
+ /**
+  * "" clears the address. Otherwise http(s)://host[:port] and nothing else, at most 200 characters.
+  * Plain http carries the bearer token unencrypted, so it is accepted only for this phone and the
+  * local network: loopback, RFC 1918, link-local and .local (mDNS) hosts. https is accepted anywhere.
+  */
+ static String robotEndpoint(String value)throws AudioConfigFailure {
+  if(value.isEmpty())return value;
+  java.util.regex.Matcher parts=ROBOT_ENDPOINT.matcher(value);
+  if(value.length()>ROBOT_ENDPOINT_MAX||!parts.matches()||parts.group(3)!=null&&Integer.parseInt(parts.group(3))>65535)
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Enter the robot gateway as http(s)://host[:port] with no path, query or sign-in part");
+  String host=parts.group(2).toLowerCase(Locale.ROOT);
+  byte[] address=null;
+  if(host.startsWith("[")) {
+   // Hex digits, colons and dots only, so this parses a literal and never resolves a name.
+   try{address=java.net.InetAddress.getByName(host).getAddress();}
+   catch(Exception invalid){throw new AudioConfigFailure("INVALID_ARGUMENT","Enter the robot gateway as http(s)://host[:port] with no path, query or sign-in part");}
+  } else {
+   java.util.regex.Matcher quad=IPV4.matcher(host);
+   if(quad.matches()) {
+    address=new byte[4];
+    for(int i=0;i<4;i++){int part=Integer.parseInt(quad.group(i+1));if(part>255){address=null;break;}address[i]=(byte)part;}
+   }
+  }
+  if(parts.group(1).equals("http")&&!localHost(host,address))
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Plain http is only for a robot gateway on this phone or the local network; use https for other hosts");
+  return value;
+ }
+ private static boolean localHost(String host,byte[] address) {
+  if(address==null)return !host.matches("[0-9.]+")&&(host.equals("localhost")||host.endsWith(".local"));
+  int a=address[0]&255,b=address[1]&255;
+  if(address.length==4)return a==127||a==10||a==172&&(b&0xf0)==16||a==192&&b==168||a==169&&b==254;
+  boolean loopback=address[15]==1;for(int i=0;i<15;i++)loopback&=address[i]==0;
+  return loopback||a==0xfe&&(b&0xc0)==0x80;
+ }
+ /**
+  * A patch: the request carries any of enabled, endpoint and fps, and a field it leaves out keeps the
+  * saved value. Read, merge, validation of the merged value and the write share this class's monitor
+  * with every other writer of audio-settings.json, so a caller holding an old snapshot cannot put back
+  * a field it did not mean to change, and two patches of different fields both land.
+  */
+ private static synchronized void configureRobot(JSONObject request)throws Exception {
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
-  value=wakeFields(standby(current),value);
-  if(value.toString().equals(String.valueOf(current.optJSONObject("liveStandby"))))return;
-  current.put("liveStandby",value).put("revision",current.getLong("revision")+1);
+  JSONObject merged=savedRobot(current);
+  for(String field:ROBOT_FIELDS)if(request.has(field))merged.put(field,request.get(field));
+  JSONObject value=robotValue(merged);
+  if(value.toString().equals(String.valueOf(current.optJSONObject("liveRobot"))))return;
+  current.put("liveRobot",value).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
  private static JSONObject liveSettings(JSONObject audio,JSONObject fal)throws Exception {
@@ -181,7 +283,8 @@ final class AudioConfigBridge {
    throw new AudioConfigFailure("SETTINGS_UNREADABLE","Select the Live Talk provider again");
   JSONObject gemini=NativeBridge.byok.geminiSettings(),moss=NativeBridge.byok.mossSettings();
   boolean configured=(GEMINI_LIVE_PROFILE.equals(profileId)?gemini:MOSS_LIVE_PROFILE.equals(profileId)?moss:fal).getBoolean("configured");
-  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss).put("standby",standby(audio));
+  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss).put("standby",standby(audio))
+   .put("robot",robot(audio,NativeBridge.byok.robotSettings()));
  }
  /** Stores the effective default provider before a voice key changes which default applies. */
  static synchronized void pinLiveDefault()throws Exception {
@@ -226,8 +329,10 @@ final class AudioConfigBridge {
     case "saveFalKey","removeFalKey","selectFalModel":fal=NativeBridge.byok.falControl(request);break;
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
-    case "configureWake":configureWake(request);break;
-    case "configureLiveStandby":configureStandby(request);break;
+    case "saveRobotToken","removeRobotToken":NativeBridge.byok.robotControl(request);break;
+    case "configureLiveRobot":configureRobot(request);break;
+    case "configureWake":patchStandby(request,WAKE_FIELDS);break;
+    case "configureLiveStandby":patchStandby(request,STANDBY_FIELDS);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
     case "setAudioEnabled":SystemAi.control(new JSONObject().put("action","configure").put("patch",new JSONObject().put("audioEnabled",request.getBoolean("enabled"))));break;
     case "configureReading","resetReading":{
@@ -247,8 +352,9 @@ final class AudioConfigBridge {
   if(!"settings".equals(request.opt("op"))||!(request.opt("action") instanceof String))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   String action=request.getString("action");
   Set<String> fields=switch(action){
-   case "read","removeFalKey","removeLiveKey","removeMossKey"->Set.of("op","action");
-   case "saveFalKey","saveLiveKey","saveMossKey"->Set.of("op","action","key");
+   case "read","removeFalKey","removeLiveKey","removeMossKey","removeRobotToken"->Set.of("op","action");
+   case "saveFalKey","saveLiveKey","saveMossKey","saveRobotToken"->Set.of("op","action","key");
+   case "configureLiveRobot"->Set.of("op","action","enabled","endpoint","fps");
    case "selectFalModel"->Set.of("op","action","model");
    case "selectLiveProvider"->Set.of("op","action","profileId");
    case "configureWake"->Set.of("op","action","alwaysOnWake","wakeMode","keywords");
@@ -260,13 +366,16 @@ final class AudioConfigBridge {
    case "resetDictation"->Set.of("op","action","scope");
    default->throw new AudioConfigFailure("UNSUPPORTED_OPERATION","Voice settings operation is unavailable");
   };
-  if(request.length()!=fields.size())throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+  // These three are patches: at least one of their fields. Every other action takes exactly its fields.
+  boolean patch=Set.of("configureLiveRobot","configureLiveStandby","configureWake").contains(action);
+  if(patch?request.length()<3||request.length()>fields.size():request.length()!=fields.size())throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(Iterator<String> keys=request.keys();keys.hasNext();)if(!fields.contains(keys.next()))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(String field:fields){
+   if(patch&&!request.has(field))continue;
    Object value=request.opt(field);
    boolean valid=field.equals("enabled")||field.equals("lockScreenWakeEnabled")||field.equals("alwaysOnWake")?value instanceof Boolean
     :field.equals("keywords")?value instanceof JSONArray
-    :field.equals("hotTimeoutSec")||field.equals("coldTimeoutSec")?value instanceof Integer
+    :field.equals("hotTimeoutSec")||field.equals("coldTimeoutSec")||field.equals("fps")?value instanceof Integer
     :field.equals("speed")?value instanceof Number&&Double.isFinite(((Number)value).doubleValue())
     :field.equals("fallbackProfileId")?value instanceof String||JSONObject.NULL.equals(value)
     :value instanceof String;
@@ -312,6 +421,7 @@ final class AudioConfigBridge {
    case "configureReading","resetReading"->"SETTINGS_NOT_SAVED";
    case "configureDictation","resetDictation"->"SETTINGS_NOT_SAVED";
    case "falCredential","liveCredential","mossCredential"->"PROVIDER_NOT_CONFIGURED";
+   case "robotCredential"->"ROBOT_NOT_CONFIGURED";
    case "prepareTranslation","translate"->"TEXT_TRANSLATION_FAILED";
    default->"UNSUPPORTED_OPERATION";
   };
@@ -321,6 +431,7 @@ final class AudioConfigBridge {
    case "POLICY_REVOKED"->"Voice AI is paused";
    case "PROVIDER_NOT_CONFIGURED"->operation.equals("liveCredential")?"Add or save your Gemini API key again in Taku Audio"
     :operation.equals("mossCredential")?"Add or save your MOSS API key again in Taku Audio":"Add or save your fal Key again in Taku Audio";
+   case "ROBOT_NOT_CONFIGURED"->"Add or save the robot gateway token again in Taku Audio";
    case "SETTINGS_UNREADABLE"->"Saved voice settings cannot be read. Select them again in Taku Audio";
    case "SETTINGS_NOT_SAVED"->"Voice settings could not be saved";
    case "TEXT_TRANSLATION_FAILED"->"Text translation did not complete";
@@ -333,7 +444,7 @@ final class AudioConfigBridge {
  private static void serve(LocalSocket socket) {
   boolean handedOff=false;
   try{LocalSocket s=socket;
-   if(!trusted(s.getPeerCredentials().getUid()))return;
+   if(!trusted(s.getPeerCredentials().getUid(),SYSTEM_PACKAGES))return;
    s.setSoTimeout(5000);InputStream input=s.getInputStream();ByteArrayOutputStream request=new ByteArrayOutputStream();int value;
    while((value=input.read())!=-1&&value!=10){if(request.size()>=16384)return;request.write(value);}
    JSONObject message=new JSONObject(request.toString("UTF-8"));String operation=message.optString("op");
@@ -346,6 +457,7 @@ final class AudioConfigBridge {
       case "falCredential"->NativeBridge.byok.falCredential();
       case "liveCredential"->NativeBridge.byok.liveCredential();
       case "mossCredential"->NativeBridge.byok.mossCredential();
+      case "robotCredential"->NativeBridge.byok.robotCredential();
       case "prepareTranslation"->AudioTextTranslation.prepare();
       case "translate"->AudioTextTranslation.translate(message);
       case "configureReading","resetReading"->configureReading(message);

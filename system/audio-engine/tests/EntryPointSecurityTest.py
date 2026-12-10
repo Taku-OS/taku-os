@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manifest authorization regression tests; Android enforcement still needs a device."""
 from pathlib import Path
+import re
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -55,14 +56,52 @@ class EntryPointSecurityTest(unittest.TestCase):
         for forbidden in ('startForegroundService', 'startService', 'AudioRecord', 'StandbyVadEngine'):
             self.assertNotIn(forbidden, body)
 
-    def test_engine_has_no_camera_entry(self):
-        # Live video is screen sharing only.
+    def test_engine_camera_entry_is_complete(self):
+        # The Live camera needs the runtime permission, the foreground type and its permission together.
         requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}
-        self.assertNotIn('android.permission.CAMERA', requested)
-        self.assertNotIn('camera', self.component('service', '.AudioEngineService').get(ANDROID + 'foregroundServiceType'))
+        self.assertIn('android.permission.CAMERA', requested)
+        self.assertIn('android.permission.FOREGROUND_SERVICE_CAMERA', requested)
+        self.assertIn('camera', self.component('service', '.AudioEngineService').get(ANDROID + 'foregroundServiceType').split('|'))
+        granted = ET.parse(ROOT / 'system/audio-engine/permissions/default-permissions-org.agentos.audio.xml').getroot()
+        self.assertIn('android.permission.CAMERA', {p.get('name') for p in granted.iter('permission')})
 
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
-        self.assertEqual(self.component('activity', '.LiveProjectionActivity').get(ANDROID + 'exported'), 'false')
+        for name in ('.LiveCameraBridgeActivity', '.LiveProjectionActivity'):
+            with self.subTest(name=name):
+                self.assertEqual(self.component('activity', name).get(ANDROID + 'exported'), 'false')
+
+    def test_cleartext_is_only_ever_the_robot_gateway(self):
+        # usesCleartextTraffic is process-wide (a network security config cannot express private
+        # address ranges), so the sources carry the rule: no cleartext URL is written anywhere, and
+        # the bare "http" scheme is named in one file only, RobotSettings.kt, whose
+        # RobotEndpoint.normalize admits plain http for loopback, RFC 1918, link-local and .local
+        # hosts and nothing else. A new http:// or ws:// address fails here.
+        application = self.engine.find('application')
+        self.assertEqual(application.get(ANDROID + 'usesCleartextTraffic'), 'true')
+        self.assertIsNone(application.get(ANDROID + 'networkSecurityConfig'))
+        url = re.compile(r'\b(?:http|ws)://', re.IGNORECASE)
+        scheme = re.compile(r'["\'](?:http|ws)["\':]', re.IGNORECASE)
+        allowed_scheme = {'system/audio-engine/src/org/agentos/audio/RobotSettings.kt'}
+        found = []
+        scanned = 0
+        for folder in ('src', 'client', 'contract'):
+            for path in sorted((ROOT / 'system/audio-engine' / folder).rglob('*')):
+                if not path.is_file() or path.suffix not in ('.kt', '.java'):
+                    continue
+                scanned += 1
+                name = path.relative_to(ROOT).as_posix()
+                for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                    if url.search(line) or (name not in allowed_scheme and scheme.search(line)):
+                        found.append(f'{name}:{number}: {line.strip()}')
+        self.assertGreater(scanned, 60)
+        self.assertEqual(found, [], 'cleartext URL or scheme outside the robot endpoint rule')
+        rule = (ROOT / 'system/audio-engine/src/org/agentos/audio/RobotSettings.kt').read_text(encoding='utf-8')
+        self.assertIn('if(scheme == "http" && !local(host)) return null', rule)
+        # The scan itself: it must see what it is there to refuse.
+        for bad in ('val u = "http://203.0.113.9/x"', 'Request.Builder().url("ws://example.com")', '.scheme("http")', 'HTTP://EXAMPLE.COM'):
+            self.assertTrue(url.search(bad) or scheme.search(bad), bad)
+        for fine in ('"https://api.mosi.cn"', 'wss://example.com/live', 'plain http for loopback', '"$scheme://$host"'):
+            self.assertFalse(url.search(fine) or scheme.search(fine), fine)
 
 
 if __name__ == '__main__':

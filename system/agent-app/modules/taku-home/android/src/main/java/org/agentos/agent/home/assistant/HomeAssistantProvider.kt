@@ -49,13 +49,16 @@ class HomeAssistantProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
-      val p = parsed ?: JSONObject(arg)
+      // An emergency stop is sent whatever its argument looks like, as the robot gateway's own stop is.
+      val p = parsed ?: if (method == "assistant/live-robot-stop") JSONObject() else JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
-      val awaitsEngine = method == "assistant/live-text"
+      // live-robot-stop likewise waits for the stop's real outcome (the engine session's answer, else Taku Audio's own stop).
+      val awaitsEngine = method == "assistant/live-text" || method == "assistant/live-robot-stop"
+      var robotStop: JSONObject? = null
       val result = if (writesDraft || awaitsEngine || (method == "assistant/get" && !onUiThread)) {
-        if (onUiThread) throw AssistantException("BUSY", "Draft and live-text commands must be called off the UI thread")
+        if (onUiThread) throw AssistantException("BUSY", "Draft, live-text and live-robot-stop commands must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
@@ -63,6 +66,8 @@ class HomeAssistantProvider : ContentProvider() {
               "assistant/draft" -> session.commitDraft(p.requiredString("text"))
               "assistant/release" -> session.releaseSubmission()
               "assistant/live-text" -> session.sendLiveText(p.requiredString("sessionId"), p.requiredString("text"))
+              // The session id is optional (a control-only caller cannot read one) and never a reason to refuse.
+              "assistant/live-robot-stop" -> robotStop = session.stopLiveRobot(p.opt("sessionId") as? String).json()
               else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
             }
             session.toJson()
@@ -164,6 +169,8 @@ class HomeAssistantProvider : ContentProvider() {
         session.toJson()
       }
       val visible = if (showContent) result else HomeAssistantAccess.uiState(result)
+      // How the emergency stop got through, for every caller: it names no conversation content.
+      robotStop?.let { visible.put("robotStop", it) }
       out.putString("result", JSONObject().put("ok", true).put("result", visible).toString())
     } catch (e: AssistantException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())

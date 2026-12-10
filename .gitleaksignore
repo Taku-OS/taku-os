@@ -33,3 +33,33 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 1f368f6bbb098f7bca1bd62a0a051118f58b63f1:system/tryon/app/src/org/taku/tryon/data/FalKeyStore.java:generic-api-key:17
 # Live Talk open fixture: `requestKey` is a synthetic RFC 4122 example UUID, not a credential.
 f41c82e5cb260df9a6559be95da3e3ac4a0ecf4b:system/audio-engine/tests/AudioParametersLiveTest.kt:generic-api-key:59
+# CON-579: SHA-256 digests of AudioOpenAccessProvider.kt / RobotOpenAccess.kt in the audio ROM input lock.
+2020cfc9b416134b0fee76b66762ebc9c66aae6b:system/audio-engine/rom-input-lock.json:generic-api-key:59
+42f5db6335eb7c16083514c455e83804bc9ee2b0:system/audio-engine/rom-input-lock.json:generic-api-key:114
+42f5db6335eb7c16083514c455e83804bc9ee2b0:system/audio-engine/rom-input-lock.json:generic-api-key:59
+9febd1e19da59c098e242a43231acad3d65eeada:system/audio-engine/rom-input-lock.json:generic-api-key:112
+9febd1e19da59c098e242a43231acad3d65eeada:system/audio-engine/rom-input-lock.json:generic-api-key:59
+# CON-579: SHA-256 source digest in the TakuAgent 0.5.33 source-input lock, not a credential.
+f76ebfd506aec1029366acbc96fb909c5dc20545:image/runtime-assets.lock.json:generic-api-key:289
+# CON-579: SHA-256 source digests in the audio ROM lock and the TakuAgent 0.5.36 source-input lock.
+832ff960b091530b1f9f5817d2f9efe8d2a24ec2:system/audio-engine/rom-input-lock.json:generic-api-key:114
+832ff960b091530b1f9f5817d2f9efe8d2a24ec2:system/audio-engine/rom-input-lock.json:generic-api-key:59
+a7baea216221f5737f3d164fa6561a54be33b61a:image/runtime-assets.lock.json:generic-api-key:289
+# CON-579: SHA-256 source digests in the audio ROM lock and the published TakuAgent 0.5.36 lock.
+432d436652118445e6befc02304fd60dfc719761:system/audio-engine/rom-input-lock.json:generic-api-key:116
+432d436652118445e6befc02304fd60dfc719761:system/audio-engine/rom-input-lock.json:generic-api-key:59
+# CON-579: SHA-256 source digests in the audio ROM lock after the second-round review fixes.
+0ed07d1a0f8b4dfb29447f8f2f7c8135f8b41a27:system/audio-engine/rom-input-lock.json:generic-api-key:117
+0ed07d1a0f8b4dfb29447f8f2f7c8135f8b41a27:system/audio-engine/rom-input-lock.json:generic-api-key:59
+aeddeb00fcaab098d3d24a191ea49e713a318244:system/audio-engine/rom-input-lock.json:generic-api-key:117
+aeddeb00fcaab098d3d24a191ea49e713a318244:system/audio-engine/rom-input-lock.json:generic-api-key:59
+0e10cc0190327be1837f27f2c4d893892d3ba6ba:system/audio-engine/rom-input-lock.json:generic-api-key:117
+0e10cc0190327be1837f27f2c4d893892d3ba6ba:system/audio-engine/rom-input-lock.json:generic-api-key:59
+# CON-579: SHA-256 source digests in the audio ROM lock and the TakuAgent 0.5.38 lock.
+06121321205ef4a6d3ae2c785d4adbd67dbfd3ad:system/audio-engine/rom-input-lock.json:generic-api-key:117
+06121321205ef4a6d3ae2c785d4adbd67dbfd3ad:system/audio-engine/rom-input-lock.json:generic-api-key:59
+4bf81f56c19f69bf4af126e5424a180248f56bdb:image/runtime-assets.lock.json:generic-api-key:289
+b79198e0bb9e15cdb8b13b41171c82e26820d68d:system/audio-engine/rom-input-lock.json:generic-api-key:117
+b79198e0bb9e15cdb8b13b41171c82e26820d68d:system/audio-engine/rom-input-lock.json:generic-api-key:59
+f05988b0a58b6a9b0b3193644a6475f1d15e81f0:system/audio-engine/rom-input-lock.json:generic-api-key:117
+f05988b0a58b6a9b0b3193644a6475f1d15e81f0:system/audio-engine/rom-input-lock.json:generic-api-key:59

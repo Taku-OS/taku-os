@@ -32,7 +32,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             "LIVE_TALK" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
-                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this))
+                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this), robotMode())
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -57,6 +57,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             is LiveAudioEvent.Connection -> transitions.record("live",live.phase,"",event.sessionId,"connection")
             is LiveAudioEvent.Standby -> transitions.record("live",live.state,live.reason,event.sessionId,"standby")
             is LiveAudioEvent.Route -> transitions.record("live",live.device,live.reason,event.sessionId,"route")
+            is LiveAudioEvent.Robot -> transitions.record("live",live.state,live.reason,event.sessionId,"robot")
             else -> if(event.type=="Closed")transitions.record("live","ended",event.reason.ifEmpty{event.completion},event.sessionId)
         }
     }
@@ -66,6 +67,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         registerReceiver(hostClosed,android.content.IntentFilter("org.agentos.audio.HOST_CLOSED").apply{addAction("org.agentos.audio.STOP_PLAYBACK")},RECEIVER_NOT_EXPORTED)
         configuration = EngineConfig({ next -> main.post { updateConfiguration(next) } }, { main.post {
             config = null
+            configurationGate.unreadable(configuration.lastError)
             stopWakeListener();wakeState("configuration_unavailable")
             pendingReads.keys.forEach { cancelPendingReads(it,"CONFIG_UNAVAILABLE") }
             runtime.revoke("CONFIG_UNAVAILABLE")
@@ -99,7 +101,34 @@ class AudioEngineService : Service(), LiveVideoHost {
             }
         }
     }
+    /** `audio.capabilities` requests that arrived before the settings did; see [ConfigurationGate]. */
+    private val configurationGate=ConfigurationGate<Pair<Message,String>>(now={SystemClock.elapsedRealtime()})
+    /** Answers `audio.capabilities` once the settings are known instead of from none, which would name the default Live provider and no authorised caller. */
+    private fun awaitConfiguration(message: Message,owner: String) {
+        val retained=Message.obtain(message)
+        val wait=configurationGate.hold(retained to owner)
+        if(wait==null) {
+            retained.recycle()
+            respondFailure(message.replyTo,message.data.getString("id",""),AudioFailure(ConfigurationGate.CODE,configurationGate.reason()))
+            return
+        }
+        main.postDelayed({
+            for((late,_) in configurationGate.expire()) {
+                runCatching{respondFailure(late.replyTo,late.data.getString("id",""),AudioFailure(ConfigurationGate.CODE,configurationGate.reason()))}
+                late.recycle()
+            }
+        },wait+1)
+    }
     private fun updateConfiguration(snapshot: JSONObject,updatePolicy: Boolean=true) {
+        try { applyConfiguration(snapshot,updatePolicy) }
+        finally {
+            // Held capabilities requests are answered now, each still for the client that asked.
+            if(config!=null) for((message,owner) in configurationGate.available()) {
+                try { if(clients[message.replyTo?.binder]?.first==owner)receive(message) } finally { message.recycle() }
+            }
+        }
+    }
+    private fun applyConfiguration(snapshot: JSONObject,updatePolicy: Boolean) {
         val next=if(updatePolicy)snapshot else JSONObject().apply{snapshot.keys().forEach{key->put(key,snapshot.get(key))}}
         val current=config
         if(current!=null && current.optLong("audioRevision")>next.optLong("audioRevision")) {
@@ -114,6 +143,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
         if(!mossConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_MOSS),"PROVIDER_REMOVED")
         LiveStandbyPolicy.current=AudioLiveStandby.from(next.optJSONObject("live")?.optJSONObject("standby"))
+        // Robot control turned off, or its address or token removed or changed: a running session stops the robot and lets go of it.
+        RobotRemote.settingsChanged(AudioRobotSettings.from(next.optJSONObject("live")?.optJSONObject("robot")),liveProfile(next))
         if(wakeArmed && (!LiveStandbyPolicy.current.alwaysOnWake || !next.optBoolean("enabled") || !next.optBoolean("audioEnabled")))disarmWake()
         // A reboot leaves the arm record for its reminder; turning wake off ends that too.
         else if(!wakeArmed && !LiveStandbyPolicy.current.alwaysOnWake && earStore.armed) { earStore.clear();EarReminder.dismiss(this) }
@@ -124,6 +155,16 @@ class AudioEngineService : Service(), LiveVideoHost {
                 cancelPendingReads(binder,"POLICY_REVOKED")
             }
         }
+    }
+
+    /**
+     * Robot remote control for a MOSS-Live session about to open, or null when it is off, has no
+     * address or no saved token. The token is read from the configuration service when the session connects.
+     */
+    private fun robotMode(): RobotMode? {
+        val settings=AudioRobotSettings.from(config?.optJSONObject("live")?.optJSONObject("robot"))
+        if(!settings.active(liveProfile(config)))return null
+        return RobotMode(RobotControlBridge(liveHttp,settings.endpoint,RobotOpenAccess::token),settings.fps,key=settings.sessionKey())
     }
 
     private fun liveProfile(snapshot: JSONObject?): String =
@@ -202,7 +243,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             .addAction(android.app.Notification.Action.Builder(null,getString(resources.getIdentifier(if(wakePaused)"audio_home_wake_resume" else "audio_home_wake_pause","string",packageName)),action(if(wakePaused)AlwaysOnWake.RESUME else AlwaysOnWake.PAUSE,2)).build())
             .addAction(android.app.Notification.Action.Builder(null,AlwaysOnWake.label(this,"stop"),action(AlwaysOnWake.STOP,3)).build()).build()
         synchronized(foregroundLock) {
-            foreground=n;foregroundTitle=AlwaysOnWake.label(this,"title");foregroundMicrophone=true;foregroundProjection=false
+            foreground=n;foregroundTitle=AlwaysOnWake.label(this,"title");foregroundMicrophone=true;foregroundCamera=false;foregroundProjection=false
             try { startForeground(100,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }
             catch(_:Exception) { wakeArmed=false;AlwaysOnWake.armed=false;earStore.clear();stopWakeListener();AlwaysOnWake.state="foreground_unavailable";transitions.record("wake","foreground_unavailable");stopForeground(STOP_FOREGROUND_REMOVE);stopSelf() }
         }
@@ -310,7 +351,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             AlwaysOnWake.RESUME -> { if(wakeArmed) {wakePaused=false;earStore.resume();reconcileWake()} }
         }
         if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) {
-            promoteLiveForeground()
+            promoteLiveForeground(intent.getBooleanExtra("camera", false))
         }
         return startMode()
     }
@@ -365,6 +406,8 @@ class AudioEngineService : Service(), LiveVideoHost {
             // Live Talk trusts the subscribed configuration only when it already allows this caller and the
             // provider is configured; a cached "not configured" or "disabled" is re-read so a key saved
             // milliseconds ago is never refused from a stale snapshot.
+            // No settings yet (the process just started, or the configuration service went away): wait for them, bounded.
+            if(method=="audio.capabilities" && refreshed==null && config==null) { awaitConfiguration(message,owner);return }
             val liveRequest=params.optString("purpose")=="LIVE_TALK" && (method=="audio.session.open" || method=="audio.capabilities" && !params.has("settingsScope"))
             val liveCacheHit=refreshed==null && liveRequest && config.let{ it!=null && allowedConfig(uid,it) && liveConfigured(it) }
             if(refreshed==null && !liveCacheHit && (method=="audio.session.open" && params.optString("purpose","DICTATION") in setOf("DICTATION","LIVE_TALK") || method=="audio.capabilities" && (params.has("settingsScope") || params.optString("purpose")=="LIVE_TALK"))) {
@@ -444,6 +487,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                 "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
                 "audio.live.context" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ContextNote(params.getString("text")));JSONObject()}
                 "audio.live.standby" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetStandby(params.getString("mode"),params.optString("callId").ifBlank{null}));JSONObject()}
+                "audio.live.robot" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RobotStop(params.getString("reason")));JSONObject()}
                 "audio.live.snapshot" -> { snapshot(reply,requestId,owner,params.getString("sessionId"));return }
                 "audio.session.status" -> { val id=params.getString("sessionId");val data=runtime.status(owner,id).json().getJSONObject("data");val info=sessionInfo(owner,id);info.keys().forEach{key->data.put(key,info.get(key))}
                     // Kept apart from the latest event: a Level never hides it, and a failed connect keeps it after Closed.
@@ -676,7 +720,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         main.removeCallbacks(promotionTimeout)
         if(speechSession==null && synchronized(foregroundLock){foreground!=null})endForeground()
     }
-    private fun promoteLiveForeground() {
+    /** [camera] comes from the camera bridge Activity, which is in the top state so the camera type may be added. */
+    private fun promoteLiveForeground(camera: Boolean) {
         val notifications=getSystemService(android.app.NotificationManager::class.java)
         notifications.createNotificationChannel(android.app.NotificationChannel("audio-reading","Read aloud",android.app.NotificationManager.IMPORTANCE_LOW))
         synchronized(foregroundLock) {
@@ -684,7 +729,11 @@ class AudioEngineService : Service(), LiveVideoHost {
                 foreground=it;foregroundTitle="Taku Live Talk";liveStandbyText=LIVE_LISTENING;liveVideoText=null
             }
             foregroundMicrophone=true
-            if(runCatching { startForeground(100,active,foregroundTypes()) }.isFailure) {
+            if(camera)foregroundCamera=true
+            var started=runCatching { startForeground(100,active,foregroundTypes()) }.isSuccess
+            // The camera type is the first to go: Live Talk keeps its voice when the camera cannot be added.
+            if(!started && foregroundCamera) { foregroundCamera=false;started=runCatching { startForeground(100,active,foregroundTypes()) }.isSuccess }
+            if(!started) {
                 foregroundMicrophone=false
                 runCatching { startForeground(100,active,foregroundTypes()) }
             }
@@ -697,7 +746,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         val live=title=="Taku Live Talk"
         val notification=foregroundNotification(title,if(live)LIVE_LISTENING else "Tap to stop",live)
         synchronized(foregroundLock) {
-            foreground=notification;foregroundTitle=title;foregroundMicrophone=microphone;foregroundProjection=false
+            foreground=notification;foregroundTitle=title;foregroundMicrophone=microphone;foregroundCamera=false;foregroundProjection=false
             liveStandbyText=LIVE_LISTENING;liveVideoText=null
             startForeground(100,notification,foregroundTypes())
         }
@@ -715,38 +764,40 @@ class AudioEngineService : Service(), LiveVideoHost {
     private var foreground: android.app.Notification?=null
     private var foregroundTitle=""
     private var foregroundMicrophone=false
+    private var foregroundCamera=false
     private var foregroundProjection=false
     private var liveStandbyText=LIVE_LISTENING
     private var liveVideoText: String?=null
     private fun foregroundTypes()=android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
         (if(foregroundMicrophone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+        (if(foregroundCamera)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or
         (if(foregroundProjection)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
     /** Leaves the foreground; afterwards no late video callback can bring the notification back. */
     private fun endForeground() {
         if(wakeArmed && !destroying) { showWakeNotification();main.removeCallbacks(wakeTick);main.post(wakeTick);return }
         synchronized(foregroundLock) {
-            foreground=null;foregroundProjection=false;liveVideoText=null
+            foreground=null;foregroundCamera=false;foregroundProjection=false;liveVideoText=null
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         stopSelf()
     }
     /**
-     * Adds the media-projection foreground type only while screen capture runs and drops it as soon
-     * as it stops. Once the session's foreground has ended this never starts it again: a
+     * Adds the camera or media-projection foreground type only while that capture runs and drops it
+     * as soon as it stops. Once the session's foreground has ended this never starts it again: a
      * request to add a type fails, and a request to drop one is a no-op.
      */
-    override fun videoForeground(projection: Boolean) {
+    override fun videoForeground(camera: Boolean,projection: Boolean) {
         synchronized(foregroundLock) {
             if(foreground==null || speechSession==null) {
-                if(projection)throw AudioFailure("SESSION_CHANGED","Live Talk has ended")
+                if(camera || projection)throw AudioFailure("SESSION_CHANGED","Live Talk has ended")
                 return
             }
-            foregroundProjection=projection
+            foregroundCamera=camera;foregroundProjection=projection
             try { startForeground(100,foreground!!,foregroundTypes()) }
             catch(e: Exception) {
-                foregroundProjection=false
+                foregroundCamera=false;foregroundProjection=false
                 runCatching { startForeground(100,foreground!!,foregroundTypes()) }
-                if(projection)throw AudioFailure("PERMISSION_DENIED","Video capture is not allowed right now")
+                if(camera || projection)throw AudioFailure("PERMISSION_DENIED","Video capture is not allowed right now")
             }
         }
     }
@@ -762,7 +813,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                     event.state==LiveStandbyPolicy.COLD -> "Standing by on this phone · speak to reconnect"
                     else -> LIVE_LISTENING
                 }
-                is LiveAudioEvent.Video -> liveVideoText=if(!event.active)null else "Sharing your screen"
+                is LiveAudioEvent.Video -> liveVideoText=if(!event.active)null else if(event.source=="camera")"Camera on" else "Sharing your screen"
                 else -> return
             }
             val notification=foregroundNotification(foregroundTitle,listOfNotNull(liveVideoText,liveStandbyText).joinToString(" · "),true)
@@ -801,7 +852,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
         val resource=runtime.resources(owner)
         val permissions=JSONObject()
-        for(name in listOf("RECORD_AUDIO","CAPTURE_AUDIO_OUTPUT","CAPTURE_VIDEO_OUTPUT","MODIFY_AUDIO_ROUTING","CALL_AUDIO_INTERCEPTION","POST_NOTIFICATIONS"))permissions.put(name,checkSelfPermission("android.permission.$name")==PackageManager.PERMISSION_GRANTED)
+        for(name in listOf("RECORD_AUDIO","CAMERA","CAPTURE_AUDIO_OUTPUT","CAPTURE_VIDEO_OUTPUT","MODIFY_AUDIO_ROUTING","CALL_AUDIO_INTERCEPTION","POST_NOTIFICATIONS"))permissions.put(name,checkSelfPermission("android.permission.$name")==PackageManager.PERMISSION_GRANTED)
         val mode=getSystemService(android.media.AudioManager::class.java).mode
         val inCall=mode==android.media.AudioManager.MODE_IN_CALL || mode==android.media.AudioManager.MODE_IN_COMMUNICATION
         val common=mutableListOf<String>()
@@ -867,7 +918,8 @@ class AudioEngineService : Service(), LiveVideoHost {
             .put("dictation",JSONObject().put("assistant-entry",dictationView.toJson()))
             .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable()).put("qualityVerified",false)
                 .put("video",JSONObject().put("providers",org.json.JSONArray().put(AudioProfiles.LIVE_MOSS))
-                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")))
+                    .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")
+                    .put("cameraPermission",checkSelfPermission("android.permission.CAMERA")==PackageManager.PERMISSION_GRANTED)))
             .put("resourceState",JSONObject().put("busy",resource.busy).put("purpose",resource.purpose).put("profileId",resource.profileId).put("phase",resource.phase?.name ?: "Idle")
                 .put("ownedByCaller",resource.ownedByCaller).put("previousRestoreConfirmed",resource.previousRestoreConfirmed ?: JSONObject.NULL))
             .put("availabilityScope","Local prerequisites only; source, remote authorization and connectivity are checked at open")

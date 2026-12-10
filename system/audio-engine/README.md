@@ -22,7 +22,9 @@ The existing `org.agentos.audio` package has the **Taku Audio** launcher entry. 
 
 The icon uses Memory's original Taku brand vector. The hub, reading, translation, and status pages follow `MemoryUi` and Memory's settings layout through the app-local `AudioUi`: the same colors, typography, cards, actions, and system-bar treatment. Labels use English defaults and Chinese resources selected by Android's app locale.
 
-The GUI and the standard Agent endpoint use the same settings commands and root configuration owner:
+The GUI and the standard Agent endpoint use the same settings commands and root configuration owner. `configureLiveStandby`, `configureWake` and `configureLiveRobot` are patches. `configureLiveStandby` takes any non-empty subset of `enabled` (Boolean), `hotTimeoutSec` (Integer 5-120), `coldTimeoutSec` (Integer 15-600) and `lockScreenWakeEnabled` (Boolean); `configureWake` takes any non-empty subset of `alwaysOnWake` (Boolean), `wakeMode` (`keyword` or `speech`) and `keywords` (one or both of `Hey Taku` and `嘿 Taku`; when present it replaces the whole list). A field left out keeps its saved value: the configuration service merges under its own lock, validates the merged settings and returns the full snapshot, so sending every field still works. No field, an unknown field, or a field that is `null`, of another type or outside its own range is `INVALID_ARGUMENT`. Every switch and dialog of the Taku Audio page sends one request carrying only what the user changed (the standby timeouts are one choice and travel as a pair), so a page left open cannot put back a value the Agent saved meanwhile. `configureWake` also arms or disarms the listener to match the merged `alwaysOnWake`; when arming fails, only the fields that command changed are set back. The engine applies wake commands one at a time (read, save, arm, undo), so that undo never replaces a value another caller saved after it.
+
+While the Taku Audio page is in front it follows the configuration service's subscription. Each pushed snapshot, the first one after subscribing included, is compared with the `systemRevision` and `audioRevision` of the settings the page shows; when they differ the page reads the settings again, at once or after the request it is busy with, so a change made by the Agent or a `content call` shows up on the open page. A repeated push (the service's keepalive) and the push for the page's own save cause no read. The page also reads when it returns to the front. The configuration service has four subscriber slots and notices a closed subscriber only at its next write (the 10 s keepalive at the latest), so the page keeps one subscription per engine process: a page that returns within 12 s (rotation, a child page and back) takes over the open stream, and the stream is closed 12 s after the last page left. The page therefore holds at most two slots, one live and one the service has yet to notice.
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
@@ -69,7 +71,7 @@ The installer checks source/device hashes, installs the module/CLI bridge, stage
 
 Direct native clients must request `org.agentos.audio.USE_AUDIO` and share the engine's signing certificate. Android checks this signature permission for **all** starts, stops and binds of `AudioEngineService`, including `ACTION_PROMOTE_LIVE`; a rejected caller gets `SecurityException` before service dispatch. TakuAgent and the native assistant request it. Live promotion still calls `startForegroundService` directly from the foreground TakuAgent process so the while-in-use attribution path is preserved. The 30-second unclaimed-promotion cleanup is a lifecycle safeguard, not authorization. Shell/root keep the existing DUMP-protected `AudioBridgeReceiver` bootstrap and peer-UID-checked socket; they do not need a new unprotected binding service. Update TakuAgent together with the engine when installing this permission change. See [the focused security review](../../docs/audio-live-promotion-security.md) for the threat model and device checks.
 
-Taku Audio → Audio status opens a read-only page showing local model resources, permission/feature prerequisites, current resource use and media volume. It never opens an audio session or changes volume. `audio.capabilities` accepts optional `purpose` and `language` filters; these select `availability` entries, while existing compatibility fields (voices, mediaProfiles, defaults and permission summary) remain global. Each entry reports `available`, `unavailableReasons`, required/missing permissions and model readiness. These are local prerequisites; source capture, remote authorization and network connectivity are checked when starting. `resourceState` shows busy/purpose/profile/phase, whether the lease belongs to the caller, and the previous release result within the current service lifetime. It contains no session ID, other caller identity, transcript or PCM. A Stopping lease remains busy until resource release.
+Taku Audio → Audio status opens a read-only page showing local model resources, permission/feature prerequisites, current resource use and media volume. It never opens an audio session or changes volume. `audio.capabilities` accepts optional `purpose` and `language` filters; these select `availability` entries, while existing compatibility fields (voices, mediaProfiles, defaults and permission summary) remain global. Each entry reports `available`, `unavailableReasons`, required/missing permissions and model readiness. These are local prerequisites; source capture, remote authorization and network connectivity are checked when starting. A request that arrives before the engine has the settings (a process started for this call, or the configuration service gone) waits up to 3 s for them. It is then answered from the saved settings, or fails with `CONFIG_UNAVAILABLE` and the reason the service could not be read; it never reports the default Live provider or `consumerAuthorized:false` in their place. `resourceState` shows busy/purpose/profile/phase, whether the lease belongs to the caller, and the previous release result within the current service lifetime. It contains no session ID, other caller identity, transcript or PCM. A Stopping lease remains busy until resource release.
 
 Only capabilities/open/append/finish/close/status are registered. DICTATION supports Zipformer and fal Whisper; SPEAK uses Kokoro. Text chunks are numbered from zero, limited to 500 characters and accepted in order. Native reply reading supports both completed replies and live sentence input. It sends completed sentences through one reading session and waits for chunk playback before advancing. Code/markup filtering remains in the native reply view; the incomplete final sentence waits for reply completion. Pending client input is bounded to 12,000 characters. No arbitrary PCM, paths, endpoint URLs or credentials are public inputs.
 
@@ -167,3 +169,298 @@ include only the provider host and exception type, never credentials, audio addr
 `WhisperNetworkProbe` checks timeout recovery and non-retryable authentication offline; its
 explicit `-e mode live` mode uploads `/data/local/tmp/taku-voice-check.pcm` using the device's saved
 FAL credential. Supply synthetic test audio only. It reports the real transcript and elapsed time.
+
+## Live Talk robot mode
+
+With MOSS-Live selected, `live.robot.enabled` on, a robot address and a saved robot token, Live Talk
+declares five extra tools (`robot_execute_motion`, `robot_recover`, `robot_play_motion`,
+`robot_gesture`, `robot_stop`) and runs them inside this process against the robot gateway
+(`taku-robot/1`, HTTP/JSON). They never become `Tool` events and never reach Taku Agent. With robot
+mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP call, no `Robot` event.
+
+- Settings (`content://org.agentos.audio.open-access`, method `settings`):
+  `{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}`,
+  `{"action":"saveRobotToken","key":"<token>"}`, `{"action":"removeRobotToken"}`.
+  `configureLiveRobot` is a patch: it takes any non-empty subset of `enabled` (Boolean), `endpoint`
+  (String) and `fps` (Integer 1-5), for example `{"action":"configureLiveRobot","fps":5}`. A field
+  left out keeps its saved value; the configuration service merges under its own lock, validates the
+  merged settings (`enabled:true` with no address saved is refused) and returns the full snapshot. No
+  field, an unknown field, or a field that is `null` or of another type is `INVALID_ARGUMENT`. Each
+  control of the robot section in Taku Audio sends only the field it changes (clearing the address
+  also sends `enabled:false`). The address is
+  `http|https://host[:port]` only; plain `http` is accepted for loopback, RFC 1918, link-local and
+  `.local` hosts. The token commands are credential commands (trusted callers only); the snapshot's
+  `live.robot` shows `tokenConfigured` and `tokenMasked`, never the token. The address decides where
+  that token is sent, so setting, changing or clearing it is limited to the same trusted callers
+  (UID 0/1000/2000, the engine itself, platform-signed apps); an app with the `taku.control` grant
+  may send `configureLiveRobot` without `endpoint`, or with the saved address, to change `enabled`
+  and `fps`. Changes
+  apply to the next Live Talk session. A running session stops the robot and ends its robot mode
+  when robot control is turned off, another Live provider is chosen, or the address or token changes.
+- Method `robot` on the same provider: `status` returns `{state, reason, endpoint, enabled}` (`state`
+  is `off` when robot control is off or incomplete, else the link state below); `stop` sends
+  `/api/robot/stop` now (up to three tries, 250 ms apart) and returns the gateway's answer or
+  `ROBOT_UNREACHABLE`, `ROBOT_UNAUTHORIZED`, `ROBOT_DISABLED`, `ROBOT_NOT_CONFIGURED`. With a robot
+  session running the stop leaves before any settings or token read. Trusted callers pass; other apps
+  need `taku.control`.
+- IPC `audio.live.robot` `{sessionId, action:"stop", reason}` is the GUI/Agent emergency stop. Live
+  events gain `{"kind":"Robot","state","reason","motion"}` with `state` one of `connecting`, `ready`,
+  `moving`, `fallen`, `stopped`, `unreachable`, `unauthorized`, sent on change only.
+- Safety: the phone feeds the robot's 2.5 s watchdog every 0.8 s only while the Live connection is
+  ready. It sends a stop at once when Live Talk ends or fails, loses or replaces its connection, enters
+  standby with a motion running or cold standby, is muted, the phone locks, or the picture stops; when
+  the model calls `robot_stop`; and when the user says a stop word while the robot moves. "The
+  picture stops" covers every way the camera's frames stop reaching the provider while the robot
+  moves: the capture ends or fails, the source is switched, upload congestion pauses video
+  (`NETWORK_THROTTLED`), a privacy mask withholds the frames, or no frame was sent for 3 s although
+  the camera is on. Each loss sends one stop. "Moving"
+  includes a call that was answered while its motion runs on (a looping routine, a walk that
+  outlasted its call; see Ownership), from the moment it is answered, and what the gateway reports
+  (`is_moving`, `active_task`). A task that can no longer be polled is stopped, when it is the task the
+  gateway accepted last, and so is the robot when a task command got no usable answer from the
+  gateway (see Ownership). A heartbeat is not sent while
+  the driver's worker thread is dead or has not gone round its loop for 2 s.
+- Heartbeat timing: a heartbeat leaves every 0.8 s whether or not the one before it was answered.
+  The ticker thread only keeps time and hands each heartbeat to a worker (at most three wait for an
+  answer at once, since a request gives up after 2 s); a stop that is repeated goes out on a stop
+  thread, and the pairing token and the record of an ended task are read on other threads. So a
+  healthy gateway sees heartbeats 0.8 s apart also while one answer is slow or lost, and 1.6 s
+  apart (plus the time to open a connection) when one request never arrives; it takes three in a
+  row that never arrive (2.4 s) to reach the 2.5 s watchdog. The answers are taken in the order
+  the heartbeats left: one that comes back after a later heartbeat's is dropped.
+  `tests/robot/RobotHeartbeatTest.kt` measures this on the real clock with the production threads
+  and gateway client against a local gateway.
+- Stop delivery: every stop is tried up to three times, 250 ms apart, on its own thread and
+  connection. From the moment a stop is issued no heartbeat is sent until the gateway has
+  acknowledged a stop; once the tries are spent each heartbeat tick has the stop sent again instead, on a stop thread. A
+  stop that cannot get through therefore ends in the robot's own watchdog (2.5 s), the link state is
+  `unreachable` meanwhile, and no new command starts behind it (`ROBOT_UNREACHABLE`,
+  `stop_unconfirmed`).
+- Order: robot commands are sent to the gateway one at a time in the order the model issued them. A
+  `robot_execute_motion`, `robot_recover` or `robot_play_motion` call that a newer one replaced before
+  it was sent is never sent (its answer is `outcome:"preempted"`). Following a started task to its
+  end, heartbeats and stops do not wait in that line. `robot_gesture` carries `expected_stop_epoch`
+  like the task routes, so the gateway refuses one that arrives after a stop (`409
+  superseded_by_stop`, answered as `ROBOT_STOPPED`).
+- Ownership: who holds the robot is the order in which the gateway accepted task commands, never
+  what the model asked for last. `RobotOwnership.kt` holds the rules, and `RobotFastPath` only
+  carries out what it decides. A task call is in one of these states:
+
+  | State | Meaning |
+  |---|---|
+  | Queued | taken in, not sent yet |
+  | Submitting | on the wire, outcome unknown |
+  | Owning | the gateway accepted it last: it holds the robot, and its call waits for the task's end |
+  | Detached | answered while its task runs on (a looping routine is answered when it starts, a task still running after the 100 s wait as "still executing"): the call is over, the motion still holds the robot |
+  | Replaced | the gateway accepted a later task command |
+  | Stopped | a stop was issued, or one made at the robot was seen, while it was on the wire or held the robot |
+  | Refused | the gateway refused it; whatever held the robot before still does |
+  | Lost | no usable answer came back for its submit, so it may be running |
+  | Dropped | never sent: replaced while queued, cancelled, or a stop came first |
+  | Done | its task is over |
+
+  A call and the motion it started end at different times. The call ends when the provider has its
+  answer or gives up on it; the motion ends at the gateway, when it finishes, is replaced or is
+  stopped. A Detached call holds the robot exactly like an Owning one and is as healthy: it runs
+  because the user asked for it, and nothing that happens to another call stops it. Its end is
+  learned from the heartbeat: a heartbeat sent after the call was answered that shows no
+  `active_task` and `is_moving:false` ends it. The model then gets a late result (next item).
+
+  A newer task command that is queued or on the wire is the "command on its way". Two things wait
+  for its outcome and nothing else: a stop that is owed, and the answers of older task calls.
+
+  | Event | Who holds the robot afterwards | Stop | Answer of the call |
+  |---|---|---|---|
+  | the model issues a newer task command | unchanged | none | older commands still Queued will be dropped (`preempted`, quiet) |
+  | the gateway accepts a command | that command; the previous holder is Replaced | an owed stop is cancelled; if the provider cancelled this command while it was on the wire, the stop is owed again | given when its task ends; answers held back for it are released quietly |
+  | the gateway refuses a command | unchanged | none of its own | the refusal, aloud |
+  | a submit gets no usable answer | unknown | owed | `ROBOT_UNREACHABLE`, aloud |
+  | a task ends at the gateway | nobody, if it held the robot | none | holder: its result, aloud; Replaced: quiet |
+  | a task's poll fails | unchanged | owed if it held the robot | holder: `ROBOT_UNREACHABLE`, aloud; Replaced: `preempted`, quiet |
+  | the provider cancels the holder | unchanged | owed | none |
+  | the provider cancels a command on the wire | unchanged | sent at once when no healthy task (followed or Detached) holds the robot and nothing is on its way; else owed once the gateway accepts it or its answer is lost | none |
+  | a call is answered while its task runs on | unchanged: it is Detached and holds on | none | "looping" or "still executing", aloud |
+  | a heartbeat shows a Detached call's motion over | nobody | none | no tool answer; its late result is told to the model once (below), unless a stop, a replacement, a cancel or a lost connection came first |
+  | the provider cancels a queued command | unchanged; the command is dropped | none of its own (it did nothing at the gateway); a stop already owed that waited for this command is sent now | none |
+  | the provider cancels the id of a Detached call | unchanged | none once its answer was sent (the call is not pending any more; `robot_stop` ends the motion); owed, as for the holder, while its answer is still held back | none |
+  | the provider cancels a Replaced or finished call | unchanged | none | none |
+  | a stop (user, lifecycle, picture, `robot_stop`, or one owed here) | nobody | this stop | commands accepted before it are dropped (`ROBOT_STOPPED`); a result that asked for a next step, and an answer the model does not have yet that says the motion goes on ("looping", "still executing"), turn into `ROBOT_STOPPED` |
+  | a stop made at the robot is seen in the gateway's stop counter (see Stops at the robot) | nobody | none: the robot is stopped already | as for a stop; a Detached motion is told once that it was stopped there |
+  | the connection is lost | nobody (a stop follows) | sent | none |
+
+  "Owed" means sent at once when no command is on its way; otherwise that command decides: the stop
+  is dropped if the gateway accepts it (it replaced the task there) and sent if it is refused, lost,
+  cancelled or dropped. "Aloud" means `response.create` follows the answer and the stall reminders
+  are armed from it; an answer that would be aloud is held back while a command is on its way and
+  becomes quiet if the gateway accepts that command. Held answers are released newest first, so the
+  result of the task that held the robot is the last one the model is asked about. A call the
+  provider cancelled is never answered. So after a refused replacement the old task is still the
+  robot's: cancelling it or losing its poll stops the robot, and its fall, arrival or blocked path
+  asks the model for the next step as usual. After an accepted replacement nothing that comes back
+  for the old task stops the robot, changes the published link state or wakes the model; a "still
+  executing" that arrives for it ends its call quietly as `preempted`. The newest
+  pending task call that was not replaced at the gateway counts as moving (for the stops above,
+  standby and the published `Robot` state with its `motion`), and so does a Detached call until
+  its motion is over. For a Detached call the other rows read: a later command the gateway accepts
+  replaces it without a stop, a refused one leaves it running, a lost submit stops the robot, and
+  every stop (user, `robot_stop`, picture, lock, standby, connection, or one made at the robot) ends it.
+  `tests/robot/RobotOwnershipTest.kt` runs every ordering of these events against a small gateway
+  and checks: no task moves the robot without a healthy call (followed or Detached), a stop on its
+  way or a command that will decide; no stop is owed to an event of a call that does not hold the
+  robot while a healthy one does; a cancelled call never keeps the robot; the gateway sees commands
+  in order and never a dropped one; the holder's end is answered aloud once and a replaced task's
+  end quietly; a Detached motion that ends by itself while it still holds the robot is told to the
+  model exactly once, and never after a stop, a replacement, a cancel, the user's stop or a lost
+  connection, whichever of its two reports (the heartbeat's state, the task's record) arrives
+  first or again; the active call is a pending one and the Detached holder is known until its end
+  was reported; and once an answer showed a stop made at the robot, no call from before it is sent,
+  no result or late result of one asks the model to go on, no answer of one says its motion goes
+  on (the same holds after the phone's own stops), the phone sends no stop for it, and
+  neither the phone's own stop nor a recovery's own advance of the counter is read as one. The
+  sweep is bounded, per configuration: two calls (either may loop, two waits may
+  run out, four losses); three calls without Detached events (three losses); three calls with one
+  loop and one wait running out (one loss, tasks end in a fall, the end reported by the heartbeat
+  only); two calls with stops that travel, get lost and are sent again (with the user's stop, or
+  with a connection loss); and four with stops made at the robot beside recoveries (two calls;
+  two calls with travelling stops of the user and the model; two calls with two such stops; three
+  calls), where every answer carries the stop counter of the moment it was made and arrives in any
+  order; in the last two a wait can also run out on a "running" answer that the task's end, a
+  replacement or a stop has overtaken. In the two-call configurations a Detached motion
+  ends as arrived or fallen, and both reports travel independently. It covers those orderings of the model, not the threads of `RobotFastPath`, the driver or
+  a real gateway; `tests/live-driver/MossLiveRobotTest.kt` runs the reported sequences on real
+  threads. One ordering it shows and does not forbid: a stop still on its way can end a command
+  that was sent after it was issued.
+- Late results: a looping routine is answered when it starts and a task still running after the
+  100 s wait is answered "still executing", so when such a motion later ends there is no tool call
+  left to answer. When the heartbeat finds nothing running any more, the engine reads the task once
+  (`GET /api/robot/tasks/{id}`, no waiting; the gateway keeps a finished task among its last 64) and
+  builds the same result a tool call would have had: `outcome`, steps, the `state` fields, `code`,
+  and the same `next` hint. It reaches the model in two messages on the connection the call was
+  answered on. First the whole result as `session.thinking.append` (silent, trusted context: "Robot
+  control note, not said by the user: ... Its final result: {...}"). Then, when the result needs
+  acting on, one `session.commentary.append` that names the outcome and repeats `next`; MOSS-Live
+  has no text input, and commentary is its one message that gives the model a turn. That covers a
+  fall (`robot_recover`), a walk that arrived, was blocked or stood up again (look at the picture,
+  next segment), and a stop the record tells of or a failed walk (tell the user; no retry). From
+  that turn on the stall reminders run exactly as after a tool result with the same hint, at most
+  twice. A routine that simply finished is context only. The turn waits while the user or the
+  model is speaking or the camera picture is not reaching the provider; if the user says something
+  new or the model calls a robot tool first, the context stays and the extra turn is dropped.
+  The record is read beside the heartbeat, never on it: one short request at a time (the 2 s limits
+  of a state read, not a long-poll), repeated when the next heartbeat still finds nothing running,
+  three times at most; a stop, a newer accepted command or the end of the session ends it, and a
+  newly accepted motion is fed all the while. A record is only taken for this motion's when it is
+  done, of the same kind and from a gateway whose `stop_epoch` has not fallen behind the one the
+  motion was accepted under (a restarted gateway numbers its tasks from one again).
+  When the task's record cannot be had (`unknown_task`, or three reads failed) nobody knows why the
+  motion ended, and MOZI's posture does not tell: it lies on the floor after a fall and after a
+  stop alike. Only what is observed is said, marked `outcome_source: robot_state`, and nothing asks
+  the model to move: no `robot_recover`, no next segment, no stall reminder. The watchdog's status
+  in the state is a stop (`outcome: watchdog_stopped`, `ROBOT_STOPPED`); motors off are reported as
+  such; anything else is `outcome: unknown` with the `state` fields and "do not claim MOZI arrived
+  or finished, and do not move MOZI again until the user asks". The model gets its one turn to tell
+  the user, except for a routine that is just no longer running with MOZI on its feet, which is
+  context only. A stop made at the robot that the gateway's stop counter shows ends the motion
+  before any of this (see Stops at the robot).
+  A task the gateway reports as `preempted` is not told. A late result is told
+  once and only for the motion that still held the robot when it ended: never after a stop of any
+  kind (the user's, `robot_stop`, picture, lock, standby, one owed for a lost command, one made at
+  the robot), after the
+  gateway accepted a newer command, for a cancelled call, on another connection or while muted.
+  These conditions are checked when the end is decided (`RobotOwnership.ended`, with the lock held)
+  and again when the worker sends it. A command on its way when the motion ends decides as for
+  any result: refused or never sent, the late result is told after that command's answer;
+  accepted, it is dropped. How the real provider reacts to the commentary turn is not covered by
+  the host tests.
+- Stops at the robot: MOZI can be stopped without the phone: its stop button, its dashboard (a
+  stop, a reset, a mode change), its 2.5 s watchdog, another client. Each advances the gateway's
+  `stop_epoch`, and so do exactly two things the phone does: its own stop, and a `robot_recover`
+  that starts a recovery. The phone keeps the `stop_epoch` it caused or accepted (the one in the
+  answer to its stop, and the one in the `202` that accepted a task, which already holds a
+  recovery's own advance), and every answer that carries a `stop_epoch` goes through one intake: a
+  heartbeat, a state read, a task's record, a stop's answer, a command's answer. A value other
+  than the kept one is a stop made at the robot. Answers are compared by value, not by arrival: an
+  older value is ignored, and a lower one after an outage is a restarted gateway, which counts the
+  same. While a command of the phone's that advances the counter is unanswered (a stop that is not
+  acknowledged or whose request is still out, a task command on the wire), nothing is decided;
+  when its answer is in, what was seen meanwhile is compared with the value that answer names. So
+  a heartbeat that shows a recovery's or a stop's own advance before the `202` or the stop's
+  answer arrives is not taken for a stop at the robot, and one that shows one advance more is.
+  A stop at the robot is handled as a stop, through the same stop generation as the phone's own:
+
+  | What | After a stop seen at the robot |
+  |---|---|
+  | the task that held the robot (followed or Detached) | ended (Stopped); a newer command the gateway accepted is the one that is ended, the one it replaced stays silent |
+  | commands not sent yet | dropped, `ROBOT_STOPPED` (`stopped_before_start`); none is sent |
+  | a pending call's answer | the gateway's record when it names a stop (`superseded_by_stop`, `watchdog_stopped`); a result that would ask for a next step (arrived, fallen, blocked, recovered) is `ROBOT_STOPPED` (`stopped_at_robot`) instead, also when the stop is seen during the 400 ms pause or while the answer waits in the worker's queue; one `response.create` |
+  | an answer that says the motion goes on ("looping", "still executing") and has not reached the provider | `ROBOT_STOPPED` (`stopped_at_robot`, `motion_finished`) instead, without "keeps repeating", "still executing" or the promise of a later result: the loop's `202` or the wait's last "running" answer was on its way when the stop was seen, the answer was held back for a newer command, or it waited in the worker's queue. No late result follows; in the last case the late notice below is dropped, because the answer has said it |
+  | an answer the provider already holds | stays as it was sent; the context note corrects it and no reminder follows |
+  | a late result (queued, or in the model's context with its turn waiting) | not sent; the waiting turn is dropped |
+  | a Detached motion that still held the robot | told once: `ROBOT_STOPPED` (`stopped_at_robot`) as context, and one turn to tell the user |
+  | stall reminders | disarmed |
+  | stop latch | closed, as after the user's stop: robot commands are refused with `ROBOT_STOPPED` (`stopped_at_robot`) until the user gives a new instruction |
+  | requests to the robot | no `/api/robot/stop` (the robot is stopped, and a stop would advance the counter again); heartbeats go on |
+  | context for the model | one silent note ("MOZI was stopped at the robot itself ... wait for what the user says next") |
+
+  The latch closes because somebody stopped MOZI by hand, or its watchdog did because the phone
+  could not be heard; either way the earlier goal is not the model's to resume. The model's own
+  `robot_stop` still does not latch. Three limits: any advance the phone did not cause is read as
+  a stop, so a recovery or mode change made at the dashboard ends the model's goal too; when a
+  command of the phone's got no usable answer and the counter then differs, the phone cannot tell
+  that command's own advance from a stop at the robot, so it sends the stop it owes for the lost
+  command and claims nothing; and a stop request of the phone's that got no answer, after another
+  one was acknowledged, is read as a stop at the robot if it did land. While a stop of the phone's
+  is unanswered and the counter has moved, no new command is sent (`stop_unconfirmed`) and no
+  result asks for a next step.
+- Results: how a task ended comes before the robot's posture, and a posture without a known ending
+  asks for nothing. `stopped`, `superseded_by_stop`,
+  `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
+  user and the model waits for an instruction, also when MOZI is lying on the floor; none of them
+  arms the stall reminders. Only a walk that ended in a fall asks for `robot_recover` by itself.
+- Stop latch: a command is stamped with the stop generation when its frame arrives on the socket
+  thread, so one accepted or already on its way before a stop never starts after it; a stop that
+  lands after a task ended turns its answer into `ROBOT_STOPPED` (`stopped_by_user` for the user's
+  stop, `stopped_at_robot` for one made at the robot, `stopped_after_finish` otherwise). The same
+  goes for an answer that says the motion goes on, "looping" or "still executing", when any stop
+  comes before the provider has it: the stop ended that motion, so the answer is `ROBOT_STOPPED`
+  with `motion_finished` (`stopped_by_user`, `stopped_at_robot`, or `stopped_while_running` for
+  the model's `robot_stop` and a stop the phone owed) and no late result follows. With no stop both
+  answers are sent as they are. After a stop the user made (GUI or
+  Agent, the open-access `stop`, a voice stop word, locking the phone) `robot_execute_motion`,
+  `robot_play_motion`, `robot_recover` and `robot_gesture` are refused with `ROBOT_STOPPED`
+  (`stopped_by_user`) until the user gives a new instruction: a final transcript of an utterance
+  begun after the stop, or typed text, that is not itself a stop word. The model gets one silent
+  context note about it. A stop made at the robot latches the same way (`stopped_at_robot`). The
+  model's own `robot_stop` does not latch.
+- Sight: `robot_execute_motion` and `robot_play_motion` need the camera as the active video source,
+  sending, not masked and not held back by backpressure. Otherwise `CAMERA_UNAVAILABLE` with
+  `device_locked`, `camera_not_active`, `camera_starting`, `camera_paused`, `camera_masked`,
+  `camera_backlogged` or `camera_stalled` (no frame sent for 3 s). A robot session always asks the provider for the camera frame rate, whatever
+  source it starts on.
+- Arguments are checked against the gateway's ranges before anything is sent (`ROBOT_REJECTED`,
+  `invalid_argument:<field>` plus `detail`); `speed` and `duration_s` are brought into range, a
+  distance, angle or direction is never altered. After a reconnect that cut off a robot command the
+  model gets one silent note that the link dropped and the robot was stopped.
+
+Cleartext: the manifest sets `usesCleartextTraffic="true"` for the whole process, because a network
+security config cannot list private address ranges. The only plain-`http` destination is the robot
+gateway, and `RobotEndpoint.normalize` admits it for loopback, RFC 1918, link-local and `.local`
+hosts only; it is applied when the address is saved and again in `RobotControlBridge`.
+`tests/EntryPointSecurityTest.py` fails when any `http://` or `ws://` URL, or a bare `"http"`/`"ws"`
+scheme outside `RobotSettings.kt`, appears in `src/`, `client/` or `contract/`.
+
+Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard,
+ownership, and the heartbeat and record threads on the real clock),
+`tests/live-driver/MossLiveRobotTest.kt`, `tests/open-access/RobotOpenAccessTest.kt` and
+`tests/open-access/AudioSettingsEditsTest.kt` (what each control of the Taku Audio page sends, when
+the page reads again after a push, and how its subscription is kept across visits), all
+run by `test.sh`. The page's views, dialogs and its subscription socket are not run on the host. `tests/robot/RobotContractProbe.kt` runs the same client against a real gateway:
+
+```sh
+bash system/audio-engine/test.sh   # builds out/tests/robot.jar
+CP=system/audio-engine/out/tests/robot.jar:system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-engine/out/network/okio-jvm-3.6.0.jar:system/audio-engine/out/tests/json-20240303.jar
+ROBOT_API_TOKEN=<token> java -cp "$CP" org.agentos.audio.RobotContractProbeKt http://127.0.0.1:8785
+```
+
+How the real MOSS-Live provider reacts to the robot prompt, to results that arrive through an async
+call, and to the stall reminders (sent as `session.commentary.append`) is not covered by host tests.

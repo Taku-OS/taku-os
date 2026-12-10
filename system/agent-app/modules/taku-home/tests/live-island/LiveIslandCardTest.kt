@@ -27,6 +27,16 @@ fun main() {
     base.copy(videoSource = "screen", videoActive = true, muted = true),
     base.copy(videoSource = "screen", videoActive = false, videoMasked = true),
     base.copy(videoSource = "screen", videoActive = false, videoMasked = true, videoReason = "FLAG_SECURE"),
+    base.copy(videoSource = "camera", videoActive = true),
+    base.copy(videoSource = "camera", videoActive = true, robot = "moving"),
+    base.copy(videoSource = "camera", videoActive = false, videoMasked = true, robot = "stopped"),
+    base.copy(robot = "connecting"),
+    base.copy(robot = "ready"),
+    base.copy(robot = "moving"),
+    base.copy(robot = "fallen"),
+    base.copy(robot = "stopped"),
+    base.copy(robot = "unreachable"),
+    base.copy(robot = "unauthorized", muted = true),
     base.copy(lifecycle = "connecting", connectionPhase = "reconnecting"),
     base.copy(connectionPhase = "reconnecting", output = "An old caption", playback = "speaking"),
     base.copy(connectionPhase = "reconnecting", standby = "hot_standby"),
@@ -65,6 +75,27 @@ fun main() {
   check(LiveIslandCard.status(base.copy(videoSource = "screen", videoActive = true, muted = true, standby = "hot_standby")) == "Sharing", "sharing shown before mute and standby")
   check(LiveIslandCard.title(base.copy(videoSource = "screen", videoActive = true)).contains("sharing screen"), "card title names sharing")
   check(LiveIslandCard.status(base.copy(videoSource = "screen", videoActive = false, videoMasked = true)) != "Sharing", "masked is not sharing")
+  // CON-579: the back camera is named as such, and stays visible before the robot state (D1).
+  val camera = base.copy(videoSource = "camera", videoActive = true)
+  check(LiveIslandCard.status(camera) == "Camera on" && LiveIslandCard.title(camera).contains("camera on"), "camera shown")
+  check(LiveIslandCard.body(camera).contains("back camera") && !LiveIslandCard.body(camera).contains("screen"), "camera body")
+  check(LiveIslandCard.status(camera.copy(zh = true)) == "相机已开启" && LiveIslandCard.title(camera.copy(zh = true)) == "Taku 实时语音 · 相机已开启", "camera zh")
+  check(LiveIslandCard.status(camera.copy(robot = "moving", muted = true)) == "Camera on", "the camera stays named while the robot moves")
+  check(LiveIslandCard.status(camera.copy(locked = true)) != "Camera on", "a locked phone sends no camera frames")
+  // The robot's reported state is shown as-is; connecting and ready add nothing to the capsule.
+  val robotText = mapOf("moving" to ("Robot moving" to "机器人移动中"), "fallen" to ("Robot fell" to "机器人跌倒"),
+    "stopped" to ("Robot stopped" to "机器人已停止"), "unreachable" to ("Robot offline" to "机器人离线"), "unauthorized" to ("Robot offline" to "机器人离线"))
+  for ((state, text) in robotText) {
+    check(LiveIslandCard.status(base.copy(robot = state)) == text.first, "robot $state")
+    check(LiveIslandCard.status(base.copy(robot = state, zh = true)) == text.second, "robot $state zh")
+    check(LiveIslandCard.status(base.copy(robot = state, muted = true, standby = "hot_standby")) == text.first, "robot $state before mute and standby")
+    check(LiveIslandCard.status(base.copy(robot = state, lifecycle = "disconnected")) == "Disconnected", "a lost Live connection comes first")
+  }
+  for (state in listOf("connecting", "ready", null)) {
+    check(LiveIslandCard.status(base.copy(robot = state)) == "Live" && LiveIslandCard.status(base.copy(robot = state, muted = true)) == "Muted", "robot $state adds nothing")
+    check(LiveIslandCard.payload(base.copy(robot = state)).toString() == LiveIslandCard.payload(base).toString(), "robot $state leaves the capsule unchanged")
+  }
+  println("PASS LiveIslandCardTest CON-579: camera source and robot state on the capsule; no robot leaves it unchanged")
   check(LiveIslandCard.status(base.copy(muted = true)) == "Muted" && LiveIslandCard.muteLabel(base.copy(muted = true)) == "Resume mic", "muted state")
   val listening = LiveIslandCard.payload(base).getJSONObject("compact").getJSONObject("a")
   check(listening.getString("type") == "animation" && listening.getString("name") == "ai-listening", "listening animation")
