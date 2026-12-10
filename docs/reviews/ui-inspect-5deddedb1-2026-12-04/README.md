@@ -94,6 +94,14 @@ Device verification uses a newly created, empty-data ARM64 Taku emulator (`emula
 - Platform-signed Agent UID 10171 passed the boundary checks and successfully read the real workspace list (6 checks). ADB shell independently read the same empty list.
 - This test exposed an existing main bug: `setAppPermissionScope` was incorrectly subjected to the workspace `scope=home` validator. That validator is now limited to `getWorkspaces`, with regression tests for ordinary permission scopes.
 
-Validation: complete Assistant APK and Broker compilation; `npm run verify`; Agent UI lint/typecheck; System AI/AppPermissionPolicy tests; workspace UI, dedicated screens and native routing host suites; gateway suite (238 protocol assertions plus the other gateway checks); display wrapper (112 invocations), image artifacts (35 tests), and SELinux contract (11 tests). Agent UI remains main's published 0.5.25/code37 APK and `image/agent_ui.py check` passes; no re-pin is needed.
+Validation: complete Assistant APK and Broker compilation; `npm run verify`; Agent UI lint/typecheck; System AI/AppPermissionPolicy tests; workspace UI, dedicated screens and native routing host suites; gateway suite (238 protocol assertions plus the other gateway checks); display wrapper (112 invocations), image artifacts (35 tests), and SELinux contract (11 tests). At the permission-test commit, Agent UI still matched main's published 0.5.25/code37 APK and its pin passed. The subsequent CI dependency fix below changes that APK source and requires a new pin.
 
 This is component-level Binder access verification. It does not replace the earlier UI-inspection screenshots with a claim of new full-ROM, Pixel, or real-model acceptance.
+
+### CI dependency follow-up
+
+The first CI run failed the zero-finding npm audit for `css-what` under `react-native-svg`; these were inherited dependencies, separate from the workspace access fix. Source commit `d9d3272aa` scopes an override to `css-what` 8.1.0 and bumps Agent UI to 0.5.26/code38. It keeps the native SVG package version. Zero audit findings, registry signatures, lint/typecheck, all 811 tests and the Android bundle check pass locally. New regressions exercise selector matching, escaped CSS rule delimiters and 10,000 nested selectors.
+
+The TryOn failure in the first run was HTTP 429 while downloading a dependency, not a test assertion. The next source-commit run passed both TryOn jobs.
+
+Published [Agent UI 0.5.26/code38](https://github.com/Taku-OS/taku-os/releases/tag/agent-ui-0.5.26-code38-d9d3272aa) from `d9d3272aa`. The installed APK reports 0.5.26/code38, launches successfully on the isolated AVD, and the crash buffer is empty. [Startup screenshot](screenshots/13-cr-agent-startup.png) shows only the chat landing page; this is not a repeat of full UI-inspection acceptance. The temporary AVD was restored to deny mode and stopped.

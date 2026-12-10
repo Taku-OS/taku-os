@@ -33,10 +33,20 @@
       "screens": 0
     }
   },
-  "agentUiPin": {
+  "agentUiPinAtPermissionTest": {
     "version": "0.5.25",
     "versionCode": 37,
     "sourceCommit": "c06e968e1fcdcbfef665a4b83cb16e23f63f2b0c",
     "check": "passed; unchanged from main"
+  },
+  "finalAgentUiPin": {
+    "path": "system/agent-app/out/TakuAgent.apk",
+    "sha256": "48400252f569902e81121551f4b9e2f477140ef5fb18c1739cea596c9c24d42f",
+    "bytes": 66130699,
+    "versionCode": 38,
+    "sourceCommit": "d9d3272aa6cc38e2c3746e45c9576bae3252c996",
+    "release": "https://github.com/Taku-OS/taku-os/releases/tag/agent-ui-0.5.26-code38-d9d3272aa",
+    "installation": "Success on emulator-5594",
+    "startup": "Status ok; chat landing page visually inspected; crash buffer empty"
   }
 }
