@@ -57,6 +57,22 @@ public final class TaskBroker {
         }
     }
 
+    /** An atomic binary write with the same root:system 0640 mode as {@link #write}. */
+    static void writeBytes(File f, byte[] data) throws Exception {
+        File tmp = new File(f.getPath() + ".tmp");
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(data);
+                out.getFD().sync();
+            }
+            restrictPrivateFile(tmp);
+            if (!tmp.renameTo(f)) throw new IOException("atomic write failed");
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
     private static void restrictPrivateFile(File file) throws IOException {
         file.setReadable(false, false);
         file.setWritable(false, false);

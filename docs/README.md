@@ -75,3 +75,5 @@ These are the engineering docs for this repository. For user-facing installation
 - [Archived notes & pre-launch records](archive/README.md): dated milestone investigations and pre-launch checklists
 - [OS versioning research](research/os-versioning-2026-10-25.md): historical research notes on ROM versioning strategy
 - [Review & acceptance logs](reviews/HISTORICAL-LANGUAGE.md): historical verification records
+
+- [PR #185 merged-main verification](reviews/gui-polish-pr185-2026-12-09/README.md): card access boundaries, isolated emulator evidence and APK pin

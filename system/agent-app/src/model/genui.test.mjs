@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {UI_KINDS, cardState, choicePath, fieldPath, isStateCardItem, missingData, nestedSurfaces, parseUiRequest, replyText, selectedLabels, templateSpec, uiSignature} from './genui.ts';
+import {GENERIC_KINDS, cardState, choicePath, fieldPath, isStateCardItem, missingData, nestedSurfaces, parseUiRequest, replyText, selectedLabels, templateSpec, uiSignature} from './genui.ts';
 import {compileGenerated, composeWithJev, parseUiView, rejectReason} from './genuiCompose.ts';
 import {CATALOG_VERSION} from './genuiCatalog.ts';
 import {projectSession} from './session.ts';
@@ -86,9 +86,9 @@ test('replies resolve current labels from selected item IDs', () => {
 
 test('the immediate template is a valid single surface for every generic role', () => {
   const all = coat();
-  all.blocks = UI_KINDS.slice(0, 8).map(kind => block(kind, kind, {title: kind, text: 'note', items: [item('first', 'a'), item('second', 'b')]}));
+  all.blocks = GENERIC_KINDS.slice(0, 8).map(kind => block(kind, kind, {title: kind, text: 'note', items: [item('first', 'a'), item('second', 'b')]}));
   assert.equal(rejectReason(templateSpec(all), all), '');
-  all.blocks = UI_KINDS.slice(8).map(kind => block(kind, kind, {title: kind, text: 'note'}));
+  all.blocks = GENERIC_KINDS.slice(8).map(kind => block(kind, kind, {title: kind, text: 'note'}));
   const spec = templateSpec(all);
   assert.equal(spec.elements[spec.root].type, 'Card');
   assert.equal(rejectReason(spec, all), '');

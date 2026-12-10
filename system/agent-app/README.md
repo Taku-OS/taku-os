@@ -382,6 +382,7 @@ Use the installed CLI's `install --fix` to align the dependencies and commit bot
   exist, and that `@expo/fingerprint` gives the same hash before and after.
   ESLint's own minimatch 3 is not affected and is not overridden. Remove the
   overrides once upstream depends on the fixed majors.
+- **SVG selector parser.** `react-native-svg` keeps its SDK-aligned native version; only its `css-select` dependency's `css-what` is overridden to 8.1.0 for GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff. The host regressions cover the selector engine's CommonJS interop, SVG matching, escaped rule delimiters and deeply nested parse/stringify. Remove this scoped override once upstream requests a fixed version.
 - **Navigation peers.** `react-native-reanimated`, `react-native-worklets` and
   `react-native-gesture-handler` are declared at the SDK-aligned versions,
   because `expo-router`'s drawer requires them as peers. Left undeclared, npm
