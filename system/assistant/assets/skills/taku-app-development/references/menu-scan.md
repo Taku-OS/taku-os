@@ -7,9 +7,12 @@ Preserve the user's request. While processing the request use the existing
 `assistant/app-build` lifecycle and current thread/turn described in the skill.
 
 For a lightweight menu, use an available Web or Mini-App shell. Render the dishes, order
-list and totals there and update the content without rebuilding Java. When the user needs
-a separately installed APK or the native Chat launch action, run preflight before looking
-up posts or preparing native build inputs.
+list and totals there and update the content without rebuilding Java. If no shell is
+available, use the native menu template when the user has not ruled out a native app and
+on-device compilation and signing are ready. If either condition fails, show the menu
+in Chat and update the total as the user chooses dishes.
+When the user needs a separately installed APK or the native Chat launch action, run
+preflight before looking up posts or preparing native build inputs.
 
 ```sh
 kit=/system_ext/etc/taku/app-kit

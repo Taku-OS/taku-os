@@ -25,6 +25,9 @@ For a scanned or manually attached menu photo, follow [the Menu Scan workflow](r
 A request such as "Build an app for me" qualifies when the turn includes a readable menu and
 the user gives no other purpose. Use the photo and any OCR rows. Choose the fixed native
 template when the requested experience needs a standalone APK or the native Chat launch action.
+If no lightweight shell is available, use the native menu template when the user has not
+ruled out a native app and on-device compilation and signing are ready. If either condition
+fails, show the menu in Chat and update the total as the user chooses dishes.
 Start source lookup once the branch and dishes are confirmed and prepare dish details in parallel.
 
 For other native Android components and platform APIs, read [native.md](references/native.md).
