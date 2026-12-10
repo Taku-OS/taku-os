@@ -108,7 +108,7 @@ class IslandExtractor @Inject constructor(private val context: Context, private 
         }
         return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics.toMap(),
             actions.toMap(), sbn.notification.contentIntent?.takeIf { it.creatorUid == sbn.uid }, service, null,
-            source = IslandActivity.SOURCE_CUSTOM)
+            source = IslandActivity.SOURCE_CUSTOM, notificationTag = sbn.tag.orEmpty())
     }
 
     /**
@@ -180,7 +180,7 @@ class IslandExtractor @Inject constructor(private val context: Context, private 
         return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics,
             actions, n.contentIntent?.takeIf { it.creatorUid == sbn.uid } ?: n.fullScreenIntent?.takeIf { it.creatorUid == sbn.uid },
             null, fallback, source = if (category != null && !media) IslandActivity.SOURCE_SYSTEM else IslandActivity.SOURCE_LIVE_UPDATE,
-            tier = tier, category = category)
+            tier = tier, category = category, notificationTag = sbn.tag.orEmpty())
     }
 
     /** Progress from Android 16 ProgressStyle (rebuilt from extras) or the legacy progress extras. */

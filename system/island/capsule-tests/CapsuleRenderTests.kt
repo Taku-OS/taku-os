@@ -408,10 +408,27 @@ class CapsuleRenderTests : Instrumentation() {
             payload = JSONObject(activity("Signing...").payload.toString()).put("expanded", expanded),
             nativeActions = mapOf("open" to IslandNativeAction("Back to setup", {})))
         assertThat(item.nativeProgressCard, "onboarding uses native card")
+        assertThat(item.copy(notificationTag = IslandPayload.ONBOARDING_TAG).nativeProgressCard, "onboarding tag uses native card")
+        assertThat(!item.copy(notificationTag = "").nativeProgressCard, "untagged notification keeps template card")
         assertThat(!item.copy(packageName = "another.app").nativeProgressCard, "third-party notifications keep their template")
         assertThat(!item.copy(payload = JSONObject(item.payload.toString()).apply {
             getJSONObject("expanded").put("content", JSONObject())
         }).nativeProgressCard, "remote content is not replaced")
+        // Locked Live Talk (basic + single live_stop action) must NOT hit IslandProgressCard (no local Close button).
+        val lockedLiveExpanded = JSONObject().put("template", "basic").put("title", "Taku Live")
+            .put("body", "Voice only while locked. Unlock to view the conversation.")
+            .put("actions", org.json.JSONArray().put("live_stop"))
+        val lockedLive = activity("Live").copy(
+            key = "0|org.agentos.agent|1|taku-island:live|1000",
+            packageName = IslandPayload.TAKU_PACKAGE,
+            notificationTag = "taku-island:live",
+            payload = JSONObject(activity("Live").payload.toString()).put("expanded", lockedLiveExpanded),
+            nativeActions = mapOf("live_stop" to IslandNativeAction("End", {})),
+        )
+        assertThat(!lockedLive.nativeProgressCard, "locked Live Talk never selects onboarding progress card")
+        val liveCard = IslandTemplateCard(targetContext, { _, _, _ -> }, {})
+        liveCard.update(lockedLive)
+        assertThat(liveCard.state().getInt("actionCount") == 1, "locked Live template card renders only End chip (no Close)")
         val commands = mutableListOf<String>()
         val closes = mutableListOf<String>()
         val card = IslandProgressCard(targetContext, { op, key, arg -> commands.add("$op:$key:$arg") }, { closes.add(it) })

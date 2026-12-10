@@ -46,6 +46,11 @@ fun main() {
     listOf("tapAction", "primaryAction").forEach { key -> expanded.optString(key).takeIf(String::isNotEmpty)?.let(declared::add) }
     check(declared == LiveIslandCard.actions(view).toSet(), "declared keys equal attached actions for $view: $declared")
     check(LiveIslandCard.OPEN in declared == (view.canOpen && !view.locked), "open offered only with a thread for $view")
+    // Producer -> consumer contract: Live Talk must NEVER hit onboarding's IslandProgressCard (which prepends Close).
+    check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, payload, LiveIslandCard.TAG),
+      "Live Talk must render with IslandTemplateCard, never IslandProgressCard, for $view")
+    check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, payload, null),
+      "Live Talk payload shape itself never matches onboarding progress chrome for $view")
   }
   for (view in states) {
     val payload = LiveIslandCard.payload(view)
@@ -83,7 +88,9 @@ fun main() {
   check(IslandPayload.parse(safe.toString(), taku).isValid, "locked payload valid")
   check(!safe.toString().contains("private"), "locked card contains no captions or task details")
   check(LiveIslandCard.actions(locked) == listOf(LiveIslandCard.STOP), "locked card only offers stop")
-  check(!safe.getJSONObject("expanded").has("tapAction"), "locked card cannot launch a chat")
+  check(!safe.getJSONObject("expanded").has("tapAction") && !safe.getJSONObject("expanded").has("primaryAction"), "locked card cannot launch a chat")
+  check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, safe, LiveIslandCard.TAG),
+    "locked Live card routes to IslandTemplateCard so lock screen shows only End (no Close)")
   val noThread = LiveIslandCard.payload(base.copy(canOpen = false)).getJSONObject("expanded")
   check(!noThread.has("tapAction") && !noThread.has("primaryAction"), "threadless card declares no open action")
   check(LiveIslandCard.actions(base.copy(canOpen = false)) == listOf(LiveIslandCard.MUTE, LiveIslandCard.STOP), "threadless card can still pause and end")
