@@ -85,3 +85,5 @@ These are the engineering docs for this repository. For user-facing installation
 - [PR #139 merged-main review](reviews/live-tryon-pr139-2026-12-10/README.md): CR resolution, LIVE access boundaries, manual tests and isolated emulator evidence
 
 - [PR #140 merged-main verification](reviews/character-tryon-pr140-2026-12-10/README.md): Character CR fixes, Home session ownership, device probes and APK pin
+
+- [Boot animation emulator acceptance](reviews/boot-animation-2026-12-10/README.md): cloud build, real cold-boot screenshots and remaining setup-wizard issue.
