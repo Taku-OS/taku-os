@@ -253,7 +253,7 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   | Owning | the gateway accepted it last: it holds the robot, and its call waits for the task's end |
   | Detached | answered while its task runs on (a looping routine is answered when it starts, a task still running after the 100 s wait as "still executing"): the call is over, the motion still holds the robot |
   | Replaced | the gateway accepted a later task command |
-  | Stopped | a stop was issued while it was on the wire or held the robot |
+  | Stopped | a stop was issued, or one made at the robot was seen, while it was on the wire or held the robot |
   | Refused | the gateway refused it; whatever held the robot before still does |
   | Lost | no usable answer came back for its submit, so it may be running |
   | Dropped | never sent: replaced while queued, cancelled, or a stop came first |
@@ -285,6 +285,7 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   | the provider cancels the id of a Detached call | unchanged | none once its answer was sent (the call is not pending any more; `robot_stop` ends the motion); owed, as for the holder, while its answer is still held back | none |
   | the provider cancels a Replaced or finished call | unchanged | none | none |
   | a stop (user, lifecycle, picture, `robot_stop`, or one owed here) | nobody | this stop | commands accepted before it are dropped (`ROBOT_STOPPED`); a result that asked for a next step turns into `ROBOT_STOPPED` |
+  | a stop made at the robot is seen in the gateway's stop counter (see Stops at the robot) | nobody | none: the robot is stopped already | as for a stop; a Detached motion is told once that it was stopped there |
   | the connection is lost | nobody (a stop follows) | sent | none |
 
   "Owed" means sent at once when no command is on its way; otherwise that command decides: the stop
@@ -301,7 +302,7 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   standby and the published `Robot` state with its `motion`), and so does a Detached call until
   its motion is over. For a Detached call the other rows read: a later command the gateway accepts
   replaces it without a stop, a refused one leaves it running, a lost submit stops the robot, and
-  every stop (user, `robot_stop`, picture, lock, standby, connection) ends it.
+  every stop (user, `robot_stop`, picture, lock, standby, connection, or one made at the robot) ends it.
   `tests/robot/RobotOwnershipTest.kt` runs every ordering of these events against a small gateway
   and checks: no task moves the robot without a healthy call (followed or Detached), a stop on its
   way or a command that will decide; no stop is owed to an event of a call that does not hold the
@@ -311,12 +312,18 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   model exactly once, and never after a stop, a replacement, a cancel, the user's stop or a lost
   connection, whichever of its two reports (the heartbeat's state, the task's record) arrives
   first or again; the active call is a pending one and the Detached holder is known until its end
-  was reported. The sweep is bounded, per configuration: two calls (either may loop, two waits may
+  was reported; and once an answer showed a stop made at the robot, no call from before it is sent,
+  no result or late result of one asks the model to go on, the phone sends no stop for it, and
+  neither the phone's own stop nor a recovery's own advance of the counter is read as one. The
+  sweep is bounded, per configuration: two calls (either may loop, two waits may
   run out, four losses); three calls without Detached events (three losses); three calls with one
   loop and one wait running out (one loss, tasks end in a fall, the end reported by the heartbeat
-  only); and two calls with stops that travel, get lost and are sent again (with the user's and
-  the model's stop, or with a connection loss). In the two-call configurations a Detached motion
-  ends as arrived, fallen or stopped at the robot, and both reports travel independently. It covers those orderings of the model, not the threads of `RobotFastPath`, the driver or
+  only); two calls with stops that travel, get lost and are sent again (with the user's stop, or
+  with a connection loss); and four with stops made at the robot beside recoveries (two calls;
+  two calls with travelling stops of the user and the model; two calls with two such stops; three
+  calls), where every answer carries the stop counter of the moment it was made and arrives in any
+  order. In the two-call configurations a Detached motion
+  ends as arrived or fallen, and both reports travel independently. It covers those orderings of the model, not the threads of `RobotFastPath`, the driver or
   a real gateway; `tests/live-driver/MossLiveRobotTest.kt` runs the reported sequences on real
   threads. One ordering it shows and does not forbid: a stop still on its way can end a command
   that was sent after it was issued.
@@ -331,7 +338,7 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   acting on, one `session.commentary.append` that names the outcome and repeats `next`; MOSS-Live
   has no text input, and commentary is its one message that gives the model a turn. That covers a
   fall (`robot_recover`), a walk that arrived, was blocked or stood up again (look at the picture,
-  next segment), and a stop made at the robot or a failed walk (tell the user; no retry). From
+  next segment), and a stop the record tells of or a failed walk (tell the user; no retry). From
   that turn on the stall reminders run exactly as after a tool result with the same hint, at most
   twice. A routine that simply finished is context only. The turn waits while the user or the
   model is speaking or the camera picture is not reaching the provider; if the user says something
@@ -345,28 +352,62 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   When the task's record cannot be had (`unknown_task`, or three reads failed) nobody knows why the
   motion ended, and MOZI's posture does not tell: it lies on the floor after a fall and after a
   stop alike. Only what is observed is said, marked `outcome_source: robot_state`, and nothing asks
-  the model to move: no `robot_recover`, no next segment, no stall reminder. A `stop_epoch` later
-  than the one the motion was accepted under, or the watchdog's status, is a stop made at the
-  robot (`outcome: stopped` or `watchdog_stopped`, `ROBOT_STOPPED`); motors off are reported as
+  the model to move: no `robot_recover`, no next segment, no stall reminder. The watchdog's status
+  in the state is a stop (`outcome: watchdog_stopped`, `ROBOT_STOPPED`); motors off are reported as
   such; anything else is `outcome: unknown` with the `state` fields and "do not claim MOZI arrived
   or finished, and do not move MOZI again until the user asks". The model gets its one turn to tell
   the user, except for a routine that is just no longer running with MOZI on its feet, which is
-  context only. With the record readable a later `stop_epoch` still counts: a result that would
-  send the model on (arrived, fallen, blocked) is `ROBOT_STOPPED` (`stopped_after_finish`) instead.
-  The same rule holds for every result, also the one of a call that waited for its task: when the
-  `stop_epoch` in the task's record or in a heartbeat answered since is later than the one in the
-  `202` that accepted the motion, and the phone issued no stop itself, arrived, fallen, blocked and
-  recovered are answered `ROBOT_STOPPED` with no next step and no stall reminder (a recovery's own
-  advance of the counter is already in its `202`, so it is not taken for a stop).
+  context only. A stop made at the robot that the gateway's stop counter shows ends the motion
+  before any of this (see Stops at the robot).
   A task the gateway reports as `preempted` is not told. A late result is told
   once and only for the motion that still held the robot when it ended: never after a stop of any
-  kind (the user's, `robot_stop`, picture, lock, standby, one owed for a lost command), after the
+  kind (the user's, `robot_stop`, picture, lock, standby, one owed for a lost command, one made at
+  the robot), after the
   gateway accepted a newer command, for a cancelled call, on another connection or while muted.
   These conditions are checked when the end is decided (`RobotOwnership.ended`, with the lock held)
   and again when the worker sends it. A command on its way when the motion ends decides as for
   any result: refused or never sent, the late result is told after that command's answer;
   accepted, it is dropped. How the real provider reacts to the commentary turn is not covered by
   the host tests.
+- Stops at the robot: MOZI can be stopped without the phone: its stop button, its dashboard (a
+  stop, a reset, a mode change), its 2.5 s watchdog, another client. Each advances the gateway's
+  `stop_epoch`, and so do exactly two things the phone does: its own stop, and a `robot_recover`
+  that starts a recovery. The phone keeps the `stop_epoch` it caused or accepted (the one in the
+  answer to its stop, and the one in the `202` that accepted a task, which already holds a
+  recovery's own advance), and every answer that carries a `stop_epoch` goes through one intake: a
+  heartbeat, a state read, a task's record, a stop's answer, a command's answer. A value other
+  than the kept one is a stop made at the robot. Answers are compared by value, not by arrival: an
+  older value is ignored, and a lower one after an outage is a restarted gateway, which counts the
+  same. While a command of the phone's that advances the counter is unanswered (a stop that is not
+  acknowledged or whose request is still out, a task command on the wire), nothing is decided;
+  when its answer is in, what was seen meanwhile is compared with the value that answer names. So
+  a heartbeat that shows a recovery's or a stop's own advance before the `202` or the stop's
+  answer arrives is not taken for a stop at the robot, and one that shows one advance more is.
+  A stop at the robot is handled as a stop, through the same stop generation as the phone's own:
+
+  | What | After a stop seen at the robot |
+  |---|---|
+  | the task that held the robot (followed or Detached) | ended (Stopped); a newer command the gateway accepted is the one that is ended, the one it replaced stays silent |
+  | commands not sent yet | dropped, `ROBOT_STOPPED` (`stopped_before_start`); none is sent |
+  | a pending call's answer | the gateway's record when it names a stop (`superseded_by_stop`, `watchdog_stopped`); a result that would ask for a next step (arrived, fallen, blocked, recovered) is `ROBOT_STOPPED` (`stopped_at_robot`) instead, also when the stop is seen during the 400 ms pause or while the answer waits in the worker's queue; one `response.create` |
+  | an answer the provider already holds | stays as it was sent; the context note corrects it and no reminder follows |
+  | a late result (queued, or in the model's context with its turn waiting) | not sent; the waiting turn is dropped |
+  | a Detached motion that still held the robot | told once: `ROBOT_STOPPED` (`stopped_at_robot`) as context, and one turn to tell the user |
+  | stall reminders | disarmed |
+  | stop latch | closed, as after the user's stop: robot commands are refused with `ROBOT_STOPPED` (`stopped_at_robot`) until the user gives a new instruction |
+  | requests to the robot | no `/api/robot/stop` (the robot is stopped, and a stop would advance the counter again); heartbeats go on |
+  | context for the model | one silent note ("MOZI was stopped at the robot itself ... wait for what the user says next") |
+
+  The latch closes because somebody stopped MOZI by hand, or its watchdog did because the phone
+  could not be heard; either way the earlier goal is not the model's to resume. The model's own
+  `robot_stop` still does not latch. Three limits: any advance the phone did not cause is read as
+  a stop, so a recovery or mode change made at the dashboard ends the model's goal too; when a
+  command of the phone's got no usable answer and the counter then differs, the phone cannot tell
+  that command's own advance from a stop at the robot, so it sends the stop it owes for the lost
+  command and claims nothing; and a stop request of the phone's that got no answer, after another
+  one was acknowledged, is read as a stop at the robot if it did land. While a stop of the phone's
+  is unanswered and the counter has moved, no new command is sent (`stop_unconfirmed`) and no
+  result asks for a next step.
 - Results: how a task ended comes before the robot's posture, and a posture without a known ending
   asks for nothing. `stopped`, `superseded_by_stop`,
   `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
@@ -374,12 +415,14 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   arms the stall reminders. Only a walk that ended in a fall asks for `robot_recover` by itself.
 - Stop latch: a command is stamped with the stop generation when its frame arrives on the socket
   thread, so one accepted or already on its way before a stop never starts after it; a stop that
-  lands after a task ended turns its answer into `ROBOT_STOPPED`. After a stop the user made (GUI or
+  lands after a task ended turns its answer into `ROBOT_STOPPED` (`stopped_by_user` for the user's
+  stop, `stopped_at_robot` for one made at the robot, `stopped_after_finish` otherwise). After a stop the user made (GUI or
   Agent, the open-access `stop`, a voice stop word, locking the phone) `robot_execute_motion`,
   `robot_play_motion`, `robot_recover` and `robot_gesture` are refused with `ROBOT_STOPPED`
   (`stopped_by_user`) until the user gives a new instruction: a final transcript of an utterance
   begun after the stop, or typed text, that is not itself a stop word. The model gets one silent
-  context note about it. The model's own `robot_stop` does not latch.
+  context note about it. A stop made at the robot latches the same way (`stopped_at_robot`). The
+  model's own `robot_stop` does not latch.
 - Sight: `robot_execute_motion` and `robot_play_motion` need the camera as the active video source,
   sending, not masked and not held back by backpressure. Otherwise `CAMERA_UNAVAILABLE` with
   `device_locked`, `camera_not_active`, `camera_starting`, `camera_paused`, `camera_masked`,
