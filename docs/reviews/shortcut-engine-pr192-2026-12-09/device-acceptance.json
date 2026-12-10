@@ -1,0 +1,105 @@
+{
+  "compileResult": {
+    "ok": false,
+    "code": "AI_UNAVAILABLE",
+    "message": "Taku AI is off for Taku Assistant. Turn it on in Taku AI settings to compile flows.",
+    "reason": "assistant_off"
+  },
+  "noDraftCreated": true,
+  "saved": {
+    "shortcutId": "7a51b26b-5f66-4438-a01f-df656be36abb",
+    "revision": 1,
+    "schema": "taku.shortcut/1",
+    "title": "PR192 Double amount",
+    "appId": "",
+    "inputs": [
+      "amount"
+    ],
+    "outputs": [
+      "result"
+    ],
+    "effect": "read",
+    "modelAllowed": false,
+    "createdAtMs": 1796873683811,
+    "updatedAtMs": 1796873683811,
+    "definition": {
+      "schema": "taku.shortcut/1",
+      "title": "PR192 Double amount",
+      "inputs": {
+        "amount": {
+          "type": "number",
+          "label": "Amount",
+          "default": "21"
+        }
+      },
+      "steps": [
+        {
+          "id": "double",
+          "op": "setVar",
+          "output": "result",
+          "transform": "math",
+          "source": "{{amount}}",
+          "mathOp": "mul",
+          "operand": "2"
+        },
+        {
+          "id": "done",
+          "op": "return",
+          "outputs": {
+            "result": "{{result}}"
+          }
+        }
+      ]
+    }
+  },
+  "status": {
+    "runId": "6b7cfbb8-955a-41d1-a5fd-0ee714a092f1",
+    "requestId": "ce569f0c-5c40-45da-bf2a-80d56ef575e9",
+    "kind": "saved",
+    "title": "PR192 Double amount",
+    "appId": "",
+    "effect": "read",
+    "status": "succeeded",
+    "createdAtMs": 1796873684957,
+    "startedAtMs": 1796873684960,
+    "finishedAtMs": 1796873686085,
+    "lastCompletedStepId": "done",
+    "failedStepId": null,
+    "errorCode": null,
+    "interactionStatus": "none",
+    "cleanupState": "released",
+    "outputState": "available",
+    "shortcutId": "7a51b26b-5f66-4438-a01f-df656be36abb",
+    "revision": 1,
+    "trace": [
+      {
+        "stepId": "double",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "math"
+      },
+      {
+        "stepId": "done",
+        "op": "return",
+        "status": "returned",
+        "durationMs": 1
+      }
+    ],
+    "outputs": {
+      "result": {
+        "value": 42,
+        "capturedAtMs": 1796873685640
+      }
+    }
+  },
+  "duplicateRun": {
+    "runId": "6b7cfbb8-955a-41d1-a5fd-0ee714a092f1",
+    "status": "succeeded"
+  },
+  "invalidInput": {
+    "ok": false,
+    "code": "INVALID_ARGUMENT",
+    "message": "INVALID_ARGUMENT"
+  }
+}

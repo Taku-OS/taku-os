@@ -164,8 +164,17 @@ jobs:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - run: npm run check:tryon
+      # Pinned archives are re-verified against the lock on every run; the cache only spares Maven Central.
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: out/tryon-native-deps/downloads
+          key: tryon-native-deps-${{ hashFiles('system/tryon/app/dependencies.lock.json') }}
       - run: python3 system/tryon/app/prepare-native-deps.py --download
       - run: npm run build:tryon
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: out/tryon/test-deps
+          key: tryon-test-deps-${{ hashFiles('system/tryon/test-rtc-cleanup.sh') }}
       - run: bash system/tryon/test-rtc-cleanup.sh
       - run: bash -n system/tryon/app/build.sh system/tryon/test-host.sh system/tryon/test-rtc-cleanup.sh
   secret-scan:

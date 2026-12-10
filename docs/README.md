@@ -77,3 +77,5 @@ These are the engineering docs for this repository. For user-facing installation
 - [Review & acceptance logs](reviews/HISTORICAL-LANGUAGE.md): historical verification records
 
 - [PR #185 merged-main verification](reviews/gui-polish-pr185-2026-12-09/README.md): card access boundaries, isolated emulator evidence and APK pin
+
+- [PR #192 merged-main verification](reviews/shortcut-engine-pr192-2026-12-09/README.md): Shortcut boundaries, component builds and isolated emulator checks
