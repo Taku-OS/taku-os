@@ -21,7 +21,8 @@ final class SystemAi {
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }
 final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
 final class ByokProviders {
-  JSONObject falSettings() { return new JSONObject().put("configured", false); }
+  static boolean falConfigured;
+  JSONObject falSettings() { return new JSONObject().put("configured", falConfigured); }
   JSONObject geminiSettings() { return falSettings(); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }

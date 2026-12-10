@@ -200,9 +200,9 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `saveLiveKey` | `key`, one string containing a Google Gemini API key. |
 | `removeLiveKey` | None. Removes only the Gemini key. |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
-| `configureReading` | `language`, `voiceId`, and `speed`. |
+| `configureReading` | `language`, plus `voiceId`, `speed`, or both. Fields left out keep their saved values. |
 | `resetReading` | `language`. |
-| `configureDictation` | `scope:"assistant-entry"`, `primaryProfileId`, `fallbackProfileId`, and `language`. |
+| `configureDictation` | `scope:"assistant-entry"`, plus any of `primaryProfileId`, `fallbackProfileId`, `language`. Fields left out keep their saved values; a new primary equal to the saved fallback clears the fallback. |
 | `resetDictation` | `scope:"assistant-entry"`. |
 
 The shared root validator accepts `zh-CN` and `en-US`. It accepts `voiceId` as

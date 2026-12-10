@@ -164,6 +164,8 @@ jobs:
             out/development-signing/platform.x509.pem
           key: pinned-aosp-test-keys-${{ hashFiles('scripts/aosp-test-keys.py') }}
       - run: bash system/plugins/build-android.sh
+      - name: Audio settings config bridge (host)
+        run: bash system/assistant/test-audio-config-host.sh
       - name: Verify packaged DEX and development APK
         run: |
           unzip -l system/plugins/out/taku-godmode-host.jar | grep 'classes.dex'

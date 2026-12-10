@@ -546,8 +546,8 @@ platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is grante
 | `selectLiveProvider` | `profileId` (`fal-grok` or `gemini-live`), effective on next open |
 | `selectFalModel` | `model` from `fal.models`; needs a readable key |
 | `setAudioEnabled` | boolean `enabled`; disabling revokes managed sessions |
-| `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also needs `voiceId` (shipped choices, `LANG-local-N`) and `speed` (0.5–2.0) |
-| `configureDictation`, `resetDictation` | `scope:"assistant-entry"`; configure also requires `primaryProfileId`, `fallbackProfileId`, `language` |
+| `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also takes `voiceId` (shipped choices, `LANG-local-N`), `speed` (0.5–2.0), or both; omitted fields keep their saved values |
+| `configureDictation`, `resetDictation` | `scope:"assistant-entry"`; configure takes any of `primaryProfileId`, `fallbackProfileId`, `language`; omitted fields keep their saved values |
 
 Dictation defaults to `zipformer`, null fallback, and `system` language. The other profile is `fal-whisper`. A fallback must differ from the primary, and any cloud route needs a readable key. `language` accepts `system/zh-CN/en-US`; unsupported system language returns `UNSUPPORTED_LANGUAGE`. Existing sessions retain their settings. Full chat dictation uses the same saved settings as the home entry (primary, fallback and language), so choosing `fal-whisper` applies there too.
 
