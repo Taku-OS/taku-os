@@ -50,7 +50,7 @@ taku_call "$L" widgets/resize '{"appWidgetId":123,"spanX":4,"spanY":3}'
 taku_call "$L" widgets/configure '{"appWidgetId":124,"source":"spotify"}'
 ```
 
-Trusted Agent placement for Glass Vinyl and Video Window returns `status:"added"`, `appWidgetId`, and `source` directly. The Android picker shows interactive setup. Glass Vinyl defaults to Spotify when available, then YouTube Music. Video Window always uses YouTube Music. Calling `widgets/configure` with just the ID returns the existing binding or assigns the default.
+Trusted Agent placement for Glass Vinyl and Video Window returns `status:"added"`, `appWidgetId`, and `source` directly. A Home queue timeout (`TIMEOUT`) means placement never started and the request can be retried. Once Home starts it, the caller receives the actual result. The Android picker shows interactive setup. Glass Vinyl defaults to Spotify when available, then YouTube Music. Video Window always uses YouTube Music. Calling `widgets/configure` with just the ID returns the existing binding or assigns the default.
 
 For `SOURCE_IN_USE`, check which widget owns the source before changing it. `UNSUPPORTED_SOURCE` means the style cannot use that source. `BIND_PERMISSION_REQUIRED` means Home lacks widget binding permission. Check `widgets/providers` and `layout/get` after size or placement errors. Use `layout/editing/set` with `{"editing":true}` or `{"editing":false}` to enter or leave Home editing. Use `widgets/remove` with the widget ID only when removal is requested.
 

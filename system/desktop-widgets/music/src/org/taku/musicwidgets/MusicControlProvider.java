@@ -14,6 +14,8 @@ import org.json.JSONObject;
 
 /** Private to clients of the platform-signed agent gateway. Home authenticates its own caller before relaying. */
 public final class MusicControlProvider extends ContentProvider {
+    private final Binder lifetime = new Binder();
+
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
@@ -25,6 +27,7 @@ public final class MusicControlProvider extends ContentProvider {
             JSONObject args = arg == null ? new JSONObject() : new JSONObject(arg);
             JSONObject result;
             switch (method) {
+                case "observe":
                 case "refresh":
                     new Handler(Looper.getMainLooper()).post(() -> Widget.all(context));
                     result = new JSONObject();
@@ -52,6 +55,7 @@ public final class MusicControlProvider extends ContentProvider {
             Binder.restoreCallingIdentity(identity);
         }
         Bundle out = new Bundle();
+        if ("observe".equals(method)) out.putBinder("lifetime", lifetime);
         out.putString("result", reply.toString());
         return out;
     }

@@ -1,6 +1,6 @@
 package org.agentos.agent.home.widgets
 
-import android.content.ContentProviderClient
+import android.os.IBinder
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -30,17 +30,44 @@ internal class MusicWidgetClient(private val context: Context, private val trust
     return reply.getJSONObject("result")
   }
 
-  fun observeWhileVisible(): ContentProviderClient? {
-    var client: ContentProviderClient? = null
+  /** Dispatch from a Binder or IO thread. Only the first layout step has a queue deadline. */
+  fun execute(prepare: (HomeWidgetHost) -> WidgetOperation): JSONObject {
+    check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+    val operation = org.agentos.agent.home.MainThread.mutate { prepare(HomeWidgetHost.get(context)) }
+    if (operation is WidgetOperation.Complete) return operation.result
+    operation as WidgetOperation.Music
+    val id = operation.args.getInt("appWidgetId")
     try {
-      if (!signedProvider()) return null
-      client = context.contentResolver.acquireUnstableContentProviderClient(URI) ?: return null
-      val reply = client.call("refresh", null, null)?.getString("result")
-      if (reply != null && JSONObject(reply).optBoolean("ok")) return client
+      val binding = call("configure", operation.args)
+      if (!operation.place) return binding.put("status", "configured")
+      return org.agentos.agent.home.MainThread.mutate(null) {
+        HomeWidgetHost.get(context).finish(id).put("source", binding.getString("source"))
+      }
+    } catch (error: Exception) {
+      if (operation.place) org.agentos.agent.home.MainThread.mutate(null) {
+        val host = HomeWidgetHost.get(context)
+        if (!host.isPlaced(id) && runCatching { host.request(id) }.isSuccess) host.cancel(id)
+      }
+      throw error
+    }
+  }
+
+  fun observeWhileVisible(onDeath: Runnable): AutoCloseable? {
+    if (!signedProvider()) return null
+    val client = context.contentResolver.acquireUnstableContentProviderClient(URI) ?: return null
+    try {
+      val lifetime = client.call("observe", null, null)?.getBinder("lifetime")
+      if (lifetime != null) {
+        val recipient = IBinder.DeathRecipient { onDeath.run() }
+        lifetime.linkToDeath(recipient, 0)
+        return AutoCloseable {
+          try { lifetime.unlinkToDeath(recipient, 0) } finally { client.close() }
+        }
+      }
     } catch (error: Exception) {
       android.util.Log.w("TakuWidgets", "Music updates are unavailable", error)
     }
-    client?.close()
+    client.close()
     return null
   }
 

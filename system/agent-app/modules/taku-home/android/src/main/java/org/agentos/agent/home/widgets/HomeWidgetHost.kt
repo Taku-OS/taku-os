@@ -14,6 +14,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.ceil
 
+internal sealed interface WidgetOperation {
+  data class Complete(val result: JSONObject) : WidgetOperation
+  data class Music(val args: JSONObject, val place: Boolean) : WidgetOperation
+}
+
 /** Framework bindings and HomeLayoutRepository are the only authoritative widget state. */
 class HomeWidgetHost private constructor(val context: Context) {
   val manager = AppWidgetManager.getInstance(context)
@@ -30,7 +35,7 @@ class HomeWidgetHost private constructor(val context: Context) {
   private val pending = context.getSharedPreferences("widget-pending", Context.MODE_PRIVATE)
   private val layout get() = HomeLayoutRepository.get(context)
   private var listeners = 0
-  private var musicUpdates: android.content.ContentProviderClient? = null
+  private val musicUpdates = VisibleMusicConnection.create(MusicWidgetClient(context, true)::observeWhileVisible)
   private val views = HashMap<Int, java.lang.ref.WeakReference<android.appwidget.AppWidgetHostView>>()
   fun rememberView(id: Int, view: android.appwidget.AppWidgetHostView) { views[id] = java.lang.ref.WeakReference(view) }
   private fun contentView(id: Int): android.appwidget.AppWidgetHostView {
@@ -104,12 +109,7 @@ class HomeWidgetHost private constructor(val context: Context) {
     val needed = listeners > 0 && layout.layout.value.pages.any { page ->
       page.any { it is Slot.Widget && MusicWidgetClient.isMusic(it.provider) }
     }
-    if (!needed) {
-      musicUpdates?.close()
-      musicUpdates = null
-    } else if (musicUpdates == null) {
-      musicUpdates = MusicWidgetClient(context, true).observeWhileVisible()
-    }
+    musicUpdates.setVisible(needed)
   }
   fun info(id: Int): AppWidgetProviderInfo? = manager.getAppWidgetInfo(id)
   fun providers(): List<AppWidgetProviderInfo> = manager.installedProviders.sortedBy { it.loadLabel(context.packageManager) }
@@ -161,7 +161,7 @@ class HomeWidgetHost private constructor(val context: Context) {
     if ((p.maxResizeWidth > 0 && width > pxDp(p.maxResizeWidth) + 1) || (p.maxResizeHeight > 0 && height > pxDp(p.maxResizeHeight) + 1)) throw FeedException("SIZE_TOO_LARGE", "provider maximum exceeded")
   }
 
-  internal fun add(name: String, page: Int, index: Int?, x: Int?, y: Int?, music: MusicWidgetClient? = null, args: JSONObject? = null): JSONObject {
+  internal fun add(name: String, page: Int, index: Int?, x: Int?, y: Int?, music: MusicWidgetClient? = null, args: JSONObject? = null): WidgetOperation {
     val p = provider(name); val span = defaultSpan(p)
     val sx = x ?: span.first; val sy = y ?: span.second
     validateSize(p, sx, sy)
@@ -179,35 +179,34 @@ class HomeWidgetHost private constructor(val context: Context) {
     }
     if (!pending.edit().putString(id.toString(), request.toString()).commit()) { host.deleteAppWidgetId(id); throw FeedException("STATE_WRITE_FAILED", "cannot save pending widget") }
     return try {
-      if (direct) return finishMusic(id, request, requireNotNull(music))
+      if (direct) return prepareMusic(id, request)
       if (manager.bindAppWidgetIdIfAllowed(id, p.provider, options(sx, sy))) {
-        if (!requiresConfiguration(p)) return finish(id)
+        if (!requiresConfiguration(p)) return WidgetOperation.Complete(finish(id))
         request.put("stage", "configure"); pending.edit().putString(id.toString(), request.toString()).commit()
       }
       launchSetup(id)
-      JSONObject().put("appWidgetId", id).put("status", "pending-user-configuration")
+      WidgetOperation.Complete(JSONObject().put("appWidgetId", id).put("status", "pending-user-configuration"))
     } catch (e: Exception) { cancel(id); throw e }
   }
   fun requiresConfiguration(p: AppWidgetProviderInfo): Boolean = p.configure != null &&
     !(p.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL != 0 && p.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0)
   fun request(id: Int): JSONObject = pending.getString(id.toString(), null)?.let(::JSONObject) ?: throw FeedException("NOT_FOUND", "no pending widget $id")
   fun launchSetup(id: Int) { context.startActivity(Intent(context, WidgetSetupActivity::class.java).putExtra("widgetId", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-  private fun finishMusic(id: Int, request: JSONObject, music: MusicWidgetClient): JSONObject {
+  private fun prepareMusic(id: Int, request: JSONObject): WidgetOperation {
     if (info(id) == null && !manager.bindAppWidgetIdIfAllowed(id, provider(request.getString("provider")).provider,
         options(request.getInt("spanX"), request.getInt("spanY"))))
       throw FeedException("BIND_PERMISSION_REQUIRED", "Taku Home requires widget binding permission")
-    val binding = music.call("configure", request)
-    return finish(id).put("source", binding.getString("source"))
+    return WidgetOperation.Music(request, place = true)
   }
-  internal fun resume(id: Int, music: MusicWidgetClient = MusicWidgetClient(context, true)): JSONObject {
-    if (isPlaced(id)) return finish(id)
+  internal fun resume(id: Int, music: MusicWidgetClient = MusicWidgetClient(context, true)): WidgetOperation {
+    if (isPlaced(id)) return WidgetOperation.Complete(finish(id))
     val r = request(id)
     if (r.optBoolean("music")) {
       music.requireTrusted()
-      return try { finishMusic(id, r, music) } catch (e: Exception) { cancel(id); throw e }
+      return try { prepareMusic(id, r) } catch (e: Exception) { cancel(id); throw e }
     }
     launchSetup(id)
-    return JSONObject().put("status", "configuration-opened").put("appWidgetId", id)
+    return WidgetOperation.Complete(JSONObject().put("status", "configuration-opened").put("appWidgetId", id))
   }
   fun finish(id: Int): JSONObject {
     if (isPlaced(id)) {
@@ -245,16 +244,17 @@ class HomeWidgetHost private constructor(val context: Context) {
     manager.updateAppWidgetOptions(id, options(x, y))
     return result
   }
-  internal fun configure(id: Int, music: MusicWidgetClient? = null, args: JSONObject? = null): JSONObject {
+  internal fun configure(id: Int, music: MusicWidgetClient? = null, args: JSONObject? = null): WidgetOperation {
     val p = info(id) ?: throw FeedException("NOT_FOUND", "no widget $id")
     if (music != null && MusicWidgetClient.supports(p.provider)) {
+      music.requireTrusted()
       layout.widgetJson(id)
-      return music.call("configure", requireNotNull(args)).put("status", "configured")
+      return WidgetOperation.Music(requireNotNull(args), place = false)
     }
     if (args?.has("source") == true) throw FeedException("INVALID_ARGUMENT", "source requires a music widget")
     if (p.configure == null) throw FeedException("NOT_CONFIGURABLE", "provider has no configuration activity")
     context.startActivity(Intent(context, WidgetSetupActivity::class.java).putExtra("widgetId", id).putExtra("reconfigure", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    return JSONObject().put("status", "configuration-opened").put("appWidgetId", id)
+    return WidgetOperation.Complete(JSONObject().put("status", "configuration-opened").put("appWidgetId", id))
   }
   /** The host has zero padding. Report its actual content size without Android's default 8dp inset. */
   fun updateMeasuredSize(id: Int, width: Int, height: Int) {

@@ -909,6 +909,9 @@ public final class Uri {
 ''',
     'android/os/Bundle.java': '''package android.os;
 public class Bundle {
+    private final java.util.Map<String, Binder> binders = new java.util.HashMap<>();
+    public void putBinder(String k, Binder b) { binders.put(k, b); }
+    public Binder getBinder(String k) { return binders.get(k); }
     public String getString(String k) { return data.get(k); }
     private final java.util.Map<String, String> data = new java.util.HashMap<>();
     public void putString(String k, String v) { data.put(k, v); }
@@ -1903,7 +1906,9 @@ class VideoWindowHostTests(unittest.TestCase):
             sources.extend(str(shelf_src / f'{name}.java') for name in (
                 'DataProvider', 'MusicShelfStore', 'MusicSource', 'ShelfSlots', 'ShelfWriteLimit', 'ShelfMetadataWorker'))
             sources.append(str(widgets / 'shared/org/taku/widgetkit/CallerAccess.java'))
-            sources.append(str(widgets / 'tests/ShelfStoreTest.java'))
+            sources.extend(str(widgets / 'tests' / name) for name in ('ShelfStoreTest.java', 'MusicConnectionTest.java'))
+            sources.append(str(HOME_UI_SRC.parent / 'MainMutation.java'))
+            sources.append(str(HOME_UI_SRC.parent / 'widgets/VisibleMusicConnection.java'))
 
             cp = str(json_jar)
             compile_res = subprocess.run(
@@ -1916,7 +1921,9 @@ class VideoWindowHostTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
             self.assertIn('VideoWindowHostTest: all assertions passed', result.stdout)
-            subprocess.run([java, '-ea', '-cp', run_cp, 'org.taku.widgets.ShelfStoreTest', str(root)], timeout=25, check=True)
+            for suite in ('org.taku.widgets.ShelfStoreTest', 'org.agentos.agent.home.widgets.MusicConnectionTest'):
+                with self.subTest(suite=suite):
+                    subprocess.run([java, '-ea', '-cp', run_cp, suite, str(root)], timeout=25, check=True)
 
 
 if __name__ == '__main__':
