@@ -1,4 +1,5 @@
 """Reserve local app names at session validation, after Android resolves the actual APK name."""
+import argparse
 import hashlib
 from pathlib import Path
 
@@ -27,21 +28,41 @@ EXISTING_GUARD = '''        // Re-enabling a retained package for a user also re
 '''
 
 
-def apply(source_root, results_dir, verify_only=False):
+# LineageOS 24 frameworks/base at 7f6de40b6429462d47ba9ba351b99943269c8067
+# (image/manifests/platform.xml). Android 16 r1 lacks InstallSource.mOriginalInstallerUid.
+PATCHES = (
+    (TARGET, SOURCE, ANCHOR, GUARD),
+    (EXISTING, 'f9c83556d2ffc4f47dafd3a0db4d44eb288e5ba26bc7269c46db51bb45777fe3',
+     EXISTING_ANCHOR, EXISTING_GUARD),
+)
+
+
+def apply(source_root, results_dir=None, verify_only=False):
     edits = []
-    for name, digest, anchor, guard in (
-            (TARGET, SOURCE, ANCHOR, GUARD),
-            (EXISTING, 'f9c83556d2ffc4f47dafd3a0db4d44eb288e5ba26bc7269c46db51bb45777fe3',
-             EXISTING_ANCHOR, EXISTING_GUARD)):
+    for name, digest, anchor, guard in PATCHES:
         path = Path(source_root) / name
-        source = path.read_text()
-        original = source.replace(guard + anchor, anchor, 1)
-        if original.count(anchor) != 1 or hashlib.sha256(original.encode()).hexdigest() != digest:
+        source = path.read_bytes()
+        anchor = anchor.encode()
+        guarded = guard.encode() + anchor
+        original = source.replace(guarded, anchor, 1)
+        if original.count(anchor) != 1 or hashlib.sha256(original).hexdigest() != digest:
             raise ValueError(f'Unexpected package manager source: {name}')
-        patched = original.replace(anchor, guard + anchor)
+        patched = original.replace(anchor, guarded)
         if source != patched:
-            if verify_only:
-                raise ValueError(f'Missing local app namespace guard: {name}')
             edits.append((path, patched))
+    if verify_only and edits:
+        raise ValueError(f'Missing local app namespace guard: {edits[0][0]}')
     for path, patched in edits:
-        path.write_text(patched)
+        path.write_bytes(patched)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', required=True, type=Path)
+    parser.add_argument('--check', action='store_true', help='Verify both installed guards without writing')
+    args = parser.parse_args(argv)
+    apply(args.source_root, verify_only=args.check)
+
+
+if __name__ == '__main__':
+    main()
