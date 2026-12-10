@@ -11,21 +11,23 @@ list and totals there and update the content without rebuilding Java. If no shel
 available, use the native menu template when the user has not ruled out a native app and
 on-device compilation and signing are ready. If either condition fails, show the menu
 in Chat and update the total as the user chooses dishes.
-When the user needs a separately installed APK or the native Chat launch action, run
-preflight before looking up posts or preparing native build inputs.
+When the user needs a separately installed APK or the native Chat launch action, check
+`capabilities.nativeCompilerPrepared` first. If false, use an available shell or give
+the menu in Chat and explain the APK limitation. If true, run preflight in the build
+shell before looking up posts or preparing native build inputs.
 
 ```sh
 kit=/system_ext/etc/taku/app-kit
 sh "$kit/menu-app/build.sh" --check-env
 ```
 
-On ARM64, exit 69 lists missing build files. For missing compiler tools, run
-`sh "$kit/install-toolchain.sh" --install` once and repeat preflight.
-A demo device can be prewarmed with `--install --archive /absolute/path/to/toolchain.tar.gz`.
-Exit 78 means the device needs a separate signing identity. See [native.md](native.md)
-for paths and overrides. Exit 0 (`APP_KIT_STATUS=files_present`) allows APK generation
-on API 36+. If setup remains incomplete, use an available shell or give the user the menu,
-prices and ordering suggestions in Chat. Clear the build marker and omit the APK receipt.
+Exit 0 (`APP_KIT_STATUS=ready`) allows APK generation on API 36+. Preflight checks the
+ROM template, device signing files, the complete toolchain lock and actual native execution.
+Exit 69 indicates missing or invalid files, 78 a missing signing identity, 77 an execution
+denial and 70 a native probe failure. On exit 75, retry after the installer finishes.
+For an explicitly requested development setup see [native.md](native.md). For the menu
+request, use an available shell or give the menu, prices and ordering suggestions in Chat
+if native setup is incomplete. Clear the build marker and omit the APK receipt.
 
 1. Identify the restaurant branch from the photo or independently confirmed location/name
    and address. When the photo includes capture location, use it for a physical menu only,
@@ -85,7 +87,7 @@ prices and ordering suggestions in Chat. Clear the build marker and omit the APK
    check leaves the dish and any existing verified recommendations intact. The builder uses
    the system HTTP proxy or an HTTP proxy URL supplied in `HTTPS_PROXY` or `HTTP_PROXY`
    (lowercase variants also work).
-5. Build and install the menu with the same tool directories used for preflight.
+5. Build and install the menu with the same build shell used for preflight.
 
    ```sh
    sh /system_ext/etc/taku/app-kit/menu-app/build.sh /absolute/path/to/menu.json

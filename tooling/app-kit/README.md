@@ -40,7 +40,7 @@ sh "$kit/install-toolchain.sh" --verify
 sh "$kit/install-toolchain.sh" --install --archive /data/local/tmp/toolchain.tar.gz
 ```
 
-Both read-only checks return 0 for a verified installation and 69 for missing or invalid files. Installation checks the ABI, compressed size and SHA-256, rejects unexpected paths and member types, and verifies each extracted file in a private staging directory. It switches the `/data/local/agentos/toolchain` link atomically. Concurrent installers share a lock. A verified installation skips transfer and extraction.
+The read-only installer checks (`--check` and `--verify`) verify compiler integrity. Both take a shared lock and return 69 for a missing or invalid installation. Installation takes an exclusive lock, removes abandoned slots and staging files, and skips transfer when the active slot verifies. Before reading an archive or contacting the release server, it copies the ROM's Toybox binary into staging and runs its `true` command there. Local files must be regular files of the pinned size. The installer reads at most one extra byte from a file or stdin to detect oversized input. It verifies the archive hash, paths, member types and extracted inventory, runs the staged `aapt2 version`, then atomically publishes the slot.
 
 To prewarm a development device, select a serial whose adb shell can write the install directory. Supply a local archive for offline use, or omit it to use the pinned release.
 
@@ -48,11 +48,20 @@ To prewarm a development device, select a serial whose adb shell can write the i
 sh tooling/app-kit/prewarm-toolchain.sh SERIAL out/app-kit/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz
 ```
 
-Both builders prefer the new directory. Set `TOOLCHAIN_DIR` for a unified installation with a `native/` subdirectory. Existing `APP_KIT_TOOLCHAIN_DIR` and `APP_KIT_NATIVE_DIR` overrides remain available for split layouts. Devices with only the legacy installation use `light-app-lab/toolchain` and its sibling `native`. Overrides must be absolute.
+Run `sh "$kit/build-native.sh" --check-env` in the shell that will build the project. Both native builders use the ROM-locked toolchain at `/data/local/agentos/toolchain` and the separate identity at `/data/local/agentos/app-kit-signing/{debug.pk8,debug.x509.pem}`. Provision these as individual nonempty, readable regular files. The public build commands reject alternate compiler, native and signing directories, including the legacy `light-app-lab` paths. Key provisioning and controlled installation are separate work.
 
-Preflight verifies the default toolchain against the ROM lock. Running the downloaded ELF binaries also requires permission to execute files under the runtime data directory. The hardened Agent worker policy grants ordinary file access there. Its executable types do not include `taku_data_file`. Use the development shell for the native compiler until the hardened runtime has a supported execution path.
+Preflight checks the signing files, verifies the full SHA-256 inventory under a shared lock and executes the verified `aapt2 version` with its own libraries. Success prints `APP_KIT_TOOLCHAIN_SOURCE=verified`, the resolved directory and `APP_KIT_STATUS=ready`. Builds hold the same read lock through the last tool invocation. Pass the project and `TAKU_APP_DISPLAY` to the native builder.
 
-APK signing requires a separate device-specific identity. The unified layout looks in `/data/local/agentos/app-kit-signing/`. Existing development setups can set `APP_KIT_SIGNING_DIR` to their private signing directory. Missing build files exit 69. A missing identity exits 78 (`APP_KIT_STATUS=missing_signing_identity`). Per-device key provisioning and the controlled install service are separate work. Supply the project path and `TAKU_APP_DISPLAY` when invoking the native builder.
+| Exit | Next step |
+| --- | --- |
+| 2 | Remove unsupported path overrides or correct the arguments. |
+| 69 | Restore missing ROM files or install the locked compiler on a supported development image. |
+| 70 | Inspect the executable or loader diagnostic. |
+| 75 | Retry preflight after the installer releases its lock. |
+| 77 | The caller cannot execute native code from the data directory. Use an available Web, Mini-App or Chat route. |
+| 78 | Provision the device's signing identity. Downloading compiler tools cannot supply it. |
+
+The enforcing Agent worker policy denies execution from runtime data. Harness advertises `nativeCompilerPrepared` only on a known permissive development runtime after the native preflight succeeds. Run preflight again in the actual build shell before preparing inputs.
 
 ### Reproduce and publish a release
 

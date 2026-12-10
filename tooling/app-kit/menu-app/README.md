@@ -10,16 +10,16 @@ its Android launch action. Builds write temporary projects under `light-app-lab/
 
 ```sh
 kit=/system_ext/etc/taku/app-kit
-sh "$kit/install-toolchain.sh" --install
 sh "$kit/menu-app/build.sh" --check-env && sh "$kit/menu-app/build.sh" /path/to/menu.json
 ```
 
-Preflight checks the ROM template, compiler files, native executables, library directory
-and then the device's signing identity. It returns 0 with `APP_KIT_STATUS=files_present`
-when these paths are present. Exit 69 identifies missing build files. Exit 78 identifies
-missing signing files. Both stop before creating a project. Exit 2 indicates invalid
-arguments or a relative override. See the [native toolchain instructions](../README.md#install-the-compiler-on-demand)
-for offline prewarming, overrides and legacy paths. Execution requires Android API 36+.
+Preflight checks the ROM template, device signing files and complete toolchain inventory,
+then runs the verified `aapt2 version` in the caller's execution context. Exit 0 prints
+`APP_KIT_STATUS=ready` and the verified slot. Exit 69 indicates missing or invalid build
+files, 78 missing signing files, 77 denied execution, 70 a native tool failure and 75 a
+lock conflict. Exit 2 indicates invalid arguments or an unsupported path override.
+See the [native toolchain instructions](../README.md#install-the-compiler-on-demand)
+for development provisioning. Execution requires Android API 36+.
 
 On a successful build, stdout contains one line of the form
 `taku-menu-app:org.agentos.generated.menu.m` followed by 32 lowercase hexadecimal
