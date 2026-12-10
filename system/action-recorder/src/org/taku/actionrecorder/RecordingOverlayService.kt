@@ -1194,6 +1194,7 @@ class RecordingOverlayService : Service() {
                     val returnIntent = Intent(this, ActionRecorderActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         if (!discarded && !dId.isNullOrBlank()) {
+                            setClassName(packageName, ActionRecorderActivity.REVIEW_ENTRY)
                             action = ActionRecorderActivity.ACTION_REVIEW_DRAFT
                             putExtra(EXTRA_DRAFT_ID, dId)
                         }

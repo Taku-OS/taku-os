@@ -41,11 +41,20 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- Live preview and draft review name a recording and a draft: only the Assistant (system
+             UID) and this app may open them. The activity ignores both actions on any other entry. -->
+        <activity-alias
+            android:name=".ReviewEntry"
+            android:targetActivity=".ActionRecorderActivity"
+            android:exported="true"
+            android:permission="org.agentos.permission.AGENT_CLIENT">
             <intent-filter>
                 <action android:name="org.taku.actionrecorder.ACTION_PREVIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <service
             android:name=".RecordingOverlayService"

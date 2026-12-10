@@ -49,6 +49,8 @@ import org.json.JSONObject
 class ActionRecorderActivity : Activity() {
     companion object {
         const val ACTION_REVIEW_DRAFT = "org.taku.actionrecorder.ACTION_REVIEW_DRAFT"
+        /** Permission-guarded alias; the launcher activity itself is open to every app. */
+        const val REVIEW_ENTRY = "org.taku.actionrecorder.ReviewEntry"
     }
 
     private enum class Screen { LIBRARY, COUNTDOWN, DELEGATE, RECORD, REVIEW }
@@ -252,7 +254,10 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        when (intent?.action) {
+        // Any app can start the exported launcher activity with these actions and its own IDs;
+        // honour them only through the alias, which only the Assistant and this app can open.
+        if (intent == null || intent.component?.className != REVIEW_ENTRY) return
+        when (intent.action) {
             ACTION_REVIEW_DRAFT -> {
                 val dId = intent.getStringExtra(RecordingOverlayService.EXTRA_DRAFT_ID) ?: return
                 recordingId = null

@@ -572,6 +572,20 @@ internal data class ShortcutDefinition(
             else -> false
         }
 
+        /**
+         * Steps a conversation may not run unconfirmed: app input, anything that reaches outside the
+         * device or leaves a trace (fetch, notification, stored value), clipboard reads, and child
+         * Shortcuts, whose steps are only known at run time.
+         */
+        fun needsConversationConfirmation(): Boolean = when (this) {
+            is HttpFetch, is Notify, is KvSet, is ClipboardGet, is CallShortcut -> true
+            is IfBranch -> thenSteps.any { it.needsConversationConfirmation() } || elseSteps.any { it.needsConversationConfirmation() }
+            is RepeatLoop -> steps.any { it.needsConversationConfirmation() }
+            is TryCatch -> trySteps.any { it.needsConversationConfirmation() } || catchSteps.any { it.needsConversationConfirmation() }
+            is Parallel -> branches.any { br -> br.any { it.needsConversationConfirmation() } }
+            else -> isAppInput()
+        }
+
         fun usesUi(): Boolean = when (this) {
             is Launch, is SwitchApp, is WaitFor, is Read, is Click, is Scroll, is SetText -> true
             is IfBranch -> condition.op == ConditionOp.UI_EXISTS || thenSteps.any { it.usesUi() } || elseSteps.any { it.usesUi() }
@@ -836,6 +850,10 @@ internal data class ShortcutDefinition(
 
     val effect: Effect
         get() = if (steps.any { it.isAppInput() }) Effect.APP_INPUT else Effect.READ
+
+    /** A conversation (model) run needs the user's confirmation, and is refused in read-only threads. */
+    val needsConversationConfirmation: Boolean
+        get() = steps.any { it.needsConversationConfirmation() }
 
     val outputNames: List<String>
         get() {

@@ -58,7 +58,14 @@ final class WorkspaceInspection {
     static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
 }
 
-final class ShortcutDefinition { enum Effect { READ, WRITE } }
+final class ShortcutDefinition {
+    enum Effect { READ, WRITE }
+    boolean getNeedsConversationConfirmation() { return true; }
+}
+final class ShortcutFailure extends Exception {
+    String getReason() { return null; }
+    String getDetail() { return null; }
+}
 final class ShortcutMatcher {
     static final ShortcutMatcher INSTANCE = new ShortcutMatcher();
     JSONArray candidatesToJson(java.util.List<?> candidates) { return new JSONArray(); }
@@ -66,6 +73,7 @@ final class ShortcutMatcher {
 final class ShortcutEngine {
     static final class PreparedModelRun {
         ShortcutDefinition.Effect getEffect() { return ShortcutDefinition.Effect.WRITE; }
+        ShortcutDefinition getDefinition() { return new ShortcutDefinition(); }
         String getShortcutId() { return ""; }
         int getRevision() { return 0; }
         String getRequestId() { return ""; }

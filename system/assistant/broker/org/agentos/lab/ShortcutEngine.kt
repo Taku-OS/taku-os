@@ -1679,6 +1679,10 @@ internal class ShortcutEngine(
                 try {
                     val subRecord = store.getShortcut(step.shortcutId) ?: throw IOException("SHORTCUT_NOT_FOUND")
                     val subDef = subRecord.definition
+                    // A conversation may only reach Shortcuts the user enabled for conversations.
+                    if (ctx.run.callerScope.startsWith("model:") && !subRecord.modelAllowed) {
+                        throw IOException("MODEL_ACCESS_DISABLED")
+                    }
                     if (subDef.effect == ShortcutDefinition.Effect.APP_INPUT && !ctx.allowAppInput) {
                         throw IOException("APP_INPUT_CONFIRMATION_REQUIRED")
                     }
