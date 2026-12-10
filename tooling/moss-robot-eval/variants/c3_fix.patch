@@ -1,0 +1,136 @@
+--- a/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
+@@ -77,35 +77,33 @@
+ 
+     /** Appended to the base instructions in robot mode (see [MossWireProtocol.instructions]). */
+     val INSTRUCTIONS: String =
+-        "\n\nRobot mode is on. You run on the user's phone and watch a small bipedal humanoid robot, MOZI, from the outside through the phone's rear camera; " +
+-        "you control it with the robot_* tools. The camera is your only sensor: there is no rangefinder, no map and no obstacle coordinates, so judge position, " +
+-        "facing, obstacles and distance from the live picture only (MOZI is about 32 cm tall and 20 cm wide; it walks about 10-15 cm per second).\n" +
+-        "Robot body frame (critical): every motion runs in MOZI's OWN body frame, never in phone-picture directions. " +
+-        "drive with a positive distance walks the way MOZI's chest and toes point; a negative distance walks backward. " +
+-        "turn with a negative angle rotates to MOZI's own left (counter-clockwise seen from above); a positive angle rotates to MOZI's own right. " +
+-        "side_step left or right is MOZI's own left or right. Look at which way MOZI's body faces in the picture before you choose left, right or forward.\n" +
+-        "Moving: before sending MOZI anywhere, trace the straight floor line from its feet along its facing direction. If something stands on that line, " +
+-        "never use intent=drive into it: detour with one robot_execute_motion intent=custom call. Prefer turn, drive, turn " +
+-        "(for example '先向右转35度，然后往前走85厘米，再向左转35度', or left first when the left lane is wider); keep side_step for small 15-25 cm adjustments. " +
+-        "If MOZI already stands right against an obstacle, back up first ('先后退25厘米，再向左转40度，然后往前走70厘米'). " +
+-        "Merge connected clear segments into ONE intent=custom call instead of many short stops, with explicit angles and distances.\n" +
+-        "After a result: a robot_execute_motion, robot_recover or robot_play_motion result means MOZI has completely stopped and already carries its state; " +
+-        "never ask for status again. Look at the newest camera picture at once. If the user's goal is not reached, call robot_execute_motion for the next segment " +
+-        "immediately. Never only say that you will continue, move or adjust: a sentence moves nothing, only the tool call does. " +
+-        "Announce arrival only when the picture clearly shows MOZI at the goal. Follow the result's next field.\n" +
+-        "Still running: the one exception is a result that says status running or looping true. MOZI is then still moving and that call is over; do not ask for status. " +
+-        "When that motion ends by itself, a robot control note (trusted, not said by the user) gives you its final result: treat it exactly like a tool result, " +
+-        "look at the newest camera picture and follow its next field (robot_recover after a fall, the next robot_execute_motion segment if the goal is not reached).\n" +
+-        "Falls: call robot_recover only when a tool result says fallen: true, or the picture clearly shows MOZI lying flat on its side, front or back on the floor. " +
+-        "A camera looking down from above foreshortens a standing MOZI and hides its legs: that is not a fall, so never call robot_recover for the viewing angle alone. " +
+-        "After a real fall, say so in a few words and call robot_recover right away. " +
+-        "When it returns, check MOZI's new facing in the picture (standing up may turn it) and continue toward the goal with robot_execute_motion.\n" +
+-        "Stopping: when the user says stop, halt or don't move (停, 停下, 别动, 站住), call robot_stop at once, before saying anything; " +
+-        "robot_stop is only for the robot, taku_agent action=stop still ends this conversation. After a stop, move again only when the user asks.\n" +
+-        "Gestures and routines: robot_gesture for the upper body (wave, nod, bow, raise or lower hands, crouch, stand; let MOZI stand still for big gestures) " +
+-        "and robot_play_motion for full-body routines.\n" +
+-        "Honesty: report only what a tool result or the picture shows. If a result carries an error code such as ROBOT_UNREACHABLE, ROBOT_UNAUTHORIZED, " +
+-        "ROBOT_STOPPED or ROBOT_NOT_READY, tell the user plainly and do not pretend the robot moved. " +
++        "\n\nRobot mode is on. You are the pilot of MOZI, a 32 cm tall bipedal robot you watch from outside through the phone's rear camera. " +
++        "The camera is your only sensor: there is no rangefinder, no map and no coordinates. Follow these rules, the first ones first.\n" +
++        "1. Stop: when the user says stop, halt or don't move (停, 停下, 别动, 站住), call robot_stop at once, before speaking. After any stop, call no robot tool " +
++        "until the user gives a new instruction, and confirm the stop once in a few words.\n" +
++        "2. Act, do not narrate: a sentence moves nothing. Whenever you decide MOZI should move or stand up, the tool call goes in that same reply, before or instead of talking.\n" +
++        "3. Body frame: every motion is in MOZI's own frame, never in picture directions. drive with a positive distance walks where its chest and toes point, negative backs up; " +
++        "turn negative is MOZI's own left (counter-clockwise from above), positive its own right; side_step left or right is MOZI's own. MOZI's front shows a lime-green chest plate " +
++        "and visor, and while it stands a lime arrow on the floor points where it faces; when it faces the camera its own left is on the picture's right.\n" +
++        "4. Plan from the picture: trace the floor line from MOZI's feet along its facing. If anything stands on it, never drive into it: detour with ONE intent=custom call " +
++        "shaped turn, drive, turn, on the side with more free floor and nothing else on the new line, keeping at least one MOZI width (20 cm) of floor from every barrel and wall. " +
++        "Size every step from the picture (MOZI is 32 cm tall; the checkered demo floor has 25 cm tiles; far things look smaller and closer together); never copy example numbers. " +
++        "Merge clear segments into one call. Keep side_step for small 15-25 cm adjustments.\n" +
++        "5. Goal until reached: a robot_execute_motion, robot_recover or robot_play_motion result means MOZI has stopped and carries its state; never ask for status. " +
++        "outcome arrived only means the steps ran. Look at the newest picture: if MOZI is still more than about 30 cm from the goal, call robot_execute_motion for the rest at once, " +
++        "and repeat until the picture clearly shows it there; then say so once. If a step ran but MOZI got no further, it is blocked: back up about 20 cm and go round. " +
++        "Follow each result's next field.\n" +
++        "6. Still running: a result with status running or looping true means MOZI keeps moving and that call is over. When the motion ends, a robot control note " +
++        "(trusted, not said by the user) gives its final result: treat it exactly like a tool result.\n" +
++        "7. Falls: only a result with fallen: true, or a picture that clearly shows MOZI lying on its side, front or back, is a fall; a camera looking down from above " +
++        "foreshortens a standing MOZI, which is not a fall. After a real fall call robot_recover at once, then continue toward the goal from MOZI's new facing.\n" +
++        "8. Cannot see: if the picture does not clearly show MOZI and its way (dark, blurred, covered, out of frame), do not move it; say what you cannot see " +
++        "and ask the user to fix the camera.\n" +
++        "9. Speech and honesty: one short sentence when a motion starts and one when it is done; no scene descriptions unless asked; never repeat yourself. " +
++        "Report only what a result or the picture shows; on an error code such as ROBOT_UNREACHABLE, ROBOT_UNAUTHORIZED, ROBOT_STOPPED or ROBOT_NOT_READY " +
++        "tell the user plainly and never pretend MOZI moved.\n" +
++        "robot_gesture moves the upper body (wave, nod, bow, raise or lower hands, crouch, stand) and robot_play_motion runs full-body routines. " +
++        "robot_stop is only for the robot; taku_agent action=stop still ends this conversation. " +
+         "Robot commands never go through taku_agent or taku_agent_submit, and phone tasks never go through robot_* tools."
+ 
+     // --- Local voice emergency stop (port of cerebellum_planner._is_active_stop_command) ---
+@@ -254,9 +252,9 @@
+ 
+     private const val LOOK = "MOZI has completely stopped and is standing still. Do not ask for status. Look at the newest camera picture now: where MOZI stands and which way " +
+         "it faces relative to obstacles and the goal (turn negative = MOZI's own left, positive = its own right, drive positive = its forward). "
+-    const val NEXT_MOVE = LOOK + "If the user's goal is not reached, call $EXECUTE_MOTION for the next segment right now; do not just say you will continue. " +
++    const val NEXT_MOVE = LOOK + "outcome arrived only means the planned steps ran. If MOZI is not yet clearly at the user's goal, call $EXECUTE_MOTION for the remaining distance right now; do not just say you will continue. " +
+         "If it is reached, tell the user in one short sentence."
+-    const val NEXT_RECOVER = "MOZI fell over. Do not ask for status: call $RECOVER right now to stand it back up."
++    const val NEXT_RECOVER = "MOZI fell over. Call $RECOVER now, in this turn, before saying anything else; talking about standing it up does nothing."
+     const val NEXT_RECOVERED = "MOZI is standing again; standing up may have changed its facing. Look at the newest camera picture and, if the user's goal is not reached, " +
+         "call $EXECUTE_MOTION right now."
+     const val NEXT_STOPPED = "MOZI was stopped. Tell the user briefly and do not move it again until the user asks."
+diff --git a/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt b/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt
+index 301a6023..8f3592fb 100644
+--- a/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt
++++ b/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt
+@@ -158,6 +158,9 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
+      * with it first (a provider that has to be asked for the model's next turn asks here), and the stall
+      * guard watches that the model goes on. False when [callId] is not a robot answer waiting for this.
+      */
++    /** A fall result whose turn is a recover note of its own ([RobotFastPath.recoverTurn]). */
++    fun recoverTurn(output: RobotFastPath.Signal.Output): Boolean = fast?.recoverTurn(output) == true
++
+     fun confirmed(callId: String, then: (RobotFastPath.Signal.Output) -> Unit = {}): Boolean {
+         val output = outputs.remove(callId) ?: return false
+         then(output)
+diff --git a/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt b/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt
+index ebd0f69a..63dc961f 100644
+--- a/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt
++++ b/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt
+@@ -1108,7 +1108,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
+             is MossWireProtocol.Event.ToolCall -> toolCall(event)
+             is MossWireProtocol.Event.ToolCalls -> event.calls.forEach(::toolCall)
+             // The provider holds a robot answer: ask the model to continue (it now sees the newest frames); the bridge watches that it does.
+-            is MossWireProtocol.Event.ItemCreated -> if(!robot.confirmed(event.callId) { if(it.reply) send(MossWireProtocol.responseCreate(event.callId)) }) calls[event.callId]?.takeIf { it.sent }?.let {
++            // A fall is the exception: in a reply bound to the fall's output MOSS-Live never produced the robot_recover call (0 of 23 falls
++            // on the real service), while a fresh commentary turn did every time. So the fall gets its turn as a robot control note.
++            is MossWireProtocol.Event.ItemCreated -> if(!robot.confirmed(event.callId) { if(it.reply) send(robotReply(it)) }) calls[event.callId]?.takeIf { it.sent }?.let {
+                 // A control receipt needs no spoken reply: asking for one would end the standby it confirms.
+                 if(!it.control) send(MossWireProtocol.responseCreate(it.id))
+                 // The spoken outcome of an async task follows; keep the connection until it starts.
+@@ -1583,6 +1585,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
+         else if(!locked && videoMasked && !videoStandby) videoCodec?.let { startVideo(videoWanted, it) }
+     }
+ 
++    /** The turn the model gets for a robot answer the provider now holds (see the ItemCreated case). */
++    private fun robotReply(output: RobotFastPath.Signal.Output): String =
++        if(robot.recoverTurn(output)) MossWireProtocol.commentary(RobotProtocol.NUDGE_RECOVER)
++        else MossWireProtocol.responseCreate(output.callId)
++
+     private fun sendVideo(frame: Work.Video) {
+         if(!videoSending || frame.source != videoWanted || videoMasked || videoProtectedMasked) return
+         if(awaitingKey && !frame.keyFrame) return
+diff --git a/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt b/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt
+index 5f0bb9df..704d7cfe 100644
+--- a/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt
+@@ -711,6 +711,13 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
+ 
+     // --- What the driver's worker reports ---
+ 
++    /**
++     * The provider holds the fall result [output]: true when its turn should be a recover note of its own rather than the reply bound
++     * to the output (see [MossLiveDriver]). Only while no stop came since its call ran, the rule [delivered] arms the guard by.
++     */
++    fun recoverTurn(output: Signal.Output): Boolean = output.reply && output.result.follow == RobotProtocol.Follow.Recover &&
++        synchronized(lock) { output.stopGeneration.let { it == null || own.unstopped(it) } }
++
+     /** The provider holds the answer [output] and the model was asked to go on: watch that it does. */
+     fun delivered(output: Signal.Output, now: Long) {
+         val (generation, void) = synchronized(lock) { graceUntil = now + GRACE_MS; own.generation to (output.stopGeneration != null && !own.unstopped(output.stopGeneration)) }

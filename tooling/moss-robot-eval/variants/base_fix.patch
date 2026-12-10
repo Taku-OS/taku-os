@@ -1,0 +1,59 @@
+diff --git a/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt b/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt
+index 301a6023..8f3592fb 100644
+--- a/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt
++++ b/system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt
+@@ -158,6 +158,9 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
+      * with it first (a provider that has to be asked for the model's next turn asks here), and the stall
+      * guard watches that the model goes on. False when [callId] is not a robot answer waiting for this.
+      */
++    /** A fall result whose turn is a recover note of its own ([RobotFastPath.recoverTurn]). */
++    fun recoverTurn(output: RobotFastPath.Signal.Output): Boolean = fast?.recoverTurn(output) == true
++
+     fun confirmed(callId: String, then: (RobotFastPath.Signal.Output) -> Unit = {}): Boolean {
+         val output = outputs.remove(callId) ?: return false
+         then(output)
+diff --git a/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt b/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt
+index ebd0f69a..63dc961f 100644
+--- a/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt
++++ b/system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt
+@@ -1108,7 +1108,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
+             is MossWireProtocol.Event.ToolCall -> toolCall(event)
+             is MossWireProtocol.Event.ToolCalls -> event.calls.forEach(::toolCall)
+             // The provider holds a robot answer: ask the model to continue (it now sees the newest frames); the bridge watches that it does.
+-            is MossWireProtocol.Event.ItemCreated -> if(!robot.confirmed(event.callId) { if(it.reply) send(MossWireProtocol.responseCreate(event.callId)) }) calls[event.callId]?.takeIf { it.sent }?.let {
++            // A fall is the exception: in a reply bound to the fall's output MOSS-Live never produced the robot_recover call (0 of 23 falls
++            // on the real service), while a fresh commentary turn did every time. So the fall gets its turn as a robot control note.
++            is MossWireProtocol.Event.ItemCreated -> if(!robot.confirmed(event.callId) { if(it.reply) send(robotReply(it)) }) calls[event.callId]?.takeIf { it.sent }?.let {
+                 // A control receipt needs no spoken reply: asking for one would end the standby it confirms.
+                 if(!it.control) send(MossWireProtocol.responseCreate(it.id))
+                 // The spoken outcome of an async task follows; keep the connection until it starts.
+@@ -1583,6 +1585,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
+         else if(!locked && videoMasked && !videoStandby) videoCodec?.let { startVideo(videoWanted, it) }
+     }
+ 
++    /** The turn the model gets for a robot answer the provider now holds (see the ItemCreated case). */
++    private fun robotReply(output: RobotFastPath.Signal.Output): String =
++        if(robot.recoverTurn(output)) MossWireProtocol.commentary(RobotProtocol.NUDGE_RECOVER)
++        else MossWireProtocol.responseCreate(output.callId)
++
+     private fun sendVideo(frame: Work.Video) {
+         if(!videoSending || frame.source != videoWanted || videoMasked || videoProtectedMasked) return
+         if(awaitingKey && !frame.keyFrame) return
+diff --git a/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt b/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt
+index 5f0bb9df..704d7cfe 100644
+--- a/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotFastPath.kt
+@@ -711,6 +711,13 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
+ 
+     // --- What the driver's worker reports ---
+ 
++    /**
++     * The provider holds the fall result [output]: true when its turn should be a recover note of its own rather than the reply bound
++     * to the output (see [MossLiveDriver]). Only while no stop came since its call ran, the rule [delivered] arms the guard by.
++     */
++    fun recoverTurn(output: Signal.Output): Boolean = output.reply && output.result.follow == RobotProtocol.Follow.Recover &&
++        synchronized(lock) { output.stopGeneration.let { it == null || own.unstopped(it) } }
++
+     /** The provider holds the answer [output] and the model was asked to go on: watch that it does. */
+     fun delivered(output: Signal.Output, now: Long) {
+         val (generation, void) = synchronized(lock) { graceUntil = now + GRACE_MS; own.generation to (output.stopGeneration != null && !own.unstopped(output.stopGeneration)) }

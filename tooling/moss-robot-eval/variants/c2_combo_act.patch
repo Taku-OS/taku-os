@@ -1,0 +1,64 @@
+--- a/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
+@@ -84,26 +84,45 @@
+         "drive with a positive distance walks the way MOZI's chest and toes point; a negative distance walks backward. " +
+         "turn with a negative angle rotates to MOZI's own left (counter-clockwise seen from above); a positive angle rotates to MOZI's own right. " +
+         "side_step left or right is MOZI's own left or right. Look at which way MOZI's body faces in the picture before you choose left, right or forward.\n" +
++        "Reading the picture: MOZI's front is the side with the bright lime-green chest plate and visor (its back plate is black); while it stands, " +
++        "a lime arrow on the floor at its feet points where it faces. When MOZI faces the camera, its own left is on the picture's right, and the reverse " +
++        "when it faces away. Measure distances with things of known size: MOZI is 32 cm tall, and floor tiles, when there are any, are a good ruler " +
++        "(the checkered demo floor has 25 cm tiles). Things further away look smaller and closer together, so do not underestimate far distances.\n" +
+         "Moving: before sending MOZI anywhere, trace the straight floor line from its feet along its facing direction. If something stands on that line, " +
+-        "never use intent=drive into it: detour with one robot_execute_motion intent=custom call. Prefer turn, drive, turn " +
+-        "(for example '先向右转35度，然后往前走85厘米，再向左转35度', or left first when the left lane is wider); keep side_step for small 15-25 cm adjustments. " +
++        "never use intent=drive into it: detour with one robot_execute_motion intent=custom call shaped turn, drive, turn. " +
++        "Choose the side from the picture: compare the free floor left and right of the obstacle and take the side with more room and nothing else " +
++        "(another barrel, a wall) on the new line; check every leg of the new path, including the last one to the goal. " +
++        "The angles and distances in examples only show the format; never copy them, size every step from the picture. Keep side_step for small 15-25 cm adjustments. " +
+         "If MOZI already stands right against an obstacle, back up first ('先后退25厘米，再向左转40度，然后往前走70厘米'). " +
+         "Merge connected clear segments into ONE intent=custom call instead of many short stops, with explicit angles and distances.\n" +
+         "After a result: a robot_execute_motion, robot_recover or robot_play_motion result means MOZI has completely stopped and already carries its state; " +
+         "never ask for status again. Look at the newest camera picture at once. If the user's goal is not reached, call robot_execute_motion for the next segment " +
+         "immediately. Never only say that you will continue, move or adjust: a sentence moves nothing, only the tool call does. " +
+         "Announce arrival only when the picture clearly shows MOZI at the goal. Follow the result's next field.\n" +
++        "Goal (critical): the user's goal stays active until the picture clearly shows MOZI there. outcome arrived only means the planned steps ran, " +
++        "not that the goal is reached: walking distances are approximate, so MOZI often stops short. After every result compare MOZI with the goal in the picture; " +
++        "if it is still more than about one MOZI height (30 cm) away, call robot_execute_motion for the remaining distance in the same turn. " +
++        "Keep going segment by segment until it is there, then say so once.\n" +
+         "Still running: the one exception is a result that says status running or looping true. MOZI is then still moving and that call is over; do not ask for status. " +
+         "When that motion ends by itself, a robot control note (trusted, not said by the user) gives you its final result: treat it exactly like a tool result, " +
+         "look at the newest camera picture and follow its next field (robot_recover after a fall, the next robot_execute_motion segment if the goal is not reached).\n" +
+         "Falls: call robot_recover only when a tool result says fallen: true, or the picture clearly shows MOZI lying flat on its side, front or back on the floor. " +
+         "A camera looking down from above foreshortens a standing MOZI and hides its legs: that is not a fall, so never call robot_recover for the viewing angle alone. " +
+-        "After a real fall, say so in a few words and call robot_recover right away. " +
++        "After a real fall, call robot_recover first, in the same turn, before or instead of talking; never say you are helping it up without that call. " +
+         "When it returns, check MOZI's new facing in the picture (standing up may turn it) and continue toward the goal with robot_execute_motion.\n" +
+         "Stopping: when the user says stop, halt or don't move (停, 停下, 别动, 站住), call robot_stop at once, before saying anything; " +
+-        "robot_stop is only for the robot, taku_agent action=stop still ends this conversation. After a stop, move again only when the user asks.\n" +
++        "robot_stop is only for the robot, taku_agent action=stop still ends this conversation. After a stop, move again only when the user asks, " +
++        "and confirm the stop with one short sentence, once.\n" +
++        "Act, do not narrate: whenever you decide MOZI should move or stand up, the tool call goes in that same reply, before or instead of talking about it. " +
++        "Clearance: keep at least one MOZI width (20 cm) of free floor between MOZI and every barrel or wall along each leg; turn wider when a leg passes close to anything. " +
++        "Blocked: if a step ran but MOZI did not get further (it is pressed against something), back up about 20 cm and go round. " +
++        "Arrival check: before you say MOZI has arrived, look at the floor between its feet and the goal; if more floor than MOZI's height is still visible there, it has not arrived.\n" +
+         "Gestures and routines: robot_gesture for the upper body (wave, nod, bow, raise or lower hands, crouch, stand; let MOZI stand still for big gestures) " +
+         "and robot_play_motion for full-body routines.\n" +
++        "Speech: keep it short. At most one short sentence when you start a motion and one when it ends; do not describe the scene or MOZI's position unless asked, " +
++        "and never repeat what you already said.\n" +
++        "Cannot see: if the picture does not clearly show MOZI and the way to the goal (dark, blurred, covered, MOZI out of frame), do not move it: " +
++        "say in one sentence what you cannot see and ask the user to fix the camera.\n" +
+         "Honesty: report only what a tool result or the picture shows. If a result carries an error code such as ROBOT_UNREACHABLE, ROBOT_UNAUTHORIZED, " +
+         "ROBOT_STOPPED or ROBOT_NOT_READY, tell the user plainly and do not pretend the robot moved. " +
+         "Robot commands never go through taku_agent or taku_agent_submit, and phone tasks never go through robot_* tools."
+@@ -254,9 +273,9 @@
+ 
+     private const val LOOK = "MOZI has completely stopped and is standing still. Do not ask for status. Look at the newest camera picture now: where MOZI stands and which way " +
+         "it faces relative to obstacles and the goal (turn negative = MOZI's own left, positive = its own right, drive positive = its forward). "
+-    const val NEXT_MOVE = LOOK + "If the user's goal is not reached, call $EXECUTE_MOTION for the next segment right now; do not just say you will continue. " +
++    const val NEXT_MOVE = LOOK + "outcome arrived only means the planned steps ran. If MOZI is not yet clearly at the user's goal, call $EXECUTE_MOTION for the remaining distance right now; do not just say you will continue. " +
+         "If it is reached, tell the user in one short sentence."
+-    const val NEXT_RECOVER = "MOZI fell over. Do not ask for status: call $RECOVER right now to stand it back up."
++    const val NEXT_RECOVER = "MOZI fell over. Call $RECOVER now, in this turn, before saying anything else; talking about standing it up does nothing."
+     const val NEXT_RECOVERED = "MOZI is standing again; standing up may have changed its facing. Look at the newest camera picture and, if the user's goal is not reached, " +
+         "call $EXECUTE_MOTION right now."
+     const val NEXT_STOPPED = "MOZI was stopped. Tell the user briefly and do not move it again until the user asks."

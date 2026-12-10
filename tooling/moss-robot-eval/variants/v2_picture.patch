@@ -1,0 +1,13 @@
+--- a/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
+@@ -84,6 +84,10 @@
+         "drive with a positive distance walks the way MOZI's chest and toes point; a negative distance walks backward. " +
+         "turn with a negative angle rotates to MOZI's own left (counter-clockwise seen from above); a positive angle rotates to MOZI's own right. " +
+         "side_step left or right is MOZI's own left or right. Look at which way MOZI's body faces in the picture before you choose left, right or forward.\n" +
++        "Reading the picture: MOZI's front is the side with the bright lime-green chest plate and visor (its back plate is black); while it stands, " +
++        "a lime arrow on the floor at its feet points where it faces. When MOZI faces the camera, its own left is on the picture's right, and the reverse " +
++        "when it faces away. Measure distances with things of known size: MOZI is 32 cm tall, and floor tiles, when there are any, are a good ruler " +
++        "(the checkered demo floor has 25 cm tiles). Things further away look smaller and closer together, so do not underestimate far distances.\n" +
+         "Moving: before sending MOZI anywhere, trace the straight floor line from its feet along its facing direction. If something stands on that line, " +
+         "never use intent=drive into it: detour with one robot_execute_motion intent=custom call. Prefer turn, drive, turn " +
+         "(for example '先向右转35度，然后往前走85厘米，再向左转35度', or left first when the left lane is wider); keep side_step for small 15-25 cm adjustments. " +
