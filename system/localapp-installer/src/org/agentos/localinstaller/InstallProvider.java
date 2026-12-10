@@ -6,7 +6,6 @@ import android.content.pm.*;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.*;
-import android.os.Process;
 
 import org.agentos.surfaces.SurfaceSpec;
 import org.agentos.surfaces.client.SurfaceClient;
@@ -51,20 +50,9 @@ public final class InstallProvider extends ContentProvider {
         return new File(getContext().getNoBackupFilesDir(), "staging");
     }
 
-    private int trustedCaller() {
-        Context context = Objects.requireNonNull(getContext());
-        int uid = Binder.getCallingUid();
-        if (uid == Process.SYSTEM_UID) return uid;
-        PackageManager pm = context.getPackageManager();
-        ApkPolicy.require(uid >= Process.FIRST_APPLICATION_UID && uid < 100000
-                && pm.checkSignatures("android", context.getPackageName()) == PackageManager.SIGNATURE_MATCH
-                && pm.checkSignatures(Process.SYSTEM_UID, uid) == PackageManager.SIGNATURE_MATCH
-                && Arrays.equals(pm.getPackagesForUid(uid), new String[]{"org.agentos.agent"}), "Untrusted installer caller");
-        return uid;
-    }
-
     @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
-        int uid = trustedCaller();
+        int uid = Binder.getCallingUid();
+        ApkPolicy.checkCaller(uid);
         if ("check".equals(method)) {
             Bundle result = new Bundle();
             result.putBoolean("ready", true);

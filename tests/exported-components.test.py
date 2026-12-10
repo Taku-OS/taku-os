@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Static CI gate for permissionless android:exported=\"true\" components under system/."""
+import json
 import pathlib
 import re
 import shutil
@@ -269,6 +270,10 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 
 class ExportedComponentSecurityTests(unittest.TestCase):
+    def test_agent_ui_does_not_request_local_install_access(self):
+        config = json.loads((ROOT / 'system/agent-app/app.json').read_text())
+        self.assertNotIn('org.agentos.permission.INSTALL_LOCAL_APP', config['expo']['android']['permissions'])
+
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
         self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 30)
         validate_exported_components(ROOT)

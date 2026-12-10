@@ -35,6 +35,10 @@ final class ApkPolicy {
         if (!condition) throw new SecurityException(message);
     }
 
+    static void checkCaller(int uid) {
+        require(uid == android.os.Process.SYSTEM_UID, "Untrusted installer caller");
+    }
+
     static void checkName(String name) {
         require(name != null && name.length() <= 223 && NAME.matcher(name).matches(), "Package outside the local app namespace");
     }

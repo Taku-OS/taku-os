@@ -27,6 +27,10 @@ public final class ApkPolicyTest {
 
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
+        ApkPolicy.checkCaller(android.os.Process.SYSTEM_UID);
+        for (int uid : List.of(0, 2000, 10000, 10001, 101000)) {
+            rejected(() -> ApkPolicy.checkCaller(uid));
+        }
         ApkPolicy.checkName("org.agentos.localapp.meal_1.order");
         for (String name : List.of("", "android", "com.example.todo", "org.agentos.localapp",
                 "org.agentos.localapp.", "org.agentos.localapp.A", "org.agentos.localapp..a",
