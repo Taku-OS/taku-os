@@ -136,6 +136,13 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'messenger_service',
         'source': 'system/proactivity/src/org/agentos/proactivity/HostRuntime.java',
     },
+    # Global LIVE controls are trusted-only, even with taku.control/root grants.
+    # Redeem separately verifies the installed
+    # Try-On UID/signature and a one-use admission for the current LIVE room.
+    ('system/shopping-observer/AndroidManifest.xml', 'provider', '.ObserverProvider'): {
+        'kind': 'provider',
+        'source': 'system/shopping-observer/src/org/agentos/shopping/ObserverProvider.java',
+    },
     ('system/taku-surf/AndroidManifest.xml', 'provider', '.SurfProvider'): {
         'kind': 'provider',
         'source': 'system/taku-surf/src/org/taku/surf/SurfProvider.kt',
@@ -263,7 +270,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 29)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 30)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):

@@ -20,6 +20,17 @@ ifeq ($(TAKU_RELEASE_HARDENED),false)
 endif
 endif
 
+# Optional LIVE preview is development-only and retains the hardened release default.
+ifneq ($(filter userdebug eng,$(TARGET_BUILD_VARIANT)),)
+ifeq ($(TAKU_PREINSTALL_LIVE_TRYON),true)
+PRODUCT_PACKAGES_DEBUG += TakuProactivity TakuShoppingObserver
+ifneq ($(TAKU_PREINSTALL_TRYON),true)
+$(call soong_config_set,taku_tryon,preinstall,true)
+PRODUCT_PACKAGES_DEBUG += TakuTryOn
+endif
+endif
+endif
+
 # Include in the existing product node to preserve Android inheritance ordering.
 include vendor/taku/image/core/taku-core.mk
 _taku_device_debug_packages :=

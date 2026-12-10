@@ -28,7 +28,7 @@ PROFILES = tuple(product(('user', 'userdebug', 'eng'), ('', 'false', 'true'),
 PIXEL_BASELINE = '7d79739391f4b6e294325781ec0eec6a48c5d0063eaa4737dd529cadfda8e98a'
 
 
-def expand(makefile, profiles, *, emulator=False):
+def expand(makefile, profiles, *, emulator=False, overrides=()):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         vendor = root / 'vendor/taku'
@@ -63,7 +63,7 @@ def expand(makefile, profiles, *, emulator=False):
             settings += tuple(name + '=' + value for name, value in zip(
                 ('TAKU_INCLUDE_GOOGLE_APPS', 'TAKU_ENABLE_PIXEL_OTA',
                  'TAKU_PREINSTALL_PERSONAL_PROXY', 'TAKU_RELEASE_HARDENED'), values[1:5]) if value)
-            output = subprocess.check_output(['make', 'dump', *settings], cwd=root, text=True)
+            output = subprocess.check_output(['make', 'dump', *settings, *overrides], cwd=root, text=True)
             results.append(dict(line.split('=', 1) for line in output.splitlines()))
         return results
 

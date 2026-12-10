@@ -81,3 +81,5 @@ These are the engineering docs for this repository. For user-facing installation
 - [PR #192 merged-main verification](reviews/shortcut-engine-pr192-2026-12-09/README.md): Shortcut boundaries, component builds and isolated emulator checks
 
 - [PR #193 merged-main verification](reviews/efficient-ci-pr193-2026-12-09/README.md): CI security review, restored negative tests, Feed regression and published APK pin
+
+- [PR #139 merged-main review](reviews/live-tryon-pr139-2026-12-10/README.md): CR resolution, LIVE access boundaries, manual tests and isolated emulator evidence
