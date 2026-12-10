@@ -47,7 +47,7 @@ All six global controls now require UID 0/1000/2000, the component itself, or a 
 ![Agent-configured switches shown in GUI](settings-enabled.png)
 ![GUI switches restored off](settings-disabled.png)
 
-Evidence: [explicit grants](grants.log), [untrusted UID](untrusted.log), [trusted UID](trusted.log), [GUI to API](gui-to-api.log), [error paths and counters](device-results.log).
+Evidence: [explicit grants](grants.txt), [untrusted UID](untrusted.txt), [trusted UID](trusted.txt), [GUI to API](gui-to-api.txt), [error paths and counters](device-results.txt).
 
 ## Limits
 
