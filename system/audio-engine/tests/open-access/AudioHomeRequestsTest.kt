@@ -32,7 +32,7 @@ private class Page(val context: Context) {
         started = { failure = null },
         finished = { command, next, error -> snapshot = next; failure = error; finished.add(command) },
     )
-    fun focus() { if (failure == null && snapshot != null) requests.refreshOnFocus() }
+    fun focus() { requests.refreshOnFocus(shows = failure == null && snapshot != null) }
     fun settle() { while (io.pending.isNotEmpty() || ui.pending.isNotEmpty()) { io.drain(); ui.drain() } }
     val wakeOn get() = snapshot!!.live.standby.alwaysOnWake
 }
@@ -87,6 +87,39 @@ fun main() {
     p.focus(); p.settle()
     check(count("read") == reads + stopReads + 2 && !p.wakeOn) { "an idle focus reads once, as before" }
     println("PASS AudioHomeRequestsTest: a focus refresh during a slow read is read once after it and shows the saved Stop")
+
+    // The same during the first load, when the page shows nothing yet: the first answer says on, Stop is saved,
+    // focus returns three times, and the page ends on the saved off with one more read.
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
+    p = Page(context)
+    p.focus()
+    check(!p.requests.busy && p.io.pending.isEmpty()) { "a page with nothing shown and nothing in flight does not read on focus" }
+    held = holdRead(p)
+    check(p.snapshot == null) { "first load is still in flight" }
+    reads = count("read")
+    writes = count("configureWake")
+    AudioSettings.stopWake(context)
+    repeat(3) { p.focus() }
+    check(p.requests.refreshDue && p.io.pending.isEmpty()) { "focus during the first load is kept" }
+    deliver(p, held)
+    check(p.wakeOn && p.requests.busy && p.io.pending.size == 1) { "the first answer is followed by exactly one read" }
+    p.settle()
+    check(!p.wakeOn && !EngineConfig.standby.alwaysOnWake) { "page shows the saved off after the first load" }
+    check(count("read") == reads + stopReads + 1 && count("configureWake") == writes + 1) { "one follow-up read, Stop is the only write" }
+    // A retry after a failure also starts with nothing shown.
+    p = Page(context)
+    p.fail = true
+    p.requests.request(AudioSettingsCommand.Read); p.settle()
+    check(p.failure != null && p.snapshot == null) { "first load failed" }
+    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
+    p.fail = false
+    held = holdRead(p)
+    reads = count("read")
+    AudioSettings.stopWake(context)
+    repeat(3) { p.focus() }
+    deliver(p, held); p.settle()
+    check(!p.wakeOn && count("read") == reads + stopReads + 1) { "a retry in flight is re-read once after focus" }
+    println("PASS AudioHomeRequestsTest: a focus refresh during the first load or a retry is read once after it")
 
     // refreshDue is visible while the stale answer is delivered, so the page does not re-arm from it.
     p = page()

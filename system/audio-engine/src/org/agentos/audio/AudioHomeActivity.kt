@@ -195,7 +195,7 @@ class AudioHomeActivity : Activity() {
     // so re-read when it regains focus; an Agent or the notification may have changed settings meanwhile.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && failure == null && snapshot != null) requests.refreshOnFocus()
+        if (hasFocus) requests.refreshOnFocus(shows = failure == null && snapshot != null)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

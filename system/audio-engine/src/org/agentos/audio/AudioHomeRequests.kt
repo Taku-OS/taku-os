@@ -45,8 +45,12 @@ internal class AudioHomeRequests(
         }
     }
 
-    /** The page regained focus: read now, or once after the request in flight. Repeated calls add nothing. */
-    fun refreshOnFocus() { if (busy) refreshDue = true else request(AudioSettingsCommand.Read) }
+    /**
+     * The page regained focus: read once after the request in flight, which may be the first load or a retry
+     * with nothing shown yet. Without one, read now if the page [shows] settings; a page showing a failure or
+     * nothing waits for the user. Repeated calls add nothing.
+     */
+    fun refreshOnFocus(shows: Boolean) { if (busy) refreshDue = true else if (shows) request(AudioSettingsCommand.Read) }
 
     /** The page is paused; returning to it reads again, so nothing is owed for the focus it had. */
     fun left() { refreshDue = false }
