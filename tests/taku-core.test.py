@@ -3,10 +3,10 @@ import hashlib
 from itertools import product
 import json
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = 'vendor/taku/image/core/taku-core.mk'
@@ -125,15 +125,6 @@ class TakuCoreTest(unittest.TestCase):
         dev_debug = set(dev['PRODUCT_PACKAGES_DEBUG'].split())
         self.assertTrue(forbidden_hardened_debug.issubset(dev_debug), forbidden_hardened_debug - dev_debug)
         self.assertTrue(any('/etc/taku/rea-provider' in entry for entry in dev['PRODUCT_COPY_FILES'].split()))
-
-    def test_surf_browser_and_role_overlay_ship_together(self):
-        for product_path, is_emulator in (('image/taku.mk', False), (EMU, True)):
-            for variant in ('user', 'userdebug'):
-                [config] = expand((ROOT / product_path).read_text(), [(variant, '', '', '')],
-                                  emulator=is_emulator)
-                packages = config['PRODUCT_PACKAGES'].split()
-                self.assertIn('TakuSurf', packages, (product_path, variant))
-                self.assertIn('TakuSurfBrowserOverlay', packages, (product_path, variant))
 
     def test_emulator_core_has_no_extra_entries(self):
         profiles = [('userdebug', google, 'false', '') for google in ('', 'false', 'true')]

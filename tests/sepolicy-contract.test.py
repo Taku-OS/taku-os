@@ -30,14 +30,14 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
         self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
 
+    def read_te(self, name):
+        return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
+
     def test_display_can_use_thermal_service_and_surfaceflinger_vsync_channel(self):
         display = self.read_te('taku_display.te')
         self.assertIn('thermal_service', display)
         self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
         self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
-
-    def read_te(self, name):
-        return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 
     def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
         for path in sorted(SEPOLICY_DIR.glob('*.te')):

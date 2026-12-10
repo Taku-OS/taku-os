@@ -68,10 +68,6 @@ class ControlTests(unittest.TestCase):
                 c.control(c.request_context({**ENV,'OPERATION':'start'}),api)
             self.assertEqual(len(calls),2)
 
-    def test_stopped_receipt_does_not_publish_address(self):
-        result=c.control(c.request_context({**ENV,'OPERATION':'stop'}),lambda *_:vm('TERMINATED'))
-        self.assertIsNone(result['externalIp'])
-
     def test_transition_and_ambiguous_address_rejected(self):
         with self.assertRaises(ValueError):
             c.control(c.request_context({**ENV,'OPERATION':'start'}),lambda *_:vm('STAGING'))

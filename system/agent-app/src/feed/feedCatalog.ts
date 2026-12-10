@@ -242,6 +242,9 @@ function unknownField(value: unknown, parsed: unknown): boolean {
 
 export type FeedIssue = {element: string; message: string};
 
+// Built once: the validator checks a repeat on every visit, up to 8192 of them for one card.
+const RepeatSchema = z.object({statePath: z.union([z.string(), z.object({$item: z.string()}).strict()]), key: z.string().optional()}).strict();
+
 /**
  * Full `taku-feed-1` check: structural validation from json-render plus each element's prop
  * schema, its event bindings and every dispatched actionId (when `actionIds` is given).
@@ -320,7 +323,7 @@ export function validateFeedSpec(spec: unknown, state: unknown = {}, actionIds?:
       for (const child of element.children ?? []) check(child, context, emptyItem);
       return;
     }
-    const repeat = z.object({statePath: z.union([z.string(), z.object({$item: z.string()}).strict()]), key: z.string().optional()}).strict().safeParse(element.repeat);
+    const repeat = RepeatSchema.safeParse(element.repeat);
     if (!repeat.success) { add('invalid repeat'); return; }
     const path = resolveRepeatStatePath(repeat.data.statePath, context.repeatBasePath);
     if (path === undefined) { add('repeat item path is outside a repeat'); return; }

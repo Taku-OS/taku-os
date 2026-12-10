@@ -83,17 +83,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66356610,
-      "sha256": "49dc0efada51f2619dc4b9d9aa63f92591ef8527ddfa270ecfc24de4c12a8110",
+      "sha256": "20976802d42c345e4a7cc7e077bcd0d0b2e07ed4937339ee0cf5920fa924066c",
       "package": "org.agentos.agent",
-      "versionCode": 39,
-      "versionName": "0.5.27",
+      "versionCode": 40,
+      "versionName": "0.5.28",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "06b7ef8505307dd305c3ecc5a29e7143accede32",
+      "sourceCommit": "1e47e33090929434b8ef1a743972e994e07e6cad",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "9944725d2ea49296de7443c9b6391aad0123a4173a3ad0d2d710eb87db92d068",
+        "system/agent-app/app.json": "4c0896582f4c0275bb7f99f791396081125ba8e4d72dc3fc2f020c57ea525842",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
         "system/agent-app/metro.config.js": "52d8cdc543a4f606a479c1b684f0060c45d8adb8ed69ea58cfd10e03207b67c3",
@@ -488,7 +488,7 @@
         "system/agent-app/modules/taku-home/voice-effects/host.js": "4917b09a12c1d27c380861fe2a61204399a64a9fea2b6eacabc07374189dc5c1",
         "system/agent-app/modules/taku-home/working-glow.source.json": "e685beff7ab523d365799f87417ebf8f31b7884c7d1a07de858422d6972588d4",
         "system/agent-app/package-lock.json": "d1bc12b5d4e8f7239aa92f9dce410c457b2eb7e22a8fd8d403e3d3ee3403aefc",
-        "system/agent-app/package.json": "93c8f5a614fefda0ad3f5159a93f0d6e6abdcccbb74bde49c568dcf52098db72",
+        "system/agent-app/package.json": "3f5a138cb7f109615b34f71663026c88d0c1f21178e7767c9b34db64f94fb4ed",
         "system/agent-app/patches/react-native-enriched-markdown+1.1.1.json": "311ae962c78abe6d5e508c7466e9825677845fe216f21c9f88ba8451eb74e5ea",
         "system/agent-app/patches/react-native-enriched-markdown+1.1.1.patch": "460a5822c5669323778e5f1b0c0a6c4784b1820800de7562490839626e7b58e0",
         "system/agent-app/plugins/withTakuAgent.js": "fc40e3f96be78808be6e65fe52db8854a23bafda8b8e88f8a12366ab9ac6f61a",
@@ -639,7 +639,7 @@
         "system/agent-app/src/feed/FeedCardRoot.tsx": "b39b6784ff60ceb84a03ab92922a1457d5163c19a1af0824e1a36d37e4a48992",
         "system/agent-app/src/feed/assets.ts": "6d23722183662d8b4a20fa8ca0d4a7615e34c02d5fd59fde5f9298916000f843",
         "system/agent-app/src/feed/cardTheme.ts": "ee9b9c6b813d00faff9d4c2dc343a580d073a3c108fda381ea33080c32b1eb53",
-        "system/agent-app/src/feed/feedCatalog.ts": "53c47e264b1b8f20e9e43bd02260d81b0382f10cbf9850021e96492b1272d321",
+        "system/agent-app/src/feed/feedCatalog.ts": "1e0b024749ac57691cb3f907f6dd423c32741b4ec35c0874c34fbc0de3776294",
         "system/agent-app/src/feed/feedContrast.ts": "7530eeb12ebabbaf8cb552684803404a58abbf633eff2f258235ab73ebe13034",
         "system/agent-app/src/feed/feedGeneration.ts": "29170b26ae2fad456e92ef3f2d3abcc7511e78546e2265a3194392ec4133a282",
         "system/agent-app/src/feed/feedGenerationTask.ts": "8fa83eeed08952760bf6990d8a430a0b21035d3e1c63385e2df4f9442165931c",
@@ -787,6 +787,7 @@
         "system/agent-app/src/steward/test/bridgeAuth.mjs": "a65e31f8b04ccc6a76c59ce6b5ae6880d97fb3bef67351196ed999501513dd01",
         "system/agent-app/src/steward/ui.tsx": "172dafe64173e4c50b35ae3120a2515bc68d8ed0130f582625471bf021016c3f",
         "system/agent-app/src/steward/useRelayAccount.ts": "51cca4f1df1209ccea0849dc2251434d06bb7967eefda16643978cf034aa70a8",
+        "system/agent-app/src/testing/replaceModules.mjs": "a213b775887b6cc8919f6f03131944d8295d0a3370b296e4112fd81372465f19",
         "system/agent-app/src/theme/fonts/hanken_grotesk_medium.ttf": "bb9e176e81d3e1e38c0de464f523c4c42aae15b48b5437437ffd514bb0b03ea4",
         "system/agent-app/src/theme/fonts/hanken_grotesk_regular.ttf": "0a4cb26adfce0ba2d7a9fb9f1458f03bddef3e4dc915e7c5b7982a9c879cb095",
         "system/agent-app/src/theme/fonts/hanken_grotesk_semibold.source.json": "0977fad1977b5ed9921f40ab7b3e0fc5730a4e9eacdbeaa6c3308305ce65b098",
@@ -831,11 +832,11 @@
         "system/island/src/org/agentos/island/DotMatrixLoader.java": "e31ff795618eb0e51ae3a94ed4fbd100db1e8114d5a001f7a66cafa57e564169",
         "system/island/src/org/agentos/island/IslandContentProtocol.java": "ae06229ea52b65c0b155ae4e3140d5eb7457e321499356d3ca67e8e8bc32f0b7"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.27-code39-06b7ef850/TakuAgent-0.5.27-code39-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.28-code40-1e47e3309/TakuAgent-0.5.28-code40-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.27-code39-06b7ef850",
-        "asset": "TakuAgent-0.5.27-code39-arm64.apk"
+        "tag": "agent-ui-0.5.28-code40-1e47e3309",
+        "asset": "TakuAgent-0.5.28-code40-arm64.apk"
       }
     }
   ],
