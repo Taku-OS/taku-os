@@ -1182,7 +1182,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 val turn = newInput()
                 appendText(turn.text, command.text)
                 finalizeInput()
-                send(MossWireProtocol.commentary("The user typed this message instead of speaking. Respond to it:\n${command.text}"))
+                send(MossWireProtocol.typedUserCommentary(command.text))
             }
             is LiveAudioCommand.Result -> {
                 // Server-driven turn-taking: announce at any quiet gap, not only right after the confirming input.

@@ -391,6 +391,16 @@ fun main() {
     check(!cue.contains("did not finish") && !cue.contains(body)) { "cue guessed failure or carried the long body: $cue" }
   }
   println("PASS R9-M2/M3: task results keep their full text in context and get a neutral cue, regardless of wording")
+  // CON-628: live-text commentary must preserve delegation intent rather than prompting a direct guessed reply.
+  val typedDriver = readyDriver()
+  typedDriver.live(LiveAudioCommand.Text("帮我查一下手机里装的计算器是什么版本"))
+  typedDriver.drain()
+  val typedCommentary = typedDriver.sent().lastOrNull { it.optString("action") == "session.commentary.append" }?.getString("content").orEmpty()
+  check(typedCommentary.contains("taku_agent_submit") && typedCommentary.contains("taku_agent") &&
+    typedCommentary.contains("instead of guessing") && typedCommentary.contains("帮我查一下手机里装的计算器是什么版本")) {
+    "typed commentary=$typedCommentary"
+  }
+  println("PASS CON-628: LiveAudioCommand.Text preserves tool-calling delegation guidance")
   // R10-M1: only the provider's conversation.item.created confirms a tool output (ToolDelivered); a reply
   // queued and then dropped by a mute before it was sent is never confirmed.
   liveEvents.clear()

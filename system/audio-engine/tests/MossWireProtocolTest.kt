@@ -35,6 +35,9 @@ fun main() {
     val submitTool = session.getJSONArray("tools").getJSONObject(1)
     check(session.getJSONArray("tools").length() == 2 && submitTool.getString("name") == "taku_agent_submit" &&
         submitTool.getString("execution_mode") == "async_effect" && !submitTool.getBoolean("read_only"), "async_effect submit tool (read_only must be false)")
+    check(submitTool.getString("description").contains("on-device inspection") &&
+        submitTool.getString("description").contains("installed apps") &&
+        submitTool.getString("description").contains("app versions"), "submit tool covers on-device inspection")
     val submitProps = submitTool.getJSONObject("parameters").getJSONObject("properties")
     check(submitProps.keySet() == setOf("text", "attachScreen") && submitProps.getJSONObject("attachScreen").getString("type") == "boolean" &&
         submitTool.getJSONObject("parameters").getJSONArray("required").toString() == "[\"text\"]", "submit tool takes text (required) and attachScreen")
@@ -66,6 +69,8 @@ fun main() {
     check(instructions.contains("User: hello") && instructions.contains("Assistant: hi there"), "fresh session carries confirmed history")
     check(instructions.contains("action=status"), "instructions prefer direct status tool query over screen reading")
     check(instructions.contains("call taku_agent_submit once") && !instructions.contains("action=submit"), "instructions route new tasks to the async tool")
+    check(instructions.contains("on-device inspection") && instructions.contains("never guess them from memory") &&
+        instructions.contains("app versions"), "instructions delegate on-device inspection instead of guessing")
     check(instructions.contains("action=history") && instructions.contains("nextCursor") && instructions.contains("while the phone is locked"), "instructions explain paged history and locked reads")
     check(MossWireProtocol.instructions(List(24) { LiveHistoryTurn("user", "y".repeat(499) + "|") }).endsWith("|"), "a full history still fits after the instructions")
     check(instructions.length <= MossWireProtocol.INSTRUCTIONS_CHARS, "instructions within provider bound")
@@ -111,6 +116,10 @@ fun main() {
     check(item.getString("type") == "function_call_output" && item.getString("call_id") == "call-1" && json(item.getString("output")).getString("state") == "accepted", "tool output item")
     check(json(MossWireProtocol.responseCreate("call-1")).getJSONObject("response").getJSONArray("call_ids").getString(0) == "call-1", "response.create continues the call")
     check(json(MossWireProtocol.commentary("y".repeat(5000))).getString("content").length == MossWireProtocol.APPEND_CHARS, "commentary bounded")
+    val typedText = json(MossWireProtocol.typedUserCommentary("帮我查一下手机里装的计算器是什么版本")).getString("content")
+    check(typedText.contains("taku_agent_submit") && typedText.contains("taku_agent") &&
+        typedText.contains("instead of guessing") && typedText.contains("帮我查一下手机里装的计算器是什么版本"), "typed commentary preserves tool-calling intent")
+    check(json(MossWireProtocol.typedUserCommentary("z".repeat(5000))).getString("content").length == MossWireProtocol.APPEND_CHARS, "typed commentary bounded")
     check(json(MossWireProtocol.thinking("progress")).getString("action") == "session.thinking.append", "silent context")
     val shortNotice = json(MossWireProtocol.taskResultCommentary("小红书已打开")).getString("content")
     check(shortNotice.contains("小红书已打开") && shortNotice.contains("4 to 8 words"), "short task result included directly in commentary")
