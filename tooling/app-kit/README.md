@@ -51,9 +51,11 @@ sh tooling/app-kit/prewarm-toolchain.sh SERIAL out/app-kit/taku-app-kit-toolchai
 Preflight returns 78 when the trusted installer cannot be reached by the current caller.
 The builders read Java compiler inputs from the verified installation. On ARM64 the three
 native executables live under `/system_ext/bin/taku-app-kit` and their libraries under
-`/system_ext/lib64/taku-app-kit`. Firmware builders supply the locked archive at
-`out/app-kit/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz` or set `TAKU_APP_KIT_ARCHIVE`.
-Snapshot preparation verifies the archive and extracted members and ships the associated notices.
+`/system_ext/lib64/taku-app-kit`. ARM64 snapshot preparation reuses a size- and SHA-256-verified archive
+from the checkout or an emulator `--cache` root, then tries the pinned GitHub Release on a cache miss.
+To prefetch it, run `python3 scripts/prepare-image-assets.py --app-kit-archive`. Before publication,
+set `TAKU_APP_KIT_ARCHIVE` to a byte-identical local archive or supply a verified cache. The snapshot
+seals only the locked native tools, libraries and notices. The x86_64 snapshot skips this archive.
 The worker runs these ELF files from the read-only system partition with its existing SELinux permissions.
 
 ### Sign and install a local app
@@ -102,6 +104,6 @@ python3 tooling/app-kit/package-toolchain.py --print-device-lock > tooling/app-k
 
 The SDK packages carry the Android SDK agreement and component-specific notices. Confirm redistribution rights for these inputs before publishing. Upload the verified archive under the locked tag and asset name, then check its published size and SHA-256 against the lock.
 
-Once published, [the v1.0.0 archive](https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz) is available to ROMs built with this lock. The installer follows HTTPS redirects without credentials and rejects a replacement whose size or checksums differ. Before publication, or if the download fails, supply the same archive with `--archive FILE`. Keep the optional asset out of `image/runtime-assets.lock.json` so ROM preparation and its fetch checks stay independent of publication.
+Once published, [the v1.0.0 archive](https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz) is available to ROMs built with this lock. The installer follows HTTPS redirects without credentials and rejects a replacement whose size or checksums differ. Before publication, or if the download fails, supply the same archive with `--archive FILE`. The ARM64 snapshot and on-device installer share the archive identity in `toolchain.lock.json`. General image asset preparation does not fetch this architecture-specific archive.
 
 The dedicated Android 16 / ARM64 emulator on 2026-10-15 verified Agent-generated small native apps, on-device compile/sign/install, same-signature upgrade preserving business data, shared Activity/ContentProvider state, API-to-UI synchronization, and rejection of unauthorized calls. See [native app acceptance](../../docs/archive/agent-system-app-acceptance-2026-10-15.md). The toolchain was deployed separately and is not part of the complete ROM. This experiment does not establish support for arbitrary native projects, physical phones, or full production permission isolation.

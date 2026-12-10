@@ -3,20 +3,28 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import tarfile
 import tempfile
 
 
-def stage(root, destination, archive=None):
+def stage(root, destination, archive=None, *, arch='arm64', cache_roots=()):
+    if arch == 'x86_64':
+        return []
+    if arch != 'arm64':
+        raise ValueError(f'Unsupported App Kit architecture: {arch}')
     root = Path(root)
     lock = json.loads((root / 'tooling/app-kit/toolchain.lock.json').read_text())
-    archive = Path(archive or os.environ.get('TAKU_APP_KIT_ARCHIVE',
-                   root / 'out/app-kit' / lock['archive']['githubRelease']['asset']))
-    if not archive.is_file():
-        raise ValueError(f'Missing locked app-kit input: {archive}. Set TAKU_APP_KIT_ARCHIVE to the verified release archive.')
+    override = archive or os.environ.get('TAKU_APP_KIT_ARCHIVE')
+    if override:
+        archive = Path(override)
+    else:
+        fetch = runpy.run_path(str(root / 'scripts/prepare-image-assets.py'))['fetch_app_kit_archive']
+        archive = fetch(root, lock['archive'], cache_roots)
     result = []
     with archive.open('rb') as source:
-        if os.fstat(source.fileno()).st_size != lock['archive']['bytes'] or hashlib.sha256(source.read()).hexdigest() != lock['archive']['sha256']:
+        if (os.fstat(source.fileno()).st_size != lock['archive']['bytes']
+                or hashlib.file_digest(source, 'sha256').hexdigest() != lock['archive']['sha256']):
             raise ValueError('App-kit archive digest mismatch')
         source.seek(0)
         with tarfile.open(fileobj=source, mode='r:gz') as tar:

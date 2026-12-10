@@ -26,6 +26,8 @@ def git(root, *args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arch', choices=('arm64', 'x86_64'),
+                        default=os.environ.get('TAKU_EMULATOR_ARCH', 'arm64'), help='Target image architecture')
     parser.add_argument('--source', type=Path, required=True, help='Clean committed project checkout')
     parser.add_argument('--agent-build', type=Path, required=True, help='Checkout where npm run build:android completed')
     parser.add_argument('--cache', type=Path, action='append', default=[], help='Additional roots with locked dependencies')
@@ -79,7 +81,7 @@ def main():
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, target)
-        runpy.run_path(str(source / 'image/app-kit-native.py'))['stage'](source, root)
+        runpy.run_path(str(source / 'image/app-kit-native.py'))['stage'](source, root, arch=args.arch, cache_roots=args.cache)
         for item in assets:
             name = item['path']
             if Path(name).is_absolute() or '..' in Path(name).parts:
