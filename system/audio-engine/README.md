@@ -220,9 +220,19 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   gateway accepted last, and so is the robot when a task command got no usable answer from the
   gateway (see Ownership). A heartbeat is not sent while
   the driver's worker thread is dead or has not gone round its loop for 2 s.
+- Heartbeat timing: a heartbeat leaves every 0.8 s whether or not the one before it was answered.
+  The ticker thread only keeps time and hands each heartbeat to a worker (at most three wait for an
+  answer at once, since a request gives up after 2 s); a stop that is repeated goes out on a stop
+  thread, and the pairing token and the record of an ended task are read on other threads. So a
+  healthy gateway sees heartbeats 0.8 s apart also while one answer is slow or lost, and 1.6 s
+  apart (plus the time to open a connection) when one request never arrives; it takes three in a
+  row that never arrive (2.4 s) to reach the 2.5 s watchdog. The answers are taken in the order
+  the heartbeats left: one that comes back after a later heartbeat's is dropped.
+  `tests/robot/RobotHeartbeatTest.kt` measures this on the real clock with the production threads
+  and gateway client against a local gateway.
 - Stop delivery: every stop is tried up to three times, 250 ms apart, on its own thread and
   connection. From the moment a stop is issued no heartbeat is sent until the gateway has
-  acknowledged a stop; once the tries are spent each heartbeat tick sends the stop again instead. A
+  acknowledged a stop; once the tries are spent each heartbeat tick has the stop sent again instead, on a stop thread. A
   stop that cannot get through therefore ends in the robot's own watchdog (2.5 s), the link state is
   `unreachable` meanwhile, and no new command starts behind it (`ROBOT_UNREACHABLE`,
   `stop_unconfirmed`).
@@ -325,11 +335,25 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   that turn on the stall reminders run exactly as after a tool result with the same hint, at most
   twice. A routine that simply finished is context only. The turn waits while the user or the
   model is speaking or the camera picture is not reaching the provider; if the user says something
-  new or the model calls a robot tool first, the context stays and the extra turn is dropped. When
-  the task's record cannot be had (`unknown_task`, or three heartbeats in a row could not read it)
-  only what the robot state shows is said, marked `outcome_source: robot_state`: the watchdog's
-  stop, motors off, MOZI on the floor (treated as a fall), or `outcome: unknown` with "do not claim
-  MOZI arrived". A task the gateway reports as `preempted` is not told. A late result is told
+  new or the model calls a robot tool first, the context stays and the extra turn is dropped.
+  The record is read beside the heartbeat, never on it: one short request at a time (the 2 s limits
+  of a state read, not a long-poll), repeated when the next heartbeat still finds nothing running,
+  three times at most; a stop, a newer accepted command or the end of the session ends it, and a
+  newly accepted motion is fed all the while. A record is only taken for this motion's when it is
+  done, of the same kind and from a gateway whose `stop_epoch` has not fallen behind the one the
+  motion was accepted under (a restarted gateway numbers its tasks from one again).
+  When the task's record cannot be had (`unknown_task`, or three reads failed) nobody knows why the
+  motion ended, and MOZI's posture does not tell: it lies on the floor after a fall and after a
+  stop alike. Only what is observed is said, marked `outcome_source: robot_state`, and nothing asks
+  the model to move: no `robot_recover`, no next segment, no stall reminder. A `stop_epoch` later
+  than the one the motion was accepted under, or the watchdog's status, is a stop made at the
+  robot (`outcome: stopped` or `watchdog_stopped`, `ROBOT_STOPPED`); motors off are reported as
+  such; anything else is `outcome: unknown` with the `state` fields and "do not claim MOZI arrived
+  or finished, and do not move MOZI again until the user asks". The model gets its one turn to tell
+  the user, except for a routine that is just no longer running with MOZI on its feet, which is
+  context only. With the record readable a later `stop_epoch` still counts: a result that would
+  send the model on (arrived, fallen, blocked) is `ROBOT_STOPPED` (`stopped_after_finish`) instead.
+  A task the gateway reports as `preempted` is not told. A late result is told
   once and only for the motion that still held the robot when it ended: never after a stop of any
   kind (the user's, `robot_stop`, picture, lock, standby, one owed for a lost command), after the
   gateway accepted a newer command, for a cancelled call, on another connection or while muted.
@@ -338,7 +362,8 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   any result: refused or never sent, the late result is told after that command's answer;
   accepted, it is dropped. How the real provider reacts to the commentary turn is not covered by
   the host tests.
-- Results: how a task ended comes before the robot's posture. `stopped`, `superseded_by_stop`,
+- Results: how a task ended comes before the robot's posture, and a posture without a known ending
+  asks for nothing. `stopped`, `superseded_by_stop`,
   `watchdog_stopped`, `recover_failed`, `failed`, `timeout`, `estop` and `disarm` are reported to the
   user and the model waits for an instruction, also when MOZI is lying on the floor; none of them
   arms the stall reminders. Only a walk that ended in a fall asks for `robot_recover` by itself.
@@ -367,7 +392,8 @@ hosts only; it is applied when the address is saved and again in `RobotControlBr
 `tests/EntryPointSecurityTest.py` fails when any `http://` or `ws://` URL, or a bare `"http"`/`"ws"`
 scheme outside `RobotSettings.kt`, appears in `src/`, `client/` or `contract/`.
 
-Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard),
+Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard,
+ownership, and the heartbeat and record threads on the real clock),
 `tests/live-driver/MossLiveRobotTest.kt`, `tests/open-access/RobotOpenAccessTest.kt` and
 `tests/open-access/AudioSettingsEditsTest.kt` (what each control of the Taku Audio page sends, when
 the page reads again after a push, and how its subscription is kept across visits), all
