@@ -4,7 +4,8 @@
  *
  * Not connected, it shows the app and the button that starts the sign-in (Connecting… while that
  * is being opened); a sign-in that could not be started says why above that button, which tries
- * again. The button stays at the foot of the sheet, and the content scrolls above it. Connected, it shows the account, the permission chosen for each kind of tool
+ * again. The button stays at the foot of the sheet: the content scrolls behind it, blurring and
+ * fading away as it nears the sheet's end. Connected, it shows the account, the permission chosen for each kind of tool
  * with a menu to change it, every tool the app offers, and what the permissions mean; More holds
  * Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
  * sheet's content under them.
@@ -15,7 +16,7 @@ import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {GlassMenu, RoundButton, type MenuItem} from '../chat/ChatOverlays';
 import {GlassBackdropHost} from '../chat/GlassBackdrop';
-import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
+import {chatBlur, chatColors, chatType, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {containsChinese} from '../theme';
 import {ConnectorLogo} from './ConnectorLogo';
@@ -128,6 +129,7 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
   const description = connectorDescription(app, language);
   const risks = detail ? connectorRisks.filter(risk => detail.counts[risk] > 0 || detail.tools.length === 0) : [];
   const total = detail?.tools.length ?? 0;
+  const footer = bottomInset + 16;
   const menuRisk = menu?.risk;
   const menuItems: MenuItem[] = !menu ? [] : !menuRisk
     ? [{key: 'connector-disconnect', label: t('disconnect'), icon: 'trash', destructive: true, onPress: () => { setMenu(null); onDisconnect(); }}]
@@ -152,9 +154,8 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
             <RoundButton icon="more" label={t('moreActions')} onPress={() => openMenu(null, moreRef.current, 1)} testID="connector-sheet-more"/>
           </View>}
         </View>
-        {/* The menus hang over this content; the host blurs it under them. */}
-        <GlassBackdropHost style={styles.scroll}>
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.body}>
+        <SheetBody foot={footer}>
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={[styles.body, {paddingBottom: footer + 40 + 24}]}>
           <View style={styles.hero}>
             <View style={[styles.tile, {backgroundColor: ground}]}>
               <ConnectorLogo app={app} size={44}/>
@@ -204,8 +205,8 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
           <Pressable testID="connector-menu-scrim" accessibilityLabel={t('closeSheet')} style={StyleSheet.absoluteFill} onPress={() => setMenu(null)}/>
           <GlassMenu testID="connector-menu" style={[styles.menu, {top: menu.top, right: menu.right}]} items={menuItems}/>
         </Modal>}
-        </GlassBackdropHost>
-        <View style={[styles.footer, {paddingBottom: bottomInset + 16}]}>
+        </SheetBody>
+        <View style={[styles.footer, {bottom: footer}]} pointerEvents="box-none">
           {!!connectError && <Text testID="connector-sheet-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{connectError}</Text>}
           <Pressable testID={`connector-sheet-${button}`} accessibilityRole="button" accessibilityState={{disabled: button === 'connected' || busy, busy}}
             disabled={button === 'connected' || busy} onPress={onConnect}
@@ -221,6 +222,22 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
       </Animated.View>
     </Animated.View>
   </View>;
+}
+
+/**
+ * The sheet's content under its header, down to the sheet's end. It scrolls behind the 40 dp
+ * button [foot] above that end, and from 32 dp over the button to 16 dp into it the content blurs
+ * and fades away (the page's own bottom edge, Figma 4-1 Bottom). The menus hang over this content
+ * too, and the same host blurs it under them. Its height is kept here so that resizing the sheet
+ * re-renders this host only, not the content.
+ */
+function SheetBody({foot, children}: {foot: number; children: React.ReactNode}) {
+  const [height, setHeight] = useState(0);
+  const buttonTop = height - foot - 40;
+  return <GlassBackdropHost style={styles.scroll} onLayout={event => setHeight(event.nativeEvent.layout.height)}
+    bottomSharp={height > 0 ? buttonTop - 32 : -1} bottomFull={height > 0 ? buttonTop + 16 : 0} sigma={chatBlur.edgeSigma} fade>
+    {children}
+  </GlassBackdropHost>;
 }
 
 /** One kind of tool: its name and how many there are, and the permission in force as the menu's button. */
@@ -250,7 +267,7 @@ const styles = themedStyles(() => StyleSheet.create({
   handle: {width: 40, height: 5, borderRadius: 9999, backgroundColor: chatColors.iconDisabled},
   header: {height: 40, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   scroll: {flex: 1},
-  body: {paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24, gap: 24},
+  body: {paddingHorizontal: 16, paddingTop: 8, gap: 24},
   hero: {alignItems: 'center', gap: 12, paddingHorizontal: 16},
   tile: {width: 72, height: 72, borderRadius: 20, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 4},
   group: {gap: 8},
@@ -262,14 +279,14 @@ const styles = themedStyles(() => StyleSheet.create({
   between: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   inline: {flexDirection: 'row', alignItems: 'center', gap: 8},
   down: {transform: [{rotate: '90deg'}]},
-  // The action's own strip under the scrolling content, so no row ever passes behind the button.
-  footer: {paddingHorizontal: 24, paddingTop: 12, gap: 12, alignItems: 'center'},
+  // The action floats over the end of the content, which scrolls behind it.
+  footer: {position: 'absolute', left: 24, right: 24, gap: 12, alignItems: 'center'},
   // Mobile Button 40: a 40 dp pill, 16 dp text, 4 dp between icon and label.
   action: {minWidth: 144, height: 40, paddingHorizontal: 24, borderRadius: 9999, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center'},
   actionPrimary: {backgroundColor: chatColors.pill},
   actionAttention: {backgroundColor: chatColors.brand},
-  actionSecondary: {backgroundColor: chatColors.fillControl},
-  // Disabled: Fills/Tag background as it looks on the sheet, opaque, so nothing shows through the button.
+  // Secondary and Disabled as they look on the sheet, opaque, so the content behind does not show through the button.
+  actionSecondary: {backgroundColor: chatColors.fillControlSolid},
   actionDisabled: {backgroundColor: chatColors.tagFillSolid},
   menu: {position: 'absolute'},
   pressed: {opacity: 0.7},
