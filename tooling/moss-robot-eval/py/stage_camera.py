@@ -97,11 +97,21 @@ class StageCamera:
         self.last_jpeg: bytes | None = None       # the stage as rendered
         self.last_sent_jpeg: bytes | None = None  # what the model got: effects applied, cropped, before H.264
         self.stopped = threading.Event()
-        threading.Thread(target=self._serve, daemon=True).start()
-        threading.Thread(target=self._capture, daemon=True).start()
+        self.srv = None
+        self._server = threading.Thread(target=self._serve, daemon=True)
+        self._capturer = threading.Thread(target=self._capture, daemon=True)
+        self._server.start()
+        self._capturer.start()
 
     def stop(self) -> None:
+        """Closes the camera's port and ends its capture loop, so a later camera can take the port."""
         self.stopped.set()
+        srv = getattr(self, "srv", None)
+        if srv:
+            try:
+                srv.close()
+            except OSError:
+                pass
         with self.lock:
             if self.client:
                 try:
@@ -117,8 +127,12 @@ class StageCamera:
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("127.0.0.1", self.port))
         srv.listen(2)
-        while True:
-            conn, _ = srv.accept()
+        self.srv = srv
+        while not self.stopped.is_set():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with self.lock:
                 if self.client:

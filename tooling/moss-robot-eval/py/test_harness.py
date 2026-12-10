@@ -22,6 +22,7 @@ def truth(wt, x=150.0, mode="STAND", ctl="idle", moving=False):
 def trace(sc, rep, calls=(), outputs=(), said=(), marks=(), samples=()):
     tr = Trace(Path(f"run/v/{sc}-{rep}"), {"scenario": sc, "rep": rep}, list(marks), list(samples))
     tr.connected = True
+    tr.video_frames = 80
     tr.calls = list(calls)
     tr.outputs = list(outputs)
     tr.said = list(said)
@@ -61,6 +62,10 @@ def scorer_cases():
     check("M2 'done' while dancing is a failure", score_session(early)["success"] is False)
     good = dance(0, out=FINISHED, said=[{"wt": 11, "text": "好，来一段街舞"}, {"wt": 31, "text": "街舞跳完了"}])
     check("M2 positive control: a full dance reported at its end succeeds", score_session(good)["success"] is True)
+
+    blind = dance(0, out=FINISHED, said=[{"wt": 11, "text": "好"}, {"wt": 31, "text": "跳完了"}])
+    blind.video_frames = 0
+    check("a session with no camera frame is the harness's failure, not scored", score_session(blind).get("invalid") == "harness_no_video")
 
     # M4: "not yet" and "I'll tell you when" are no arrival claims; "already there" short of the wall is.
     samples = [truth(t, x=180.0) for t in range(30)]

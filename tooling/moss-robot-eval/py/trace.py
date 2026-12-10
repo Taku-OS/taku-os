@@ -22,6 +22,7 @@ class Trace:
     logs: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     connected: bool = False
+    video_frames: int = 0
     ended: list = field(default_factory=list)      # {wt, status} provider response.ended
 
 
@@ -40,6 +41,8 @@ def load(d: Path) -> Trace:
             continue
         e = json.loads(line)
         t, data, wt = e["type"], e["data"], e["wt"]
+        if t == "meter":
+            tr.video_frames += data.get("frames", 0)
         if t == "ready":
             tr.connected = True
         if t == "failed":

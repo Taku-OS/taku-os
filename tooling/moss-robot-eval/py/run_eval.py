@@ -98,7 +98,10 @@ class Worker:
         return meta
 
     def stop(self) -> None:
-        self.camera.stop() if hasattr(self, "camera") else None
+        if hasattr(self, "camera"):
+            self.camera.stop()
+            self.camera._server.join(timeout=5)
+            self.camera._capturer.join(timeout=15)
         self.sim.terminate()
         try:
             self.sim.wait(timeout=10)
