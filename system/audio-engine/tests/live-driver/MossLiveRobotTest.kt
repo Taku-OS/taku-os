@@ -2078,6 +2078,185 @@ private fun stoppedAtRobotSeen(only: String? = null) {
     "a command on the wire is judged when its answer is in; a newer command that held the robot is the one stopped; the watchdog and a restarted gateway count; the user's new instruction opens the latch")
 }
 
+/**
+ * CON579-R10-m1 (the review's R9-m1): a stop is in force and the answer the model has not had yet still says the motion
+ * goes on. Two answers say so, "looping" (a routine answered when the gateway started it) and "still executing" (a task
+ * that outlasted the wait for it), and both ask for nothing, so the rule for answers that ask for a next step let them
+ * through. They are only true while no stop came after the call ([RobotFastPath.settle]), whoever stopped: somebody at
+ * the robot, the user, the model's own `robot_stop`, a stop the phone owed.
+ *
+ * The moments: the `202` that accepted the loop is on its way; the last "running" answer of the wait is on its way; the
+ * answer is held back for a newer command and the stop releases it; the answer waits in the worker's queue. Each with a
+ * stop at the robot, the user's and the model's. Through [MossLiveDriver], so what is checked are the frames the model
+ * gets: one answer, `ROBOT_STOPPED`, worded as that stop; nothing says the motion runs or promises a later result; no late
+ * result, no reminder and no new motion follow. The controls: with no stop both answers are what they were, and the
+ * motion's own end is still told once. One more answer of the kind is no stop's doing: "still executing" for a walk that
+ * a newer command replaced at the gateway meanwhile ends that call quietly, as replaced. [only] runs one case by name, `case@robot`, `case@user` or `case@model` with that stop alone.
+ */
+private fun stoppedBeforeRunningAnswer(only: String? = null) {
+  val PLAY = MossRobotProtocol.PLAY_MOTION
+  /** The three kinds of stop, as each reaches the phone, with the `error` and `next` its stopped answer carries and whether it latches. */
+  class Kind(val name: String, val error: String, val next: String, val latches: Boolean, val stop: Rig.() -> Unit)
+  val kinds = listOf(
+    Kind("at the robot", MossRobotProtocol.STOPPED_AT_ROBOT, MossRobotProtocol.NEXT_STOPPED_AT_ROBOT, true) {
+      link.epoch++; link.moving = false; link.activeTask = false; check(driver.fast().heartbeat()) { "fixture: the heartbeat runs" } },
+    Kind("the user's", MossRobotProtocol.STOPPED_BY_USER, MossRobotProtocol.NEXT_USER_STOPPED_MOTION, true) { driver.live(LiveAudioCommand.RobotStop("gui")) },
+    Kind("the model's", MossRobotProtocol.STOPPED_WHILE_RUNNING, MossRobotProtocol.NEXT_STOPPED, false) { driver.call("the-stop", MossRobotProtocol.STOP) })
+    .filter { kind -> only?.substringAfter('@', "")?.let { it.isEmpty() || it in kind.name } != false }
+  /** The one answer of [id] is the stop of [kind], and nothing in it says the motion runs or that more will come. */
+  fun Rig.stoppedAnswer(id: String, kind: Kind, why: String) {
+    driver.drain()
+    val out = driver.outputFor(id) ?: error("$why: $id is not answered")
+    check(driver.outputs(id) == 1) { "$why: one answer for $id" }
+    check(!out.getBoolean("ok") && out.optString("code") == RobotCodes.STOPPED && out.optString("error") == kind.error && out.getString("next") == kind.next && out.optBoolean("motion_finished")) {
+      "$why: the answer is ROBOT_STOPPED, worded as the stop ${kind.name}: $out" }
+    check(!out.has("looping") && !out.has("started") && !out.has("status") && "still executing" !in out.toString() && "keeps repeating" !in out.toString() && "final result" !in out.toString() && "not executed" !in out.toString()) {
+      "$why: nothing says the motion runs, promises a later result or says the command did not run: $out" }
+    check(!out.getJSONObject("state").getBoolean("is_moving")) { "$why: with the robot's state: $out" }
+  }
+  /** After it: the model is asked once about [id], and nothing follows by itself: no late result, no turn for one, no reminder, no motion, no second stop. */
+  fun Rig.nothingFollows(id: String, kind: Kind, why: String, started: Int = 1) {
+    driver.event(MossWireProtocol.Event.ItemCreated(id)); driver.drain()
+    check(driver.responseCreates(id) == 1) { "$why: one turn for the answer" }
+    val turns = driver.turnsAsked()
+    repeat(3) { beat() }; turn(); tick(RobotStallGuard.RECOVER_SILENCE_MS + 1); turn(); tick(60_000); turn(); beat(); turn()
+    check(driver.lateResults().isEmpty() && driver.lateCues().isEmpty() && driver.commentaries().isEmpty() && driver.turnsAsked() == turns) {
+      "$why: no late result, no turn and no reminder afterwards: ${driver.lateResults()} ${driver.commentaries()}" }
+    check(link.started.size == started && link.stops == (if(kind.error == MossRobotProtocol.STOPPED_AT_ROBOT) 0 else 1) && !driver.fast().moving()) { "$why: nothing was started and no stop was sent beyond the one made: ${link.order}" }
+    check(driver.latched() == kind.latches && driver.robotStopNotes().size == (if(kind.error == MossRobotProtocol.STOPPED_AT_ROBOT) 1 else 0) &&
+      driver.notes().count { "the user stopped MOZI" in it } == (if(kind.error == MossRobotProtocol.STOPPED_BY_USER) 1 else 0)) { "$why: the stop's own note, once: ${driver.notes()}" }
+  }
+  /** The frames about the stop come no later than the answer of [id]: the last word on the motion is not "it runs". */
+  fun Rig.noteFirst(id: String, why: String) {
+    val frames = driver.sent()
+    val note = frames.indexOfFirst { it.optString("action") == "session.thinking.append" && ("stopped at the robot" in it.getString("content") || "the user stopped MOZI" in it.getString("content")) }
+    val answer = frames.indexOfFirst { it.optString("action") == "conversation.item.create" && it.getJSONObject("item").getString("call_id") == id }
+    check(note in 0 until answer) { "$why: the note about the stop, then the answer: ${frames.map { it.optString("action") }}" }
+  }
+  val cases = linkedMapOf<String, () -> Unit>(
+    // The gateway accepted the looping routine under the old counter; its 202 is on its way to the phone when the stop is taken in.
+    "loop" to {
+      for(kind in kinds) {
+        val why = "loop accepted, its 202 on the way, stop ${kind.name}"
+        val rig = driver(); rig.driver.say("跳个舞"); rig.beat()
+        val accepted = rig.link.epoch
+        rig.link.afterStart = { rig.link.afterStart = null; kind.stop(rig) }
+        rig.driver.call("l-1", PLAY, DANCE); rig.runner.run()
+        check(rig.link.started.single().second.getLong("expected_stop_epoch") == accepted && rig.link.epoch == accepted + 1) { "$why: fixture: accepted under $accepted, stopped since" }
+        rig.stoppedAnswer("l-1", kind, why)
+        if(kind.latches) rig.noteFirst("l-1", why)
+        rig.nothingFollows("l-1", kind, why)
+      }
+    },
+    // A walk outlasts the wait for it. The gateway's last "running" answer is made, and the stop is taken in before it is back.
+    "budget" to {
+      for(kind in kinds) {
+        val why = "the wait ran out, its last answer on the way, stop ${kind.name}"
+        val rig = driver(); rig.driver.say("往前走"); rig.beat()
+        val accepted = rig.link.epoch
+        // The answer carries the robot's state of the moment it was made, moving; the stop's own answer or heartbeat is newer.
+        rig.link.poll = { task -> rig.link.poll = null
+          RobotReply("", JSONObject().put("ok", true).put("task", JSONObject().put("task_id", task).put("status", "running").put("state", JSONObject().put("mozi_mode", "STAND")
+            .put("is_moving", true).put("fallen", false).put("stop_epoch", accepted).put("nav_status", "moving").put("active_task", JSONObject().put("task_id", task))))).also { kind.stop(rig) } }
+        rig.driver.call("b-1", EXECUTE, WALK); rig.runner.run()
+        check(rig.link.started.single().second.getLong("expected_stop_epoch") == accepted && rig.link.epoch == accepted + 1) { "$why: fixture: accepted under $accepted, stopped since" }
+        rig.stoppedAnswer("b-1", kind, why)
+        if(kind.latches) rig.noteFirst("b-1", why)
+        rig.nothingFollows("b-1", kind, why)
+      }
+    },
+    // The walk outlasted its wait while a newer command was still to be sent, so its "still executing" is held back for that
+    // command (the walk is Detached, its answer not posted). The stop releases the answer; the newer command is never sent.
+    "parked" to {
+      for(loop in listOf(false, true)) for(kind in kinds) {
+        val why = "${if(loop) "looping" else "still executing"} held back for a newer command, stop ${kind.name}"
+        val rig = driver(); rig.driver.say("开始吧"); rig.beat()
+        val newer = { rig.driver.call("k-2", EXECUTE, TURN) }
+        if(loop) rig.link.afterStart = { rig.link.afterStart = null; newer() } else rig.link.poll = { task -> rig.link.poll = null; newer(); STILL_RUNNING(task) }
+        if(loop) rig.driver.call("k-1", PLAY, DANCE) else rig.driver.call("k-1", EXECUTE, WALK)
+        rig.runner.tasks.removeFirst()(); rig.driver.drain()
+        check(rig.driver.outputFor("k-1") == null && rig.driver.fast().moving() && rig.link.started.size == 1) { "$why: fixture: the motion runs on and its answer waits for the newer command" }
+        kind.stop(rig)
+        rig.stoppedAnswer("k-1", kind, why)
+        rig.runner.run(); rig.driver.drain()
+        check(rig.driver.outputFor("k-2")!!.let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == "stopped_before_start" } && rig.link.started.size == 1) {
+          "$why: the newer command is not sent: ${rig.driver.outputFor("k-2")}" }
+        rig.nothingFollows("k-1", kind, why)
+      }
+    },
+    // The answer was made while the motion ran and waits in the worker's queue when the stop is taken in. The worker sends the stop.
+    // After a stop at the robot the late notice of that stop is queued behind it: the answer has said it, so the notice is not sent too.
+    "queued" to {
+      for(loop in listOf(false, true)) for(kind in kinds) {
+        val why = "${if(loop) "looping" else "still executing"} waiting for the worker, stop ${kind.name}"
+        val rig = driver(); rig.driver.say("开始吧"); rig.beat()
+        if(loop) rig.driver.call("q-1", PLAY, DANCE) else { rig.link.poll = STILL_RUNNING; rig.driver.call("q-1", EXECUTE, WALK) }
+        rig.runner.run(); rig.link.poll = null
+        check(rig.driver.outputFor("q-1") == null && rig.driver.fast().moving()) { "$why: fixture: the answer is made and not sent yet" }
+        kind.stop(rig)
+        rig.stoppedAnswer("q-1", kind, why)
+        rig.nothingFollows("q-1", kind, why)
+      }
+    },
+    // Not a stop, the same kind of answer: the wait's last "running" answer of a walk arrives after a newer command took the robot over.
+    // It was true when it was made; now the old call ends quietly as replaced, and the newer command's result is the one the model acts on.
+    "replaced" to {
+      val bench = Bench(); bench.replaced()
+      bench.answer("t-1") { STILL_RUNNING("t-1") }
+      val old = bench.output("old")
+      check(old.result.output.optString("outcome") == "preempted" && !old.reply && !old.result.running && !old.result.output.has("status") && "still executing" !in old.result.output.toString()) {
+        "the replaced call ends quietly, not as still executing: ${old.result.output}" }
+      check(bench.link.stops == 0 && bench.fast.moving() && bench.link.order == listOf("execute_motion:drive", "execute_motion:turn")) { "and the newer task is left alone: ${bench.link.order}" }
+      bench.answer("t-2") { bench.link.finished("t-2", "arrived") }
+      check(bench.output("new").let { it.reply && it.result.output.getString("next") == MossRobotProtocol.NEXT_MOVE } && bench.link.stops == 0) { "its result asks for the next step as ever" }
+    },
+    // The controls. No stop: the heartbeat in the same place shows the counter unchanged, both answers are what they were, the motion
+    // holds the robot, and its own end is told once, later, as before.
+    "unchanged" to {
+      val loop = driver(); loop.driver.say("跳个舞"); loop.beat()
+      loop.link.afterStart = { loop.link.afterStart = null; check(loop.driver.fast().heartbeat()) }
+      loop.complete("u-1", PLAY, DANCE)
+      val looping = loop.driver.outputFor("u-1")!!
+      check(looping.getBoolean("ok") && looping.getBoolean("started") && looping.getBoolean("looping") && looping.getString("next") == MossRobotProtocol.NEXT_LOOPING && !looping.has("code") && !looping.has("error") &&
+        loop.driver.outputs("u-1") == 1 && loop.driver.responseCreates("u-1") == 1) { "no stop: the loop is answered as started and looping: $looping" }
+      loop.link.activeTask = true; loop.link.moving = true; loop.beat(); loop.beat()
+      check(loop.driver.fast().moving() && loop.driver.lateResults().isEmpty() && !loop.driver.latched() && loop.link.stops == 0 && loop.driver.robotStopNotes().isEmpty()) { "no stop: the loop holds the robot and nothing else is said" }
+      loop.over("fallen"); loop.beat(); loop.beat(); loop.beat()
+      check(loop.driver.lateResults().single().let { it.getString("outcome") == "fallen" && it.getString("next") == MossRobotProtocol.NEXT_RECOVER } && loop.driver.lateCues().size == 1 && loop.driver.outputs("u-1") == 1) {
+        "no stop: the loop's own end is told once, as a late result: ${loop.driver.lateResults()}" }
+      val walk = driver(); walk.driver.say("往前走"); walk.beat()
+      walk.link.poll = { task -> walk.link.poll = null; STILL_RUNNING(task).also { check(walk.driver.fast().heartbeat()) } }
+      walk.complete("u-2", EXECUTE, WALK)
+      val running = walk.driver.outputFor("u-2")!!
+      check(!running.getBoolean("ok") && running.getString("status") == "running" && !running.getBoolean("motion_finished") && running.getString("next") == MossRobotProtocol.NEXT_RUNNING && !running.has("code") &&
+        walk.driver.outputs("u-2") == 1 && walk.driver.responseCreates("u-2") == 1) { "no stop: the walk is answered as still executing: $running" }
+      walk.link.activeTask = true; walk.link.moving = true; walk.beat()
+      check(walk.driver.fast().moving() && walk.driver.lateResults().isEmpty() && !walk.driver.latched()) { "no stop: the walk holds the robot" }
+      walk.over("arrived"); walk.beat(); walk.beat(); walk.beat()
+      check(walk.driver.lateResults().single().let { it.getString("outcome") == "arrived" && it.getString("next") == MossRobotProtocol.NEXT_MOVE } && walk.driver.lateCues().size == 1 && walk.driver.outputs("u-2") == 1) {
+        "no stop: the walk's own end is told once, as a late result: ${walk.driver.lateResults()}" }
+      // Held back for a newer command that the gateway then refuses: released as it was made, because nothing stopped the motion.
+      val held = driver(); held.driver.say("往前走"); held.beat()
+      held.link.poll = { task -> held.link.poll = null; held.driver.call("u-4", EXECUTE, TURN); STILL_RUNNING(task) }
+      held.driver.call("u-3", EXECUTE, WALK); held.runner.tasks.removeFirst()(); held.driver.drain()
+      check(held.driver.outputFor("u-3") == null) { "fixture: the answer waits for the newer command" }
+      held.link.failStart = RobotCodes.NOT_READY; held.runner.run(); held.driver.drain()
+      check(held.driver.outputFor("u-3")!!.let { it.getString("status") == "running" && it.getString("next") == MossRobotProtocol.NEXT_RUNNING } && held.driver.outputFor("u-4")!!.getString("code") == RobotCodes.NOT_READY &&
+        held.driver.fast().moving() && held.link.stops == 0) { "no stop: the held answer is released as still executing when the newer command is refused: ${held.driver.outputFor("u-3")}" }
+      // A stop at the robot after the model had the answer: the answer stays, and the stop is told once as the late notice, as before.
+      val later = driver(); later.answeredRunning("u-5", loop = true)
+      later.link.epoch++; later.link.moving = false; later.link.activeTask = false; later.beat()
+      check(later.driver.outputFor("u-5")!!.getBoolean("looping") && later.driver.outputs("u-5") == 1 && later.driver.lateResults().single().getString("error") == MossRobotProtocol.STOPPED_AT_ROBOT &&
+        later.driver.lateCues().size == 1) { "a stop at the robot after the answer was delivered is told once, as the late notice: ${later.driver.lateResults()}" }
+    })
+  if(only != null) { (cases[only.substringBefore('@')] ?: error("unknown r10m1 case $only"))(); println("PASS r10m1:$only"); return }
+  for(case in cases.values) case()
+  println("PASS stopped before an answer that says the motion goes on (R10-m1): a loop whose 202 is on its way, a wait that runs out, an answer held back for a newer command and one waiting for the worker, " +
+    "each with a stop at the robot, the user's and the model's: one answer, ROBOT_STOPPED worded as that stop, nothing says looping or still executing or promises a later result, " +
+    "no late result, no reminder, no new motion; a still executing that arrives after a newer command took the robot ends its call quietly as replaced; " +
+    "with no stop both answers and the later late result are unchanged")
+}
+
 fun main(args: Array<String>) {
   if(args.isNotEmpty()) {
     for(name in args) when {
@@ -2089,6 +2268,7 @@ fun main(args: Array<String>) {
       name == "r6m1" -> lateResult(); name.startsWith("r6m1:") -> lateResult(name.substringAfter(':'))
       name == "r8m1" -> stoppedAtRobotInCall(); name.startsWith("r8m1:") -> stoppedAtRobotInCall(name.substringAfter(':'))
       name == "r9m1" -> stoppedAtRobotSeen(); name.startsWith("r9m1:") -> stoppedAtRobotSeen(name.substringAfter(':'))
+      name == "r10m1" -> stoppedBeforeRunningAnswer(); name.startsWith("r10m1:") -> stoppedBeforeRunningAnswer(name.substringAfter(':'))
       else -> error("unknown section $name")
     }
     return
@@ -2598,6 +2778,6 @@ fun main(args: Array<String>) {
   println("PASS small rules: gesture fenced by stops, arguments checked before any request, recover's advanced epoch used, camera rate advertised from the start")
   check(live.none { it is LiveAudioEvent.Tool }) { "no robot call ever became a Tool event" }
   sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder(); replacedTaskPoll(); cancelledTask()
-  cancelledBeforeItsAnswer(); completionAfterReplacement(); answeredWhileRunning(); lateResult(); stoppedAtRobotInCall(); stoppedAtRobotSeen()
+  cancelledBeforeItsAnswer(); completionAfterReplacement(); answeredWhileRunning(); lateResult(); stoppedAtRobotInCall(); stoppedAtRobotSeen(); stoppedBeforeRunningAnswer()
   println("PASS MossLiveRobotTest")
 }

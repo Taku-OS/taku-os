@@ -73,7 +73,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # late poll answers of a task a newer one replaced, a cancelled task around a refused or accepted replacement (also while its own
 # acceptance is on the way), what a task's end asks of the model after a refused or accepted replacement, a call answered
 # while its motion runs on (a loop, a task past its wait) around cancelled, accepted, refused and lost commands and every stop,
-# and the late result of such a motion: the frames the model gets when it ends by itself, and none after a stop or a replacement.
+# and the late result of such a motion: the frames the model gets when it ends by itself, and none after a stop or a replacement;
+# an answer that says the motion goes on ("looping", "still executing") is ROBOT_STOPPED when a stop came before the model had it.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveRobotTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
@@ -136,6 +137,6 @@ ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
 # a wait that ran out), the heartbeat and the task record that report such a motion over (told to the model once), cancels,
 # stops (also travelling, lost and sent again) and stops made at the robot beside recoveries, seen in the stop counter of
 # answers that arrive in any order, over two and three task calls against a small gateway, each bounded configuration on
-# its own thread (about 17 million states, which need the larger heap);
+# its own thread (about 15 million states, kept as three longs each, so 1.2 GB of heap is enough on any host);
 # no orphan motion, no wrong stop, cancel honoured, order, voice, state, stop at the robot (RobotOwnership.kt).
-"$JDK/bin/java" -Xmx3g -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotOwnershipTestKt
+"$JDK/bin/java" -Xmx1200m -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotOwnershipTestKt

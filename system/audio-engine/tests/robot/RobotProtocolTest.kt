@@ -347,4 +347,29 @@ fun main() {
   }
   println("PASS stop at the robot, wording: ROBOT_STOPPED with stopped_at_robot, the robot's state, no follow and no invented outcome, for any tool, lying or standing; " +
     "its own hint and context note, apart from the user's stop; a task's record is told as recorded")
+
+  // --- The two answers that say the motion goes on, and what is said in their place when a stop came first (R10-m1). ---
+  val loopStarted = MossRobotProtocol.looping(MossRobotProtocol.PLAY_MOTION, standing)
+  check(loopStarted.running && loopStarted.follow == none && loopStarted.output.let { it.getBoolean("ok") && it.getBoolean("started") && it.getBoolean("looping") && it.getString("next") == MossRobotProtocol.NEXT_LOOPING &&
+    it.getJSONObject("state").getString("mozi_mode") == "STAND" }) { "a looping routine, answered when it starts: ${loopStarted.output}" }
+  val pastWait = MossRobotProtocol.stillRunning(EXEC)
+  check(pastWait.running && pastWait.follow == none && pastWait.output.let { !it.getBoolean("ok") && it.getString("status") == "running" && !it.getBoolean("motion_finished") && it.getString("next") == MossRobotProtocol.NEXT_RUNNING }) {
+    "a task past its wait: ${pastWait.output}" }
+  check(listOf(wholePlan, stoodUp, refused, told, MossRobotProtocol.done(MossRobotProtocol.GESTURE, standing)).none { it.running }) { "no other answer says the motion goes on" }
+  for(tool in listOf(EXEC, MossRobotProtocol.RECOVER, MossRobotProtocol.PLAY_MOTION)) for(state in listOf(standing, lying, null)) {
+    for((why, next) in listOf(MossRobotProtocol.STOPPED_AT_ROBOT to MossRobotProtocol.NEXT_STOPPED_AT_ROBOT, MossRobotProtocol.STOPPED_BY_USER to MossRobotProtocol.NEXT_USER_STOPPED_MOTION,
+        MossRobotProtocol.STOPPED_WHILE_RUNNING to MossRobotProtocol.NEXT_STOPPED)) {
+      val result = MossRobotProtocol.stoppedWhileRunning(tool, why, state); val out = result.output
+      check(!result.running && result.follow == none && !out.getBoolean("ok") && out.getString("tool") == tool && out.getString("code") == RobotCodes.STOPPED && out.getString("error") == why &&
+        out.getBoolean("motion_finished") && !out.has("outcome") && !out.has("looping") && !out.has("status")) { "$tool $why: ROBOT_STOPPED, the motion over, nothing made up: $out" }
+      // Only the stop at the robot adds that MOZI lies on the floor, as its ordinary answer does; the state says it for the others.
+      check(out.getString("next") == next + (if(why == MossRobotProtocol.STOPPED_AT_ROBOT && state === lying) MossRobotProtocol.NEXT_LYING else "") && !out.asksToMove() &&
+        "not executed" !in out.getString("next") && "final result" !in out.getString("next")) { "$tool $why: the model tells the user and waits; the command did run: $out" }
+    }
+    check(MossRobotProtocol.stoppedWhileRunning(tool, MossRobotProtocol.STOPPED_AT_ROBOT, state).output.toString() == MossRobotProtocol.stoppedAtRobot(tool, state, ended = true).output.toString()) {
+      "$tool: stopped at the robot while running is the answer of a motion that stop ended" }
+  }
+  check("until the user gives a new instruction" in MossRobotProtocol.NEXT_USER_STOPPED_MOTION && MossRobotProtocol.NEXT_USER_STOPPED_MOTION != MossRobotProtocol.NEXT_USER_STOPPED) { "the user's stop of a motion under way" }
+  println("PASS stopped while running, wording (R10-m1): looping and still executing are the two answers that say the motion goes on; stopped first, each is ROBOT_STOPPED with motion_finished, " +
+    "named after the stop (at the robot, the user's, another of the phone's), with no promise of a later result and no claim that the command did not run")
 }
