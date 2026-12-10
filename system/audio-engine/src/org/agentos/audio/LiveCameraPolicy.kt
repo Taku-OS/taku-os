@@ -121,12 +121,31 @@ internal object LiveCameraPolicy {
     }
 
     /**
-     * How many pixels one row of an RGBA reader plane holds, padding included: [rowStride] bytes at
-     * [pixelStride] bytes each. A reader may pad its rows past the picture's [width]; the picture is
-     * the first [width] pixels of every row.
+     * Copies the picture out of an RGBA reader plane into [out], tightly packed ([width] x [height] x 4 bytes, ready to
+     * read). A reader may pad every row to [rowStride] bytes, and the padding after the last row need not be in the
+     * buffer at all, so only the first [width] pixels of each row are read. [plane] is read from its current position
+     * and is not changed.
      */
-    fun rowPixels(rowStride: Int, pixelStride: Int, width: Int): Int {
-        require(pixelStride == 4 && rowStride % pixelStride == 0 && rowStride / pixelStride >= width) { "unexpected RGBA plane rowStride=$rowStride pixelStride=$pixelStride width=$width" }
-        return rowStride / pixelStride
+    fun packRows(plane: java.nio.ByteBuffer, rowStride: Int, pixelStride: Int, width: Int, height: Int, out: java.nio.ByteBuffer) {
+        val row = width * 4
+        require(width > 0 && height > 0 && pixelStride == 4 && rowStride >= row) { "unexpected RGBA plane rowStride=$rowStride pixelStride=$pixelStride width=$width" }
+        require(plane.remaining() >= rowStride.toLong() * (height - 1) + row) { "RGBA plane of ${plane.remaining()} bytes is too short for ${width}x$height at rowStride=$rowStride" }
+        require(out.capacity() >= row * height) { "picture buffer too small" }
+        out.clear()
+        val source = plane.duplicate()
+        val base = source.position()
+        if(rowStride == row) { source.limit(base + row * height); out.put(source) }
+        else for(y in 0 until height) {
+            source.limit(base + y * rowStride + row).position(base + y * rowStride)
+            out.put(source)
+        }
+        out.flip()
     }
+
+    /**
+     * How a JPEG picture is brought within a byte budget, tried in order until one fits: the picture's sides divided
+     * by `first`, at quality `second`. Quality goes first, because a smaller picture costs the model more than a
+     * softer one; the last step is the smallest picture ever sent.
+     */
+    val JPEG_STEPS: List<Pair<Int, Int>> = listOf(1 to 75, 1 to 55, 1 to 35, 2 to 55, 2 to 35, 4 to 40)
 }

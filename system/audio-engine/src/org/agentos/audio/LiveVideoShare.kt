@@ -69,6 +69,12 @@ internal class LiveVideoShare(private val context: Context, private val output: 
     private var sentAt = 0L
     private var privacyCheckedAt = 0L
     private var created = false
+    /**
+     * The largest picture file, in bytes, the driver can send right now ([LiveVideoIo.pictureBudget]); only
+     * [LiveVideoIo.Output.JPEG] compresses to it. The driver updates it as it learns what the connection carries.
+     */
+    var budget: Int = Int.MAX_VALUE
+        set(value) { field = value; if(created) io.pictureBudget = value }
     private val io by lazy { created = true; LiveVideoIo(context, object : LiveVideoIo.Listener {
         override fun started(capture: Long, source: String) = host.post(Event.Started(capture, source))
         override fun frame(capture: Long, source: String, monotonicUs: Long, keyFrame: Boolean, data: ByteArray) =
@@ -101,6 +107,7 @@ internal class LiveVideoShare(private val context: Context, private val output: 
         masked = false; paused = false; protectedMasked = false; sending = false; starting = true
         host.emit(LiveAudioEvent.Video(wanted, false, masked = false, reason = "", phase = "switching"))
         capture = ++captureSeq
+        io.pictureBudget = budget
         io.start(wanted, output, capture, cameraFps)
         Log.i("AudioLive", "provider=$provider video source=$wanted output=$output")
     }

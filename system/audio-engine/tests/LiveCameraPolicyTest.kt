@@ -117,9 +117,34 @@ fun main() {
     due = LiveCameraPolicy.pace(due, 8_250_000_000L, 4)
     check(due == 8_500_000_000L && LiveCameraPolicy.pace(due, 8_283_333_333L, 4) == -1L)
     check(runCatching { LiveCameraPolicy.pace(0L, 0L, 0) }.exceptionOrNull() is IllegalArgumentException)
-    // JPEG pictures: a reader may pad its rows; the picture is the first `width` pixels of each.
-    check(LiveCameraPolicy.rowPixels(1440, 4, 360) == 360 && LiveCameraPolicy.rowPixels(1472, 4, 360) == 368)
-    for(bad in listOf(Triple(1440, 3, 360), Triple(1442, 4, 360), Triple(1436, 4, 360), Triple(0, 4, 1)))
-        check(runCatching { LiveCameraPolicy.rowPixels(bad.first, bad.second, bad.third) }.exceptionOrNull() is IllegalArgumentException) { "a plane that is not RGBA rows of at least the width is refused: $bad" }
-    println("PASS LiveCameraPolicyTest: rotation, texture transform, snapping, sizes, framing, pacing and padded picture rows")
+    // JPEG pictures (CON608-R1-M3): a reader may pad its rows, and the padding after the last row need not exist.
+    // Three layouts of the same 3 x 2 picture give the same tightly packed pixels.
+    val picture = ByteArray(3 * 2 * 4) { (it + 1).toByte() }
+    fun plane(rowStride: Int, lastRowPadded: Boolean, lead: Int = 0): java.nio.ByteBuffer {
+        val size = if(lastRowPadded) rowStride * 2 else rowStride + 12
+        val buffer = java.nio.ByteBuffer.allocate(lead + size)
+        for(i in 0 until lead + size) buffer.put(i, 0x55)
+        for(y in 0 until 2) for(x in 0 until 12) buffer.put(lead + y * rowStride + x, picture[y * 12 + x])
+        buffer.position(lead)
+        return buffer
+    }
+    for((name, source) in listOf("no padding" to plane(12, true), "every row padded" to plane(32, true), "last row not padded" to plane(32, false),
+        "read from the buffer's position" to plane(32, false, lead = 8))) {
+        val out = java.nio.ByteBuffer.allocateDirect(24)
+        val position = source.position(); val limit = source.limit()
+        LiveCameraPolicy.packRows(source, if(name == "no padding") 12 else 32, 4, 3, 2, out)
+        check(out.remaining() == 24 && ByteArray(24).also { out.get(it) }.contentEquals(picture)) { "$name: the picture's own pixels, tightly packed" }
+        check(source.position() == position && source.limit() == limit) { "$name: the plane is left as it was" }
+    }
+    check(plane(32, false).remaining() == 44 && 44 < 32 * 2) { "the short layout really is shorter than rows x stride" }
+    val out = java.nio.ByteBuffer.allocateDirect(24)
+    for((name, bad) in listOf<Pair<String, () -> Unit>>(
+        "three bytes a pixel" to { LiveCameraPolicy.packRows(plane(12, true), 12, 3, 3, 2, out) },
+        "rows shorter than the picture" to { LiveCameraPolicy.packRows(plane(12, true), 8, 4, 3, 2, out) },
+        "a buffer that ends inside the last row" to { LiveCameraPolicy.packRows(plane(32, false).apply { limit(limit() - 1) }, 32, 4, 3, 2, out) },
+        "an output that is too small" to { LiveCameraPolicy.packRows(plane(12, true), 12, 4, 3, 2, java.nio.ByteBuffer.allocate(23)) }))
+        check(runCatching(bad).exceptionOrNull() is IllegalArgumentException) { "$name is refused" }
+    check(LiveCameraPolicy.JPEG_STEPS.first() == (1 to 75) && LiveCameraPolicy.JPEG_STEPS.zipWithNext().all { (a, b) -> b.first > a.first || b.first == a.first && b.second < a.second } &&
+        LiveCameraPolicy.JPEG_STEPS.all { it.first in setOf(1, 2, 4) && it.second in 30..75 }) { "a picture over its budget gets softer first, then smaller" }
+    println("PASS LiveCameraPolicyTest: rotation, texture transform, snapping, sizes, framing, pacing, picture rows with and without padding, and the JPEG budget steps")
 }

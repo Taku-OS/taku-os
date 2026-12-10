@@ -62,6 +62,7 @@ internal class LiveVideoIo(context: Context, val listener: Listener) {
   init { last = this }
   enum class Output { H264, VP8, JPEG; companion object { fun encoded(codecName: String) = if(codecName == "vp8") VP8 else H264 } }
   var output: Output? = null
+  @Volatile var pictureBudget = Int.MAX_VALUE
   var source = "none"
   var stops = 0
   fun start(source: String, output: Output, capture: Long, fps: Int = 0) { captures.add(capture); this.fps = fps; this.output = output; this.source = source; listener.started(capture, source) }

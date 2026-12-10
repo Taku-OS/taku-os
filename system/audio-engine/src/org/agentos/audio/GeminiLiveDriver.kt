@@ -73,7 +73,12 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
             .put("mimeType", "audio/pcm;rate=16000")
             .put("data", Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP)))))
         override fun localSpeechStarted() {
-            if(input?.final != false || input?.captureEnded == true) newInput()
+            if(input?.final != false || input?.captureEnded == true) {
+                newInput()
+                // A new utterance begins here, not with its first transcript: a stop made from now on, before any
+                // transcript has arrived, is not lifted by the words that were already being spoken.
+                robot.speechStarted()
+            }
             io.stopPlayback("interrupted", output)
             io.setSpeech(true)
         }
@@ -311,12 +316,9 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
                 if(stopped.get() || current != generation.get()) webSocket.cancel()
                 else offer(Work.Open(current, webSocket))
             }
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                // A robot_stop call acts here, on the socket thread, before the frame waits in the worker's queue.
-                if(!stopped.get() && current == generation.get()) robot.peek(current, text)
-                receive(current, text)
-            }
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = receive(current, bytes.utf8())
+            override fun onMessage(webSocket: WebSocket, text: String) = incoming(current, text)
+            // The provider may send its JSON as a binary frame: it is the same message and takes the same way in.
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = incoming(current, bytes.utf8())
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if(!stopped.get() && current == generation.get())
                     failure.compareAndSet(null, if(response?.code == 401 || response?.code == 403) "PROVIDER_AUTH_FAILED" else "NETWORK_FAILED")
@@ -329,6 +331,18 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
                 }
             }
         })
+    }
+
+    /**
+     * One provider message of connection [current], on the socket thread, whichever frame type carried it. A
+     * robot_stop call in it acts here, before the message waits in the worker's queue, and every other robot call
+     * is stamped with this moment's stop generation ([LiveRobotBridge.peek]). A message of a connection that is no
+     * longer the current one does neither and is dropped.
+     */
+    private fun incoming(current: Long, text: String) {
+        if(stopped.get() || current != generation.get()) return
+        if(text.length <= INCOMING_MAX) robot.peek(current, text)
+        receive(current, text)
     }
 
     private fun receive(current: Long, text: String) {
@@ -414,30 +428,39 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
         if(stopped.get() || current != generation.get()) return false
         val ws = socket ?: throw AudioFailure("NETWORK_FAILED", "Live Talk is not connected")
         // A picture still on its way out is not the microphone's backlog ([LiveFrameBackpressure]).
-        if(!backpressure.audioAllowed(ws.queueSize()) && current == generation.get()) throw AudioFailure("QUEUE_BACKLOG", "Live microphone uploads are backlogged")
+        val queued = ws.queueSize()
+        val now = SystemClock.elapsedRealtime()
+        if(!backpressure.audioAllowed(queued, now) && current == generation.get()) throw AudioFailure("QUEUE_BACKLOG", "Live microphone uploads are backlogged")
+        // What the last picture's sending showed about the connection decides how large the next one may be.
+        video.budget = LiveFrameBackpressure.fileBytes(backpressure.budget())
         val text = value.toString()
         val accepted = ws.send(text)
         if(!accepted && !stopped.get() && current == generation.get()) throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
-        if(accepted) backpressure.sent(LiveFrameBackpressure.utf8(text), picture = false)
+        if(accepted) backpressure.sent(LiveFrameBackpressure.utf8(text), picture = false, queued, now)
         return accepted
     }
 
     /**
      * One camera or screen picture as `realtimeInput.video`. A picture that the connection cannot take
-     * right now is dropped here and nothing else happens: it is never queued, and neither the microphone
-     * nor a tool answer waits for it. False when it did not leave.
+     * right now, or that is larger than the connection can send without holding the microphone up
+     * ([LiveFrameBackpressure.budget]), is dropped here and nothing else happens: it is never queued.
+     * False when it did not leave.
      */
     private fun sendVideo(frame: LiveVideoShare.Frame): Boolean {
         if(stopped.get() || !live()) return false
         val ws = socket ?: return false
         val message = JSONObject().put("realtimeInput", JSONObject().put("video", JSONObject()
             .put("mimeType", "image/jpeg").put("data", Base64.encodeToString(frame.data, Base64.NO_WRAP)))).toString()
-        if(!backpressure.video(ws.queueSize(), message.length)) {
-            if(backpressure.dropped == 1) Log.i("AudioLive", "provider=gemini-live videoDropped queued=${ws.queueSize()} bytes=${message.length}")
+        val queued = ws.queueSize()
+        val now = SystemClock.elapsedRealtime()
+        val admitted = backpressure.video(queued, message.length, now)
+        video.budget = LiveFrameBackpressure.fileBytes(backpressure.budget())
+        if(!admitted) {
+            if(backpressure.dropped == 1) Log.i("AudioLive", "provider=gemini-live videoDropped queued=$queued bytes=${message.length} budget=${backpressure.budget()}")
             return false
         }
         // Base64 in JSON is ASCII: its length is its size on the socket.
-        return ws.send(message).also { if(it) backpressure.sent(message.length.toLong(), picture = true) }
+        return ws.send(message).also { if(it) backpressure.sent(message.length.toLong(), picture = true, queued, now) }
     }
 
     private fun handleMessage(message: JSONObject) {
@@ -464,6 +487,8 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
             // What the model missed (a command cut off with the old connection) goes with the opening context.
             seeding = true
             try { robot.connected() } finally { seeding = false }
+            // Nothing is known yet about how fast this connection sends: its first pictures are small.
+            video.budget = LiveFrameBackpressure.fileBytes(backpressure.budget())
             // A new conversation opens with the source chosen earlier, or in robot mode with the camera that watches the robot.
             if(!initialVideoApplied) {
                 initialVideoApplied = true
@@ -711,5 +736,7 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
         /** The camera is on but no picture left for the provider for this long: the model is not seeing MOZI (see [MossLiveDriver.VIDEO_STALL_MS]). */
         private const val VIDEO_STALL_MS = 3_000L
         private const val ROBOT_NOTES_MAX = 4
+        /** A provider message longer than this is refused by [receive]; it is not searched for robot calls either. */
+        private const val INCOMING_MAX = 512_000
     }
 }

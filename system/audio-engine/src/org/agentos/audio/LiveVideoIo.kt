@@ -129,7 +129,14 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     /** [Output.JPEG] only: where the pictures are drawn, the pixels of the last one, and when the next screen picture is due. */
     private var reader: android.media.ImageReader? = null
     private var pixels: android.graphics.Bitmap? = null
+    private var packed: java.nio.ByteBuffer? = null
     private var pictureDueNs = 0L
+    /**
+     * [Output.JPEG] only: the largest picture file, in bytes, the owner can send right now. A picture over it is
+     * compressed harder and then made smaller ([LiveCameraPolicy.JPEG_STEPS]); the smallest attempt is delivered even
+     * when it is still over, and the owner drops it. Any thread.
+     */
+    @Volatile var pictureBudget = Int.MAX_VALUE
     private var generation = 0L
     /** The owner's token for the running capture; 0 while stopped. Every callback is gated on [generation] first. */
     private var capture = 0L
@@ -551,6 +558,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         runCatching { reader?.close() }; reader = null
         runCatching { input?.release() }; input = null
         runCatching { pixels?.recycle() }; pixels = null
+        packed = null
         config = null; pictureDueNs = 0L
     }
 
@@ -587,20 +595,37 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         return created.surface.also { input = it }
     }
 
-    /** One RGBA frame as a JPEG of exactly [width] x [height]: the reader may pad its rows, and the padding is cut off. */
+    /**
+     * One RGBA frame as a JPEG within [pictureBudget]: [width] x [height] at [JPEG_QUALITY] when that fits, else softer
+     * and then smaller ([LiveCameraPolicy.JPEG_STEPS]). The reader may pad its rows; only the picture's own pixels are
+     * read ([LiveCameraPolicy.packRows]).
+     */
     private fun jpeg(image: android.media.Image, width: Int, height: Int): ByteArray {
         val plane = image.planes[0]
-        val stride = LiveCameraPolicy.rowPixels(plane.rowStride, plane.pixelStride, width)
-        val bitmap = pixels?.takeIf { it.width == stride && it.height == height }
-            ?: android.graphics.Bitmap.createBitmap(stride, height, android.graphics.Bitmap.Config.ARGB_8888).also { pixels?.recycle(); pixels = it }
-        bitmap.copyPixelsFromBuffer(plane.buffer.apply { rewind() })
-        val picture = if(stride == width) bitmap else android.graphics.Bitmap.createBitmap(bitmap, 0, 0, width, height)
+        val tight = packed?.takeIf { it.capacity() == width * height * 4 } ?: java.nio.ByteBuffer.allocateDirect(width * height * 4).also { packed = it }
+        LiveCameraPolicy.packRows(plane.buffer.apply { rewind() }, plane.rowStride, plane.pixelStride, width, height, tight)
+        val bitmap = pixels?.takeIf { it.width == width && it.height == height }
+            ?: android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888).also { pixels?.recycle(); pixels = it }
+        bitmap.copyPixelsFromBuffer(tight)
+        val budget = pictureBudget
+        var smaller: android.graphics.Bitmap? = null
+        var divisor = 1
         try {
-            val out = java.io.ByteArrayOutputStream(JPEG_INITIAL_BYTES)
-            if(!picture.compress(android.graphics.Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) throw IllegalStateException("jpeg")
-            return out.toByteArray()
+            var data = ByteArray(0)
+            for((divide, quality) in LiveCameraPolicy.JPEG_STEPS) {
+                if(divide != divisor) {
+                    smaller?.recycle()
+                    smaller = android.graphics.Bitmap.createScaledBitmap(bitmap, maxOf(1, width / divide), maxOf(1, height / divide), true)
+                    divisor = divide
+                }
+                val out = java.io.ByteArrayOutputStream(JPEG_INITIAL_BYTES)
+                if(!(smaller ?: bitmap).compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)) throw IllegalStateException("jpeg")
+                data = out.toByteArray()
+                if(data.size <= budget) break
+            }
+            return data
         } finally {
-            if(picture !== bitmap) picture.recycle()
+            smaller?.recycle()
         }
     }
 

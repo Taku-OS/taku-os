@@ -1497,7 +1497,7 @@ camera off, a lost picture or a lost connection. What differs:
 | Picture | Single JPEG pictures (long side at most 640 px), where MOSS-Live sends an H.264 or VP8 stream. |
 | Rate | Camera pictures at most 1 per second, whatever `live.robot.fps` says; a changing screen at most 1 per second. |
 | Opening | A plain conversation opens without video; robot mode opens with the back camera; a source chosen earlier in the conversation is restored. |
-| Slow network | Pictures are dropped and audio and tool answers go first. Video never ends the session with `QUEUE_BACKLOG`. If no camera picture leaves the phone for 3 s while the robot moves, the robot is stopped (`camera_stalled`). |
+| Slow network | Pictures are compressed to what the connection sends (small on a new or slow connection) and dropped when the upload queue is busy; they are never queued. A tool answer sent just after a picture waits for it, normally well under a second. A connection too slow for the microphone still ends with `QUEUE_BACKLOG`. If no camera picture leaves the phone for 3 s while the robot moves, the robot is stopped (`camera_stalled`). |
 | Standby and wake word | Not supported: `live-standby` fails with `UNSUPPORTED_PROFILE`. |
 | Reconnect | The provider retires the connection and the Audio Engine replaces it in place with the confirmed text context. The robot is stopped first, and the model on the new connection is told the command was cut off. |
 | Screen snapshot for a delegated task (`attachScreen`) | MOSS-Live only. |

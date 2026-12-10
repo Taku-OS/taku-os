@@ -476,17 +476,25 @@ token, the frame rate and the switch, and applies to the next Live Talk session.
   legs, and the block says that this is not a fall.
 - Gemini Live video: `gemini-live` accepts `SetVideo` `camera`, `screen` and `none`. Capture, upright
   rotation, the viewfinder, lock masking and the `FLAG_SECURE` screen mask are the code MOSS-Live
-  uses. Only the last step differs: each picture is one JPEG (long side at most 640 px, quality 75)
+  uses. Only the last step differs: each picture is one JPEG (long side at most 640 px, quality 75 or lower)
   sent as `realtimeInput.video` `{mimeType:"image/jpeg", data:<base64>}` on the
   `BidiGenerateContent` socket; the deprecated `mediaChunks` is not used. Camera pictures leave at
   most once per second, the provider's limit, and a changing screen at most once per second. A
   plain Gemini conversation opens without video, robot mode opens with the back camera, and a source
   chosen earlier in the conversation is restored. `RequestKeyframe` is accepted and does nothing,
-  because every picture is complete. A congested connection drops pictures only: a picture is never
-  queued behind another, is sent only when the socket's queue is nearly empty, and is not counted
-  against the microphone's 48,000-byte backlog allowance, so video cannot end the session with
-  `QUEUE_BACKLOG` or delay a tool answer. When no camera picture has left the phone for 3 s while
-  the robot moves, the robot is stopped (`camera_stalled`), as with MOSS-Live. Every Gemini session
+  because every picture is complete. Pictures share the socket with the microphone, and a message
+  already on the socket cannot be taken back, so a picture holds up what is queued behind it for as
+  long as it takes to send. A picture is therefore sized to the connection: the engine measures how
+  fast earlier pictures left and compresses the next one (softer, then smaller) so that at most
+  about half a second of microphone audio waits behind it. A new connection starts with small
+  pictures (about 18 kB) and reaches full size on a fast one. A picture goes out only when the
+  socket's queue is nearly empty, one at a time; one that is over the budget or meets a busy queue
+  is dropped, never queued. The bytes of a picture still waiting are not counted against the
+  microphone's 48,000-byte backlog allowance. If the connection slows down after a picture was
+  admitted, the audio that piles up behind that picture is forgiven up to another 48,000 bytes while
+  it comes back down; a connection that cannot carry the microphone still ends with `QUEUE_BACKLOG`.
+  A tool answer queued behind a picture waits for that picture, normally well under a second. When
+  no camera picture has left the phone for 3 s while the robot moves, the robot is stopped (`camera_stalled`), as with MOSS-Live. Every Gemini session
   requests `contextWindowCompression.slidingWindow` in its setup, because the provider limits an
   audio and video session without it to about 2 minutes. Standby stays unsupported
   (`UNSUPPORTED_PROFILE`), and the delegated-task screen snapshot (`attachScreen`) stays with

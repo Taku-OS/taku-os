@@ -41,6 +41,9 @@ private fun GeminiLiveDriver.call(id: String, name: String, args: String = "{}")
   message("""{"toolCall":{"functionCalls":[{"id":"$id","name":"$name","args":$args}]}}""")
 private fun GeminiLiveDriver.heard(text: String, final: Boolean = true) =
   message(JSONObject().put("serverContent", JSONObject().put(if(final) "inputTranscription" else "interimInputTranscription", JSONObject().put("text", text))).toString())
+/** The microphone's own voice detection reports that the user started to speak. */
+private fun GeminiLiveDriver.speechStarts() = (io().get("listener") as LiveAudioIo.Listener).localSpeechStarted()
+private fun GeminiLiveDriver.share() = get("video") as LiveVideoShare
 private fun failure(block: () -> Unit): String? = try { block(); null } catch(error: AudioFailure) { error.code }
 
 private class Rig(val driver: GeminiLiveDriver, val link: FakeLink, val runner: ManualRunner, val events: MutableList<LiveAudioEvent>) {
@@ -158,44 +161,64 @@ fun main() {
   }
   println("PASS Gemini video: robot mode opens with the camera as JPEG at 1 picture per second; a picture is realtimeInput.video {mimeType: image/jpeg, data}; camera, screen and none switch; a locked phone, a replaced capture and robot mode off are handled; standby stays unsupported")
 
-  // --- Backpressure: only pictures are ever dropped ---
+  // --- Backpressure: a picture is sized to what the connection sends, and only pictures are ever dropped ---
   rig().let { busy ->
     val socket = busy.driver.socket()
     fun audio() = failure { busy.driver.invoke("send", JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject().put("data", "AAAA")))) }
+    val first = LiveFrameBackpressure.fileBytes(LiveFrameBackpressure.HOLD_MAX.toInt())
+    check(busy.capture.pictureBudget == first && busy.driver.share().budget == first) { "a new connection's first pictures are small: the capture is told ${busy.capture.pictureBudget}" }
     socket.queuedBytes = 20_000
     busy.picture()
     check(busy.driver.pictures().isEmpty() && audio() == null) { "a congested connection drops the picture and still takes the microphone" }
     socket.queuedBytes = 0
+    busy.picture(bytes = 30_000)
+    check(busy.driver.pictures().isEmpty() && audio() == null) { "a picture larger than an unmeasured connection may carry is dropped, not queued in front of the microphone" }
+    busy.picture(bytes = 12_000)
+    val small = socket.messages.last { "\"video\"" in it }.length.toLong()
+    check(busy.driver.pictures().size == 1 && small <= LiveFrameBackpressure.HOLD_MAX) { "a picture within the budget goes ($small bytes)" }
+    socket.queuedBytes = small
+    busy.picture()
+    check(busy.driver.pictures().size == 1 && audio() == null) { "no second picture while the first is still in the queue" }
+    // The picture left within 20 ms: the connection is fast, and the capture may send full pictures.
+    SystemClock.now += 20; socket.queuedBytes = 0
+    check(audio() == null && busy.capture.pictureBudget == LiveFrameBackpressure.fileBytes(LiveFrameBackpressure.FRAME_MAX)) { "a fast connection earns full-size pictures: ${busy.capture.pictureBudget}" }
     busy.picture(bytes = 60_000)
-    val size = busy.driver.socket().messages.last { "\"video\"" in it }.length.toLong()
-    check(busy.driver.pictures().size == 1 && size > LiveFrameBackpressure.AUDIO_MAX) { "one picture alone is larger than the microphone's whole allowance ($size bytes)" }
+    val size = socket.messages.last { "\"video\"" in it }.length.toLong()
+    check(busy.driver.pictures().size == 2 && size > LiveFrameBackpressure.AUDIO_MAX) { "one full picture alone is larger than the microphone's whole allowance ($size bytes)" }
     socket.queuedBytes = size
     check(audio() == null) { "the picture on its way out is not the microphone's backlog: the session goes on" }
-    busy.picture()
-    check(busy.driver.pictures().size == 1) { "no second picture while the first is still in the queue" }
     socket.queuedBytes = size + LiveFrameBackpressure.AUDIO_MAX
     check(audio() == null) { "the microphone keeps its full allowance beside the picture" }
     // A tool answer is a control message on the same socket: it goes out too.
     busy.driver.call("g-busy", RobotProtocol.GESTURE, """{"gesture":"wave"}"""); busy.runner.run(); busy.driver.drain()
     check(busy.driver.result("g-busy")?.optBoolean("ok") == true) { "a robot answer is sent while a picture is queued" }
-    socket.queuedBytes = size + LiveFrameBackpressure.AUDIO_MAX + 1
-    check(audio() == "QUEUE_BACKLOG") { "the microphone's own backlog still ends the session, exactly as without video" }
-    socket.queuedBytes = 0
-    busy.picture()
-    check(busy.driver.pictures().size == 2) { "once the queue has drained, the next picture goes" }
-    val small = busy.driver.socket().messages.last { "\"video\"" in it }.length.toLong()
-    socket.queuedBytes = LiveFrameBackpressure.AUDIO_MAX + small
-    check(audio() == null) { "the allowance beside the microphone's is the picture just queued" }
-    socket.queuedBytes = LiveFrameBackpressure.AUDIO_MAX + small + 1
-    check(audio() == "QUEUE_BACKLOG") { "and no more than that picture: the first, larger one has long left" }
+    socket.queuedBytes = size + LiveFrameBackpressure.AUDIO_MAX + LiveFrameBackpressure.EXTRA_MAX + 1
+    check(audio() == "QUEUE_BACKLOG") { "a backlog beyond the limit and everything a picture can be forgiven still ends the session" }
+    // This picture took four seconds to leave: the connection is slow, and the next pictures shrink to what it carries.
+    SystemClock.now += 4_000; socket.queuedBytes = 0
+    check(audio() == null && busy.capture.pictureBudget < LiveFrameBackpressure.fileBytes(size.toInt()) && busy.capture.pictureBudget >= first) {
+      "a slow connection gets smaller pictures again: ${busy.capture.pictureBudget}" }
+    busy.picture(bytes = 60_000)
+    check(busy.driver.pictures().size == 2) { "a full picture is not put in front of the microphone on a slow connection" }
+    busy.picture(bytes = 12_000)
+    check(busy.driver.pictures().size == 3) { "a small one still goes" }
   }
+  EngineConfig.credential = "test-fixture"
+  try {
+    rig().let { renewed ->
+      renewed.picture(bytes = 12_000); SystemClock.now += 20; renewed.driver.invoke("send", JSONObject().put("realtimeInput", JSONObject()))
+      check(renewed.capture.pictureBudget > LiveFrameBackpressure.HOLD_MAX) { "measured" }
+      renewed.driver.invoke("reconnect"); renewed.driver.message("""{"setupComplete":{}}""")
+      check(renewed.capture.pictureBudget == LiveFrameBackpressure.fileBytes(LiveFrameBackpressure.HOLD_MAX.toInt())) { "a new connection is measured afresh: ${renewed.capture.pictureBudget}" }
+    }
+  } finally { EngineConfig.credential = null }
   rig(robot = false).let { plain ->
     plain.driver.socket().queuedBytes = LiveFrameBackpressure.AUDIO_MAX
     check(failure { plain.driver.invoke("send", JSONObject().put("realtimeInput", JSONObject())) } == null) { "48000 queued bytes are allowed, as before" }
     plain.driver.socket().queuedBytes = LiveFrameBackpressure.AUDIO_MAX + 1
     check(failure { plain.driver.invoke("send", JSONObject().put("realtimeInput", JSONObject())) } == "QUEUE_BACKLOG") { "48001 are not, as before" }
   }
-  println("PASS Gemini backpressure: a congested connection drops pictures only; a picture in the queue is never counted as microphone backlog and never blocks a tool answer; the microphone's own 48000-byte limit ends the session exactly as before")
+  println("PASS Gemini backpressure: a new or slow connection gets small pictures and a fast one full pictures; a picture over the budget or on a congested connection is dropped, never queued; a picture in the queue is not counted as microphone backlog; the microphone's own 48000-byte limit ends the session as before")
 
   // --- The five robot tools through the shared fast path ---
   rig().let { robot ->
@@ -256,7 +279,42 @@ fun main() {
     early.driver.bridge().peek(generation, "not json robot_stop")
     check(early.link.stops == 1) { "talk about robot_stop and an unreadable frame stop nothing" }
   }
-  println("PASS Gemini socket thread: a robot_stop call stops the robot before the worker handles its frame, is answered once, and a walk accepted before it never starts")
+  // CON608-R1-M1: the provider's JSON may arrive as a text or as a binary frame. Both go through the driver's real socket
+  // listener here, with the worker not running: the stop must not wait for it either way.
+  EngineConfig.credential = "test-fixture"
+  try {
+    for(binary in listOf(false, true)) rig().let { frames ->
+      val kind = if(binary) "binary" else "text"
+      frames.driver.invoke("reconnect")
+      val client = frames.driver.get("client") as okhttp3.OkHttpClient
+      val listener = client.listeners.last()
+      val socket = frames.driver.socket()
+      fun deliver(json: String) { if(binary) listener.onMessage(socket, okio.ByteString(json.toByteArray())) else listener.onMessage(socket, json) }
+      deliver("""{"setupComplete":{}}"""); frames.driver.drain(); frames.picture()
+      val stops = frames.link.stops
+      deliver("""{"toolCall":{"functionCalls":[{"id":"w-1","name":"robot_execute_motion","args":$WALK}]}}""")
+      deliver("""{"toolCall":{"functionCalls":[{"id":"s-1","name":"robot_stop","args":{}}]}}""")
+      check(frames.link.stops == stops + 1) { "$kind frame: robot_stop stops MOZI on the socket thread, with the worker not running" }
+      deliver("""{"toolCall":{"functionCalls":[{"id":"s-1","name":"robot_stop","args":{}}]}}""")
+      check(frames.link.stops == stops + 1) { "$kind frame: a repeated robot_stop does not stop twice" }
+      frames.driver.drain(); frames.runner.run(); frames.driver.drain()
+      check(frames.link.started.isEmpty() && frames.driver.result("w-1")!!.getString("code") == RobotCodes.STOPPED && frames.driver.result("s-1")!!.getBoolean("ok")) {
+        "$kind frame: the walk that arrived before the stop and was not yet handled never starts: ${frames.driver.result("w-1")}" }
+      // A frame of a connection that has been replaced does nothing at all.
+      frames.driver.heard("继续")
+      frames.driver.invoke("reconnect")
+      val newer = client.listeners.last()
+      if(binary) newer.onMessage(frames.driver.socket(), okio.ByteString("""{"setupComplete":{}}""".toByteArray())) else newer.onMessage(frames.driver.socket(), """{"setupComplete":{}}""")
+      frames.driver.drain(); frames.picture()
+      val before = frames.link.stops
+      deliver("""{"toolCall":{"functionCalls":[{"id":"s-old","name":"robot_stop","args":{}}]}}""")
+      deliver("""{"toolCall":{"functionCalls":[{"id":"w-old","name":"robot_execute_motion","args":$WALK}]}}""")
+      frames.driver.drain(); frames.runner.run(); frames.driver.drain()
+      check(frames.link.stops == before && frames.link.started.isEmpty() && frames.driver.response("w-old") == null && frames.driver.response("s-old") == null) {
+        "$kind frame: a retired connection's frames neither stop nor move the robot and are not answered" }
+    }
+  } finally { EngineConfig.credential = null }
+  println("PASS Gemini socket thread: a robot_stop call stops the robot before the worker handles its frame, is answered once, and a walk accepted before it never starts; text and binary frames take the same way in (CON608-R1-M1), and a retired connection's frames do nothing")
 
   // --- Voice stop and the stop latch ---
   rig().let { voice ->
@@ -299,7 +357,39 @@ fun main() {
     check(!button.driver.result("w-2")!!.has("robot_notes")) { "once" }
     check(button.driver.seeds().isEmpty() && button.driver.turns().isEmpty()) { "and no client turn is sent for it" }
   }
-  println("PASS Gemini stops: a spoken or typed stop and the emergency stop act at once, before the model; the stop latch refuses robot commands until the user says something new; the stop note rides the next robot answer")
+  // CON608-R1-B1: the emergency stop while the user is already speaking. The words that were under way when the stop
+  // was made are not a new instruction, whether or not any transcript of them had arrived yet.
+  for(interim in listOf(false, true)) rig().let { same ->
+    val case = if(interim) "an interim transcript before the stop" else "no transcript before the stop"
+    same.picture()
+    same.driver.speechStarts()
+    if(interim) same.driver.heard("往前", final = false)
+    same.driver.live(LiveAudioCommand.RobotStop("gui"))
+    // The microphone's voice detection may report the same speech again; it is still the same utterance.
+    same.driver.speechStarts()
+    same.driver.heard("往前走五十公分")
+    check(same.driver.bridge().let { LiveRobotBridge::class.java.getDeclaredField("fast").apply { isAccessible = true }.get(it) as RobotFastPath }.stoppedByUser) {
+      "$case: the sentence that was being spoken when the stop was pressed does not lift it" }
+    same.complete("w-1", RobotProtocol.EXECUTE_MOTION, WALK)
+    check(same.link.started.isEmpty() && same.driver.result("w-1")!!.getString("error") == RobotProtocol.STOPPED_BY_USER) { "$case: the model's next motion is refused: ${same.driver.result("w-1")}" }
+    // A sentence that begins after the stop is a new instruction.
+    same.driver.speechStarts()
+    same.driver.heard("好，继续往前走")
+    same.picture()
+    same.complete("w-2", RobotProtocol.EXECUTE_MOTION, WALK)
+    check(same.link.started.size == 1 && same.driver.result("w-2")!!.getBoolean("ok")) { "$case: a sentence begun after the stop lifts it: ${same.driver.result("w-2")}" }
+  }
+  rig().let { quiet ->
+    // Voice detection that fired on a noise and was never followed by words does not stand in the way of the next sentence.
+    quiet.picture()
+    quiet.driver.speechStarts(); quiet.driver.io().setSpeech(false)
+    quiet.driver.live(LiveAudioCommand.RobotStop("gui"))
+    quiet.driver.speechStarts()
+    quiet.driver.heard("往前走")
+    quiet.complete("w-1", RobotProtocol.EXECUTE_MOTION, WALK)
+    check(quiet.link.started.size == 1) { "a sentence begun after the stop lifts it, also after a noise before the stop" }
+  }
+  println("PASS Gemini stops: a spoken or typed stop and the emergency stop act at once, before the model; the stop latch refuses robot commands until the user says something new, and words already being spoken when the stop was made are not new (CON608-R1-B1); the stop note rides the next robot answer")
 
   // --- Sight: MOZI moves only while the camera's picture reaches the provider ---
   rig().let { sight ->
