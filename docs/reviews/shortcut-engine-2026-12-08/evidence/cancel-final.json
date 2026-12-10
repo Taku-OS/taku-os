@@ -1,0 +1,20 @@
+{
+  "runId": "3c135464-696c-4864-9802-9b590cf3ee1f",
+  "requestId": "36155065-0053-475a-9126-a567938a0870",
+  "kind": "saved",
+  "title": "QA Cancel a slow flow",
+  "appId": "",
+  "effect": "read",
+  "status": "cancelled",
+  "createdAtMs": 1796723261931,
+  "startedAtMs": 1796723261936,
+  "finishedAtMs": 1796723263420,
+  "lastCompletedStepId": null,
+  "failedStepId": null,
+  "errorCode": null,
+  "interactionStatus": "none",
+  "cleanupState": "released",
+  "outputState": "none",
+  "shortcutId": "04ae2f21-76cd-4f61-bd0e-30949e3aa6ce",
+  "revision": 1
+}

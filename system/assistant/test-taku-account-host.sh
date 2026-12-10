@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")/../.."
 source scripts/android-env.sh
+source scripts/compile-jvm.sh
 OUTPUT=out/taku-account-host
 mkdir -p "$OUTPUT/classes"
 JSON_JAR="${TAKU_TEST_JSON_JAR:-$PWD/out/jev-magpie-host/json-20240303.jar}"
@@ -50,3 +51,17 @@ for test in \
   org.agentos.lab.MagpieWorkerRelayTest; do
   "$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$CP" "$test"
 done | tee "$OUTPUT/result.txt"
+
+# The control plane only uses the generated staging resource when constructed on Android.
+mkdir -p "$OUTPUT/generated"
+cat > "$OUTPUT/generated/R.java" <<'JAVA'
+package org.agentos.assistant;
+final class R { static final class bool { static final int taku_relay_staging = 1; } }
+JAVA
+compile_jvm "$OUTPUT/classes" "$OUTPUT/classes:$CP" \
+  "$OUTPUT/generated/R.java" \
+  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+  system/assistant/src/org/agentos/assistant/TakuRelayControl.kt \
+  system/assistant/tests/taku-account-host/org/agentos/assistant/TakuRelayControlTest.kt
+"$JDK/bin/java" -cp "$OUTPUT/classes:$CP:$KOTLIN_LIB/kotlin-stdlib.jar" \
+  org.agentos.assistant.TakuRelayControlTest | tee -a "$OUTPUT/result.txt"

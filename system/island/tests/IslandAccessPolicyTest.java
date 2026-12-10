@@ -79,13 +79,6 @@ public final class IslandAccessPolicyTest {
         check(missing.equals(IslandAccessPolicy.target(everything, null)), "missing key for a trusted caller");
         check(IslandAccessPolicy.target(everything, appA) == null && IslandAccessPolicy.target(everything, appB) == null,
                 "trusted callers operate and reply across apps");
-        String character = "entry:character:" + "a".repeat(32);
-        check(!IslandAccessPolicy.allowsAction(false, true, character, "confirm"),
-                "character confirm requires the card even for trusted commands");
-        check(IslandAccessPolicy.allowsAction(true, true, character, "confirm"), "the character card can confirm");
-        check(IslandAccessPolicy.allowsAction(false, true, character, "cancel"), "an Agent can cancel a character request");
-        check(IslandAccessPolicy.allowsAction(false, true, "entry:other", "confirm"), "ordinary confirmations are unaffected");
-        check(IslandAccessPolicy.allowsAction(false, false, character, "confirm"), "other publishers are unaffected");
 
         // collapse names no activity: a granted app folds the open card only when it is its own.
         check(IslandAccessPolicy.collapse(scopeA, appA) == null, "A collapses its own expanded card");

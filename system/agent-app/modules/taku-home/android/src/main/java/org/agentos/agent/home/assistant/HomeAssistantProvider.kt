@@ -20,8 +20,6 @@ import org.agentos.agent.home.snapshot
  * `content call --uri content://org.agentos.agent.home-assistant --method assistant/get`.
  * Every method acts on the same [AssistantSession] the GUI renders.
  */
-private val CHARACTER_METHODS = setOf("assistant/character-request", "assistant/character-confirm", "assistant/character-cancel")
-
 class HomeAssistantProvider : ContentProvider() {
   override fun onCreate() = true
 
@@ -32,20 +30,16 @@ class HomeAssistantProvider : ContentProvider() {
     // The scope is chosen and checked before any parsing for execution or clearing identity.
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
-    val allowed = appCtx != null && if (method in CHARACTER_METHODS) {
-      TakuCallerAccess.isTrusted(appCtx, callerUid)
-    } else {
-      allowsHomeAssistantCall(method,
-        systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
-        permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
-      )
-    }
+    // The Home session, drafts and character reference are global, not caller-owned.
+    val allowed = appCtx != null && allowsHomeAssistantCall(method,
+      systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
+      permitted = { TakuCallerAccess.isTrusted(appCtx, callerUid) },
+    )
     if (!allowed) {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
       return out
     }
-    // No second check: trusted callers see everything, a third-party app only when it asked
-    // for content and passed the taku.root check above.
+    // Only trusted callers or an authenticated system gesture reach the shared session.
     val showContent = scope == HomeAssistantAccess.ROOT || TakuCallerAccess.isTrusted(appCtx, callerUid)
     val identity = Binder.clearCallingIdentity()
     try {

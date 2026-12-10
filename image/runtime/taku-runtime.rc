@@ -6,11 +6,20 @@ service taku_netguard /system_ext/bin/taku-netguard
     oneshot
     disabled
 
+service taku_data_owner /system_ext/bin/taku-data-owner
+    user system
+    group system
+    capabilities CHOWN
+    seclabel u:r:taku_data_owner:s0
+    oneshot
+    disabled
+
 service taku_broker /system_ext/bin/taku-runtime-start broker
     class late_start
     user system
     group system shell inet input graphics
     seclabel u:r:taku_broker:s0
+    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 
@@ -19,6 +28,7 @@ service taku_display /system_ext/bin/taku-runtime-start display
     user system
     group system shell inet input graphics
     seclabel u:r:taku_display:s0
+    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 
@@ -28,6 +38,7 @@ service taku_resolver /system_ext/bin/taku-runtime-start resolver
     group system inet
     capabilities NET_BIND_SERVICE
     seclabel u:r:taku_resolver:s0
+    setenv TMPDIR /data/local/agentos/tmp
     disabled
     restart_period 10
 
@@ -54,6 +65,9 @@ on post-fs-data
     chmod 0750 /data/local/agentos/runtime/composer-attachments
     chmod 0640 /data/local/agentos/network-proxy
     restorecon_recursive /data/local/agentos
+    # Upgrades without a data wipe: hand root-owned files from the root-daemon releases to system
+    # before any Taku service starts (they all start after sys.boot_completed).
+    exec_start taku_data_owner
     exec - root shell -- /system_ext/bin/taku-display-migrate
 
 on property:sys.boot_completed=1

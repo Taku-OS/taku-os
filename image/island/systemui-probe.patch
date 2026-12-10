@@ -489,7 +489,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCameraGeometry.kt
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,110 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -500,26 +500,89 @@
 +
 +/** Visible camera geometry, distinct from DisplayCutout's padded layout exclusion rectangle. */
 +internal object IslandCameraGeometry {
-+    /** Camera centre in the host view's own pixels; [radius] is 0 without a centred punch hole. */
-+    class Camera(val x: Int, val y: Float, val radius: Float)
-+
 +    /**
-+     * Where the island's camera circle sits inside [view]: the centred punch hole when the display
-+     * has one, else the middle of the view. DisplayCutout's top rectangle is a layout exclusion
-+     * (Pixel 8's 122 px box surrounds a 72.5 px hole), so the radius comes from the cutout path;
-+     * missing paths and notches report no radius and the capsule draws its design camera.
++     * Cutout classification and anchor coordinates in the host view's own pixels, shared by the
++     * status-bar island ([IslandPresenter]) and keyguard ([IslandStatusView]). [radius] is 0
++     * without a centred punch hole; [cameraless] is true beside a notch.
 +     */
-+    fun locate(view: View, maxDiameter: Float): Camera {
++    class Camera(
++        val kind: String,
++        val x: Int,
++        val y: Float,
++        val radius: Float,
++        val cameraless: Boolean,
++        val cutoutLeft: Int,
++        val cutoutRight: Int,
++    )
++
++    /** [view]'s top cutout in its own pixels, with its [IslandCutoutLayout] kind. */
++    class Cutout(
++        val kind: String,
++        val left: Int,
++        val top: Int,
++        val right: Int,
++        val bottom: Int,
++        /** The centred punch hole on screen, or null. */
++        val circle: RectF?,
++        val originX: Int,
++        val originY: Int,
++    )
++
++    /** Classifies [view]'s top cutout via [IslandCutoutLayout] in [view]'s pixel coordinates. */
++    fun cutout(view: View, maxDiameter: Float, landscape: Boolean): Cutout {
 +        val displayCutout = view.rootWindowInsets?.displayCutout
-+        val cutout = displayCutout?.boundingRectTop ?: Rect()
-+        val physical = !cutout.isEmpty && cutout.centerX() in view.width / 3..view.width * 2 / 3
++        val rect = displayCutout?.boundingRectTop ?: Rect()
 +        val location = IntArray(2)
 +        view.getLocationOnScreen(location)
-+        val camera = if (physical) bounds(displayCutout?.cutoutPath, cutout, maxDiameter) else null
-+        val x = if (camera != null) Math.round(camera.centerX()) - location[0]
-+            else if (physical) cutout.centerX() - location[0] else view.width / 2
-+        return Camera(x, camera?.let { it.centerY() - location[1] } ?: (view.height / 2f),
-+            camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f)
++        val left = rect.left - location[0]
++        val top = rect.top - location[1]
++        val right = rect.right - location[0]
++        val bottom = rect.bottom - location[1]
++        val circle = if (!landscape && !rect.isEmpty) bounds(displayCutout?.cutoutPath, rect, maxDiameter) else null
++        val kind = IslandCutoutLayout.kind(
++            view.width, left, top, right, bottom,
++            circle != null, maxDiameter.toInt(), landscape,
++        )
++        return Cutout(kind, left, top, right, bottom, circle, location[0], location[1])
++    }
++
++    /**
++     * Classifies [view]'s top cutout via [IslandCutoutLayout], configures the capsule through
++     * [configureAndOffset] (which returns the capsule's anchor offset in pixels), and returns the
++     * anchor coordinates used identically on both status bar and lock screen. DisplayCutout's top
++     * rectangle is a layout exclusion (Pixel 8's 122 px box surrounds a 72.5 px hole), so a center
++     * punch hole's radius comes from the cutout path; notches use a cameraless capsule to their
++     * right ([notchGap] pixels clear).
++     */
++    fun locate(
++        view: View,
++        maxDiameter: Float,
++        notchGap: Int,
++        landscape: Boolean,
++        configureAndOffset: (radius: Float, cameraless: Boolean) -> Int,
++    ): Camera = locate(view, cutout(view, maxDiameter, landscape), notchGap, configureAndOffset)
++
++    /** [locate] for a [cutout] the caller already classified, so it is computed once per layout. */
++    fun locate(
++        view: View,
++        cutout: Cutout,
++        notchGap: Int,
++        configureAndOffset: (radius: Float, cameraless: Boolean) -> Int,
++    ): Camera {
++        val kind = cutout.kind
++        val circle = cutout.circle
++        val cameraless = kind == IslandCutoutLayout.NOTCH
++        val radius = if (kind == IslandCutoutLayout.CENTER_HOLE)
++            circle?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
++        val y = if (kind == IslandCutoutLayout.CENTER_HOLE)
++            circle?.let { it.centerY() - cutout.originY } ?: (view.height / 2f) else view.height / 2f
++        val anchorOffset = configureAndOffset(radius, cameraless)
++        val x = IslandCutoutLayout.cameraX(
++            kind, view.width, cutout.left, cutout.right,
++            circle?.let { it.centerX() - cutout.originX } ?: Float.NaN,
++            anchorOffset, notchGap,
++        )
++        return Camera(kind, x, y, radius, cameraless, cutout.left, cutout.right)
 +    }
 +
 +    fun bounds(cutoutPath: Path?, topExclusion: Rect, maxDiameter: Float): RectF? {
@@ -539,7 +602,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleGeometry.java
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,83 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -559,6 +622,30 @@
 +        int left = cameraX - cameraLeftWidth;
 +        if (radius <= 0 || left < center - radius || cameraX > center + radius) return 0;
 +        return Math.max(0, center + radius - left);
++    }
++
++    /*
++     * Horizontal layout of the capsule from its main disc's left edge, in pixels. With the design
++     * camera the 32 dp disc, a camera circle of radius r centred 40 dp + r in, and the pill 8 dp
++     * after the camera. Beside a notch there is no camera to wrap (the notch is the camera), so the
++     * capsule is "cameraless": the disc and pill form one rounded capsule and the anchor is the
++     * disc centre. That keeps the minimum footprint at the 32 dp disc, which still fits in the
++     * slot between a wide notch and the status icons.
++     */
++
++    /** Anchor (camera centre, or disc centre when cameraless) from the disc's left edge. */
++    public static float anchorOffset(float unit, float cameraRadius, boolean cameraless) {
++        return cameraless ? 16 * unit : 40 * unit + cameraRadius;
++    }
++
++    /** Smallest drawn width: the disc and camera, or only the disc when cameraless. */
++    public static float minimumEnd(float unit, float cameraRadius, boolean cameraless) {
++        return cameraless ? 32 * unit : 40 * unit + 2 * cameraRadius;
++    }
++
++    /** Where the pill starts; its text begins 8 dp later. */
++    public static float pillStart(float unit, float cameraRadius, boolean cameraless) {
++        return cameraless ? 32 * unit : 40 * unit + 2 * cameraRadius + 8 * unit;
 +    }
 +
 +    /** Handle length of the authored MetaballShape1 curves as a fraction of the circle radius. */
@@ -601,7 +688,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCapsuleView.kt
-@@ -0,0 +1,643 @@
+@@ -0,0 +1,656 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -648,6 +735,9 @@
 +        private set
 +    /** The camera cutout's radius in pixels (12 dp without a physical centre cutout). */
 +    var cameraRadius = 12 * density
++        private set
++    /** Beside a notch: no camera circle is drawn and the disc and pill form one capsule. */
++    var cameraless = false
 +        private set
 +    /** Vertical offset of the camera centre from the view's middle when the bar clamps it. */
 +    var centerShift = 0f
@@ -753,19 +843,24 @@
 +
 +    /**
 +     * Fits the capsule to the bar: [barHeight] below 32 dp scales every dimension, and
-+     * [cutoutRadius] (pixels, 0 without a centred physical cutout) sizes the camera circle.
++     * [cutoutRadius] (pixels, 0 without a centred physical cutout) sizes the camera circle, and
++     * [withoutCamera] (beside a notch) leaves the camera out entirely.
 +     */
-+    fun configure(barHeight: Int, cutoutRadius: Float) {
++    fun configure(barHeight: Int, cutoutRadius: Float, withoutCamera: Boolean = false) {
 +        unit = density * minOf(1f, barHeight / (32 * density)).coerceAtLeast(.5f)
 +        cameraRadius = if (cutoutRadius > 0) cutoutRadius else 12 * unit
++        if (cameraless != withoutCamera) { cameraless = withoutCamera; invalidate() }
 +        textPaint.textSize = 12f * resources.displayMetrics.scaledDensity * unit / density
 +    }
 +
-+    /** Main disc centre, camera centre and pill start, from the view's left edge (pixels). */
++    /**
++     * Main disc centre, anchor (camera centre, or disc centre when [cameraless]) and pill start,
++     * from the view's left edge (pixels). Shared with host tests through [IslandCapsuleGeometry].
++     */
 +    private fun discX() = lead + 16 * unit
-+    fun cameraOffset(): Int = (40 * unit + cameraRadius).toInt()
-+    private fun cameraX() = lead + 40 * unit + cameraRadius
-+    private fun pillStart() = cameraX() + cameraRadius + 8 * unit
++    fun cameraOffset(): Int = IslandCapsuleGeometry.anchorOffset(unit, cameraRadius, cameraless).toInt()
++    private fun cameraX() = lead + IslandCapsuleGeometry.anchorOffset(unit, cameraRadius, cameraless)
++    private fun pillStart() = lead + IslandCapsuleGeometry.pillStart(unit, cameraRadius, cameraless)
 +    /** Width the waiting circle and its gap add on the left. */
 +    fun leadWidth(): Int = (36 * unit).toInt()
 +
@@ -891,7 +986,7 @@
 +    fun layoutWidth(activity: IslandActivity, maximum: Int, withSecondary: Boolean): Int {
 +        secondary = withSecondary
 +        lead = if (withSecondary) leadWidth().toFloat() else 0f
-+        val base = kotlin.math.ceil(cameraX() + cameraRadius).toInt()
++        val base = kotlin.math.ceil(lead + IslandCapsuleGeometry.minimumEnd(unit, cameraRadius, cameraless)).toInt()
 +        shownText = ""
 +        pillGlyphShown = false
 +        if (maximum < base) return 0
@@ -1070,10 +1165,15 @@
 +        paint.color = Color.BLACK
 +        paint.style = Paint.Style.FILL
 +        val r = 16 * unit
-+        canvas.drawCircle(disc, cy, r, paint)
-+        canvas.drawCircle(camera, cy, cameraRadius, paint)
-+        drawNeck(canvas, disc, r, camera, cameraRadius, cy)
-+        if (hasPill) {
++        if (cameraless) {
++            // Beside a notch: one rounded capsule from the disc to the pill's end (a circle alone).
++            canvas.drawRoundRect(lead, cy - r, if (hasPill) width.toFloat() else lead + 2 * r, cy + r, r, r, paint)
++        } else {
++            canvas.drawCircle(disc, cy, r, paint)
++            canvas.drawCircle(camera, cy, cameraRadius, paint)
++            drawNeck(canvas, disc, r, camera, cameraRadius, cy)
++        }
++        if (hasPill && !cameraless) {
 +            canvas.drawRoundRect(pill, cy - r, width.toFloat(), cy + r, r, r, paint)
 +            // The pill's rounded end is a 16 dp circle centred 16 dp inside its start.
 +            drawNeck(canvas, pill + r, r, camera, cameraRadius, cy)
@@ -1215,7 +1315,7 @@
 +        .put("pillGlyph", if (pillGlyphShown) item?.let { pillGlyph(it) }?.let { it.optString("animated").ifEmpty { it.optString("type") } } ?: JSONObject.NULL else JSONObject.NULL)
 +        .put("animatingIcons", iconLoops.size)
 +        .put("secondaryPosition", if (secondary) "left" else JSONObject.NULL)
-+        .put("cameraRadiusDp", cameraRadius / density).put("scale", unit / density)
++        .put("cameraRadiusDp", if (cameraless) 0f else cameraRadius / density).put("cameraless", cameraless).put("scale", unit / density)
 +        .put("geometry", geometryState())
 +        .put("disc", item?.let { discSlot(it)?.let { slot -> slot.optString("animated").ifEmpty { slot.optString("type") } } ?: "dot" } ?: JSONObject.NULL)
 +
@@ -1723,6 +1823,89 @@
 +            bound = false
 +            context.unbindService(this)
 +        }
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCutoutLayout.java
+@@ -0,0 +1,80 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island;
++
++/**
++ * Where the compact capsule anchors for each status-bar cutout shape. All coordinates are in the
++ * status bar's own pixel space. Pure Java so every shape is covered by host tests.
++ */
++public final class IslandCutoutLayout {
++    private IslandCutoutLayout() {}
++
++    /** No top cutout: the capsule centers on the bar and draws the design camera. */
++    public static final String NONE = "none";
++    /** A punch hole in the middle third: the capsule wraps the real camera. */
++    public static final String CENTER_HOLE = "center-hole";
++    /** A hole (or any cutout) outside the middle third: the capsule centers and leaves it alone. */
++    public static final String CORNER_HOLE = "corner-hole";
++    /**
++     * A wide or edge-connected center cutout: a cameraless capsule (disc and pill, no drawn
++     * camera) starts to the right of it.
++     */
++    public static final String NOTCH = "notch";
++    /** Landscape: the cutout is on a side edge, cards never open, the capsule centers. */
++    public static final String LANDSCAPE = "landscape";
++
++    /**
++     * Classifies the top cutout. {@code cameraCircle} is true when the cutout path contains a
++     * visible round camera ({@link IslandCameraGeometry}); {@code maxHole} is the largest
++     * exclusion box still treated as a hole when that path is missing.
++     */
++    public static String kind(int barWidth, int left, int top, int right, int bottom,
++            boolean cameraCircle, int maxHole, boolean landscape) {
++        if (landscape) return LANDSCAPE;
++        if (barWidth <= 0 || right <= left || bottom <= top) return NONE;
++        int center = left + (right - left) / 2;
++        if (center < barWidth / 3 || center > barWidth * 2 / 3) return CORNER_HOLE;
++        if (cameraCircle) return CENTER_HOLE;
++        // Without a camera path, only a box no larger than a hole is a hole. Anything wider
++        // (or touching the top edge across a wide span) is a notch the capsule cannot wrap.
++        int width = right - left;
++        return width <= maxHole && width <= (bottom - top) * 3 / 2 ? CENTER_HOLE : NOTCH;
++    }
++
++    /**
++     * The x of the capsule's anchor ({@code cameraLeftWidth} right of its left edge). For a notch
++     * the whole cameraless capsule starts {@code gap} to the right of the notch so nothing is drawn
++     * under it.
++     */
++    public static int cameraX(String kind, int barWidth, int left, int right, float cameraCenterX,
++            int cameraLeftWidth, int gap) {
++        switch (kind) {
++            case CENTER_HOLE:
++                return Float.isNaN(cameraCenterX) ? left + (right - left) / 2 : Math.round(cameraCenterX);
++            case NOTCH:
++                return right + Math.max(0, gap) + Math.max(0, cameraLeftWidth);
++            default:
++                return barWidth / 2;
++        }
++    }
++
++    /** True when the drawn capsule [start, end) overlaps the cutout box [left, right). */
++    public static boolean overlaps(int start, int end, int left, int right) {
++        return right > left && end > start && start < right && left < end;
++    }
++
++    /**
++     * Bounds {@code maxWidth} so a capsule starting at {@code start} never overlaps a corner hole
++     * on either side of the bar. Center holes are wrapped intentionally; notches already start to
++     * the right of the notch via {@link #cameraX}.
++     */
++    public static int clampWidth(String kind, int start, int maxWidth, int cutLeft, int cutRight, int gap) {
++        if (maxWidth <= 0) return 0;
++        if (!CORNER_HOLE.equals(kind) || cutRight <= cutLeft) return maxWidth;
++        int pad = Math.max(0, gap);
++        if (cutLeft < start) {
++            return start < cutRight + pad ? 0 : maxWidth;
++        }
++        int limit = cutLeft - pad - start;
++        return Math.max(0, Math.min(maxWidth, limit));
 +    }
 +}
 --- /dev/null
@@ -3634,7 +3817,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,518 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -3685,6 +3868,8 @@
 +    private var capsule: IslandCapsuleView? = null
 +    private var items: List<IslandStore.Entry<IslandActivity>> = emptyList()
 +    private var selected: String? = null
++    /** Last cutout shape measured on the status bar; null until measured, reported by [state]. */
++    private var cutoutKind: String? = null
 +    private var arbiterPrimary: String? = null
 +    private var knownKeys: Set<String> = emptySet()
 +    private var card: IslandCardWindow? = null
@@ -3993,7 +4178,13 @@
 +    private fun layoutCapsuleNow() {
 +        val view = bar ?: run { IslandPresentationOwnership.show(null); return }
 +        val pill = capsule ?: run { IslandPresentationOwnership.show(null); return }
-+        if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && card != null) {
++        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
++        // Classified once per layout: the same cutout reports its kind and anchors the capsule.
++        val cutout = IslandCameraGeometry.cutout(view, dp(64).toFloat(), landscape)
++        if (view.width > 0) {
++            cutoutKind = cutout.kind
++        }
++        if (landscape && card != null) {
 +            closeCard("landscape")
 +        }
 +        // The status-bar capsule is hidden under the keyguard; there the lock screen's rules choose
@@ -4023,22 +4214,42 @@
 +        val icons = view.findViewById<View>(R.id.statusIcons)?.takeIf { it.visibility != View.GONE }?.width ?: 0
 +        // Figma 1:4742 anchors the island to the camera: the disc extends to its left and the pill
 +        // grows to its right. FrameLayout centering would include asymmetric status-bar padding,
-+        // so position from the actual display cutout path (IslandCameraGeometry.locate).
-+        val camera = IslandCameraGeometry.locate(view, dp(64).toFloat())
++        // so classify and position from the actual display cutout path via IslandCameraGeometry.locate
++        // (shared with the keyguard IslandStatusView).
++        val notchGap = dp(8)
++        val camera = IslandCameraGeometry.locate(view, cutout, notchGap) { radius, cameraless ->
++            pill.configure(view.height.coerceAtLeast(dp(16)), radius, cameraless)
++            pill.cameraOffset()
++        }
++        cutoutKind = camera.kind
 +        val cameraX = camera.x
 +        val cameraRadius = camera.radius
 +        val cameraY = camera.y
-+        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius)
 +        val cameraLeft = pill.cameraOffset()
 +        // Another live activity waits as a circle left of the disc, only where the bar has room;
 +        // the main capsule keeps its camera-anchored position either way.
++        // Beside a notch the waiting disc would sit under the notch, so only the main capsule shows.
 +        val waitingLive = live?.takeIf { status != null && showsCapsule(it) }
-+        val wantsSecondary = if (status != null) waitingLive != null else items.count { showsCapsule(it.data) } > 1
-+        val withSecondary = wantsSecondary && IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
-+            cameraX, cameraLeft + pill.leadWidth(), clock, endWidth, icons, dp(12)) > 0
++        val wantsSecondary = camera.kind != IslandCutoutLayout.NOTCH &&
++            if (status != null) waitingLive != null else items.count { showsCapsule(it.data) } > 1
++        val secondaryLeft = cameraLeft + pill.leadWidth()
++        val secondaryBudget = IslandCutoutLayout.clampWidth(
++            camera.kind, cameraX - secondaryLeft,
++            IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
++                cameraX, secondaryLeft, clock, endWidth, icons, dp(12)),
++            camera.cutoutLeft, camera.cutoutRight, notchGap,
++        )
++        val secondaryMin = kotlin.math.ceil(
++            pill.leadWidth() + IslandCapsuleGeometry.minimumEnd(pill.unit, pill.cameraRadius, pill.cameraless)
++        ).toInt()
++        val withSecondary = wantsSecondary && secondaryBudget >= secondaryMin
 +        val leftWidth = cameraLeft + if (withSecondary) pill.leadWidth() else 0
-+        val maximumWidth = IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
-+            cameraX, leftWidth, clock, endWidth, icons, dp(12))
++        val maximumWidth = IslandCutoutLayout.clampWidth(
++            camera.kind, cameraX - leftWidth,
++            IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
++                cameraX, leftWidth, clock, endWidth, icons, dp(12)),
++            camera.cutoutLeft, camera.cutoutRight, notchGap,
++        )
 +        val width = pill.layoutWidth(activity, maximumWidth, withSecondary)
 +        if (width == 0) {
 +            IslandPresentationOwnership.show(null)
@@ -4102,7 +4313,7 @@
 +    override fun state(): JSONObject {
 +        val visible = capsule?.takeIf { it.visibility == View.VISIBLE && bar?.alpha != 0f && card == null }
 +        return JSONObject().put("selected", selected ?: JSONObject.NULL)
-+        .put("compactVisible", visible != null).put("reason", reason)
++        .put("compactVisible", visible != null).put("reason", reason).put("cutout", cutoutKind ?: JSONObject.NULL)
 +        .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
 +        .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
 +        .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { if (statusShown) it.key.takeIf { visible.secondary } else secondary(it)?.key } } ?: JSONObject.NULL)
@@ -4739,7 +4950,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStatusView.kt
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,153 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -4855,8 +5066,11 @@
 +            capsule.visibility = View.GONE
 +            return
 +        }
-+        val camera = IslandCameraGeometry.locate(this, 64 * density)
-+        capsule.configure(height, camera.radius)
++        val notchGap = (8 * density).toInt()
++        val camera = IslandCameraGeometry.locate(this, 64 * density, notchGap, false) { radius, cameraless ->
++            capsule.configure(height, radius, cameraless)
++            capsule.cameraOffset()
++        }
 +        capsule.statusOverlay = status.takeIf { live != null }
 +        capsule.redacted = redacted && live != null
 +        capsule.interactive = live != null
@@ -4864,7 +5078,10 @@
 +        val origin = IntArray(2)
 +        getLocationOnScreen(origin)
 +        val end = endLimitOnScreen?.let { it - origin[0] }?.coerceAtMost(width) ?: width
-+        val capsuleWidth = capsule.layoutWidth(shown, end - start, false)
++        val maxWidth = IslandCutoutLayout.clampWidth(
++            camera.kind, start, end - start, camera.cutoutLeft, camera.cutoutRight, notchGap,
++        )
++        val capsuleWidth = capsule.layoutWidth(shown, maxWidth, false)
 +        if (start < 0 || capsuleWidth == 0) {
 +            capsule.visibility = View.GONE
 +            return

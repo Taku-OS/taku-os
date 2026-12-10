@@ -4,6 +4,7 @@ import {defineCatalog, getByPath, resolvePropValue, resolveActionParam, evaluate
 import {z} from 'zod';
 import {TEXT_VARIANTS} from './feedTokens.ts';
 import {IMAGE_REFERENCE} from './imageReference.ts';
+import {presetComponents} from '../model/presets.ts';
 
 export const FEED_CATALOG = 'taku-feed-1';
 
@@ -16,6 +17,7 @@ export const ICONS = {
   check: 'icons/check.svg', clock: 'icons/clock.svg', map: 'icons/map.svg', checklist: 'icons/bulleted-list.svg',
   volume: 'icons/volume.svg', 'volume-off': 'icons/volume-off.svg', expand: 'icons/expand.svg', collapse: 'icons/collapse.svg',
   lamp: 'icons/lamp.svg', thermostat: 'icons/thermostat.svg', door: 'icons/door.svg', tv: 'icons/tv.svg', speaker: 'icons/speaker.svg',
+  star: 'icons/star.svg', wifi: 'icons/wifi.svg',
 } as const;
 export type IconName = keyof typeof ICONS;
 const iconNames = Object.keys(ICONS) as [IconName, ...IconName[]];
@@ -115,6 +117,8 @@ export const feedComponents = {
     description: 'Centered body-md text action at the end of a list ("See all", "Show less").'},
   Dots: {props: z.object({count: z.number().int().min(1).max(12), index: z.number().int().min(0).nullish(), variant: z.enum(['dot', 'pill']).optional()}), slots: [],
     description: 'Page indicator, 6dp dots; the active one is #1b1b1b.'},
+  // The same hand-designed preset cards the chat and Panels use (one definition, both catalogs).
+  ...presetComponents,
 };
 
 export const feedActions = {
@@ -238,6 +242,9 @@ function unknownField(value: unknown, parsed: unknown): boolean {
 
 export type FeedIssue = {element: string; message: string};
 
+// Built once: the validator checks a repeat on every visit, up to 8192 of them for one card.
+const RepeatSchema = z.object({statePath: z.union([z.string(), z.object({$item: z.string()}).strict()]), key: z.string().optional()}).strict();
+
 /**
  * Full `taku-feed-1` check: structural validation from json-render plus each element's prop
  * schema, its event bindings and every dispatched actionId (when `actionIds` is given).
@@ -316,7 +323,7 @@ export function validateFeedSpec(spec: unknown, state: unknown = {}, actionIds?:
       for (const child of element.children ?? []) check(child, context, emptyItem);
       return;
     }
-    const repeat = z.object({statePath: z.union([z.string(), z.object({$item: z.string()}).strict()]), key: z.string().optional()}).strict().safeParse(element.repeat);
+    const repeat = RepeatSchema.safeParse(element.repeat);
     if (!repeat.success) { add('invalid repeat'); return; }
     const path = resolveRepeatStatePath(repeat.data.statePath, context.repeatBasePath);
     if (path === undefined) { add('repeat item path is outside a repeat'); return; }

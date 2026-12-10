@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.interfaces.fabric.ReactSurface
+import com.facebook.react.runtime.ReactSurfaceImpl
 
 /**
  * Keeps one running React Native surface (`TakuFeedCard`) per visible feed card. Lazy lists
@@ -23,11 +24,31 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   fun acquire(cardId: String): View? = acquire(cardId, COMPONENT, Bundle().apply { putString("cardId", cardId) })
 
   /**
-   * The root surface of one desktop Panel page (`TakuPanel`, props `{panelId}`); null when React
-   * Native is unavailable. Each page owns this root and its subscriptions, so pages mount and
-   * release independently.
+   * The root surface of one desktop Panel page (`TakuPanel`, props `{panelId, title, insetTop,
+   * insetBottom}`, insets in dp); null when React Native is unavailable. Each page owns this root
+   * and its subscriptions, so pages mount and release independently. [title] is only shown until
+   * the root has read the panel; the insets are the page's resting scroll padding.
    */
-  fun acquirePanel(panelId: String): View? = acquire(panelKey(panelId), PANEL_COMPONENT, Bundle().apply { putString("panelId", panelId) })
+  fun acquirePanel(panelId: String, title: String, insetTop: Float, insetBottom: Float): View? =
+    acquire(panelKey(panelId), PANEL_COMPONENT, panelProps(panelId, title, insetTop, insetBottom))
+
+  /**
+   * Hands a mounted Panel page's root new props without restarting it: the insets follow the
+   * window (navigation bar arriving after the first frame, gesture or 3-button navigation,
+   * rotation, multi-window) and the title follows a rename.
+   */
+  fun updatePanel(panelId: String, title: String, insetTop: Float, insetBottom: Float) {
+    val surface = surfaces[panelKey(panelId)] as? ReactSurfaceImpl ?: return
+    runCatching { surface.updateInitProps(panelProps(panelId, title, insetTop, insetBottom)) }
+      .onFailure { Log.e(TAG, "cannot update panel $panelId", it) }
+  }
+
+  private fun panelProps(panelId: String, title: String, insetTop: Float, insetBottom: Float) = Bundle().apply {
+    putString("panelId", panelId)
+    putString("title", title)
+    putDouble("insetTop", insetTop.toDouble())
+    putDouble("insetBottom", insetBottom.toDouble())
+  }
 
   /** Stops one Panel page's root and nothing else; the page's next mount creates a fresh surface. */
   fun releasePanel(panelId: String) {
@@ -36,6 +57,18 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   }
 
   private fun panelKey(panelId: String) = "$PANEL_COMPONENT:$panelId"
+
+  /**
+   * A Home-owned root that is not a feed card or a directory Panel (My projects' page and Feed
+   * card), keyed by its component name; null when React Native is unavailable.
+   */
+  fun acquireRoot(component: String, props: Bundle = Bundle()): View? = acquire(component, component, props)
+
+  /** Detaches a Home-owned root; [stop] also ends its surface (the page left the pager window). */
+  fun releaseRoot(component: String, stop: Boolean) {
+    release(component)
+    if (stop) drop(component)
+  }
 
   private fun acquire(key: String, component: String, props: Bundle): View? {
     val reactHost = host ?: return null

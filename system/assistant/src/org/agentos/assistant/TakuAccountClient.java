@@ -19,6 +19,7 @@ interface TakuAccountClient {
     String DEFAULT_AUTH_URL = "https://auth.taku.ai";
     String DEFAULT_PUBLISHABLE_KEY = "sb_publishable_CU6CXli0rTJmPMUjZbRJVQ_9ebw7OvV";
     String DEFAULT_WORKER_URL = "https://worker.taku.ai";
+    String RELAY_STAGING_WORKER_URL = "https://taku-workers-staging.takuos.workers.dev";
 
     final class TransientAuthException extends IOException {
         TransientAuthException(String message) { super(message); }
@@ -207,6 +208,15 @@ interface TakuAccountClient {
             throw new TransientAuthException("ERR_TRANSIENT_OFFLINE");
         }
 
+        HttpResult relay(String origin, String method, String relative, JSONObject body, String token)
+                throws IOException {
+            if (!(DEFAULT_WORKER_URL.equals(origin) || RELAY_STAGING_WORKER_URL.equals(origin))
+                    || !relative.matches("/relay/v1/[a-z0-9/-]+(\\?code=[A-Z0-9-]{9})?")) {
+                throw new IOException("RELAY_INVALID_ENDPOINT");
+            }
+            return request(method, origin + relative, body, token, false);
+        }
+
         private HttpResult request(
                 String method,
                 String urlString,
@@ -245,7 +255,7 @@ interface TakuAccountClient {
                 int status = conn.getResponseCode();
                 InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
                 JSONObject json = parseJsonBody(stream);
-                return new HttpResult(status, json);
+                return new HttpResult(status, json, conn.getHeaderField("Retry-After"));
             } catch (IOException e) {
                 throw new TransientAuthException("ERR_TRANSIENT_OFFLINE", e);
             } finally {
@@ -336,13 +346,16 @@ interface TakuAccountClient {
             return value.substring(0, end);
         }
 
-        private static final class HttpResult {
+        static final class HttpResult {
             final int status;
             final JSONObject json;
 
-            HttpResult(int status, JSONObject json) {
+            final String retryAfter;
+
+            HttpResult(int status, JSONObject json, String retryAfter) {
                 this.status = status;
                 this.json = json;
+                this.retryAfter = retryAfter;
             }
         }
     }

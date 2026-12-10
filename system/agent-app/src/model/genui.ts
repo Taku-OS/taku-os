@@ -1,22 +1,31 @@
 /** V2 presentation data and stable state projections shared by every generated layout. */
 import type {Experimental_CompositionCandidate, Spec, UIElement} from '@json-render/core';
 import type {CardAssembly} from './genuiAssembly.ts';
+import {IMAGE_PATTERN, PRESETS, checkedChoices, choiceBlockId, isPresetName, type PresetDefinition, type PresetName} from './presets.ts';
 
 type Json = Record<string, unknown>;
 const record = (v: unknown): Json => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Json : {};
 const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
 const bounded = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 const id = (v: unknown): v is string => bounded(v, 64) && /^[a-z0-9-]+$/.test(v);
-const imageUrl = (v: unknown): v is string => bounded(v, 500) && (!v || /^https:\/\/\S+$/.test(v));
+/** Card images: a supplied HTTPS URL, a user's sent image or a bundled asset (presets.ts IMAGE_PATTERN). */
+const imageUrl = (v: unknown): v is string => bounded(v, 500) && (!v || IMAGE_PATTERN.test(v));
 const httpUrl = (v: unknown): v is string => bounded(v, 500) && (!v || /^https?:\/\/\S+$/.test(v));
 const uniqueIds = (values: unknown[]) => values.every(v => id(record(v).id)) && new Set(values.map(v => record(v).id)).size === values.length;
 
-export const UI_KINDS = ['metric', 'collection', 'choices', 'timeline', 'route', 'media', 'progress', 'input', 'text', 'sources', 'overlay'] as const;
+export const UI_KINDS = ['metric', 'collection', 'choices', 'timeline', 'route', 'media', 'progress', 'input', 'text', 'sources', 'overlay', 'preset'] as const;
 export type UiKind = typeof UI_KINDS[number];
+/** The roles any data can take; a preset block also needs its preset's data. */
+export const GENERIC_KINDS = UI_KINDS.filter((kind): kind is Exclude<UiKind, 'preset'> => kind !== 'preset');
 export interface UiValue {type: 'text' | 'number' | 'money' | 'boolean' | 'instant' | 'duration'; value: string | number | boolean | null; unit?: string; currency?: string; scale?: number; timeZone?: string}
 export interface UiItem {id: string; label: string; value: UiValue; detail: string; url: string; image: string; icon: string}
-export interface UiConfig {layout?: 'list' | 'horizontal' | 'table' | 'grid'; emphasis?: 'hero' | 'inline'; size?: 'full_size' | 'medium_size' | 'small_size'; group?: string; icon?: string; editor?: 'text' | 'number' | 'range' | 'toggle' | 'time'; min?: number; max?: number; step?: number; multi?: boolean; mediaType?: 'image' | 'audio' | 'video' | 'camera'; captureSource?: 'microphone' | 'playback'; language?: string; targetLanguage?: string; recordAudio?: boolean; imageFilter?: 'warm' | 'mono'; filterStrength?: number; analysisPrompt?: string}
-export interface UiBlock {id: string; kind: UiKind; title: string; text: string; value: UiValue; image: string; url: string; items: UiItem[]; config: UiConfig}
+export interface UiConfig {layout?: 'list' | 'horizontal' | 'table' | 'grid'; emphasis?: 'hero' | 'inline'; size?: 'full_size' | 'medium_size' | 'small_size'; group?: string; icon?: string; editor?: 'text' | 'number' | 'range' | 'toggle' | 'time'; min?: number; max?: number; step?: number; multi?: boolean; mediaType?: 'image' | 'audio' | 'video' | 'camera'; captureSource?: 'microphone' | 'playback'; language?: string; targetLanguage?: string; recordAudio?: boolean; imageFilter?: 'warm' | 'mono'; filterStrength?: number; analysisPrompt?: string;
+  /** A preset block's preset; fallbackFrom names the preset whose data was invalid, drawn as `list` instead. */
+  preset?: PresetName; fallbackFrom?: string;
+  /** A Panel module's own action IDs, drawn as its buttons. */
+  actions?: string[]; span?: 'full' | 'half'}
+/** data is a preset block's own data (kind preset only), checked by its component's schema. */
+export interface UiBlock {id: string; kind: UiKind; title: string; text: string; value: UiValue; image: string; url: string; items: UiItem[]; config: UiConfig; data?: Json}
 export interface UiAction {id: string; label: string; reply: string; style: 'primary' | 'secondary'; actionRef?: string}
 export interface UiRequest {version: 2; key: string; mode: 'card' | 'panel'; layout?: 'compose' | 'generate'; title: string; summary: string; blocks: UiBlock[]; actions: UiAction[]}
 export type UiLevel = 'primary' | 'cache' | 'jev' | 'llm' | 'template';
@@ -72,7 +81,10 @@ export function validUiValue(raw: unknown): raw is UiValue {
 function validConfig(raw: unknown): raw is UiConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const c = record(raw);
-  if (Object.keys(c).some(k => !['layout', 'emphasis', 'size', 'group', 'icon', 'editor', 'min', 'max', 'step', 'multi', 'mediaType', 'captureSource', 'language', 'targetLanguage', 'recordAudio', 'imageFilter', 'filterStrength', 'analysisPrompt'].includes(k))) return false;
+  if (Object.keys(c).some(k => !['layout', 'emphasis', 'size', 'group', 'icon', 'editor', 'min', 'max', 'step', 'multi', 'mediaType', 'captureSource', 'language', 'targetLanguage', 'recordAudio', 'imageFilter', 'filterStrength', 'analysisPrompt', 'preset', 'fallbackFrom', 'actions', 'span'].includes(k))) return false;
+  if (c.preset !== undefined && !isPresetName(c.preset) || c.fallbackFrom !== undefined && !bounded(c.fallbackFrom, 40)) return false;
+  if (c.actions !== undefined && (!Array.isArray(c.actions) || c.actions.length > 3 || !c.actions.every(id))) return false;
+  if (c.span !== undefined && c.span !== 'full' && c.span !== 'half') return false;
   for (const [key, options] of Object.entries({layout: ['list', 'horizontal', 'table', 'grid'], emphasis: ['hero', 'inline'], size: ['full_size', 'medium_size', 'small_size'], editor: ['text', 'number', 'range', 'toggle', 'time'], mediaType: ['image', 'audio', 'video', 'camera'], captureSource: ['microphone', 'playback'], imageFilter: ['warm', 'mono']}))
     if (c[key] !== undefined && !options.includes(String(c[key]))) return false;
   if (c.group !== undefined && !id(c.group) || c.icon !== undefined && !bounded(c.icon, 40)) return false;
@@ -111,7 +123,10 @@ export function parseUiRequest(raw: unknown): UiRequest | null {
       if (blocks === r.blocks) blocks = [...r.blocks];
       blocks[index] = b;
     }
-    if (Object.keys(b).some(k => !['id', 'kind', 'title', 'text', 'value', 'image', 'url', 'items', 'config'].includes(k))) return null;
+    if (Object.keys(b).some(k => !['id', 'kind', 'title', 'text', 'value', 'image', 'url', 'items', 'config', 'data'].includes(k))) return null;
+    // A preset block names its preset and carries an object of data; no other block has either.
+    if ((b.kind === 'preset') !== (b.data !== undefined) || (b.kind === 'preset') !== (record(b.config).preset !== undefined)
+      || b.kind === 'preset' && (!b.data || typeof b.data !== 'object' || Array.isArray(b.data))) return null;
     if (!UI_KINDS.includes(b.kind as UiKind) || !bounded(b.title, 80) || !bounded(b.text, 1000) || !validUiValue(b.value) || !imageUrl(b.image) || !httpUrl(b.url) || !validConfig(b.config) || !Array.isArray(b.items) || b.items.length > 20 || !uniqueIds(b.items)) return null;
     for (const rawItem of b.items) {
       const i = record(rawItem);
@@ -140,7 +155,7 @@ export function isStateCardItem(item: Json): boolean {
 /** Values, labels, ordering and collection cardinality never request another layout. */
 export function uiSignature(r: UiRequest): string {
   return JSON.stringify({version: 2, mode: r.mode, layout: r.layout ?? 'compose', blocks: r.blocks.map(b => ({id: b.id, kind: b.kind, type: b.value.type,
-    config: Object.fromEntries(Object.entries(b.config).filter(([k]) => ['layout', 'emphasis', 'size', 'group', 'editor', 'multi', 'mediaType', 'captureSource'].includes(k)).sort(([a], [z]) => a.localeCompare(z)))})).sort((a, b) => a.id.localeCompare(b.id)),
+    config: Object.fromEntries(Object.entries(b.config).filter(([k]) => ['layout', 'emphasis', 'size', 'group', 'editor', 'multi', 'mediaType', 'captureSource', 'preset', 'span'].includes(k)).sort(([a], [z]) => a.localeCompare(z)))})).sort((a, b) => a.id.localeCompare(b.id)),
   actions: r.actions.map(a => a.id).sort()});
 }
 export const choicePath = (blockId: string) => `/ui/collections/${blockId}/selectedItemIds`;
@@ -173,7 +188,10 @@ export function cardState(r: UiRequest, previousUi: Json = {}, hydrationEdits?: 
     }
     if (b.kind === 'choices') {
       const old = record(record(previousUi.collections)[b.id]);
-      const selected = list(old.selectedItemIds).filter((i): i is string => id(i));
+      // A checklist starts ticked as its data says; afterwards the user's ticks are kept.
+      const owner = Array.isArray(old.selectedItemIds) ? undefined : r.blocks.find(other => other.kind === 'preset' && choiceBlockId(other.id) === b.id);
+      const seeded = owner?.config.preset ? checkedChoices(owner.config.preset, owner.data) : null;
+      const selected = (seeded ?? list(old.selectedItemIds)).filter((i): i is string => id(i));
       const selectedItemIds = [...new Set(selected)].slice(0, b.config.multi ? undefined : 1);
       collections[b.id] = JSON.stringify(selectedItemIds) === JSON.stringify(old.selectedItemIds) ? old : {selectedItemIds};
     }
@@ -210,6 +228,8 @@ function blockElement(b: UiBlock): UIElement {
     case 'progress': return {type: 'Progress', props};
     case 'overlay': return {type: 'Overlay', props: {...props, image: bind(`${p}/image`)}, children: []};
     case 'text': return {type: 'Column', props: {gap: 4}, visible: {$state: `${p}/id`, eq: b.id}, children: []};
+    // A request with a preset is laid out by presetSpec; this only keeps a stray one bound.
+    case 'preset': return {type: PRESETS[b.config.preset ?? 'list'].component, props: {text: bind(`${p}/text`), data: bind(`${p}/data`)}, children: []};
   }
 }
 function actionElement(r: UiRequest, a: UiAction): UIElement {
@@ -218,8 +238,41 @@ function actionElement(r: UiRequest, a: UiAction): UIElement {
 }
 const leaf = (e: UIElement): UIElement => ({...e, children: e.children ?? []});
 
+/**
+ * A preset reply's fixed layout, identical to what the broker builds from a `preset` record: a
+ * Card without its own surface, the preset component, and one button per action as its children.
+ */
+export function presetSpec(r: UiRequest, blocks: UiBlock[]): Spec {
+  // A card holds one preset; a Panel lays out each preset block as a module with its own buttons.
+  const panel = r.mode === 'panel', modules = panel ? blocks : blocks.slice(0, 1);
+  const elements: Record<string, UIElement> = {root: {type: 'Card', props: panel ? {surface: 'none', layout: 'grid'} : {surface: 'none'}, children: []}};
+  for (const b of modules) {
+    const name = b.config.preset ?? 'list', preset: PresetDefinition = PRESETS[name], p = blockPath(b.id), key = panel ? `module-${b.id}` : 'preset';
+    const choice = preset.choices && r.blocks.find(other => other.id === choiceBlockId(b.id) && other.kind === 'choices');
+    const select = choice ? [choicePath(choice.id)] : [];
+    const actions = panel ? r.actions.filter(a => b.config.actions?.includes(a.id)) : r.actions;
+    elements.root.children!.push(key);
+    elements[key] = {type: preset.component, props: {text: bind(`${p}/text`), data: bind(`${p}/data`),
+      ...(panel ? {span: b.config.span === 'half' && preset.half ? 'half' : 'full'} : {}),
+      ...(choice ? {options: bind(`${blockPath(choice.id)}/items`), selection: {$bindState: choicePath(choice.id)}} : {})},
+    children: actions.map(a => `action-${a.id}`)};
+    for (const a of actions) {
+      const button = actionElement(r, a);
+      elements[`action-${a.id}`] = leaf({...button, props: {...button.props, ...(a.style === 'primary' ? {icon: 'sparkle'} : {})},
+        on: {press: {action: 'reply', params: {actionId: a.id, text: bind(`/data/actionsById/${a.id}/reply`), select}}}});
+    }
+  }
+  return {root: 'root', elements};
+}
+
 /** A meaningful immediate render, with one outer surface for every combination of roles. */
+/**
+ * A request's layout from its blocks alone. The broker lays out a composed reply that sends no
+ * element records the same way (MainReplyStream.autoLayout; both check composedReplyFixture.json).
+ */
 export function templateSpec(r: UiRequest): Spec {
+  const presets = r.blocks.filter(b => b.kind === 'preset');
+  if (presets.length) return presetSpec(r, presets);
   const groups = contentGroups(r), owners = new Map(groups.flatMap(g => g.members.map(b => [b.id, g.primary.id] as const)));
   const children: string[] = [], elements: Record<string, UIElement> = {
     root: {type: 'Card', props: {title: bind('/data/title'), subtitle: bind('/data/summary')}, children},
@@ -291,9 +344,11 @@ export function missingData(spec: Spec, r: UiRequest): string[] {
       case 'collection': case 'timeline': case 'route': case 'sources': return !has(`${p}/items`);
       case 'metric': return !has(`${p}/value`) || b.items.length > 0 && !has(`${p}/items`);
       case 'progress': return !has(`${p}/value`);
-      case 'media': return !has(`${p}/image`) || !has(`${p}/url`);
+      // Either of a media block's image and link shows it; a camera block has neither until capture (TAKU-555 13).
+      case 'media': return !has(`${p}/image`) && !has(`${p}/url`);
       case 'overlay': return !has(`${p}/image`) || !has(`${p}/text`);
       case 'text': return !has(`${p}/text`);
+      case 'preset': return !has(`${p}/data`);
     }
   }).map(b => `block ${b.id}`);
   const actions = new Set<string>();

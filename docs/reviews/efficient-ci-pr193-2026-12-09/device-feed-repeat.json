@@ -1,0 +1,81 @@
+{
+  "published": {
+    "id": "pr193-repeat",
+    "replaced": false
+  },
+  "read": {
+    "card": {
+      "schema": "taku.feed-card/1",
+      "expiresAt": null,
+      "pinned": false,
+      "layout": {
+        "span": "full",
+        "surface": "card"
+      },
+      "actions": {},
+      "id": "pr193-repeat",
+      "source": {
+        "id": "agent",
+        "app": "PR193 test data",
+        "icon": "asset:feed/icons/sun-dots.svg"
+      },
+      "rank": 0.99,
+      "createdAt": 1796874979439,
+      "summary": "PR193 synthetic repeated Feed rows",
+      "pin": {
+        "value": "23\u00b0",
+        "icon": {
+          "kind": "pixel",
+          "glyph": "sun"
+        }
+      },
+      "ui": {
+        "catalog": "taku-feed-1",
+        "spec": {
+          "root": "rows",
+          "elements": {
+            "rows": {
+              "type": "Column",
+              "props": {},
+              "repeat": {
+                "statePath": "/items"
+              },
+              "children": [
+                "label"
+              ]
+            },
+            "label": {
+              "type": "Text",
+              "props": {
+                "text": {
+                  "$item": "label"
+                }
+              },
+              "children": []
+            }
+          }
+        },
+        "state": {
+          "items": [
+            {
+              "label": "PR193 repeat: first row"
+            },
+            {
+              "label": "PR193 repeat: second row"
+            },
+            {
+              "label": "PR193 repeat: third row"
+            }
+          ]
+        }
+      },
+      "glance": {
+        "kind": "weather",
+        "glyph": "sun",
+        "value": "23\u00b0"
+      }
+    },
+    "pinned": false,
+    "removed": false
+  }
+}

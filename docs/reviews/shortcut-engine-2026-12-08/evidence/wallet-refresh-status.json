@@ -1,0 +1,50 @@
+{
+  "ok": true,
+  "result": {
+    "runId": "d822e05e-52a6-46e3-8979-3b772ec6289c",
+    "requestId": "05ac54bb-d4fc-4cc6-8ebd-cc50732845ea",
+    "kind": "saved",
+    "title": "QA Wallet refresh",
+    "appId": "org.taku.walletfixture/.MainActivity",
+    "effect": "appInput",
+    "status": "succeeded",
+    "createdAtMs": 1796723308078,
+    "startedAtMs": 1796723308083,
+    "finishedAtMs": 1796723314124,
+    "lastCompletedStepId": "balance",
+    "failedStepId": null,
+    "errorCode": null,
+    "interactionStatus": "acknowledged",
+    "cleanupState": "released",
+    "outputState": "available",
+    "shortcutId": "638249e3-dad4-4a42-833b-f3ebcf665f2b",
+    "revision": 1,
+    "trace": [
+      {
+        "stepId": "open",
+        "op": "launch",
+        "status": "ok",
+        "durationMs": 713,
+        "detail": "org.taku.walletfixture"
+      },
+      {
+        "stepId": "refresh",
+        "op": "click",
+        "status": "ok",
+        "durationMs": 1804
+      },
+      {
+        "stepId": "balance",
+        "op": "read",
+        "status": "ok",
+        "durationMs": 1550
+      }
+    ],
+    "outputs": {
+      "balance": {
+        "value": "$127.40",
+        "capturedAtMs": 1796723312681
+      }
+    }
+  }
+}

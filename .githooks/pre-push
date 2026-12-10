@@ -1,0 +1,36 @@
+#!/bin/bash
+# Fast checks on what this push adds, the ones CI most often failed on: the structure gate
+# (an unindexed doc, an unpinned Action), a secret scan of the outgoing commits, and ESLint
+# on the agent-app files they change. Enable once per clone with `npm run hooks`; skip a
+# single push with `git push --no-verify`.
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+zero=0000000000000000000000000000000000000000
+ranges=()
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue   # deleting a branch
+  if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+    ranges+=("${base:+$base..}$local_sha")
+  else
+    ranges+=("$remote_sha..$local_sha")
+  fi
+done
+[ ${#ranges[@]} -eq 0 ] && exit 0
+start=$(date +%s)
+python3 scripts/check_structure.py >/dev/null || { python3 scripts/check_structure.py; echo 'pre-push: structure check failed' >&2; exit 1; }
+if command -v gitleaks >/dev/null 2>&1; then
+  for range in "${ranges[@]}"; do
+    gitleaks git . --no-banner --redact=100 --log-level=error --log-opts="$range" || { echo "pre-push: secret scan found leaks in $range" >&2; exit 1; }
+  done
+else
+  echo 'pre-push: gitleaks not installed; the secret scan runs only in CI' >&2
+fi
+changed=$(for range in "${ranges[@]}"; do git diff --name-only --diff-filter=ACMR "${range%%..*}" "${range##*..}" 2>/dev/null || git diff-tree --no-commit-id --name-only -r "${range##*..}"; done |
+  sort -u | grep -E '^system/agent-app/.*\.(ts|tsx|js|jsx|cjs|mjs)$' | grep -vE '^system/agent-app/(android|ios|out|dist)/' || true)
+if [ -n "$changed" ] && [ -x system/agent-app/node_modules/.bin/eslint ]; then
+  files=$(echo "$changed" | sed 's#^system/agent-app/##' | while read -r f; do [ -f "system/agent-app/$f" ] && echo "$f"; done)
+  [ -z "$files" ] || (cd system/agent-app && node_modules/.bin/eslint --max-warnings 0 $files) || { echo 'pre-push: ESLint failed' >&2; exit 1; }
+fi
+echo "pre-push: checks passed in $(( $(date +%s) - start ))s" >&2
