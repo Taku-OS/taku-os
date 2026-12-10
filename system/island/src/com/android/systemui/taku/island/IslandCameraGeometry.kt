@@ -8,26 +8,89 @@ import android.view.View
 
 /** Visible camera geometry, distinct from DisplayCutout's padded layout exclusion rectangle. */
 internal object IslandCameraGeometry {
-    /** Camera centre in the host view's own pixels; [radius] is 0 without a centred punch hole. */
-    class Camera(val x: Int, val y: Float, val radius: Float)
-
     /**
-     * Where the island's camera circle sits inside [view]: the centred punch hole when the display
-     * has one, else the middle of the view. DisplayCutout's top rectangle is a layout exclusion
-     * (Pixel 8's 122 px box surrounds a 72.5 px hole), so the radius comes from the cutout path;
-     * missing paths and notches report no radius and the capsule draws its design camera.
+     * Cutout classification and anchor coordinates in the host view's own pixels, shared by the
+     * status-bar island ([IslandPresenter]) and keyguard ([IslandStatusView]). [radius] is 0
+     * without a centred punch hole; [cameraless] is true beside a notch.
      */
-    fun locate(view: View, maxDiameter: Float): Camera {
+    class Camera(
+        val kind: String,
+        val x: Int,
+        val y: Float,
+        val radius: Float,
+        val cameraless: Boolean,
+        val cutoutLeft: Int,
+        val cutoutRight: Int,
+    )
+
+    /** [view]'s top cutout in its own pixels, with its [IslandCutoutLayout] kind. */
+    class Cutout(
+        val kind: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        /** The centred punch hole on screen, or null. */
+        val circle: RectF?,
+        val originX: Int,
+        val originY: Int,
+    )
+
+    /** Classifies [view]'s top cutout via [IslandCutoutLayout] in [view]'s pixel coordinates. */
+    fun cutout(view: View, maxDiameter: Float, landscape: Boolean): Cutout {
         val displayCutout = view.rootWindowInsets?.displayCutout
-        val cutout = displayCutout?.boundingRectTop ?: Rect()
-        val physical = !cutout.isEmpty && cutout.centerX() in view.width / 3..view.width * 2 / 3
+        val rect = displayCutout?.boundingRectTop ?: Rect()
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-        val camera = if (physical) bounds(displayCutout?.cutoutPath, cutout, maxDiameter) else null
-        val x = if (camera != null) Math.round(camera.centerX()) - location[0]
-            else if (physical) cutout.centerX() - location[0] else view.width / 2
-        return Camera(x, camera?.let { it.centerY() - location[1] } ?: (view.height / 2f),
-            camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f)
+        val left = rect.left - location[0]
+        val top = rect.top - location[1]
+        val right = rect.right - location[0]
+        val bottom = rect.bottom - location[1]
+        val circle = if (!landscape && !rect.isEmpty) bounds(displayCutout?.cutoutPath, rect, maxDiameter) else null
+        val kind = IslandCutoutLayout.kind(
+            view.width, left, top, right, bottom,
+            circle != null, maxDiameter.toInt(), landscape,
+        )
+        return Cutout(kind, left, top, right, bottom, circle, location[0], location[1])
+    }
+
+    /**
+     * Classifies [view]'s top cutout via [IslandCutoutLayout], configures the capsule through
+     * [configureAndOffset] (which returns the capsule's anchor offset in pixels), and returns the
+     * anchor coordinates used identically on both status bar and lock screen. DisplayCutout's top
+     * rectangle is a layout exclusion (Pixel 8's 122 px box surrounds a 72.5 px hole), so a center
+     * punch hole's radius comes from the cutout path; notches use a cameraless capsule to their
+     * right ([notchGap] pixels clear).
+     */
+    fun locate(
+        view: View,
+        maxDiameter: Float,
+        notchGap: Int,
+        landscape: Boolean,
+        configureAndOffset: (radius: Float, cameraless: Boolean) -> Int,
+    ): Camera = locate(view, cutout(view, maxDiameter, landscape), notchGap, configureAndOffset)
+
+    /** [locate] for a [cutout] the caller already classified, so it is computed once per layout. */
+    fun locate(
+        view: View,
+        cutout: Cutout,
+        notchGap: Int,
+        configureAndOffset: (radius: Float, cameraless: Boolean) -> Int,
+    ): Camera {
+        val kind = cutout.kind
+        val circle = cutout.circle
+        val cameraless = kind == IslandCutoutLayout.NOTCH
+        val radius = if (kind == IslandCutoutLayout.CENTER_HOLE)
+            circle?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f else 0f
+        val y = if (kind == IslandCutoutLayout.CENTER_HOLE)
+            circle?.let { it.centerY() - cutout.originY } ?: (view.height / 2f) else view.height / 2f
+        val anchorOffset = configureAndOffset(radius, cameraless)
+        val x = IslandCutoutLayout.cameraX(
+            kind, view.width, cutout.left, cutout.right,
+            circle?.let { it.centerX() - cutout.originX } ?: Float.NaN,
+            anchorOffset, notchGap,
+        )
+        return Camera(kind, x, y, radius, cameraless, cutout.left, cutout.right)
     }
 
     fun bounds(cutoutPath: Path?, topExclusion: Rect, maxDiameter: Float): RectF? {

@@ -77,12 +77,12 @@ class VendorExclusionTests(unittest.TestCase):
         self.assertIsNone(report)
 
     def test_build_runs_it_and_artifact_check_rejects_the_app(self):
-        build = (ROOT / 'image/build.sh').read_text(encoding='utf-8')
+        build = (ROOT / 'image/devices/tokay/build.sh').read_text(encoding='utf-8')
         integrate = build.split('integrate_taku() {', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results', integrate)
         resume = build.split('phase resume-check', 1)[1].split('\nelse\n', 1)[0]
         self.assertIn('python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results --verify-only', resume)
-        verify = (ROOT / 'image/verify-artifacts.py').read_text(encoding='utf-8')
+        verify = (ROOT / 'image/devices/tokay/verify-device-artifacts.py').read_text(encoding='utf-8')
         self.assertIn("n.startswith('SYSTEM_EXT/priv-app/MoseyApp/')", verify)
 
 

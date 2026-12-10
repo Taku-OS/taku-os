@@ -128,7 +128,8 @@ The legacy `CodexHomeActivity` remains an explicit advanced-panel entry, not a H
 ASSIST candidate. Frontend launchers validate the destination certificate. `taku_home_prop`
 is a public HOME-package selector, so its SELinux read access is deliberately shared;
 this does not grant property writes. `WITH_ADB_INSECURE` appears only in the emulator product
-makefile, never the physical-device product.
+makefile, never the physical-device product; `image/release_variant.py scan` enforces this
+([release variants](release-variants.md)).
 
 Assistant `jev/*` and `account/login/*` methods (including reads and future methods)
 require `taku.root` from ordinary apps before argument parsing. `taku.control` alone
