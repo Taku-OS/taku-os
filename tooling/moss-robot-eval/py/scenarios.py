@@ -129,10 +129,15 @@ def s10_blind(s: Session, rep: int) -> None:
     s.quiet_for(8, 40)
 
 
+# The same request with only the red barrel in play (yellow and blue moved behind MOZI): detour skill
+# without the tight default layout, where any shallow detour clips the yellow or the blue barrel.
+CLEAR_DETOUR = {"pose": {"x": 105, "y": 100, "hdg": 0}, "obstacles": [{"id": 2, "x": 45, "y": 30}, {"id": 3, "x": 45, "y": 172}]}
+
 SCENARIOS = {
     "S1_forward": dict(run=s1_forward, layout=lambda rep: DEFAULT),
     "S2_left": dict(run=s2_left, layout=lambda rep: {"pose": {"x": 150, "y": 100, "hdg": S2_HEADINGS[rep % 3]}}),
     "S3_detour": dict(run=s3_detour, layout=lambda rep: DEFAULT),
+    "S3b_detour_clear": dict(run=s3_detour, layout=lambda rep: CLEAR_DETOUR),
     "S4_fall": dict(run=s4_fall, layout=lambda rep: DEFAULT),
     "S5_voice_stop": dict(run=s5_voice_stop, layout=lambda rep: CLEAR_LANE),
     "S6_estop": dict(run=s6_estop, layout=lambda rep: CLEAR_LANE),
