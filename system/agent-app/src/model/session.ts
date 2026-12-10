@@ -55,11 +55,32 @@ export interface MessageBlock {
   active: boolean;
   /** Taku's emoji reaction on a user message (Jev's choice, Figma 297:433); absent when none. */
   reaction?: string;
+  /** What a user message replies to (long press → Quote), from the runtime's quote note; absent when none. */
+  quote?: MessageQuote;
   /**
    * The turn was started by the event bus, not by a message: the binding that woke the conversation.
    * The block then carries no text, because the task service's wake text is not something the user wrote.
    */
   eventWake?: WakeFrame;
+}
+/** A quoted earlier item as a sent message carries it: what it was, its title and its text. */
+export interface MessageQuote {
+  kind: 'message' | 'reply' | 'task' | 'card';
+  id: string;
+  title?: string;
+  text: string;
+}
+
+/**
+ * The runtime's note for a quoting message (ComposerInput.appendQuote): what it replies to, the
+ * quoted item's kind and id, then the quoted text.
+ */
+const QUOTE_NOTE = /^The user's message replies to (?:their earlier message|an earlier reply from Taku|the (?:task|card) "(.*)"|the task|the card) \(quote: (message|reply|task|card), id: ([A-Za-z0-9_.:/@-]{1,200})\)\. Quoted:\n([\s\S]*)$/;
+
+export function parseQuoteNote(value: string): MessageQuote | null {
+  const match = QUOTE_NOTE.exec(value);
+  if (!match) return null;
+  return {kind: match[2] as MessageQuote['kind'], id: match[3], ...(match[1] ? {title: match[1]} : {}), text: match[4]};
 }
 export interface PendingQuestion {
   key: string;
@@ -106,6 +127,16 @@ export interface ThreadSummary {
   title: string;
   preview: string;
   updatedAt: number;
+  /** The user's most recent message ('' before the broker has seen one; the list then shows `preview`). */
+  lastUserText: string;
+  /** The opening of the AI's latest final answer, one line ('' when the broker has none). */
+  lastReplyText: string;
+  /** When the conversation last changed for its reader: its latest message or reply (ms; 0 when unknown). */
+  activityAt: number;
+  /** The AI finished a reply the user has not read yet (broker ThreadActivity). */
+  unread: boolean;
+  /** The runtime is working in this conversation right now. */
+  working: boolean;
 }
 export interface WorkspaceView {
   threadId: string;
@@ -123,6 +154,8 @@ export const record = (v: unknown): Json => v !== null && typeof v === 'object' 
 export const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
 export const string = (v: unknown): string => typeof v === 'string' ? v : '';
 const label = (v: unknown): string => { const s = string(v).trim(); return s === 'null' ? '' : s; };
+/** A timestamp as milliseconds: Codex times are Unix seconds, the broker's activity times milliseconds. */
+const millis = (v: unknown): number => typeof v !== 'number' || !Number.isFinite(v) || v <= 0 ? 0 : v < 100_000_000_000 ? v * 1000 : v;
 
 /**
  * The session root right after Continue was accepted: the continuation (a new, published, queued
@@ -187,14 +220,25 @@ function activity(item: Json, turnId: string, outputs: Json, index: number): Act
     ...(named?.node !== undefined ? {node: named.node} : {}), text: details.filter(Boolean).join('\n'), status: itemStatus(item)};
 }
 
+/** A running tool step (TaskStep, without its item) as an Activity, for its name. */
+export function stepActivity(step: {type: string; tool?: string; server?: string; namespace?: string}): Activity {
+  return activity({type: step.type, tool: step.tool ?? '', server: step.server ?? '', namespace: step.namespace ?? '', status: 'inProgress'}, 'step', {}, 0);
+}
+
 export function activityName(item: Activity, translate: (key: string) => string): string {
   if (item.name) return item.name;
   const title = translate(item.titleKey);
   return item.node === undefined ? title : title.replace('{node}', () => item.node || translate('remoteNode'));
 }
 
-function userContent(item: Json): {text: string; attachments: string[]; eventWake?: WakeFrame} {
+/** A sent image's stored file ID from a message attachment entry (`image:<id>`), or null. */
+export function sentImageId(attachment: string): string | null {
+  return /^image:([0-9a-fA-F-]{36})$/.exec(attachment)?.[1] ?? null;
+}
+
+function userContent(item: Json): {text: string; attachments: string[]; quote?: MessageQuote; eventWake?: WakeFrame} {
   const text: string[] = [], attachments: string[] = [];
+  let quote: MessageQuote | undefined;
   for (const content of list(item.content)) {
     const part = record(content);
     if (part.type === 'text') {
@@ -205,19 +249,23 @@ function userContent(item: Json): {text: string; attachments: string[]; eventWak
       const plugin = /^The user attached the plugin "(.*)" \(id: [A-Za-z0-9_.@:-]{1,128}\) to this message\.( Prefer this plugin's tools for this request: .*\.)?$/s.exec(value);
       // The runtime's note for a Panel update (ComposerInput.panelContext) carries the panel's card for the model only.
       const panelNote = /^The user is editing the pinned panel ".*" \(panelId: [0-9a-f-]{36}, matterId: [0-9a-f-]{36}\/[a-z0-9-]{1,64}, sourceVersion: \d{1,16}\)\. Update this panel in your reply\. Its current content:\n/.test(value);
+      const quoted = parseQuoteNote(value);
       if (attachment) attachments.push(attachment[1]);
       else if (plugin) attachments.push(`@${plugin[1]}`);
+      else if (quoted) quote = quoted;
       else if (panelNote) continue;
       else if (value) text.push(value);
     } else if (part.type === 'image' || part.type === 'localImage') {
-      // Keep attachment provenance without leaking a private local filesystem path.
-      attachments.push('image');
+      // The sent image's stored file ID (never its private path) lets the chat show it again (issue
+      // #131 F04): `image:<id>`, or plain `image` when the message names no stored file.
+      const id = /(?:\/files|\/data\/local\/agentos\/runtime)\/composer-attachments\/([0-9a-fA-F-]{36})$/.exec(string(part.path))?.[1];
+      attachments.push(id ? `image:${id}` : 'image');
     }
   }
   // The event bus's fixed opening of a wake turn (ProactiveEventContext.wakePrompt) is shown as a marker.
-  const eventWake = text.length === 1 && !attachments.length ? parseWakeFrame(text[0]) : null;
+  const eventWake = text.length === 1 && !attachments.length && !quote ? parseWakeFrame(text[0]) : null;
   if (eventWake) return {text: '', attachments, eventWake};
-  return {text: text.join('\n'), attachments};
+  return {text: text.join('\n'), attachments, ...(quote ? {quote} : {})};
 }
 
 function trimPartialSurrogate(text: string, running: boolean): string {
@@ -419,10 +467,19 @@ function supersedeCards(blocks: MessageBlock[]) {
 
 export function projectThreads(value: unknown): ThreadSummary[] {
   const root = record(value);
-  return list(root.data || root.threads).map(record).filter(t => label(t.id)).map(t => ({
-    id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview),
-    updatedAt: typeof t.updatedAt === 'number' ? t.updatedAt : 0,
-  }));
+  return list(root.data || root.threads).map(record).filter(t => label(t.id)).map(t => {
+    const updatedAt = typeof t.updatedAt === 'number' ? t.updatedAt : 0;
+    const status = typeof t.status === 'string' ? t.status : string(record(t.status).type);
+    return {
+      id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview), updatedAt,
+      lastUserText: label(t.lastUserText),
+      // The reply protocol's raw text (`@taku.reply/1` and its card JSON) is never a preview (#131 F01).
+      lastReplyText: /^(```\s*)?@taku\.reply|"catalogVersion"/.test(label(t.lastReplyText)) ? '' : label(t.lastReplyText),
+      activityAt: Math.max(millis(t.lastUserAt), millis(t.lastReplyAt), millis(updatedAt)),
+      unread: t.unread === true,
+      working: status === 'active',
+    };
+  });
 }
 
 export function projectWorkspaces(value: unknown): WorkspaceView[] {

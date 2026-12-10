@@ -19,9 +19,13 @@ public final class AgentOpenAccessPolicy {
     private static final Set<String> CONTROL_READS = Set.of(
             "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
             "taku_account/status", "taku_account_status",
+            "taku_relay/status", "taku_relay/regions", "taku_relay/quota", "taku_relay/machines", "taku_relay/client-keys",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
+
+    private static final Set<String> TRUSTED_WORKSPACES = Set.of(
+            "workspaces/list", "workspaces/inspectUi", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
 
@@ -31,7 +35,7 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("composer/") || method.startsWith("skills/")
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
-                || method.startsWith("taku_account/") || method.startsWith("taku_account_")
+                || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
@@ -39,6 +43,12 @@ public final class AgentOpenAccessPolicy {
     }
 
     public static String denial(String method, Predicate<String> allowed) {
+        return denial(method, false, allowed);
+    }
+
+    public static String denial(String method, boolean trustedCaller, Predicate<String> allowed) {
+        // Workspace leases are not bound to third-party UIDs. A scope grant cannot expose them.
+        if (TRUSTED_WORKSPACES.contains(method)) return trustedCaller ? null : "WORKSPACE_PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 }

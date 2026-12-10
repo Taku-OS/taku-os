@@ -64,7 +64,7 @@ final class NativeBridge {
         final CompletableFuture<JSONObject> result = new CompletableFuture<>();
         WorkspaceAdmissions.Ticket admission = new WorkspaceAdmissions.Ticket();
         Guard workspaceGuard;
-        boolean nativeSent, cleanup;
+        boolean nativeSent, cleanup, fromClient;
         Call(String method, JSONObject params) { this.method = method; this.params = params; }
     }
     static final WorkspaceAdmissions admissions = new WorkspaceAdmissions();
@@ -128,6 +128,7 @@ final class HarnessEnvironment {
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { return new JSONObject(); }
 }
+final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }
@@ -185,4 +186,10 @@ final class SkillCommunity {
     static JSONObject detail(String source, String name, String commit) { throw new AssertionError("Unexpected community read"); }
     static void add(String repo, String path, boolean privateRepo) { throw new AssertionError("Unexpected community write"); }
     static JSONObject install(String source, String name, String commit) { throw new AssertionError("Unexpected install"); }
+}
+
+final class ThreadActivity {
+    static JSONObject markRead(String thread, long now) {
+        throw new AssertionError("Thread activity is outside this fixture");
+    }
 }

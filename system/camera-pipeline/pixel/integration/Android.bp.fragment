@@ -1,0 +1,41 @@
+prebuilt_etc {
+    name: "taku-pixel-camera-effect-init",
+    src: "taku-camera-effect.rc",
+    filename: "taku-camera-effect.rc",
+    sub_dir: "init",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-pixel-camera-effect-config",
+    src: "config.properties",
+    filename: "config.properties",
+    sub_dir: "taku-camera-effect",
+    system_ext_specific: true,
+}
+
+cc_prebuilt_library_shared {
+    name: "taku_pixel_libtakulut",
+    stem: "libtakulut",
+    srcs: ["libtakulut.so"],
+    compile_multilib: "64",
+    system_ext_specific: true,
+    relative_install_path: "taku-camera-effect",
+    stl: "none",
+    strip: { none: true },
+    check_elf_files: true,
+    shared_libs: ["libc", "libdl", "libm"],
+}
+
+cc_prebuilt_library_shared {
+    name: "taku_pixel_libxeno_native",
+    stem: "libxeno_native",
+    srcs: ["libxeno_native.so"],
+    compile_multilib: "64",
+    system_ext_specific: true,
+    relative_install_path: "taku-camera-effect",
+    stl: "none",
+    strip: { none: true },
+    check_elf_files: true,
+    shared_libs: ["libEGL", "libGLESv2", "libandroid", "libc", "libdl", "libjnigraphics", "liblog", "libm", "libz"],
+}

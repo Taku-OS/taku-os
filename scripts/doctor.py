@@ -14,11 +14,43 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def remote_size(response):
+    """Total size from a one-byte range response, or None when the server does not say."""
+    match = re.fullmatch(r'bytes \d+-\d+/(\d+)', response.headers.get('Content-Range', '').strip())
+    if match:
+        return int(match.group(1))
+    if response.status == 200 and response.headers.get('Content-Length', '').isdigit():
+        return int(response.headers['Content-Length'])
+    return None
+
+
+def probe_asset(asset):
+    """Fetch one byte anonymously and compare the advertised size with the lock."""
+    try:
+        request = urllib.request.Request(asset['url'], headers={'Range': 'bytes=0-0', 'User-Agent': 'TakuDoctor/1'})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            response.read(1)
+            status = response.status
+            size = remote_size(response)
+    except urllib.error.HTTPError as error:
+        return False, 'Anonymous HTTP ' + str(error.code) + '; publish a permitted input or build it from source. No credentials were used.'
+    except (OSError, urllib.error.URLError):
+        return False, 'Anonymous download probe failed; check the network and asset source.'
+    if status not in (200, 206):
+        return False, 'Anonymous HTTP ' + str(status) + '; expected 200 or 206.'
+    expected = asset.get('bytes')
+    if expected is not None and size is not None and size != expected:
+        return False, ('Anonymous HTTP ' + str(status) + ', but the published file is ' + str(size) + ' bytes and the lock pins '
+                       + str(expected) + '. The release asset is truncated or was replaced; re-upload the locked bytes or rebuild from source. Do not edit the lock to match.')
+    checked = 'size matches the lock' if size is not None else 'server did not report a size'
+    return True, 'Anonymous HTTP ' + str(status) + '; ' + checked + '. Hash validation still belongs to asset preparation.'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--android', action='store_true')
     parser.add_argument('--rom', action='store_true')
-    parser.add_argument('--network', action='store_true', help='Anonymously probe locked ROM asset URLs (one byte each)')
+    parser.add_argument('--network', action='store_true', help='Anonymously probe locked ROM asset URLs (one byte each) and compare advertised sizes with the lock')
     args = parser.parse_args()
     if args.network and not args.rom:
         parser.error('--network requires --rom')
@@ -78,16 +110,7 @@ def main():
             name = asset.get('path', 'runtime asset')
             if not args.network:
                 continue
-            try:
-                request = urllib.request.Request(asset['url'], headers={'Range': 'bytes=0-0', 'User-Agent': 'TakuDoctor/1'})
-                with urllib.request.urlopen(request, timeout=15) as response:
-                    response.read(1)
-                    status = response.status
-                record(name, status in (200, 206), 'Anonymous HTTP ' + str(status) + '; checksum validation still belongs to asset preparation.')
-            except urllib.error.HTTPError as error:
-                record(name, False, 'Anonymous HTTP ' + str(error.code) + '; publish a permitted input or build it from source. No credentials were used.')
-            except (OSError, urllib.error.URLError):
-                record(name, False, 'Anonymous download probe failed; check the network and asset source.')
+            record(name, *probe_asset(asset))
     print(json.dumps({'ok': all(c['ok'] for c in checks), 'checks': checks,
                      'scope': 'Prerequisites only; not a ROM build, signature check or device acceptance.'}, indent=2))
     return 0 if all(c['ok'] for c in checks) else 1

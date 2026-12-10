@@ -6,6 +6,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 
 /** Version-pinned stdio client; owned by TaskBroker, never a second scheduler. */
 public final class CodexAppServer implements AutoCloseable {
@@ -41,6 +42,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Map<String, String> threadModels = new HashMap<>();
     private static final String EOF = "\u0000";
     private static final long TASK_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(15);
+    private static final long COMPOSER_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(90);
     private TaskStart taskStart;
 
     private static final class TaskStart {
@@ -383,6 +385,7 @@ public final class CodexAppServer implements AutoCloseable {
         NativeBridge.admissions.requireCurrent(call.admission);
         prepareExecution(call.method, call.params);
         if (call.workspaceGuard != null) call.workspaceGuard.check();
+        TakuChatMemory.request(call.method, call.params, call.fromClient, call.result);
         int id = nextId.incrementAndGet();
         NativeBridge.admissions.beforeSend(id, call.admission);
         NativeBridge.calls.put(id, call);
@@ -665,6 +668,8 @@ public final class CodexAppServer implements AutoCloseable {
                                 AgentViews.event(event);
                                 try { HarnessContext.event(event); }
                                 catch (Exception auditUnavailable) { HarnessContext.auditIncomplete = true; }
+                                try { TakuChatMemory.event(event); }
+                                catch (Exception memoryUnavailable) { }
                                 JSONObject params = event.optJSONObject("params");
                                 if (params == null
                                         || currentRequest == null
@@ -767,6 +772,11 @@ public final class CodexAppServer implements AutoCloseable {
                 AgentViews.index();
                 result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
                 SessionRemovalRuntime.filter(result);
+            } else if ("thread/activity/markRead".equals(method)) {
+                String id = params.getString("threadId");
+                if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
+                result = ThreadActivity.markRead(id, System.currentTimeMillis());
+                AgentViews.index();
             } else if ("thread/name/set".equals(method)) {
                 String id = params.getString("threadId"), name = params.getString("name").trim();
                 if (!id.matches("[a-f0-9-]{36}") || name.isEmpty() || name.length() > 120)
@@ -865,7 +875,20 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    static long executionLimitNanos(JSONObject request) {
+        // The trusted composer gateway adds this receipt to persisted user submissions.
+        // Panel continuations can also carry a receipt and keep the normal task budget.
+        boolean composer = !request.has("kind") && !request.has("panelUpdate")
+                && LIVE_UUID.matcher(request.optString("conversationId")).matches()
+                && LIVE_UUID.matcher(request.optString("composerRequestId")).matches();
+        return composer ? COMPOSER_EXECUTION_LIMIT_NANOS : TASK_EXECUTION_LIMIT_NANOS;
+    }
+
     static void run(File directory, JSONObject request) throws Exception {
+        run(directory, request, System::nanoTime);
+    }
+
+    static void run(File directory, JSONObject request, LongSupplier monotonicNanos) throws Exception {
         CodexAppServer server = shared();
         currentRequest = request;
         finalText = "";
@@ -902,6 +925,7 @@ public final class CodexAppServer implements AutoCloseable {
                     new JSONObject(request.toString()).put("replyMode", chat ? "primary" : "disabled"));
             JSONArray content = ComposerInput.text(request.getString("prompt"));
             if (request.has("panelUpdate")) ComposerInput.appendPanelContext(content, request.optString("panelContext"));
+            ComposerInput.appendQuote(content, request.optJSONObject("quote"));
             ComposerInput.appendPlugins(content, request.optJSONArray("plugins"));
             if ((!chat || request.optBoolean("includeScreenshot", false))
                     && new File(request.optString("screenshot")).isFile())
@@ -932,6 +956,9 @@ public final class CodexAppServer implements AutoCloseable {
                                 TaskBroker.read(
                                         new File(
                                                 "/system_ext/etc/agentos/task-result.schema.json"))));
+            if (chat) {
+                try { TakuChatMemory.taskTurn(request, params); } catch (Exception memoryUnavailable) { }
+            }
             JSONObject resultTurn = server.startTaskTurn(directory, request, params);
             server.freshThreads.remove(activeThread);
             activeTurn = resultTurn.getJSONObject("turn").getString("id");
@@ -952,19 +979,19 @@ public final class CodexAppServer implements AutoCloseable {
             TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.");
             // One fixed budget for the turn, including its final result. Streaming
             // messages, tool calls and user replies must not renew this deadline.
-            long deadline = System.nanoTime() + TASK_EXECUTION_LIMIT_NANOS;
+            long deadline = monotonicNanos.getAsLong() + executionLimitNanos(request);
             boolean stopped = false, timedOut = false;
             while (completion.isEmpty()) {
                 if (!stopped
                         && (new File(directory, "cancel").exists()
-                                || System.nanoTime() > deadline)) {
+                                || monotonicNanos.getAsLong() > deadline)) {
                     timedOut = !new File(directory, "cancel").exists();
                     server.interrupt(activeThread, activeTurn);
                     stopped = true;
-                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    deadline = monotonicNanos.getAsLong() + TimeUnit.SECONDS.toNanos(10);
                     TaskBroker.state(directory, request, "running", "Stopping. Completed actions will not be automatically undone.");
                 }
-                if (stopped && System.nanoTime() > deadline) {
+                if (stopped && monotonicNanos.getAsLong() > deadline) {
                     server.close();
                     shared = null;
                     throw new IOException("Stopping has not been confirmed. Check the results on your phone");

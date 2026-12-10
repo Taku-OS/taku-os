@@ -2,7 +2,9 @@
  * Plugin details (Figma 4-2, node 1482:2091) and plugin settings (4-3, node 1482:2190), both read from
  * the plugin manager's record. Details shows the skills and information the manifest provides; the
  * Settings button opens settings, where the plugin is switched on or off and its declared
- * permissions and skills are listed. Fields a manifest does not carry are left out.
+ * permissions and skills are listed. Fields a manifest does not carry are left out. A community
+ * repository entry that is not installed shows its declared capabilities, permissions and source
+ * instead, without settings.
  */
 import React, {useState} from 'react';
 import {ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View} from 'react-native';
@@ -10,6 +12,7 @@ import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {GlassMenu, PageHeader} from '../chat/ChatOverlays';
+import {GlassBackdropHost} from '../chat/GlassBackdrop';
 import {chatColors, chatType, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -59,13 +62,23 @@ export function PluginDetailScreen() {
   if (!ready) return <View style={styles.root}/>;
   const details = plugin.details;
   const skills = details ? (allSkills ? details.skills : details.skills.slice(0, SKILL_PREVIEW)) : [];
-  const information = details ? [[t('developers'), details.author], [t('version'), details.version], [t('license'), details.license]]
+  // A community entry is a listing, not an install: it shows what it declares and where it is published.
+  const listed = !!details && !details.installed;
+  // Installed or not as the Codex plugin registry says, where `taku-plugin install` puts it; nothing when unread.
+  const registry = listed ? details.registryInstalled : undefined;
+  const information = details ? [[t('developers'), details.author], [t('version'), details.version], [t('license'), details.license],
+    [t('source'), details.sourceName ?? ''], ...(registry === undefined ? [] : [[t('pluginStatus'), t(registry ? 'pluginInstalledCli' : 'notInstalled')]])]
     .filter(([, value]) => !!value && value !== 'unknown') : [];
   return <View style={styles.root}>
     <ScrollView testID="plugin-detail" contentContainerStyle={[styles.content, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
       {details ? <>
         <Identity plugin={details} language={language}/>
-        <View style={styles.section}>
+        {listed && registry !== undefined && <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>{t(registry ? 'communityInstalledNote' : 'communityInstallNote')}</Text>}
+        {listed && <>
+          <Chips title={t('capabilities')} items={details.capabilities} empty={t('noCapabilities')} language={language}/>
+          <ListCard title={t('permissions')} items={details.permissions} empty={t('noPermissions')} language={language}/>
+        </>}
+        {!listed && <View style={styles.section}>
           <SectionTitle title={t('skills')} language={language}/>
           {skills.length ? <View style={styles.chips}>
             {skills.map(skill => <View key={skill} style={styles.chip}><Text style={[chatType.bodyLg(containsChinese(skill)), styles.secondary]}>{skillLabel(skill)}</Text></View>)}
@@ -74,7 +87,7 @@ export function PluginDetailScreen() {
               <Text style={[chatType.bodyLg(), styles.secondary]}>+{details.skills.length - SKILL_PREVIEW}</Text>
             </Pressable>}
           </View> : <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>{t('noSkills')}</Text>}
-        </View>
+        </View>}
         {information.length > 0 && <View style={styles.section}>
           <SectionTitle title={t('information')} language={language}/>
           <View style={styles.infoRows}>{information.map(([label, value], index) => <React.Fragment key={label}>
@@ -88,7 +101,7 @@ export function PluginDetailScreen() {
       </> : <PageState plugin={plugin} language={language}/>}
     </ScrollView>
     <PageHeader top={insets.top} title={details?.name ?? ''} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugin-back'}}
-      right={details ? {icon: 'settings', label: t('pluginSettings'), testID: 'plugin-settings',
+      right={details?.installed ? {icon: 'settings', label: t('pluginSettings'), testID: 'plugin-settings',
         onPress: () => router.push({pathname: '/plugin-settings', params: {pluginId: details.id}})} : undefined}/>
   </View>;
 }
@@ -101,19 +114,21 @@ export function PluginSettingsScreen() {
   if (!ready) return <View style={styles.root}/>;
   const details = plugin.details;
   return <View style={styles.root}>
-    <ScrollView testID="plugin-settings-page" contentContainerStyle={[styles.content, styles.settings, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
-      {details ? <>
-        <Identity plugin={details} language={language} card/>
-        <View style={[styles.card, styles.switchRow]}>
-          <Text style={[chatType.bodyLgMedium(language === 'zh'), styles.tertiary, styles.grow]}>{t('pluginEnabled')}</Text>
-          <Switch testID="plugin-enabled" accessibilityLabel={t('pluginEnabled')} value={details.enabled === true} disabled={actions.busy}
-            onValueChange={enabled => { void actions.setEnabled(details, enabled); }}/>
-        </View>
-        {!!actions.notice && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>}
-        <ListCard title={t('permissions')} items={details.permissions} empty={t('noPermissions')} language={language}/>
-        <ListCard title={t('skills')} items={details.skills.map(skillLabel)} empty={t('noSkills')} language={language}/>
-      </> : <PageState plugin={plugin} language={language}/>}
-    </ScrollView>
+    <GlassBackdropHost style={StyleSheet.absoluteFill}>
+      <ScrollView testID="plugin-settings-page" contentContainerStyle={[styles.content, styles.settings, {paddingTop: insets.top + 64 + 8, paddingBottom: insets.bottom + 32}]}>
+        {details ? <>
+          <Identity plugin={details} language={language} card/>
+          <View style={[styles.card, styles.switchRow]}>
+            <Text style={[chatType.bodyLgMedium(language === 'zh'), styles.tertiary, styles.grow]}>{t('pluginEnabled')}</Text>
+            <Switch testID="plugin-enabled" accessibilityLabel={t('pluginEnabled')} value={details.enabled === true} disabled={actions.busy}
+              onValueChange={enabled => { void actions.setEnabled(details, enabled); }}/>
+          </View>
+          {!!actions.notice && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error]}>{actions.notice}</Text>}
+          <ListCard title={t('permissions')} items={details.permissions} empty={t('noPermissions')} language={language}/>
+          <ListCard title={t('skills')} items={details.skills.map(skillLabel)} empty={t('noSkills')} language={language}/>
+        </> : <PageState plugin={plugin} language={language}/>}
+      </ScrollView>
+    </GlassBackdropHost>
     <PageHeader top={insets.top} title={details?.name ?? ''} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'plugin-settings-back'}}
       right={details ? {icon: 'more', label: t('moreActions'), onPress: () => setMenu(true), testID: 'plugin-settings-more'} : undefined}/>
     {menu && details && <>
@@ -125,6 +140,16 @@ export function PluginSettingsScreen() {
       ]}/>
     </>}
     {actions.dialog}
+  </View>;
+}
+
+/** Outlined chips under a Space Grotesk title, as the skills row (Figma 4-2). */
+function Chips({title, items, empty, language}: {title: string; items: readonly string[]; empty: string; language: 'en' | 'zh'}) {
+  return <View style={styles.section}>
+    <SectionTitle title={title} language={language}/>
+    {items.length ? <View style={styles.chips}>
+      {items.map(item => <View key={item} style={styles.chip}><Text style={[chatType.bodyLg(containsChinese(item)), styles.secondary]}>{item}</Text></View>)}
+    </View> : <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>{empty}</Text>}
   </View>;
 }
 

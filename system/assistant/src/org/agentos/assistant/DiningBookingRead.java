@@ -3,15 +3,23 @@ package org.agentos.assistant;
 import static org.agentos.assistant.DiningPollBookingFlow.*;
 
 import android.app.ActivityManager;
+import android.app.UiAutomation;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.SystemClock;
 import android.os.UserManager;
+import android.provider.Settings;
 
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.zone.ZoneOffsetTransition;
+import java.util.List;
 import java.util.Set;
 
 /** Reads the existing reservation in the active task's broker-owned OpenTable screen. */
@@ -27,6 +35,14 @@ final class DiningBookingRead {
                     "displayId",
                     "userId",
                     "taskId");
+    // The broker bounds background work and display teardown separately.
+    private static final int RECOVERY_SOCKET_TIMEOUT_MS = 90_000;
+
+    // OpenTable 26.27.0, versionCode 2116293. This exact base APK renders a bare
+    // weekday only for future local day distances 2–6 in its confirmed details.
+    private static final DiningBookingApkAttestation WEEKDAY_FORMAT_APK =
+            new DiningBookingApkAttestation(
+                    54_877_536, "c22c164293d4ce0bc98af5420f366d3e304622233fe1e929582d4c6b6953894e");
 
     private DiningBookingRead() {}
 
@@ -37,6 +53,7 @@ final class DiningBookingRead {
                         "booking-begin-submit",
                         "booking-reconcile",
                         "booking-reconcile-date",
+                        "booking-recover",
                         "booking-safe-input")
                 .contains(args.optString("action"));
     }
@@ -59,7 +76,9 @@ final class DiningBookingRead {
             JSONObject binding = retainedBinding(watch);
             if (binding != null) request.put("binding", binding);
         }
-        return NativeClient.exchange(request);
+        return "booking-recover".equals(action)
+                ? NativeClient.exchange(request, RECOVERY_SOCKET_TIMEOUT_MS)
+                : NativeClient.exchange(request);
     }
 
     private static JSONObject retainedBinding(JSONObject watch) throws Exception {
@@ -84,7 +103,13 @@ final class DiningBookingRead {
             DiningBookingContinuation.drain(context, watch);
             return watch;
         }
-        return forward(watch, "booking-inspect").getJSONObject("watch");
+        try {
+            return forward(watch, "booking-inspect").getJSONObject("watch");
+        } catch (Exception unavailable) {
+            DiningPollBooking.noteUncertainCheckout(
+                    context, watch.getString("id"), DiningPollBooking.checkoutToken(watch));
+            throw unavailable;
+        }
     }
 
     static JSONObject reconcile(Context context, JSONObject watch, boolean dateOnly)
@@ -101,8 +126,12 @@ final class DiningBookingRead {
     static JSONObject nativeCall(Context context, JSONObject target) throws Exception {
         DiningPollSendState.cleanupTarget(target);
         String action = target.getString("action");
-        boolean navigation = "booking-safe-input".equals(action), recovery = reconciling(action);
+        boolean navigation = "booking-safe-input".equals(action);
+        boolean dedicated = "booking-recover".equals(action);
+        boolean recovery = dedicated || reconciling(action);
         if (recovery != Boolean.TRUE.equals(target.opt("readOnlyBooking"))
+                || dedicated != Boolean.TRUE.equals(target.opt("recoveryScreen"))
+                || !dedicated && target.has("recoveryScreen")
                 || !recovery && target.has("readOnlyForeground")) throw changed();
         JSONObject watch =
                 navigation
@@ -117,7 +146,8 @@ final class DiningBookingRead {
         if (recovery
                 && DiningBookingClaim.androidUser(watch, android.os.Process.myUid() / 100_000)
                         != target.getInt("userId")) throw changed();
-        if (recovery && !Boolean.TRUE.equals(target.opt("readOnlyForeground"))) {
+        if (dedicated) requireRecoveryScreen(target, watch);
+        if (recovery && !dedicated && !Boolean.TRUE.equals(target.opt("readOnlyForeground"))) {
             JSONObject retained = retainedBinding(watch);
             if (retained == null) throw changed();
             for (var it = retained.keys(); it.hasNext(); ) {
@@ -131,9 +161,131 @@ final class DiningBookingRead {
             case "booking-begin-submit" -> beginSubmit(context, target, watch, state);
             case "booking-inspect", "booking-reconcile" ->
                     inspectReceipt(context, target, watch, state);
+            case "booking-recover" -> recoverReceipt(context, target, watch, state);
             case "booking-safe-input" -> navigation(context, target, state);
             default -> throw new IOException("UNKNOWN_POLL_METHOD");
         };
+    }
+
+    private static void requireRecoveryScreen(JSONObject target, JSONObject watch) throws Exception {
+        JSONObject attempt = watch.optJSONObject("openTableSubmission");
+        if (attempt == null || !Set.of("unknown", "dispatched").contains(attempt.optString("outcome"))
+                || target.getInt("displayId") <= 0
+                || !Boolean.FALSE.equals(target.opt("readOnlyForeground"))
+                || !"dining-booking-recovery".equals(target.opt("screenKey"))
+                || !"booking-recovery".equals(target.opt("turnId"))
+                || !target.getString("bookingTaskId").equals(target.opt("requestId"))
+                || !target.optString("generation").matches("[a-f0-9-]{36}"))
+            throw changed();
+    }
+
+    private static JSONObject recoverReceipt(
+            Context context, JSONObject target, JSONObject watch, State state) throws Exception {
+        int display = target.getInt("displayId");
+        var booking = new DiningBookingRecoveryNavigation.Target(
+                state.booking().restaurant().name(),
+                watch.getString("bookingAddress"),
+                state.meal().when().toLocalDate(),
+                state.meal().when().toLocalTime(),
+                state.meal().people());
+        DiningPollUi.VerifiedReceipt read = DiningPollUi.read(ui -> {
+            RecoveryClock clock = RecoveryClock.capture(context);
+            var result = DiningBookingRecoveryNavigation.open(
+                    DiningBookingRecoveryNavigation.nativeScreen(
+                            () -> DiningPollUi.root(ui, display, "com.opentable"),
+                            () -> check(context, target, state)),
+                    booking);
+            if (!result.found()) return null;
+            return verifyReceipt(target, watch, state, result.provenDate(),
+                    date -> readRecoveryReceipt(context, target, state, ui, date, clock));
+        });
+        check(context, target, state);
+        if (read == null) return new JSONObject().put("recoveryResult", "NOT_FOUND");
+        return recordReceipt(context, target, watch, state, read);
+    }
+
+    private static DiningPollUi.VerifiedReceipt readRecoveryReceipt(
+            Context context, JSONObject target, State state, UiAutomation ui, LocalDate date,
+            RecoveryClock clock) throws Exception {
+        try {
+            return readStableReceipt(context, target, state, ui, date);
+        } catch (IOException missingDate) {
+            if (date != null || !"RECEIPT_FULL_DATE_REQUIRED".equals(missingDate.getMessage())
+                    || clock == null) {
+                throw missingDate;
+            }
+            var apk = WEEKDAY_FORMAT_APK.verify(clock.apk());
+            if (apk == null || !clock.stable(context)) throw missingDate;
+            var read = readStableReceipt(context, target, state, ui, null, clock.today());
+            if (!clock.stable(context) || !DiningBookingApkAttestation.isCurrent(apk)) throw missingDate;
+            return read;
+        }
+    }
+
+    private record RecoveryClock(Path apk, ZoneId zone, LocalDate today, long wall, long elapsed) {
+        static RecoveryClock capture(Context context) {
+            Path apk = openTableApk(context);
+            if (apk == null || !automaticTime(context)) return null;
+            long wall = System.currentTimeMillis();
+            long elapsed = SystemClock.elapsedRealtime();
+            ZoneId zone = ZoneId.systemDefault();
+            LocalDate today = Instant.ofEpochMilli(wall).atZone(zone).toLocalDate();
+            var dayStart = today.atStartOfDay(zone).toInstant();
+            ZoneOffsetTransition transition = zone.getRules().nextTransition(dayStart.minusNanos(1));
+            if (transition != null
+                    && !transition.getInstant().isAfter(today.plusDays(7).atStartOfDay(zone).toInstant())) {
+                return null;
+            }
+            return new RecoveryClock(apk, zone, today, wall, elapsed);
+        }
+
+        boolean stable(Context context) {
+            long now = System.currentTimeMillis();
+            return zone.equals(ZoneId.systemDefault())
+                    && Instant.ofEpochMilli(now).atZone(zone).toLocalDate().equals(today)
+                    && Math.abs((now - wall) - (SystemClock.elapsedRealtime() - elapsed)) <= 1_000
+                    && automaticTime(context)
+                    && apk.equals(openTableApk(context));
+        }
+
+        private static boolean automaticTime(Context context) {
+            return Settings.Global.getInt(context.getContentResolver(), Settings.Global.AUTO_TIME, 0) == 1;
+        }
+    }
+
+    private static Path openTableApk(Context context) {
+        try {
+            String source = context.getPackageManager().getApplicationInfo("com.opentable", 0).sourceDir;
+            return source == null ? null : Path.of(source);
+        } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+            return null;
+        }
+    }
+
+    private static DiningPollUi.VerifiedReceipt readStableReceipt(
+            Context context, JSONObject target, State state, UiAutomation ui, LocalDate date)
+            throws Exception {
+        return readStableReceipt(context, target, state, ui, date, null);
+    }
+
+    private static DiningPollUi.VerifiedReceipt readStableReceipt(
+            Context context, JSONObject target, State state, UiAutomation ui, LocalDate date,
+            LocalDate weekdayToday) throws Exception {
+        IOException last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            check(context, target, state);
+            try {
+                return DiningPollUi.receipt(ui, state, target.getInt("displayId"), date, weekdayToday);
+            } catch (IOException failure) {
+                if (!Set.of("DINING_RESERVATION_RECEIPT_WINDOW_UNVERIFIED",
+                                "DINING_RESERVATION_RECEIPT_DETAILS_UNAVAILABLE",
+                                "DINING_RESERVATION_RECEIPT_CHANGED")
+                        .contains(failure.getMessage())) throw failure;
+                last = failure;
+            }
+            if (attempt < 3) Thread.sleep(150);
+        }
+        throw last;
     }
 
     private static JSONObject navigationWatch(Context context, JSONObject target) throws Exception {
@@ -232,6 +384,7 @@ final class DiningBookingRead {
                                 .put("clickDispatched", true)
                                 .put("reservationVerified", false);
                     } catch (Exception failure) {
+                        DiningPollBooking.noteUncertainCheckout(context, watchId, nonce);
                         throw new IOException("BOOKING_SUBMISSION_UNKNOWN", failure);
                     }
                 });
@@ -273,17 +426,31 @@ final class DiningBookingRead {
 
     private static JSONObject inspectReceipt(
             Context context, JSONObject target, JSONObject watch, State state) throws Exception {
-        int display = target.getInt("displayId");
+        DiningPollUi.VerifiedReceipt read = DiningPollUi.read(
+                ui -> verifyReceipt(target, watch, state, null,
+                        date -> readStableReceipt(context, target, state, ui, date)));
+        return recordReceipt(context, target, watch, state, read);
+    }
+
+    @FunctionalInterface
+    private interface ReceiptReader {
+        DiningPollUi.VerifiedReceipt read(LocalDate date) throws Exception;
+    }
+
+    private static DiningPollUi.VerifiedReceipt verifyReceipt(
+            JSONObject target, JSONObject watch, State state, LocalDate listDate, ReceiptReader reader)
+            throws Exception {
         DiningPollUi.VerifiedReceipt read;
         try {
-            read = DiningPollUi.receipt(state, display);
+            read = reader.read(listDate);
         } catch (IOException failure) {
-            if (!"RECEIPT_FULL_DATE_REQUIRED".equals(failure.getMessage())) throw failure;
+            if (listDate != null || !"RECEIPT_FULL_DATE_REQUIRED".equals(failure.getMessage()))
+                throw failure;
             JSONObject proof = watch.optJSONObject("dateProof");
             if (!recentProof(proof, target, state, System.currentTimeMillis())) {
                 throw new IOException("RECEIPT_FULL_DATE_REQUIRED");
             }
-            read = DiningPollUi.receipt(state, display, LocalDate.parse(proof.getString("date")));
+            read = reader.read(LocalDate.parse(proof.getString("date")));
             if (!DiningRestaurantIdentity.sameName(
                             read.receipt().restaurantName(), proof.getString("restaurant"))
                     || !read.address().equals(proof.getString("address"))
@@ -297,13 +464,16 @@ final class DiningBookingRead {
             }
         }
         DiningPollReceiptTarget.verifyAddress(watch.optString("bookingAddress"), read.address());
+        return read;
+    }
+
+    private static JSONObject recordReceipt(
+            Context context, JSONObject target, JSONObject watch, State state, DiningPollUi.VerifiedReceipt read)
+            throws Exception {
         check(context, target, state);
-        Change confirmation = confirmed(state, read.receipt(), Instant.now());
-        watch.put("restaurantAddress", read.address())
-                .put("existingCardId", read.existingCardId())
-                .put("openTableReceiptBinding", binding(target));
-        DiningPollBooking.apply(context, watch, confirmation);
-        return new JSONObject().put("watch", watch);
+        JSONObject current = DiningPollBooking.recordReceipt(context, watch, state, read, binding(target));
+        if (!target.optBoolean("recoveryScreen")) DiningBookingContinuation.drain(context, current);
+        return new JSONObject().put("watch", current);
     }
 
     private static boolean recentProof(JSONObject proof, JSONObject target, State state, long now) {
@@ -325,12 +495,14 @@ final class DiningBookingRead {
     }
 
     private static void check(Context context, JSONObject target, State state) throws Exception {
-        if (Thread.currentThread().isInterrupted()
-                || new File(target.getString("cancelPath")).exists()
-                || context.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) {
+        if (Thread.currentThread().isInterrupted() || new File(target.getString("cancelPath")).exists())
             throw new IOException("BOOKING_RECEIPT_CANCELLED");
-        }
+        var keyguard = context.getSystemService(android.app.KeyguardManager.class);
+        if (keyguard == null || keyguard.isKeyguardLocked())
+            throw new IOException(target.optBoolean("readOnlyBooking")
+                    ? DiningBookingRecoveryPolicy.DEVICE_LOCKED : "BOOKING_RECEIPT_CANCELLED");
         boolean foreground = Boolean.TRUE.equals(target.opt("readOnlyForeground"));
+        boolean dedicated = Boolean.TRUE.equals(target.opt("recoveryScreen"));
         int display = target.optInt("displayId", -1), user = target.optInt("userId", -1);
         if (state.booking() == null
                 || !state.booking().key().equals(target.optString("bookingKey"))
@@ -343,14 +515,16 @@ final class DiningBookingRead {
                 || display < 0
                 || foreground != (display == 0)
                 || user != android.os.Process.myUid() / 100_000
-                || foreground
+                || (foreground || dedicated)
                         && (!target.optBoolean("readOnlyBooking")
                                 || !context.getSystemService(UserManager.class).isUserForeground()))
             throw changed();
         ActivityManager.RunningTaskInfo first = null;
         int visibleOpenTable = 0;
-        for (ActivityManager.RunningTaskInfo task :
-                context.getSystemService(ActivityManager.class).getRunningTasks(100)) {
+        List<?> tasks = dedicated
+                ? recoveryTasks(display) : context.getSystemService(ActivityManager.class).getRunningTasks(100);
+        for (Object entry : tasks) {
+            if (!(entry instanceof ActivityManager.RunningTaskInfo task)) throw changed();
             if (DiningPollUi.display(task) != display
                     || task.topActivity == null
                     || foreground && !task.isVisible()) continue;
@@ -365,11 +539,25 @@ final class DiningBookingRead {
         if (first.taskId != target.getInt("taskId")
                 || first.getClass().getField("userId").getInt(first) != user
                 || !"com.opentable".equals(first.topActivity.getPackageName())
-                || foreground
-                        && (visibleOpenTable != 1
-                                || first.baseActivity == null
-                                || !"com.opentable".equals(first.baseActivity.getPackageName())))
+                || (foreground || dedicated)
+                        && (first.baseActivity == null
+                                || !"com.opentable".equals(first.baseActivity.getPackageName()))
+                || foreground && visibleOpenTable != 1
+                || dedicated && (!first.isVisible()
+                        || first.baseIntent == null
+                        || !target.getString("generation").equals(first.baseIntent.getStringExtra(
+                                "org.agentos.assistant.BOOKING_RECOVERY_SCREEN"))))
             throw changed();
+    }
+
+    private static List<?> recoveryTasks(int display) throws Exception {
+        // The public ActivityManager API strips the generation extra from the base intent.
+        Object service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);
+        Object result = Class.forName("android.app.IActivityTaskManager")
+                .getMethod("getTasks", int.class, boolean.class, boolean.class, int.class)
+                .invoke(service, 100, false, true, display);
+        if (!(result instanceof List<?> orderedTasks) || orderedTasks.size() >= 100) throw changed();
+        return orderedTasks;
     }
 
     private static IOException changed() {

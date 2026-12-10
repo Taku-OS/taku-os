@@ -70,15 +70,30 @@ The two “UI Inspect” apps are offline **synthetic fixtures**, not production
 
 These review fixes landed after the tested source and are covered by host tests only, not by this device run:
 
-- Third-party Apps with `taku.root` can call `workspaces/list`, so they can obtain the lease `workspaces/inspectUi` needs. `configure` and `release` remain limited to ADB shell, system and root.
+- **Historical, superseded by the CR fix below:** Third-party Apps with `taku.root` could call `workspaces/list`, so they can obtain the lease `workspaces/inspectUi` needs. `configure` and `release` remain limited to ADB shell, system and root.
 - A top window whose App differs from the one the broker checked returns `SCREEN_CHANGED` instead of `UI_INSPECT_UNAVAILABLE`. A failed accessibility disconnect no longer replaces the read's result.
 - Home badges and `screen_status.topApp` use the same task source and both skip leftover package-installer dialogs and the Google chooser, as well as permission prompts and the AOSP resolver/chooser.
 - Image artifact checks require `bin/taku-ui-inspect` and `bin/taku-display-host`. Device and emulator inputs unpack the Codex executables with one shared helper.
 
 ## Limits and cleanup
 
-- Physical Pixel testing and the effective third-party `taku.root` allow / `taku.control` deny device matrix remain unverified. Host scope tests cover the latter policy; the device run kept central mode at deny.
+- Physical Pixel testing remains unverified. The original device run kept central mode at deny; its third-party allow policy is superseded by the 2026-12-09 CR regression below.
 - Custom-drawn/game content may expose no useful accessibility nodes. This test does not certify arbitrary apps, all races, or every possible runtime permission transition.
 - Existing development userdata was preserved/migrated during setup; this is not a signed production OTA test.
 - Both temporary fixture APKs were removed, all test workspaces released, and ADB root disabled after testing. Home, Assistant, onboarding and input-method selections match the pre-update values.
 - Earlier failed build/model attempts are diagnostic history, not passing evidence. The screenshots and results in this directory are from the final installed source above.
+
+## CR follow-up — 2026-12-09
+
+Addressed [review 6204400229](https://github.com/Taku-OS/taku-os/pull/157#pullrequestreview-6204400229) after merging main `21e634ca9`. Workspace leases are not bound to third-party UIDs, so the Provider now restricts list/inspect/configure/release to system, root, ADB shell and platform-signed components. A central `taku.root` grant cannot override this boundary. The check runs before request parsing and before Binder identity is cleared.
+
+Device verification uses a newly created, empty-data ARM64 Taku emulator (`emulator-5594`) and the rebuilt Assistant APK. The existing user's Connector emulator was untouched. [Machine-readable evidence](cr157-access-results.json):
+
+- Unsigned probe UID 10204 received real `taku.control` and `taku.root` grants through the production GUI gateway. The permission provider confirmed `allowed:true, by:manual:grant`.
+- All four workspace routes returned `WORKSPACE_PERMISSION_DENIED`; ordinary control reads still worked (5 checks).
+- Platform-signed Agent UID 10171 passed the boundary checks and successfully read the real workspace list (6 checks). ADB shell independently read the same empty list.
+- This test exposed an existing main bug: `setAppPermissionScope` was incorrectly subjected to the workspace `scope=home` validator. That validator is now limited to `getWorkspaces`, with regression tests for ordinary permission scopes.
+
+Validation: complete Assistant APK and Broker compilation; `npm run verify`; Agent UI lint/typecheck; System AI/AppPermissionPolicy tests; workspace UI, dedicated screens and native routing host suites; gateway suite (238 protocol assertions plus the other gateway checks); display wrapper (112 invocations), image artifacts (35 tests), and SELinux contract (11 tests). Agent UI remains main's published 0.5.25/code37 APK and `image/agent_ui.py check` passes; no re-pin is needed.
+
+This is component-level Binder access verification. It does not replace the earlier UI-inspection screenshots with a claim of new full-ROM, Pixel, or real-model acceptance.

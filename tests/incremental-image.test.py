@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import json
 import pathlib
+import runpy
+import subprocess
 import tempfile
 import unittest
 
@@ -43,6 +45,56 @@ class Checkpoint(unittest.TestCase):
     def verify(self):
         return incremental.verify(self.old, self.new, self.source, self.results)
 
+    def record(self, base, name, content):
+        path = base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        manifest_path = base / 'input-manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['files'] = [item for item in manifest['files'] if item['path'] != str(name)]
+        manifest['files'].append({'path': str(name), 'sha256': incremental.digest(path)})
+        manifest_path.write_text(json.dumps(manifest))
+
+    def camera_checkpoint(self, previously_enabled=True):
+        adapter_path = incremental.CAMERA_ADAPTER
+        adapter = runpy.run_path(str(ROOT / adapter_path))
+        framework = self.source / 'frameworks/av'
+        relative = adapter['CAMERA_SERVICE'] / 'CameraService.cpp'
+        original = framework / relative
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b'original\n')
+        git = ['git', '-C', str(framework), '-c', 'core.hooksPath=/dev/null']
+        subprocess.run(git + ['init', '-q', '--template='], check=True)
+        subprocess.run(git + ['add', str(relative)], check=True)
+        subprocess.run(git + ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com',
+                              'commit', '-qm', 'baseline', '--no-gpg-sign'], check=True)
+        head = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+        patch_path = adapter_path.with_name('pixel-camera-framework.patch')
+        patch = (f'diff --git a/{relative} b/{relative}\n'
+                 f'--- a/{relative}\n+++ b/{relative}\n'
+                 '@@ -1 +1 @@\n-original\n+patched\n').encode()
+        patched = b'patched\n'
+        overlays = {source.relative_to(ROOT): b'overlay fixture\n'
+                    for source in adapter['overlays']().values()}
+        lock = {'commit': head, 'patchSha256': hashlib.sha256(patch).hexdigest(),
+                'files': [{'path': str(relative), 'beforeSha256': incremental.digest(original),
+                           'afterSha256': hashlib.sha256(patched).hexdigest()}]}
+        for base in (self.old, self.new):
+            self.record(base, adapter_path, (ROOT / adapter_path).read_bytes())
+            self.record(base, patch_path, patch)
+            self.record(base, adapter_path.with_name('upstream-lock.json'), json.dumps(lock).encode())
+            for name, content in overlays.items():
+                self.record(base, name, content)
+        self.record(self.new, incremental.CAMERA_MANIFEST, b'new runtime receipt')
+        if previously_enabled:
+            self.record(self.old, incremental.CAMERA_MANIFEST, b'previous runtime receipt')
+            original.write_bytes(patched)
+            for name, source in adapter['overlays']().items():
+                destination = framework / adapter['DESTINATION'] / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(overlays[source.relative_to(ROOT)])
+        return framework / adapter['DESTINATION'], patch_path
+
     def test_taku_source_update_preserves_checkpoint(self):
         result = self.verify()
         self.assertTrue(result['compileCachePreserved'])
@@ -76,6 +128,44 @@ class Checkpoint(unittest.TestCase):
         (self.source / 'device/google/caimito-kernels/6.1/boot.img').write_bytes(b'unexpected kernel')
         with self.assertRaisesRegex(ValueError, 'Kernel checkpoint changed'):
             self.verify()
+
+    def test_camera_runtime_update_preserves_checkpoint(self):
+        self.camera_checkpoint()
+        self.assertIn(incremental.CAMERA_MANIFEST, self.verify()['changedInputs'])
+
+    def test_camera_enable_accepts_a_clean_checkpoint(self):
+        self.camera_checkpoint(previously_enabled=False)
+        self.assertTrue(self.verify()['compileCachePreserved'])
+
+    def test_changed_camera_framework_inputs_require_cold_build(self):
+        _, patch = self.camera_checkpoint()
+        bridge = pathlib.Path('system/camera-pipeline/ai-effect/native/TakuAiBridge.cpp')
+        for name in (patch, bridge):
+            with self.subTest(name=name):
+                original = (self.new / name).read_bytes()
+                self.record(self.new, name, b'changed camera input')
+                with self.assertRaisesRegex(ValueError, f'requires a cold build: {name}'):
+                    self.verify()
+                self.record(self.new, name, original)
+
+    def test_dirty_camera_framework_overlay_is_preserved(self):
+        destination, _ = self.camera_checkpoint()
+        source = destination / 'TakuAiBridge.cpp'
+        source.write_bytes(b'dirty framework overlay')
+        with self.assertRaisesRegex(ValueError, 'requires a cold build: Existing integration input differs'):
+            self.verify()
+        self.assertEqual(source.read_bytes(), b'dirty framework overlay')
+
+    def test_disabling_camera_bridge_requires_cold_build(self):
+        self.record(self.old, incremental.CAMERA_MANIFEST, b'previous runtime receipt')
+        with self.assertRaisesRegex(ValueError, 'Disabling the Pixel camera bridge requires a cold build'):
+            self.verify()
+
+    def test_default_build_accepts_camera_source_changes(self):
+        path = incremental.CAMERA_ADAPTER.with_name('pixel-camera-framework.patch')
+        self.record(self.old, path, b'previous patch')
+        self.record(self.new, path, b'new patch')
+        self.assertIn(str(path), self.verify()['changedInputs'])
 
 
 if __name__ == '__main__':

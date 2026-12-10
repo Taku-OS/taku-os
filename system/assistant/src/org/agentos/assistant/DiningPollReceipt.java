@@ -37,7 +37,7 @@ final class DiningPollReceipt {
                         + "|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\s+([0-9]{1,2})"
                         + "(?:,?\\s+([0-9]{4}))?\\s*(?:at\\s+|,\\s*)?([0-9]{1,2}):([0-9]{2})\\s*(AM|PM)?$");
 
-    private record DateTime(Integer year, int month, int day, LocalTime time) {}
+    record DateTime(Integer year, int month, int day, LocalTime time) {}
 
     private record Snapshot(int windowId, AccessibilityNodeInfo root, Receipt receipt) {}
 
@@ -85,9 +85,14 @@ final class DiningPollReceipt {
 
     static Receipt read(UiAutomation ui, int displayId, LocalDate provenDate)
             throws IOException, InterruptedException {
-        Snapshot first = snapshot(ui, displayId, provenDate);
+        return read(ui, displayId, provenDate, null);
+    }
+
+    static Receipt read(UiAutomation ui, int displayId, LocalDate provenDate, LocalDate weekdayToday)
+            throws IOException, InterruptedException {
+        Snapshot first = snapshot(ui, displayId, provenDate, weekdayToday);
         Thread.sleep(100);
-        Snapshot second = snapshot(ui, displayId, provenDate);
+        Snapshot second = snapshot(ui, displayId, provenDate, weekdayToday);
         if (first.windowId() != second.windowId()
                 || !first.root().equals(second.root())
                 || !first.receipt().equals(second.receipt()))
@@ -95,7 +100,8 @@ final class DiningPollReceipt {
         return second.receipt();
     }
 
-    private static Snapshot snapshot(UiAutomation ui, int displayId, LocalDate provenDate)
+    private static Snapshot snapshot(
+            UiAutomation ui, int displayId, LocalDate provenDate, LocalDate weekdayToday)
             throws IOException {
         List<AccessibilityWindowInfo> windows = ui.getWindowsOnAllDisplays().get(displayId);
         AccessibilityWindowInfo top = null;
@@ -135,7 +141,7 @@ final class DiningPollReceipt {
 
         List<String> texts = new ArrayList<>();
         collectText(container, top.getId(), bounds, texts, 0);
-        return new Snapshot(top.getId(), root, parse(texts, provenDate));
+        return new Snapshot(top.getId(), root, parse(texts, provenDate, weekdayToday));
     }
 
     private static void collectText(
@@ -174,6 +180,11 @@ final class DiningPollReceipt {
     }
 
     static Receipt parse(List<String> texts, LocalDate provenDate) throws IOException {
+        return parse(texts, provenDate, null);
+    }
+
+    static Receipt parse(List<String> texts, LocalDate provenDate, LocalDate weekdayToday)
+            throws IOException {
         int status = marker(texts, "Reservation confirmed", "预订已确认");
         int manage = marker(texts, "Manage booking", "管理预订");
         if (status < 1 || manage <= status + 1)
@@ -192,7 +203,21 @@ final class DiningPollReceipt {
             result = candidate;
         }
         if (result == null) throw failed("DINING_RESERVATION_RECEIPT_FIELDS_INVALID");
-        DateTime date = resolveDate(result.dateTime(), provenDate);
+        LocalDate receiptDate = provenDate;
+        if (receiptDate == null && weekdayToday != null) {
+            Relative weekday = relative(result.dateTime());
+            if (weekday != null) {
+                // The attested formatter uses a bare weekday only for days 2 through 6.
+                for (int days = 2; days <= 6; days++) {
+                    LocalDate candidate = weekdayToday.plusDays(days);
+                    if (candidate.getDayOfWeek() == weekday.day()) {
+                        receiptDate = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        DateTime date = resolveDate(result.dateTime(), receiptDate);
         return new Receipt(
                 restaurant,
                 result.dateTime(),
@@ -289,7 +314,8 @@ final class DiningPollReceipt {
         return null;
     }
 
-    private static DateTime dateTime(String value) {
+    static DateTime dateTime(String value) {
+        value = value.replace('\u00a0', ' ').replace('\u202f', ' ');
         Matcher chinese = CHINESE_DATE.matcher(value);
         Matcher english = ENGLISH_DATE.matcher(value);
         try {

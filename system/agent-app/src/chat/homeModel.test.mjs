@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {matchingChats, recentTime, shortDate} from './homeModel.ts';
+import {latestRequest, listTime, matchingChats, recentTime, shortDate} from './homeModel.ts';
 
 const threads = [
   {id: 'a', title: 'Weekend ideas', preview: 'Outdoor', updatedAt: 1793975562},
@@ -26,4 +26,23 @@ test('sidebar search times read minutes, then hours, then the short date', () =>
   assert.equal(recentTime((now - 3 * 3_600_000) / 1000, now, 'en'), '3 hrs');
   assert.equal(recentTime(now - 2 * 60_000, now, 'zh'), '2 分钟');
   assert.equal(recentTime(now - 26 * 3_600_000, now, 'en'), shortDate(now - 26 * 3_600_000, 'en'));
+});
+
+test('Task rows read the clock today, the weekday this week, then the date (Figma 0-0)', () => {
+  const now = new Date(2026, 11, 3, 15, 0).getTime(); // Thursday
+  assert.equal(listTime(new Date(2026, 11, 3, 12, 56).getTime(), now, 'en'), '12:56 PM');
+  assert.equal(listTime(new Date(2026, 11, 3, 9, 30).getTime() / 1000, now, 'en'), '9:30 AM');
+  assert.equal(listTime(new Date(2026, 11, 3, 0, 5).getTime(), now, 'en'), '12:05 AM');
+  assert.equal(listTime(new Date(2026, 11, 3, 13, 4).getTime(), now, 'zh'), '13:04');
+  assert.equal(listTime(new Date(2026, 10, 27, 18).getTime(), now, 'en'), 'Friday');
+  assert.equal(listTime(new Date(2026, 10, 27, 18).getTime(), now, 'zh'), '星期五');
+  assert.equal(listTime(new Date(2026, 10, 26, 18).getTime(), now, 'en'), shortDate(new Date(2026, 10, 26, 18).getTime(), 'en'));
+  assert.equal(listTime(0, now, 'en'), '');
+});
+
+test('a Task row shows the latest request, else the first, and search reads both', () => {
+  const row = {id: 'c', title: 'Kyoto travel plan', preview: 'Plan Kyoto', updatedAt: 1, lastUserText: 'Check the flight on Nov 2'};
+  assert.equal(latestRequest(row), 'Check the flight on Nov 2');
+  assert.equal(latestRequest({...row, lastUserText: ''}), 'Plan Kyoto');
+  assert.deepEqual(matchingChats([...threads, row], 'flight').map(t => t.id), ['c']);
 });

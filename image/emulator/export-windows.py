@@ -23,7 +23,7 @@ START = runpy.run_path(str(HERE / 'start.py'))
 WINDOWS = HERE / 'windows'
 # Receipts the build may place next to images.json (see build.sh).
 RECEIPTS = {'images.json', 'island-artifacts.json', 'assistant-pair.json', 'emulator-audio.json',
-            'default-apps.json', 'emulator-input.json'}
+            'default-apps.json', 'emulator-input.json', 'privapp-permissions.json'}
 TEXT = {'Start-Taku.ps1', 'Start-Taku.cmd', 'README.txt'}
 
 

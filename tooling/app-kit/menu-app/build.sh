@@ -53,6 +53,21 @@ case "$1" in
   *) INPUT="$PWD/$1" ;;
 esac
 export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
+uptime_ms() {
+  awk 'NR == 1 { printf "%.0f\n", $1 * 1000 }' /proc/uptime 2>/dev/null
+}
+
+report_step_time() {
+  now_ms=$(uptime_ms) || now_ms=
+  if [ -n "$step_start_ms" ] && [ -n "$now_ms" ]; then
+    printf 'Menu timing: %s %s ms\n' "$1" "$((now_ms - step_start_ms))" >&2
+  fi
+  step_start_ms=$now_ms
+}
+
+build_start_ms=$(uptime_ms) || build_start_ms=
+step_start_ms=$build_start_ms
+
 for command in dalvikvm app_process; do
   command -v "$command" >/dev/null || { echo "Missing Android build tool: $command" >&2; exit 1; }
 done
@@ -97,8 +112,10 @@ dalvikvm -Xmx512m -cp "$APP_KIT_TOOLCHAIN_DIR/d8.dex" com.android.tools.r8.D8 --
   --min-api 36 --output "$PROJECT/validation/dex" \
   $(find "$PROJECT/validation/classes" -name '*.class') >&2
 chmod a-w "$PROJECT/validation/dex/classes.dex"
+report_step_time prepare-validator
 CLASSPATH="$PROJECT/validation/dex/classes.dex" app_process /system/bin \
   org.agentos.generated.menu.MenuData "$INPUT" "$PROJECT" >&2
+report_step_time prepare-assets
 
 sed -e "s/package=\"org\.agentos\.generated\.menu\"/package=\"$PACKAGE\"/" \
   -e "s/android:targetSdkVersion=\"[0-9][0-9]*\"/android:targetSdkVersion=\"$TARGET_SDK\"/" \
@@ -109,6 +126,7 @@ for source in MainActivity RecommendationLinks; do
 done
 sh "$BUILDER" --install-only "$PROJECT" >&2
 CLEANUP_INSTALL=true
+report_step_time package-and-install
 
 APK_PACKAGE=$(LD_LIBRARY_PATH="$APP_KIT_NATIVE_DIR/lib" "$APP_KIT_NATIVE_DIR/aapt" dump badging "$PROJECT/build/app.apk" | \
   sed -n "s/^package: name='\([^']*\)'.*/\1/p")
@@ -127,4 +145,7 @@ case "$RESOLVED" in
   *) echo 'The installed menu cannot be opened from Chat' >&2; exit 1;;
 esac
 CLEANUP_INSTALL=false
+report_step_time verify-installation
+step_start_ms=$build_start_ms
+report_step_time total
 printf 'taku-menu-app:%s\n' "$PACKAGE"

@@ -75,3 +75,22 @@ test('upgrades the previously generated activity hooks without duplicating draft
   assert.equal(upgraded.match(/override fun onSaveInstanceState\(/g).length, 1);
   assert.ok(upgraded.includes('PanelLaunchIntents.restore(this, savedInstanceState)'));
 });
+
+test('release allows loopback and mDNS while debug Metro can reach LAN IPs', async () => {
+  const {readFile} = require('node:fs/promises');
+  const {join} = require('node:path');
+  const {XML} = require('@expo/config-plugins');
+  const config = async variant => {
+    const xml = await readFile(join(__dirname, '../modules/taku-agent/android/src', variant, 'res/xml/taku_network_security.xml'), 'utf8');
+    return (await XML.parseXMLAsync(xml))['network-security-config'];
+  };
+  const release = await config('main');
+  assert.equal(release['base-config'][0].$.cleartextTrafficPermitted, 'false');
+  assert.equal(release['domain-config'].length, 1);
+  const allowed = release['domain-config'][0];
+  assert.equal(allowed.$.cleartextTrafficPermitted, 'true');
+  assert.deepEqual(allowed.domain.map(d => [d._, d.$.includeSubdomains]), [['127.0.0.1', 'false'], ['localhost', 'false'], ['local', 'true']]);
+  const debug = await config('debug');
+  assert.equal(debug['base-config'][0].$.cleartextTrafficPermitted, 'true');
+  assert.equal(debug['domain-config'], undefined);
+});

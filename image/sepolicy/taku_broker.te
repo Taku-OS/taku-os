@@ -61,6 +61,11 @@ r_dir_file(taku_broker, apk_data_file)
 allow taku_broker apex_info_file:file r_file_perms;
 allow taku_broker apex_module_data_file:dir search;
 get_prop(taku_broker, { device_config_runtime_native_prop device_config_runtime_native_boot_prop odsign_prop })
+# Read-only build facts: HarnessEnvironment reports the Lineage version (custom_version_prop)
+# and every app_process child the broker starts reads the attestation build props.
+get_prop(taku_broker, { custom_version_prop build_attestation_prop })
+# TLS clients in the broker consult user-installed CA certificates, like Magpie and the worker.
+r_dir_file(taku_broker, keychain_data_file)
 r_dir_file(taku_broker, { dalvikcache_data_file apex_art_data_file })
 allow taku_broker dalvikcache_data_file:lnk_file r_file_perms;
 dontaudit taku_broker { dalvikcache_data_file apex_art_data_file }:file execute;

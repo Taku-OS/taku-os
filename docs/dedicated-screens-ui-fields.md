@@ -54,6 +54,10 @@ Saving `blockedPackages` takes effect immediately. Queued requests containing di
 
 Ticket 11 device regression: `python3 system/assistant/tests/dedicated-screens/e2e/s8.py SERIAL`, covering production RPC ownership checks, list/conversation-state consistency, configuration, and screen-close release. `s5.py` verifies return-and-resume; `s7.py` injects restart/screen-process death. Default-screen full views/chat previews have separate visual checks; a component emulator lacking `taku_display` init service cannot count these as complete-ROM cold-boot acceptance.
 
+## Caller boundary
+
+The open-access `workspaces/list`, `workspaces/inspectUi`, `workspaces/configure`, and `workspaces/release` commands accept only root, system, ADB shell, and platform-signed components. Third-party apps receive `WORKSPACE_PERMISSION_DENIED` even with a `taku.root` grant; workspace leases are not bound to their UIDs. The Provider checks the original Binder caller before parsing the request or clearing its identity.
+
 ## Per-row fields
 
 | Field | New/existing | Meaning | Feed use |

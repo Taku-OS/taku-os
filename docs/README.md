@@ -16,7 +16,8 @@ These are the engineering docs for this repository. For user-facing installation
 
 ## Reference & contracts
 
-- [Protocol](protocol.md): the 12-method developer SDK protocol and parameter schemas
+- [Protocol](protocol.md): the 13-method developer SDK protocol and parameter schemas
+- [Device capabilities](device-capabilities.md): structured `device.capabilities` probe and degraded-mode contract
 - [Versioning](versioning.md): version numbers and release rules
 - [Raw Android interfaces](raw-android-interfaces.en.md) ([pointer](raw-android-interfaces.md)): standard Android commands and system interfaces on device
 - [Android API guide](android-api-guide.md): capability catalog and Android interface guide
@@ -47,8 +48,8 @@ These are the engineering docs for this repository. For user-facing installation
 - [Panel rebuild spec](panel-rebuild-spec.md): implemented Panel contract, cutover requirements, and acceptance evidence
 - [Generative UI composition state spec](generative-ui-composition-state-spec.md): compositional state machine for generated UI surfaces
 - [Audio engine spec](audio-engine-spec.md) & [progress](audio-engine-progress.md): on-device speech, TTS, and `audio.*` sessions
-- [Dynamic Island architecture](dynamic-island-architecture.md), [developer guide](dynamic-island-developer.md) ([中文](dynamic-island-developer.zh-CN.md)), [v2 spec](dynamic-island-v2-spec.md), [handoff](dynamic-island-handoff.md), [chat handoff spec](dynamic-island-chat-handoff-spec.md), and [progress](dynamic-island-progress.md)
-- [Lock screen](lock-screen.md): lock screen integration and notification cards
+- [Dynamic Island architecture](dynamic-island-architecture.md), [developer guide](dynamic-island-developer.md) ([中文](dynamic-island-developer.zh-CN.md)), [v2 spec](dynamic-island-v2-spec.md), [handoff](dynamic-island-handoff.md), [chat handoff spec](dynamic-island-chat-handoff-spec.md), [lock screen spec](dynamic-island-lock-screen-spec.md), and [progress](dynamic-island-progress.md)
+- [Lock screen](lock-screen.md): lock screen integration and notification cards, with the [notifications developer guide](lock-screen-notifications-developer-guide.md) and [notification AI actions](notification-agent-actions.md)
 - [Taku account integration spec](taku-account-integration-spec.md) (中文): account sign-in and credential integration
 
 ## Operations, releases & testing
@@ -56,9 +57,14 @@ These are the engineering docs for this repository. For user-facing installation
 - [Release manifests](releases/README.md): Pixel 9 (`tokay`) manifests and cloud builder release pipeline
 - [Agent app releases](agent-app-releases.md): `agent-ui` release channels and historical stable registry
 - [Pixel 9 test updates](pixel9-test-updates.md): device testing and OTA verification workflow
+- [Build machines](build-machines.md): per-host CPU, memory, and Ninja/Soong machine profiles
+- [Release variants](release-variants.md): `TAKU_BUILD_VARIANT` and `TAKU_RELEASE_HARDENED` switches and leak gates
+- [L2 module sync](l2-module-sync.md): single-module platform rebuild and differential `adb sync`
 - [L3 APK push](l3-apk-push.md): fast incremental APK iteration on device/emulator
+- [Dev fastpath E2E record (2026-12-02)](dev-fastpath-e2e-2026-12-02.md): end-to-end L2/L3 verification record
 - [Google services](google-services.md): optional GMS and Play Store integration notes
 - [Acceptance](acceptance.md) & [scenario acceptance](scenario-acceptance.md): system acceptance definitions and scenario baselines
+- [OpenTable reconnect verification](dining-booking-reconnect-verification.md)
 - [Source migration](source-migration.md): upstream component migration notes
 - [Ecosystem strategy](ecosystem-strategy.md): contributor tracks and public contract principles
 

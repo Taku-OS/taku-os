@@ -4,8 +4,10 @@ import org.json.*;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -93,12 +95,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private final Map<String, String> mainSessions = new HashMap<>();
 
     /** Immutable spawn ancestry, recorded before allocation so deletion cannot erase it. */
-    private final Map<String, List<String>> sessionFamilies = new HashMap<>();
+    private final Map<String, List<String>> sessionFamilies = new ConcurrentHashMap<>();
     private final Map<String, Long> cacheTimes = new LinkedHashMap<>();
     private final Map<String, Integer> cacheRequests = new HashMap<>();
     private static final long CACHE_CHECK_MS = 60 * 60 * 1000L, CACHE_DAY_MS = 24 * CACHE_CHECK_MS;
     private volatile java.util.function.Predicate<String> removalFence = session -> false;
-    private final Set<String> endingSessions = new HashSet<>();
+    private final Set<String> endingSessions = ConcurrentHashMap.newKeySet();
 
     /** Native turns can start before they acquire an allocation. */
     private final Map<String, String> activeTurns = new HashMap<>();
@@ -131,14 +133,24 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /** How long a screen stays idle before it is closed; scripts shorten it. */
     private volatile long idleMs = IDLE_MS;
 
-    /** What a screen tool does: look, show the viewer, act, or open a held App. */
+    /** What a screen tool does on the session's execution display. */
     enum Use {
         LOOK,
         LOOK_HELD,
+        READ_LINK,
         PRESENT,
         ACT,
         ACT_HELD,
-        OPEN
+        OPEN,
+        OPEN_LINK;
+
+        boolean opensApp() {
+            return this == OPEN || this == OPEN_LINK;
+        }
+
+        boolean requiresNamedApp() {
+            return opensApp() || this == ACT_HELD || this == LOOK_HELD || this == READ_LINK;
+        }
     }
 
     private enum CompletionDisposition {
@@ -284,7 +296,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
          * The session's turn ended; its tasks are being removed. Neither the screen nor its Apps
          * are handed out yet.
          */
-        boolean releasing;
+        volatile boolean releasing;
 
         /** Persists the ownership evidence independently of the invalidated ticket marker. */
         String allocationId = "";
@@ -327,7 +339,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         String controlOwner = "agent";
 
         /** Counts every control change; a user's tap or a give-back names the one it saw. */
-        long controlRevision;
+        volatile long controlRevision;
 
         /**
          * Counts Surf releases on this allocation. A browser lease names controlRevision plus this
@@ -562,6 +574,35 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 }
         return screen == null ? new JSONObject().put("bound", false) : item(screen);
     } }
+
+    private DedicatedScreen actionScreen(String session, String turn) throws Exception {
+        DedicatedScreen screen = allowed(session, Use.ACT, "");
+        if (screen.resumeRequired || sessionUnavailable(session) || turn.isEmpty()
+                || !turn.equals(screen.turnId) || !turn.equals(activeTurns.get(session)))
+            throw new IOException("ACTION_CONTROL_CHANGED");
+        return screen;
+    }
+
+    JSONObject actionTarget(String session, String turn) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = actionScreen(session, turn);
+            return new JSONObject().put("generation", screen.generation).put("allocationId", screen.allocationId)
+                    .put("controlRevision", screen.controlRevision);
+        }
+    }
+
+    BooleanSupplier requireActionControl(String session, String turn, PhoneExecutionScreens.Screen handle, JSONObject target) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = actionScreen(session, turn);
+            long revision = target.getLong("controlRevision");
+            if (!screen.input.isHeldByCurrentThread() || !screen.key.equals(handle.screenKey)
+                    || !screen.generation.equals(handle.generation) || !screen.generation.equals(target.getString("generation"))
+                    || !screen.allocationId.equals(target.getString("allocationId"))
+                    || screen.controlRevision != revision)
+                throw new IOException("ACTION_CONTROL_CHANGED");
+            return () -> screen.controlRevision == revision && !screen.releasing && !sessionUnavailable(session);
+        }
+    }
 
     JSONObject browserLease(String session, String turnId) throws Exception {
         try (CleanupWork.Held held = lock()) {
@@ -1534,7 +1575,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     private boolean sessionUnavailable(String session) {
         if (endingSessions.contains(session)) return true;
-        List<String> chain = sessionFamilies.getOrDefault(session, List.of(session));
+        List<String> chain = sessionFamilies.getOrDefault(session, List.of());
         for (String member : chain) if (removalFence.test(member)) return true;
         if (removalFence.test(session)) return true;
         return false;
@@ -1637,9 +1678,10 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     /**
      * A screen tool for the session: only on its own screen, never the default one. LOOK needs the
-     * screen; LOOK_HELD requires the specified App but never grants Agent input. PRESENT opens the
-     * viewer for an agent-controlled screen with a held App and preserves its completion state.
-     * ACT needs an App held; ACT_HELD and OPEN need the specified App held. PRESENT and actions
+     * screen; LOOK_HELD requires the specified App but never grants Agent input. READ_LINK reads a
+     * held browser only when it is on top of an agent-controlled screen. PRESENT opens the viewer
+     * for an agent-controlled screen with a held App and preserves its completion state. ACT needs
+     * an App held; ACT_HELD, OPEN and OPEN_LINK need the specified App held. PRESENT and actions
      * require the App on top of the screen to be held (an in-App jump may have opened another one).
      *
      * <p>The same App open on the main screen or in Recents never blocks the session (the user's
@@ -1662,7 +1704,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         try (CleanupWork.Held held33 = lock()) {
             screen = allowed(session, use, pkg);
         }
-        if (use == Use.ACT_HELD || use == Use.LOOK_HELD) {
+        if (use == Use.ACT_HELD || use == Use.LOOK_HELD || use == Use.READ_LINK) {
             if (!screen.input.tryLock(3, TimeUnit.SECONDS)) throw new IOException("SCREEN_INPUT_BUSY");
         } else {
             screen.input.lockInterruptibly();
@@ -1685,23 +1727,25 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                                                     "The App on top of your screen is not one you"
                                                             + " hold. request_apps it, then use it"
                                                             + " or release_apps it to close it."));
-                if (use == Use.ACT || use == Use.ACT_HELD || use == Use.OPEN)
+                if (use == Use.READ_LINK && !Objects.equals(pkg, top))
+                    throw new IOException("BROWSER_NOT_ON_TOP: observe_background and return to the held browser first");
+                if (use == Use.ACT || use == Use.ACT_HELD || use.opensApp())
                     transition(screen, Retention.AGENT_ACTED);
             }
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             try {
                 PhoneExecutionScreens.Screen handle = screen.screenHandle();
                 JSONObject result = action.run(handle);
-                if (use == Use.OPEN && pkg != null && !pkg.isEmpty())
+                if (use.opensApp() && pkg != null && !pkg.isEmpty())
                     result = settleOpen(screen, session, turnId, pkg, now, () -> action.run(handle), result,
-                            requirePlacement);
+                            requirePlacement, use == Use.OPEN_LINK);
                 return result;
             } catch (InterruptedException stopped) {
                 throw stopped;
             } catch (Exception failed) {
                 // Asked only now: asking costs a phone-display run (about half a second)
                 // A held-app read cannot retire a workspace as a side effect of a failed read.
-                if (use == Use.LOOK_HELD || alive(screen)) throw failed;
+                if (use == Use.LOOK_HELD || use == Use.READ_LINK || alive(screen)) throw failed;
                 lost(screen);
                 throw new IOException(
                         "SCREEN_LOST: Your screen crashed; its pages are gone and your Apps are"
@@ -1835,7 +1879,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             List<PhoneTasks.Task> before,
             Launch launch,
             JSONObject result,
-            boolean requirePlacement)
+            boolean requirePlacement,
+            boolean linkOnly)
             throws Exception {
         boolean onMainBefore = false;
         for (PhoneTasks.Task t : before)
@@ -1845,7 +1890,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         // A missing task is a failure for a native turn or a required placement, so give Android
         // openSettleMs to create it first rather than judging one snapshot taken right after
         // `am start` (code review: slow-starting Apps failed with APP_NOT_OPENED_ON_SCREEN).
-        boolean judged = requirePlacement || !turnId.isEmpty();
+        boolean judged = requirePlacement || linkOnly || !turnId.isEmpty();
         for (int attempt = 0; ; attempt++) {
             List<PhoneTasks.Task> now = placed(screen, pkg, onMainBefore || judged);
             List<Integer> onMain = new ArrayList<>();
@@ -1864,11 +1909,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 // A launcher that redirects into another package still opened on this screen: as
                 // before, that is success, but it is not clearly the App asked for, so it does not
                 // keep the screen after the turn. An App that landed on another display fails.
-                if (newOnScreen) return result;
+                if (newOnScreen && !linkOnly) return result;
                 if (judged) throw new IOException("APP_NOT_OPENED_ON_SCREEN");
                 return result;
             }
-            if (attempt > 0 || PROTECTED_PACKAGES.contains(pkg))
+            // A web link must never close the user's existing main-screen browser as a fallback.
+            if (linkOnly || attempt > 0 || PROTECTED_PACKAGES.contains(pkg))
                 throw new IOException(
                         "OPEN_LANDED_ON_MAIN: "
                                 + new JSONObject()
@@ -2730,8 +2776,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         if (!readOnly && !agentControls(screen)) throw agentPaused(screen);
         if (!readOnly && screen.apps.isEmpty())
             throw new IOException("APPS_NOT_REQUESTED: call request_apps first");
-        if ((use == Use.OPEN || use == Use.ACT_HELD || use == Use.LOOK_HELD) && !screen.apps.contains(pkg))
-            throw new IOException("APP_NOT_HELD");
+        if (use.requiresNamedApp() && !screen.apps.contains(pkg)) throw new IOException("APP_NOT_HELD");
         if (use != Use.LOOK) requireAppsAllowed(screen);
         return screen;
     }

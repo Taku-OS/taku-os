@@ -1,0 +1,8 @@
+<resources>
+    <string name="dining_recovery_pending">Reservation pending confirmation</string>
+    <string name="dining_recovery_unconfirmed">Reservation could not be confirmed</string>
+    <string name="dining_recovery_pending_detail">Taku will check OpenTable when the network and device are ready.</string>
+    <string name="dining_recovery_not_found_detail">No matching reservation was found in the current OpenTable account. Your original request was not submitted again.</string>
+    <string name="dining_recovery_exhausted_detail">Taku could not verify the OpenTable receipt after several checks. The reservation is still unconfirmed.</string>
+    <string name="dining_recovery_expired_detail">The automatic check window expired. The reservation is still unconfirmed.</string>
+</resources>

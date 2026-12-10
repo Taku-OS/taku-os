@@ -4,6 +4,12 @@ import datetime
 import hashlib
 import json
 import pathlib
+import runpy
+import subprocess
+
+
+CAMERA_MANIFEST = 'out/pixel-camera-runtime/runtime-manifest.json'
+CAMERA_ADAPTER = pathlib.Path('system/camera-pipeline/pixel/framework/apply.py')
 
 
 def digest(path):
@@ -12,6 +18,39 @@ def digest(path):
         for chunk in iter(lambda: source.read(8 * 1024 * 1024), b''):
             value.update(chunk)
     return value.hexdigest()
+
+
+def verify_camera_checkpoint(previous, current, new_root, source_root):
+    previously_enabled = CAMERA_MANIFEST in previous
+    enabled = CAMERA_MANIFEST in current
+    if not enabled:
+        if previously_enabled:
+            raise ValueError('Disabling the Pixel camera bridge requires a cold build')
+        return
+
+    adapter_name = CAMERA_ADAPTER.as_posix()
+    if adapter_name not in current or (previously_enabled and previous.get(adapter_name) != current[adapter_name]):
+        raise ValueError('Pixel camera framework inputs require a cold build: ' + adapter_name)
+    adapter = runpy.run_path(str(new_root / CAMERA_ADAPTER))
+    if previously_enabled:
+        sources = [CAMERA_ADAPTER.with_name(name) for name in ('pixel-camera-framework.patch', 'upstream-lock.json')]
+        sources += [path.relative_to(new_root.resolve()) for path in adapter['overlays']().values()]
+        for path in sources:
+            name = path.as_posix()
+            if not previous.get(name) or previous[name] != current.get(name):
+                raise ValueError('Changed Pixel camera framework input requires a cold build: ' + name)
+
+    framework = source_root / 'frameworks/av'
+    try:
+        report = adapter['inspect'](framework)
+        if previously_enabled:
+            if report['state'] != 'patched' or any(
+                    not (framework / entry['destination']).is_file() for entry in report['overlays']):
+                raise ValueError('Pixel camera framework checkpoint is incomplete')
+        elif report['state'] != 'original' or adapter['has_integration'](framework):
+            raise ValueError('Unexpected Pixel camera framework integration')
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError('Pixel camera framework checkpoint requires a cold build: ' + str(error)) from error
 
 
 def verify(old_root, new_root, source_root, results):
@@ -28,13 +67,15 @@ def verify(old_root, new_root, source_root, results):
         if not previous.get(name) or previous[name] != current.get(name):
             raise ValueError('Incremental build requires the same platform/kernel lock: ' + name)
     # Earlier resume controllers were allowed to change these files without reintegration.
-    controllers = {'image/build.sh', 'image/README.md', 'image/resume-check.py', 'image/verify-artifacts.py'}
+    controllers = {'image/build.sh', 'image/README.md', 'image/resume-check.py', 'image/verify-artifacts.py',
+                   'image/core/verify-core-artifacts.py', 'image/core/core-artifacts.json', 'image/devices/tokay/verify-device-artifacts.py'}
     for name, expected in previous.items():
         if name not in controllers and digest(old_root / name) != expected:
             raise ValueError('Existing integrated input drifted: ' + name)
     for item in new['files']:
         if digest(new_root / item['path']) != item['sha256']:
             raise ValueError('New immutable snapshot differs: ' + item['path'])
+    verify_camera_checkpoint(previous, current, new_root, source_root)
     for name in ['resolved-manifest.xml', 'resolved-kernel-manifest.xml', 'kernel-artifacts.json']:
         if not (results / name).is_file():
             raise ValueError('Missing source/kernel checkpoint: ' + name)

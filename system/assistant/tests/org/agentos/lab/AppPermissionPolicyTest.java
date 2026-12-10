@@ -28,7 +28,7 @@ public final class AppPermissionPolicyTest {
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
                 "panels/continue", "matter/dispatch", "sessions/removals",
-                "interrupt", "cancelQueued", "readTaskDetail", "workspaces/list", "workspaces/inspectUi",
+                "interrupt", "cancelQueued", "readTaskDetail",
                 "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
@@ -36,6 +36,14 @@ public final class AppPermissionPolicyTest {
             })), "control-only caller must receive PERMISSION_DENIED: " + method);
             check(AgentOpenAccessPolicy.denial(method, scope -> true) == null,
                     "explicit root/local-agent access remains available: " + method);
+        }
+        for (String method : new String[]{"workspaces/list", "workspaces/inspectUi", "workspaces/configure", "workspaces/release"}) {
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> true)),
+                    "third-party root scope cannot expose cross-thread workspaces: " + method);
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "callers without explicit trusted identity fail closed: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
+                    "system, shell and platform-signed callers retain direct access: " + method);
         }
         for (String method : new String[]{"readSystemAi", "requests/list", "requests/read", "accounts/read",
                 "accounts/keys", "accounts/agyRead", "taku_account/status", "taku_account_status",
@@ -209,7 +217,46 @@ public final class AppPermissionPolicyTest {
         rootStore.setMode("deny", null, "ui", catalog);
         check(!rootStore.isRootAllowedForUid(10050), "deny mode closes the root socket");
 
-        // 6. Fail-closed on corrupt file.
+        // 6. Availability peeks: the same verdict as check, but no audit event and no file write.
+        File peekFile = new File(dir, "peek.json");
+        AppPermissionPolicy.Store peeks = new AppPermissionPolicy.Store(peekFile,
+                (a, scope) -> { throw new AssertionError("a peek never runs the Auto review"); });
+        JSONObject habit = catalog.getJSONObject(0);
+        peeks.setMode("manual", null, "ui", catalog);
+        peeks.setScope("com.user.habit", "memory.read", true, "ui", catalog);
+        String saved = Files.readString(peekFile.toPath());
+        long modified = peekFile.lastModified();
+        for (int i = 0; i < 50; i++) {
+            JSONObject peek = peeks.peek(habit, "taku.agent.invoke");
+            check(!peek.getBoolean("allowed") && "manual:unset".equals(peek.getString("by"))
+                    && "manual".equals(peek.getString("mode")), "peek verdict");
+        }
+        check(peeks.peek(habit, "memory.read").getBoolean("allowed"), "peek sees grants");
+        check(saved.equals(Files.readString(peekFile.toPath())) && modified == peekFile.lastModified(),
+                "peeks never write the policy file");
+        check(peeks.snapshot(catalog, "").getJSONArray("recentEvents").length() == 0, "peeks are not audited");
+        AppPermissionPolicy.Store previous = AppPermissionPolicy.store;
+        JSONObject control;
+        try {
+            AppPermissionPolicy.store = peeks;
+            control = AppPermissionPolicy.control(new JSONObject().put("action", "check").put("audit", false)
+                    .put("scope", "taku.agent.invoke").put("app", habit), 1000);
+        } finally {
+            AppPermissionPolicy.store = previous;
+        }
+        check(!control.getBoolean("allowed"), "control routes audit:false to the peek");
+        check(peeks.snapshot(catalog, "").getJSONArray("recentEvents").length() == 0, "still nothing recorded");
+        peeks.check(habit, "taku.agent.invoke");
+        JSONArray events = peeks.snapshot(catalog, "").getJSONArray("recentEvents");
+        check(events.length() == 1 && "denied".equals(events.getJSONObject(0).getString("decision")),
+                "a real access decision is recorded once");
+        peeks.setMode("auto", null, "ui", catalog);
+        check("auto:unreviewed".equals(peeks.peek(catalog.getJSONObject(1), "taku.control").getString("by")),
+                "an unreviewed app in Auto mode is not reviewed by a peek");
+        check(!peeks.peek(app("com.user.habit", "Habit", "evil", "evil:1:1", false), "memory.read").getBoolean("allowed"),
+                "a re-signed package fails the peek too");
+
+        // 7. Fail-closed on corrupt file.
         Files.writeString(policyFile.toPath(), "{corrupt json");
         check(!store.check(catalog.getJSONObject(0), "taku.control").getBoolean("allowed"),
                 "corrupt policy file must fail closed");

@@ -1,4 +1,5 @@
 /(system_ext|system/system_ext)/bin/taku-netguard                    u:object_r:taku_netguard_exec:s0
+/(system_ext|system/system_ext)/bin/taku-data-owner                 u:object_r:taku_data_owner_exec:s0
 /(system_ext|system/system_ext)/bin/taku-runtime-start               u:object_r:taku_runtime_exec:s0
 /(system_ext|system/system_ext)/bin/magpie                           u:object_r:taku_magpie_exec:s0
 /(system_ext|system/system_ext)/bin/taku-magpie-gate                 u:object_r:taku_magpie_exec:s0
@@ -11,3 +12,4 @@
 /data/local/agentos/private(/.*)?                                    u:object_r:taku_secret_file:s0
 /(system_ext|system/system_ext)/bin/taku-ui-inspect u:object_r:taku_ui_inspect_exec:s0
 /(system_ext|system/system_ext)/bin/taku-display-host u:object_r:taku_display_host_exec:s0
+/(system_ext|system/system_ext)/bin/taku-display-migrate              u:object_r:taku_display_migrate_exec:s0

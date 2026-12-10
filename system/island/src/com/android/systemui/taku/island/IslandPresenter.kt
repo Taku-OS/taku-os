@@ -3,7 +3,6 @@ package com.android.systemui.taku.island
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Rect
 import android.os.Handler
 import android.os.SystemClock
 import android.view.Display
@@ -24,6 +23,9 @@ import com.android.systemui.statusbar.phone.PhoneStatusBarView
 import com.android.systemui.statusbar.policy.KeyguardStateController
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -38,6 +40,7 @@ class IslandPresenter @Inject constructor(
     private val keyguard: KeyguardStateController,
     private val headsUp: HeadsUpManager,
     private val foreground: IslandForeground,
+    private val lock: IslandLockStatus,
     @Main private val handler: Handler,
     @Application private val scope: CoroutineScope,
 ) : IslandPresentation {
@@ -45,6 +48,8 @@ class IslandPresenter @Inject constructor(
     private var capsule: IslandCapsuleView? = null
     private var items: List<IslandStore.Entry<IslandActivity>> = emptyList()
     private var selected: String? = null
+    /** Last cutout shape measured on the status bar; null until measured, reported by [state]. */
+    private var cutoutKind: String? = null
     private var arbiterPrimary: String? = null
     private var knownKeys: Set<String> = emptySet()
     private var card: IslandCardWindow? = null
@@ -52,6 +57,8 @@ class IslandPresenter @Inject constructor(
     private var cardRevision = -1L
     private var reason = "startup"
     private var automatic = false
+    /** The capsule currently draws the lock status instead of an activity. */
+    private var statusShown = false
     /** Keys whose heads-up the island replaces right now; read by the interruption filter. */
     @Volatile private var presentable: Set<String> = emptySet()
     // Consume an accepted alert window once, not once per notification revision. Quiet updates,
@@ -59,6 +66,21 @@ class IslandPresenter @Inject constructor(
     private val alertedUntil = mutableMapOf<String, Long>()
     private data class Relocated(val view: View, val parent: ViewGroup, val index: Int, val params: ViewGroup.LayoutParams)
     private val relocated = mutableListOf<Relocated>()
+
+    /**
+     * What the lock screen draws. The status bar's window is under the keyguard, so the lock screen
+     * hosts its own views for the same island (system/lockscreen: [IslandStatusView] for the capsule,
+     * [IslandLockScreenCard] for the card). [activity] is the selected activity the lock screen may
+     * show; [redacted] limits it to its glyph; [card] is the pinned card: [activity]'s own, or, while
+     * [activity] has a capsule only (Taku AI work), the card of the first activity that has one
+     * ([IslandLockScreenPolicy.cardKey]). The capsule draws [activity] unless it is [card].
+     */
+    data class LockScreen(val activity: IslandActivity? = null, val redacted: Boolean = false, val card: IslandActivity? = null)
+    private val lockScreenState = MutableStateFlow(LockScreen())
+    val lockScreen: StateFlow<LockScreen> = lockScreenState.asStateFlow()
+    /** Lock-screen cards the user folded; they stay folded until the keyguard goes or a new alert. */
+    private val folded = mutableSetOf<String>()
+
     private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCapsule() }
 
     fun start() {
@@ -74,6 +96,8 @@ class IslandPresenter @Inject constructor(
                 if (keyguard.isShowing) collapse("keyguard")
                 layoutCapsule()
             }
+            // Authentication changes what the lock screen may show.
+            override fun onUnlockedChanged() = layoutCapsule()
         })
         headsUp.addListener(object : OnHeadsUpChangedListener {
             override fun onHeadsUpStateChanged(entry: com.android.systemui.statusbar.notification.collection.NotificationEntry, isHeadsUp: Boolean) {
@@ -90,6 +114,7 @@ class IslandPresenter @Inject constructor(
                 layoutCapsule()
             }
         }
+        scope.launch { lock.state.collect { layoutCapsule() } }
     }
 
     fun attach(view: PhoneStatusBarView) {
@@ -97,11 +122,12 @@ class IslandPresenter @Inject constructor(
         detach()
         bar = view
         capsule = IslandCapsuleView(view.context,
-            tap = { if (card != null) invoke("collapse", null) else selected?.let { invoke("tap", it) } },
-            longPress = { selected?.let { invoke("expand", it) } },
+            // The open padlock has no card or app: any gesture on it just ends it early.
+            tap = { if (statusShown) lock.dismiss() else if (card != null) invoke("collapse", null) else selected?.let { invoke("tap", it) } },
+            longPress = { if (!statusShown) selected?.let { invoke("expand", it) } },
             // One activity: nothing to switch to, and no error toast for the gesture.
-            next = { engine.command("next", null, null) },
-            hide = { selected?.let { invoke("dismiss", it) } },
+            next = { if (statusShown) lock.dismiss() else engine.command("next", null, null) },
+            hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
         )
         view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
         view.addOnLayoutChangeListener(layout)
@@ -157,6 +183,12 @@ class IslandPresenter @Inject constructor(
         layoutCapsule()
         if (first != null && first.alertUntil > SystemClock.elapsedRealtime() && alertedUntil[first.key] != first.alertUntil) {
             alertedUntil[first.key] = first.alertUntil
+            // On the lock screen an alert pins the activity's card again; nothing times it out there.
+            if (keyguard.isShowing && engine.lockScreenExposure(first.data) != IslandLockScreenPolicy.HIDDEN) {
+                folded.remove(first.key)
+                selected = first.key
+                layoutCapsule()
+            }
             // The app in front already shows its own news; its alert neither expands nor waits.
             if (card == null && canExpand() && !foreground.suppresses(first.data)) {
                 selected = first.key
@@ -181,7 +213,7 @@ class IslandPresenter @Inject constructor(
 
     /** Swipe left: the next activity that can show a capsule, wrapping around. */
     override fun next(): Boolean {
-        val candidates = items.filter { showsCapsule(it.data) }
+        val candidates = if (keyguard.isShowing) lockScreenCandidates(lockScreenExposures()) else items.filter { showsCapsule(it.data) }
         if (candidates.size < 2) return false
         val index = candidates.indexOfFirst { it.key == selected }.coerceAtLeast(0)
         return select(candidates[(index + 1) % candidates.size].key)
@@ -200,6 +232,15 @@ class IslandPresenter @Inject constructor(
 
     override fun expand(key: String): Boolean {
         val item = items.find { it.key == key } ?: return false
+        if (item.data.capsuleOnly) return false
+        if (keyguard.isShowing) {
+            // The lock screen pins the card in its own column; only content it may show in full.
+            if (!item.data.compactVisible || engine.lockScreenExposure(item.data) != IslandLockScreenPolicy.FULL) return false
+            selected = key
+            folded.remove(key)
+            layoutCapsule()
+            return lockScreenState.value.card?.key == key
+        }
         if (!canExpand()) return false
         selected = key
         if (cardKey == key && card != null) { automatic = false; return true }
@@ -240,10 +281,52 @@ class IslandPresenter @Inject constructor(
 
     override fun collapse(reason: String) {
         closeCard(reason)
+        // An Agent's collapse folds the lock screen's pinned card, as the card's own handle does.
+        if (reason == "agent") lockScreenState.value.card?.let { folded.add(it.key) }
         layoutCapsule()
     }
 
-    override fun expandedKey(): String? = cardKey.takeIf { card != null }
+    /** The lock screen card's handle, swipe up or Close button. */
+    fun foldLockScreenCard() {
+        val pinned = lockScreenState.value.card ?: return
+        folded.add(pinned.key)
+        reason = "lock_screen_folded"
+        layoutCapsule()
+    }
+
+    override fun expandedKey(): String? = cardKey.takeIf { card != null } ?: lockScreenState.value.card?.key
+
+    /** [IslandLockScreenPolicy] exposure of every capsule-capable activity, computed once per pass. */
+    private fun lockScreenExposures(): Map<String, Int> =
+        items.filter { it.data.compactVisible }.associate { it.key to engine.lockScreenExposure(it.data) }
+
+    /** Activities the lock screen may show at all, in island order. */
+    private fun lockScreenCandidates(exposures: Map<String, Int>) = items.filter {
+        (exposures[it.key] ?: IslandLockScreenPolicy.HIDDEN) != IslandLockScreenPolicy.HIDDEN
+    }
+
+    private fun layoutLockScreen() {
+        if (!keyguard.isShowing) {
+            folded.clear()
+            lockScreenState.value = LockScreen()
+            return
+        }
+        val exposures = lockScreenExposures()
+        val candidates = lockScreenCandidates(exposures)
+        val current = candidates.find { it.key == selected } ?: candidates.firstOrNull()
+        if (current == null) {
+            lockScreenState.value = LockScreen()
+            return
+        }
+        // The lock screen's choice is the island's selection: taps, `next` and Agents act on it.
+        selected = current.key
+        val full = exposures[current.key] == IslandLockScreenPolicy.FULL
+        val cardKey = IslandLockScreenPolicy.cardKey(candidates.map { it.key }, current.key,
+            candidates.filter { it.data.capsuleOnly }.map { it.key }.toSet(),
+            exposures.filterValues { it == IslandLockScreenPolicy.FULL }.keys)
+        lockScreenState.value = LockScreen(current.data, !full,
+            candidates.find { it.key == cardKey && it.key !in folded }?.data)
+    }
 
     private fun closeCard(reason: String) {
         card?.close()
@@ -259,6 +342,7 @@ class IslandPresenter @Inject constructor(
 
     private fun layoutCapsule() {
         try { layoutCapsuleNow() } finally {
+            layoutLockScreen()
             // An alert only expands for the head of the order. While a call, alarm, recording or
             // cast holds it, ordinary activities keep their stock heads-up instead of losing both.
             val now = canExpand() && items.none { it.data.tier < IslandStore.TIER_ACTIVITY }
@@ -274,13 +358,26 @@ class IslandPresenter @Inject constructor(
     private fun layoutCapsuleNow() {
         val view = bar ?: run { IslandPresentationOwnership.show(null); return }
         val pill = capsule ?: run { IslandPresentationOwnership.show(null); return }
-        if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && card != null) {
+        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // Classified once per layout: the same cutout reports its kind and anchors the capsule.
+        val cutout = IslandCameraGeometry.cutout(view, dp(64).toFloat(), landscape)
+        if (view.width > 0) {
+            cutoutKind = cutout.kind
+        }
+        if (landscape && card != null) {
             closeCard("landscape")
         }
-        selected = IslandStore.compactSelection(items, selected, card != null, ::showsCapsule)
-        val activity = items.find { it.key == selected }?.data
+        // The status-bar capsule is hidden under the keyguard; there the lock screen's rules choose
+        // (layoutLockScreen). Foreground suppression must not move a selection made on the lock screen.
+        if (!keyguard.isShowing) selected = IslandStore.compactSelection(items, selected, card != null, ::showsCapsule)
+        val live = items.find { it.key == selected }?.data
+        // Just unlocked: the open padlock takes the capsule for a moment, and the live activity
+        // waits beside it. The lock screen draws its own padlock (IslandStatusView).
+        val status = lock.unlocked().takeIf { card == null }
+        val activity = status ?: live
+        statusShown = false
         // The capsule and the card are mutually exclusive: an open card hides every capsule.
-        if (activity == null || card != null || !showsCapsule(activity) || view.alpha == 0f || keyguard.isShowing ||
+        if (activity == null || card != null || (status == null && !showsCapsule(activity)) || view.alpha == 0f || keyguard.isShowing ||
                 shade.isAnyExpanded.value || headsUp.isHeadsUpEntry(activity.key)) {
             IslandPresentationOwnership.show(if (card != null) activity else null)
             pill.visibility = View.GONE
@@ -288,9 +385,6 @@ class IslandPresenter @Inject constructor(
             restoreCentered()
             return
         }
-        val displayCutout = view.rootWindowInsets?.displayCutout
-        val cutout = displayCutout?.boundingRectTop ?: Rect()
-        val physical = !cutout.isEmpty && cutout.centerX() in view.width / 3..view.width * 2 / 3
         val contents = view.findViewById<View>(R.id.status_bar_contents)
         val contentLeft = view.paddingLeft + (contents?.paddingLeft ?: 0)
         val contentRight = view.width - view.paddingRight - (contents?.paddingRight ?: 0)
@@ -300,26 +394,42 @@ class IslandPresenter @Inject constructor(
         val icons = view.findViewById<View>(R.id.statusIcons)?.takeIf { it.visibility != View.GONE }?.width ?: 0
         // Figma 1:4742 anchors the island to the camera: the disc extends to its left and the pill
         // grows to its right. FrameLayout centering would include asymmetric status-bar padding,
-        // so position from the actual display cutout path. boundingRectTop is a layout exclusion:
-        // Pixel 8's 122 px box surrounds a 72.5 px hole and must never become the painted circle.
-        val location = IntArray(2)
-        view.getLocationOnScreen(location)
-        val camera = if (physical) IslandCameraGeometry.bounds(displayCutout?.cutoutPath, cutout, dp(64).toFloat()) else null
-        val cameraX = if (camera != null) Math.round(camera.centerX()) - location[0]
-            else if (physical) cutout.centerX() - location[0] else view.width / 2
-        // Missing paths and notches use the design camera, never a radius inferred from padding.
-        val cameraRadius = camera?.let { maxOf(it.width(), it.height()) / 2f } ?: 0f
-        val cameraY = camera?.let { it.centerY() - location[1] } ?: (view.height / 2f)
-        pill.configure(view.height.coerceAtLeast(dp(16)), cameraRadius)
+        // so classify and position from the actual display cutout path via IslandCameraGeometry.locate
+        // (shared with the keyguard IslandStatusView).
+        val notchGap = dp(8)
+        val camera = IslandCameraGeometry.locate(view, cutout, notchGap) { radius, cameraless ->
+            pill.configure(view.height.coerceAtLeast(dp(16)), radius, cameraless)
+            pill.cameraOffset()
+        }
+        cutoutKind = camera.kind
+        val cameraX = camera.x
+        val cameraRadius = camera.radius
+        val cameraY = camera.y
         val cameraLeft = pill.cameraOffset()
         // Another live activity waits as a circle left of the disc, only where the bar has room;
         // the main capsule keeps its camera-anchored position either way.
-        val wantsSecondary = items.count { showsCapsule(it.data) } > 1
-        val withSecondary = wantsSecondary && IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
-            cameraX, cameraLeft + pill.leadWidth(), clock, endWidth, icons, dp(12)) > 0
+        // Beside a notch the waiting disc would sit under the notch, so only the main capsule shows.
+        val waitingLive = live?.takeIf { status != null && showsCapsule(it) }
+        val wantsSecondary = camera.kind != IslandCutoutLayout.NOTCH &&
+            if (status != null) waitingLive != null else items.count { showsCapsule(it.data) } > 1
+        val secondaryLeft = cameraLeft + pill.leadWidth()
+        val secondaryBudget = IslandCutoutLayout.clampWidth(
+            camera.kind, cameraX - secondaryLeft,
+            IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
+                cameraX, secondaryLeft, clock, endWidth, icons, dp(12)),
+            camera.cutoutLeft, camera.cutoutRight, notchGap,
+        )
+        val secondaryMin = kotlin.math.ceil(
+            pill.leadWidth() + IslandCapsuleGeometry.minimumEnd(pill.unit, pill.cameraRadius, pill.cameraless)
+        ).toInt()
+        val withSecondary = wantsSecondary && secondaryBudget >= secondaryMin
         val leftWidth = cameraLeft + if (withSecondary) pill.leadWidth() else 0
-        val maximumWidth = IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
-            cameraX, leftWidth, clock, endWidth, icons, dp(12))
+        val maximumWidth = IslandCutoutLayout.clampWidth(
+            camera.kind, cameraX - leftWidth,
+            IslandCapsuleGeometry.maximumWidth(contentLeft, contentRight,
+                cameraX, leftWidth, clock, endWidth, icons, dp(12)),
+            camera.cutoutLeft, camera.cutoutRight, notchGap,
+        )
         val width = pill.layoutWidth(activity, maximumWidth, withSecondary)
         if (width == 0) {
             IslandPresentationOwnership.show(null)
@@ -329,8 +439,9 @@ class IslandPresenter @Inject constructor(
             return
         }
         relocateCentered()
-        pill.stale = items.find { it.key == selected }?.stale(SystemClock.elapsedRealtime()) == true
-        val waiting = secondary(activity)
+        pill.stale = status == null && items.find { it.key == selected }?.stale(SystemClock.elapsedRealtime()) == true
+        val waiting = if (status != null) waitingLive.takeIf { pill.secondary } else secondary(activity)
+        statusShown = status != null
         pill.bind(activity, waiting)
         pill.translationX = 0f
         pill.visibility = View.VISIBLE
@@ -382,13 +493,20 @@ class IslandPresenter @Inject constructor(
     override fun state(): JSONObject {
         val visible = capsule?.takeIf { it.visibility == View.VISIBLE && bar?.alpha != 0f && card == null }
         return JSONObject().put("selected", selected ?: JSONObject.NULL)
-        .put("compactVisible", visible != null).put("reason", reason)
+        .put("compactVisible", visible != null).put("reason", reason).put("cutout", cutoutKind ?: JSONObject.NULL)
         .put("foregroundPackage", foreground.foregroundPackage ?: JSONObject.NULL)
         .put("suppressedByForeground", JSONArray(items.filter { it.data.compactVisible && foreground.suppresses(it.data) }.map { it.key }))
-        .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { secondary(it)?.key } } ?: JSONObject.NULL)
-        .put("tap", items.find { it.key == selected }?.data?.tap ?: JSONObject.NULL)
+        .put("secondaryKey", visible?.let { items.find { it.key == selected }?.data?.let { if (statusShown) it.key.takeIf { visible.secondary } else secondary(it)?.key } } ?: JSONObject.NULL)
+        .put("tap", items.find { it.key == selected }?.data?.takeUnless { it.capsuleOnly }?.tap ?: JSONObject.NULL)
         .put("compact", visible?.state() ?: JSONObject.NULL)
-        .put("expanded", card != null).put("card", card?.state() ?: JSONObject.NULL)
+        .put("expanded", card != null || lockScreenState.value.card != null).put("card", card?.state() ?: JSONObject.NULL)
+        // Where the island is drawn now, and what the lock screen's own views show of it.
+        .put("surface", if (keyguard.isShowing) "lock-screen" else "status-bar")
+        .put("lockScreen", lockScreenState.value.let { JSONObject().put("key", it.activity?.key ?: JSONObject.NULL)
+            .put("redacted", if (it.activity == null) JSONObject.NULL else if (it.redacted) "glyph" else "none")
+            .put("card", it.card?.key ?: JSONObject.NULL) })
+        // The lock status (IslandLockStatus), and whether this capsule is the one drawing it now.
+        .put("lockStatus", lock.state.value.wire ?: JSONObject.NULL).put("lockStatusInCapsule", visible != null && statusShown)
     }
 
     private fun invoke(method: String, arg: String?, extra: String? = null) {

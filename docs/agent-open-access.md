@@ -32,15 +32,19 @@ Permission Center** (`content://org.agentos.assistant.permissions`, persisted at
 Permissions`):
 
 - **`deny` (default)**: rejects all ungranted third-party app access across
-  `memory.read`, `memory.write`, `taku.control`, and `taku.root` (including the
-  `\0taku-godmode` and `\0taku-agent-native` local sockets).
+  `memory.read`, `memory.write`, `taku.control`, `taku.root`, and
+  `taku.agent.invoke` ([notification AI actions](notification-agent-actions.md)) (including the
+  `\0taku-godmode` and `\0taku-agent-native` local sockets). Its only per-app exception is
+  `taku.agent.invoke` from the user's own manual grant for that app (the lock-screen consent alert's
+  Allow or the App Permissions switch); Allow never changes the mode, other stored grants stay
+  inactive, and CLI callers cannot grant that exception (`DENY_MODE_LOCKED`).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
   `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
   or modify per-app grants (`MANUAL_MODE_LOCKED`).
 - **`auto`**: evaluates non-root requests (`memory.read`, `taku.control`) via
   deterministic package checks and bounded model review cached per APK
-  fingerprint; `memory.write` and `taku.root` remain manual-only.
-- **`yolo`**: grants `memory.read`, `memory.write`, and `taku.control` to
+  fingerprint; `memory.write`, `taku.root` and `taku.agent.invoke` remain manual-only.
+- **`yolo`**: grants `memory.read`, `memory.write`, `taku.control`, and `taku.agent.invoke` to
   installed apps, while `taku.root` always needs a manual grant for the specific
   app, bound to its signing certificate. An app without a single signing
   certificate (multiple or rotated signers) can't hold `taku.root`; `check`,
@@ -63,7 +67,7 @@ When authorized under an active mode or grant, the following surfaces are expose
 | `org.agentos.assistant.open-access` / `account/login/start`, `account/login/cancel` | Starts or cancels ChatGPT sign-in and returns the official sign-in URL or device code the account page shows; `open:true` also opens the browser, as Home's ChatGPT chip does. May switch the assistant from Magpie to ChatGPT mode first. |
 | `org.agentos.assistant.open-access` / `jev/status`, `jev/enable`, `jev/connect` | Reads Jev's switch and decision model; `jev/enable` switches Jev on with a Jev model Magpie already serves; `jev/connect` adds a TypeSafe or OpenRouter key as a Magpie provider, binds its Jev model and switches Jev on — the same operations as the onboarding Jev chip. |
 | `org.agentos.assistant.open-access` / `dining/poll/send-*`, `dining/poll/send` | Requires `taku.root`. Uses the same candidate reply and WhatsApp poll journal as the native share UI. The journal contains the group, question, options and task identity. Preparing or sending requires the active execution task bound to that intent. `send-status` can read the journal during WhatsApp automation. |
-| `org.agentos.assistant.open-access` / `dining/poll/state`, `dining/poll/watch`, booking decision and receipt methods | Requires `taku.root`. Reads the exact sent poll's watch and the booking offer, form, task and verified receipt. The native watch supplies actual vote counts. Booking actions require the current offer key and the same native validation as the GUI. |
+| `org.agentos.assistant.open-access` / `dining/poll/state`, `dining/poll/watch`, booking decision and receipt methods | Requires `taku.root`. Reads the exact sent poll's watch and the booking offer, form, task and verified receipt. The native watch supplies actual vote counts. A durable `bookingRecovery` record reports the same reconnect outcome as the GUI. Booking actions require the current offer key and the same native validation as the GUI. |
 | `org.agentos.assistant.open-access` / `dining/poll/calendar-*`, `dining/poll/ride-*` | Requires `taku.root`. Reads the Calendar and ride continuations for a verified reservation. The same offer keys and native forms govern GUI and Agent actions. The ride task hands its existing Uber screen to the user for the final decision. |
 | `org.agentos.assistant.open-access` / `account/status` | Reads whether ChatGPT is signed in, whether AI is available (ChatGPT or Magpie), the plan type and the account phase. The sign-in URL and one-time code are never included. |
 | `org.taku.widgets.data` | Reads media/alarm metadata, invokes media transport and launches the corresponding calendar/alarm/music UI. Third-party callers need `taku.control`. |
@@ -124,10 +128,42 @@ The legacy `CodexHomeActivity` remains an explicit advanced-panel entry, not a H
 ASSIST candidate. Frontend launchers validate the destination certificate. `taku_home_prop`
 is a public HOME-package selector, so its SELinux read access is deliberately shared;
 this does not grant property writes. `WITH_ADB_INSECURE` appears only in the emulator product
-makefile, never the physical-device product.
+makefile, never the physical-device product; `image/release_variant.py scan` enforces this
+([release variants](release-variants.md)).
 
 Assistant `jev/*` and `account/login/*` methods (including reads and future methods)
 require `taku.root` from ordinary apps before argument parsing. `taku.control` alone
 returns `PERMISSION_DENIED`; local agent/root/system/shell and the signed gateway
 retain access. `account/login/start` and `jev/connect` also retain their trusted-caller
 credential restriction. `account/status` remains a redacted `taku.control` read.
+
+## Taku Relay
+
+The owner’s Relay account and computer bindings are shared with My projects.
+Use `content call --uri content://org.agentos.assistant.open-access --method <method> --arg '<json>'`.
+Use an empty object for methods without arguments. A pairing approval binds a computer
+to the account. Access to shared projects still requires the computer’s existing Steward pairing.
+
+| Method | Arguments | Scope | Result |
+| --- | --- | --- | --- |
+| `taku_relay/status` | None | `taku.control` | `signedIn`, `environment` |
+| `taku_relay/regions` | None | `taku.control` | Available Relay regions |
+| `taku_relay/quota` | None | `taku.control` | `used`, `limit`, `effectivePlan`, `overLimit`, `upgradeRequired` |
+| `taku_relay/machines` | None | `taku.control` | Machines, targets, status, online state and quota |
+| `taku_relay/pairing/inspect` | `code`, format `XXXX-XXXX` | `taku.root` | Computer name, fingerprint and quota to review |
+| `taku_relay/pairing/approve` | `code`, optional `displayName`, `relayRegion` | `taku.root` | The bound machine |
+| `taku_relay/pairing/deny` | `code` | `taku.root` | `status: "denied"` |
+| `taku_relay/machines/update` | `machineId`, at least one of `displayName`, `relayRegion` | `taku.root` | The updated machine |
+| `taku_relay/machines/revoke` | `machineId` | `taku.root` | `revoked` and independently `kicked` |
+| `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
+| `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
+
+Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
+before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
+`ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,
+`MACHINE_OFFLINE`, `MACHINE_REVOKED`, `MACHINE_SUSPENDED` and `RATE_LIMITED`. Worker errors
+can include `details.retryAfter` in seconds or the quota fields on a limit rejection.
+A binding is removed when `revoked` is true. A false `kicked` means the edge has yet to confirm
+disconnection. After an ambiguous write failure, read the current state before retrying.
+The Assistant retains the Taku account credential. Key registration and session bootstrap are
+available only through the signature-checked native gateway.
