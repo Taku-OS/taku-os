@@ -103,7 +103,7 @@
     "system/audio-engine/src/org/agentos/audio/MediaTranslationOverlay.kt": "fb9606297a28c99dc28945cce646553fc90fb62f63c3c3be15c396ebc3bd2983",
     "system/audio-engine/src/org/agentos/audio/ModelResources.kt": "7d9ddc79cfc5c16031ac42263f5dc22706f9fd75c3eeeb407f5b684ff5f1bba1",
     "system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt": "ec854f71050249ebd1051a44b6d3a401d237a18e9f33ccfffd27047e71001d55",
-    "system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt": "857762353d7648d98c5296e47f6adbc610a870313564665d15a571d45ae9934d",
+    "system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt": "cf4f7a14a436cc34f4941afc8d5a64c2bcb11c999cfd6a688bf83978e3c2e983",
     "system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt": "b1927eb3e3264519855a712970f9f1d8c3eb95649f8226cac3b624560525d94e",
     "system/audio-engine/src/org/agentos/audio/OverlayHost.kt": "1e7f6c2f5d1827bd33c5fe2899dc1a1bde3e4e09ce2c60a832b7e71d7aa805ce",
     "system/audio-engine/src/org/agentos/audio/OverlayPreference.kt": "a8ca6575d483778373f17110861101b1f4399bb03706a0d8dd68d770c968b6e1",
@@ -112,10 +112,10 @@
     "system/audio-engine/src/org/agentos/audio/PlatformCallCapture.kt": "a081be19abe86b7961d6a34a13c6b6f281888cc5b2ed40fd15bffa5689f67982",
     "system/audio-engine/src/org/agentos/audio/PlatformMediaCapture.kt": "e870cd179976c4995dc289433e0c8881d54739903ecdadb6b6f1b7d3289143cf",
     "system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt": "2bf43ed1a5c114e39c4419a24d12258402f069cbd6a5b9fa04f1368970514687",
-    "system/audio-engine/src/org/agentos/audio/RobotFastPath.kt": "9cb87b5772c77f631976b36d3b25444538854a8e0e97dc2b837b5f2d24318ce7",
+    "system/audio-engine/src/org/agentos/audio/RobotFastPath.kt": "074512d90f8b028839bf103eba0f596522c082e5b58cc151230e2cb586b6ef34",
     "system/audio-engine/src/org/agentos/audio/RobotLink.kt": "925e20f35ced7a2713752ccaf8a7b2a4f7baedeb0eaea2d2c0bfb05f122dede6",
     "system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt": "9c5c46506cdbf8f804a6f3d993f435e34796da54b859b1fec3a6e5197d4dbe2c",
-    "system/audio-engine/src/org/agentos/audio/RobotOwnership.kt": "fe4993deef2c47daf1c5bc65a91e264437df2e91bd441231deae910a26abdd0f",
+    "system/audio-engine/src/org/agentos/audio/RobotOwnership.kt": "46ee665d89cc40f82809b73d8941d640b6774e110a41320d1a03f01677052dfb",
     "system/audio-engine/src/org/agentos/audio/RobotSettings.kt": "0fdb2309d1665d2d7049c6c7ca5c98d8c6ac7580b3f767ed5b79e2c693739af4",
     "system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt": "f651aa67dfcb2fe9564e953f8f63f1d1f4a673ebf2fe4ae44514db6df7385eb5",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
@@ -138,12 +138,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "43eeda10716309ffdbb0ce314126259e1f6274e9e0b0232e43e518396b5ca256",
+      "sha256": "f539e65973271fad85a70fac9793267c33d0c0911f82c00a6f623ebd76193804",
       "bytes": 35026924
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "feaefc307423eed2ca09a87662a65b30fb127d8d6f2d7066355df3c15c3709db",
+      "sha256": "9974fd2cd69814b21f496f379b75d3547ca1b1b5f7c1e795cdc7753dc4c97d38",
       "bytes": 1812417
     },
     {
@@ -2131,7 +2131,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "229032bcd95bab87e92a711b296936b7a6ca8a5f3dfb72ff09b8070a1b4c405a",
+    "classes.dex": "cc6c871a69430591e8a01f819554949274d2f141f07e743017801dc218acee13",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
