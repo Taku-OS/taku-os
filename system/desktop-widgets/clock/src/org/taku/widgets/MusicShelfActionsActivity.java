@@ -31,6 +31,7 @@ public final class MusicShelfActionsActivity extends Activity {
     private AlertDialog activeDialog;
     private int slot = -1;
     private String selectedId = "";
+    private JSONObject snapshot;
     private boolean busy;
     private int request;
 
@@ -46,7 +47,7 @@ public final class MusicShelfActionsActivity extends Activity {
             slot = state.getInt("slot", -1);
             selectedId = state.getString("recordId", "");
             if (Intent.ACTION_SEND.equals(getIntent().getAction())) handleIntent(getIntent());
-            else runUi(this::showEntryMenu);
+            else loadShelf(this::showEntryMenu);
         }
     }
 
@@ -72,8 +73,15 @@ public final class MusicShelfActionsActivity extends Activity {
         super.onDestroy();
     }
 
+    private void loadShelf(Runnable display) {
+        background(() -> MusicShelfStore.read(this), data -> {
+            snapshot = data;
+            display.run();
+        });
+    }
+
     private void handleIntent(Intent intent) {
-        runUi(() -> {
+        loadShelf(() -> {
             slot = intent.getIntExtra("slot", -1);
             if (slot < -1 || slot > 8) throw new IllegalArgumentException("INVALID_SLOT");
             selectedId = intent.getStringExtra("recordId");
@@ -96,37 +104,35 @@ public final class MusicShelfActionsActivity extends Activity {
             String action = intent.getStringExtra("action");
             if ("play".equals(action) || "toggle".equals(action) || "open".equals(action)) {
                 if (slot >= 0 && selectedId.isEmpty()) throw new IllegalArgumentException("RECORD_NOT_FOUND");
-                MusicShelfStore.playback(this, selectedId, action);
-                finish();
+                play(selectedId, action);
             } else showEntryMenu();
         });
     }
 
     private void showEntryMenu() {
         if (selectedId.isEmpty()) { showAddOptions(slot, false, slot >= 0 ? "" : null); return; }
-        JSONObject record = MusicShelfStore.get(this, selectedId);
-        int pinned = pinnedSlot(record.optString("id"));
+        int pinned = pinnedSlot(selectedId);
         if (pinned < 0) throw new IllegalStateException("SHELF_CHANGED");
         slot = pinned;
+        JSONObject record = slots().optJSONObject(pinned);
         String id = record.optString("id");
         MusicSource source = MusicSource.forPackage(record.optString("sourcePackage"));
         List<String> options = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         if (source != null) {
             options.add("Open in " + source.label);
-            actions.add(() -> { MusicShelfStore.playback(this, id, "open"); finish(); });
+            actions.add(() -> play(id, "open"));
         }
         options.add("Replace track");
         actions.add(() -> showAddOptions(pinned, true, id));
         options.add("Remove from shelf");
-        actions.add(() -> { MusicShelfStore.remove(this, pinned, id); finish(); });
+        actions.add(() -> background(() -> MusicShelfStore.remove(this, pinned, id), result -> finish()));
         show(dialog().setTitle(record.optString("title", "Record"))
                 .setItems(options.toArray(new String[0]), (dialog, which) -> runUi(actions.get(which)))
                 .setNegativeButton("Cancel", null));
     }
 
     private void showAddOptions(int preferred, boolean replace, String expectedId) {
-        JSONObject snapshot = MusicShelfStore.read(this);
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         JSONArray currents = snapshot.optJSONArray("currents");
@@ -135,7 +141,7 @@ public final class MusicShelfActionsActivity extends Activity {
             String id = current.optString("id");
             labels.add(MusicShelfStore.source(current).label + " now playing · " + current.optString("title"));
             actions.add(() -> chooseSlot(preferred, expectedId,
-                    (target, expected) -> pinned(MusicShelfStore.pin(this, target, id, expected))));
+                    (target, expected) -> background(() -> MusicShelfStore.pin(this, target, id, expected), this::pinned)));
         }
         JSONArray queue = snapshot.optJSONArray("queue");
         if (queue != null && !unpinned(queue).isEmpty()) {
@@ -188,7 +194,7 @@ public final class MusicShelfActionsActivity extends Activity {
         }
         show(dialog().setTitle(title).setItems(labels, (dialog, which) -> runUi(() -> {
             String id = choices.get(which).optString("id");
-            chooseSlot(preferred, expectedId, (target, expected) -> pinned(MusicShelfStore.pin(this, target, id, expected)));
+            chooseSlot(preferred, expectedId, (target, expected) -> background(() -> MusicShelfStore.pin(this, target, id, expected), this::pinned));
         })).setNegativeButton("Cancel", null));
     }
 
@@ -238,7 +244,7 @@ public final class MusicShelfActionsActivity extends Activity {
     }
 
     private JSONArray slots() {
-        return MusicShelfStore.slots(this);
+        return snapshot.optJSONArray("slots");
     }
 
     private int pinnedSlot(String id) {
@@ -271,15 +277,26 @@ public final class MusicShelfActionsActivity extends Activity {
     }
 
     private void addLink(int target, String link, String expectedId) {
+        background(() -> MusicShelfStore.addLink(this, target, link, expectedId), this::pinned);
+    }
+
+    private void play(String id, String action) {
+        background(() -> {
+            MusicShelfStore.playback(this, id, action);
+            return true;
+        }, result -> finish());
+    }
+
+    private <T> void background(java.util.function.Supplier<T> work, java.util.function.Consumer<T> display) {
         busy = true;
         final int generation = request;
         worker.execute(() -> {
             try {
-                JSONObject record = MusicShelfStore.addLink(this, target, link, expectedId);
+                T result = work.get();
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || generation != request) return;
                     busy = false;
-                    pinned(record);
+                    runUi(() -> display.accept(result));
                 });
             } catch (RuntimeException error) {
                 main.post(() -> {

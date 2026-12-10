@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -39,9 +40,15 @@ public final class MusicShelfStore {
     private static final Object LOCK = new Object();
     private static final String PREFS = "music-shelf-v1";
     private static final String KEY = "state";
-    private static JSONObject state;
-    private static final Set<String> resolving = new HashSet<>();
-    private static final ExecutorService NETWORK = Executors.newSingleThreadExecutor();
+    private static volatile JSONObject state;
+    private static final Object ART_IO = new Object();
+    private static final ExecutorService DISK = Executors.newSingleThreadExecutor();
+    private static boolean writeQueued;
+    private static boolean cleanCovers;
+    private static final int HISTORY_LIMIT = 256;
+    private static final int QUEUE_COVERS_PER_REFRESH = 4;
+    private static final long RETRY_MS = 15 * 60_000L;
+    private static final ShelfMetadataWorker METADATA = ShelfMetadataWorker.create();
     private static final LruCache<String, Bitmap> ART = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getAllocationByteCount(); }
     };
@@ -54,8 +61,21 @@ public final class MusicShelfStore {
     }
     private static JSONObject copy(JSONObject value) throws Exception { return new JSONObject(value.toString()); }
     private static SharedPreferences preferences(Context c) { return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
-    private static JSONObject data(Context c) throws Exception {
-        if (state != null) return state;
+    private static synchronized void initialize(Context c) {
+        if (state != null) return;
+        checked(() -> {
+            JSONObject loaded = load(c);
+            synchronized (LOCK) {
+                prune(loaded);
+                state = loaded;
+                if (cleanCovers) persist(c);
+                else DISK.execute(() -> checked(() -> { sweepCovers(c); return null; }));
+            }
+            return null;
+        });
+    }
+
+    private static JSONObject load(Context c) throws Exception {
         String raw = preferences(c).getString(KEY, null);
         if (raw != null) try {
             JSONObject loaded = new JSONObject(raw);
@@ -66,21 +86,59 @@ public final class MusicShelfStore {
                     if (!item.has("sourceUri")) item.put("sourceUri", item.optString("uri"));
                 }
                 loaded.remove("queue"); // Only a live session may advertise a queue.
-                state = loaded;
+                return loaded;
             }
         } catch (Exception e) { android.util.Log.w("TakuMusicShelf", "Shelf state unavailable", e); }
-        if (state == null) {
-            JSONArray slots = new JSONArray();
-            for (int i = 0; i < ShelfSlots.COUNT; i++) slots.put(JSONObject.NULL);
-            state = new JSONObject().put("version", 1).put("revision", 0).put("slots", slots).put("known", new JSONObject());
-        }
-        return state;
+        JSONArray slots = new JSONArray();
+        for (int i = 0; i < ShelfSlots.COUNT; i++) slots.put(JSONObject.NULL);
+        return new JSONObject().put("version", 1).put("revision", 0).put("slots", slots).put("known", new JSONObject());
     }
+
+    // Published records are immutable. Readers and the disk writer only copy the index under LOCK.
+    private static JSONObject snapshot() throws Exception {
+        JSONObject known = state.getJSONObject("known"), records = new JSONObject();
+        for (Iterator<String> keys = known.keys(); keys.hasNext();) {
+            String id = keys.next();
+            records.put(id, known.get(id));
+        }
+        return new JSONObject().put("version", 1).put("revision", state.getLong("revision"))
+                .put("slots", new JSONArray(state.getJSONArray("slots").toString())).put("known", records);
+    }
+
     private static void persist(Context c) throws Exception {
         state.put("revision", state.optLong("revision") + 1);
-        if (!preferences(c).edit().putString(KEY, state.toString()).commit()) {
-            state = null;
-            throw new IllegalStateException("STATE_WRITE_FAILED");
+        if (writeQueued) return;
+        writeQueued = true;
+        DISK.execute(() -> checked(() -> {
+            JSONObject image;
+            boolean sweep;
+            synchronized (LOCK) {
+                image = snapshot();
+                writeQueued = false;
+                sweep = cleanCovers;
+                cleanCovers = false;
+            }
+            preferences(c).edit().putString(KEY, image.toString()).apply();
+            if (sweep) sweepCovers(c);
+            return null;
+        }));
+    }
+
+    private static void sweepCovers(Context c) throws Exception {
+        synchronized (ART_IO) {
+            Set<String> paths = new HashSet<>();
+            synchronized (LOCK) {
+                JSONObject known = state.getJSONObject("known");
+                for (Iterator<String> keys = known.keys(); keys.hasNext();)
+                    paths.add(known.getJSONObject(keys.next()).optString("artPath"));
+            }
+            File[] files = artDirectory(c).listFiles();
+            if (files == null) return;
+            for (File file : files) {
+                if (paths.contains(file.getPath())) continue;
+                ART.remove(file.getPath());
+                if (!file.delete()) android.util.Log.w("TakuMusicShelf", "Cannot remove orphan cover");
+            }
         }
     }
     private static String hash(String value) throws Exception {
@@ -183,94 +241,137 @@ public final class MusicShelfStore {
     }
 
     private static final class SessionTracks {
-        final MediaController controller;
+        final MediaSession.Token token;
         final List<String> queue = new ArrayList<>();
+        PlaybackState playback;
         String current = "";
-        SessionTracks(MediaController controller) { this.controller = controller; }
+        SessionTracks(MediaController controller) { token = controller.getSessionToken(); }
     }
     private static final Map<MusicSource, SessionTracks> sessions = new EnumMap<>(MusicSource.class);
 
+    private static JSONObject queueRecord(MusicSource source, MediaDescription d) throws Exception {
+        return record(source, descriptionTrack(source, d), text(d.getMediaId()), text(d.getTitle()),
+                text(d.getSubtitle()), text(d.getDescription()), "current-queue");
+    }
+
+    // ClockData serializes session callbacks, including initial discovery, on its session thread.
     static void refresh(Context c, MusicSource source, MediaController controller, boolean metadataChanged) {
-        synchronized (LOCK) {
-            SessionTracks previous = sessions.get(source);
-            if (controller == null) { sessions.remove(source); return; }
-            if (!metadataChanged && previous != null &&
-                    controller.getSessionToken().equals(previous.controller.getSessionToken())) return;
-            try {
-                JSONObject root = data(c), known = root.getJSONObject("known");
-                SessionTracks session = new SessionTracks(controller);
-                List<MediaSession.QueueItem> queue = controller.getQueue();
-                if (queue == null) queue = Collections.emptyList();
-                MediaMetadata meta = controller.getMetadata();
-                if (meta != null && !title(meta).isEmpty()) {
-                    JSONObject item = record(source, currentTrack(source, meta, queue), text(meta, MediaMetadata.METADATA_KEY_MEDIA_ID),
-                            title(meta), text(meta, MediaMetadata.METADATA_KEY_ARTIST),
-                            text(meta, MediaMetadata.METADATA_KEY_ALBUM), "media-session");
-                    item.put("durationMs", meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
-                    session.current = remember(c, known, item, metadataArt(meta));
+        initialize(c);
+        if (controller == null) {
+            synchronized (LOCK) { sessions.remove(source); }
+            return;
+        }
+        try {
+            SessionTracks session = new SessionTracks(controller);
+            PlaybackState playback = controller.getPlaybackState();
+            synchronized (LOCK) {
+                SessionTracks previous = sessions.get(source);
+                if (!metadataChanged && previous != null && session.token.equals(previous.token)) {
+                    previous.playback = playback;
+                    return;
                 }
-                Set<String> seen = new HashSet<>();
-                for (MediaSession.QueueItem entry : queue) {
-                    if (session.queue.size() >= 100) break;
-                    MediaDescription d = entry.getDescription();
-                    if (text(d.getTitle()).isEmpty()) continue;
-                    JSONObject item = record(source, descriptionTrack(source, d), text(d.getMediaId()), text(d.getTitle()),
-                            text(d.getSubtitle()), text(d.getDescription()), "current-queue");
-                    String id = item.getString("id");
-                    if (!seen.add(id)) continue;
-                    if (!session.current.equals(id)) remember(c, known, item, d.getIconBitmap());
-                    session.queue.add(id);
+            }
+            session.playback = playback;
+            List<MediaSession.QueueItem> queue = controller.getQueue();
+            if (queue == null) queue = Collections.emptyList();
+            List<JSONObject> records = new ArrayList<>();
+            Map<String, Bitmap> covers = new LinkedHashMap<>();
+            MediaMetadata meta = controller.getMetadata();
+            if (meta != null && !title(meta).isEmpty()) {
+                JSONObject item = record(source, currentTrack(source, meta, queue), text(meta, MediaMetadata.METADATA_KEY_MEDIA_ID),
+                        title(meta), text(meta, MediaMetadata.METADATA_KEY_ARTIST), text(meta, MediaMetadata.METADATA_KEY_ALBUM), "media-session");
+                item.put("durationMs", meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
+                session.current = item.getString("id");
+                records.add(item);
+                covers.put(session.current, metadataArt(meta));
+            }
+            Set<String> seen = new HashSet<>();
+            for (MediaSession.QueueItem entry : queue) {
+                if (session.queue.size() >= 100) break;
+                MediaDescription d = entry.getDescription();
+                if (text(d.getTitle()).isEmpty()) continue;
+                JSONObject item = queueRecord(source, d);
+                String id = item.getString("id");
+                if (!seen.add(id)) continue;
+                if (!session.current.equals(id)) {
+                    records.add(item);
+                    if (d.getIconBitmap() != null) covers.put(id, d.getIconBitmap());
                 }
+                session.queue.add(id);
+            }
+            Set<String> pinned;
+            synchronized (LOCK) {
+                pinned = new HashSet<>(slotIds(state));
+                JSONObject known = state.getJSONObject("known");
+                for (JSONObject item : records) remember(known, item);
                 sessions.put(source, session);
-                List<File> expiredCovers = prune(c, root);
+                prune(state);
                 persist(c);
-                for (File cover : expiredCovers) {
-                    ART.remove(cover.getPath());
-                    if (cover.exists() && !cover.delete()) android.util.Log.w("TakuMusicShelf", "Cannot remove expired cover");
-                }
-            } catch (Exception error) {
-                state = null;
-                sessions.remove(source);
-                android.util.Log.w("TakuMusicShelf", "Cannot cache " + source.label + " session", error);
+            }
+            int queueCovers = 0;
+            for (Map.Entry<String, Bitmap> entry : covers.entrySet()) {
+                String id = entry.getKey();
+                boolean current = session.current.equals(id);
+                boolean priority = current || pinned.contains(id);
+                if (!priority && queueCovers >= QUEUE_COVERS_PER_REFRESH) continue;
+                if (cacheCover(c, id, entry.getValue(), current) && !priority) queueCovers++;
+            }
+        } catch (Exception error) {
+            android.util.Log.w("TakuMusicShelf", "Cannot refresh " + source.label + " session", error);
+        }
+    }
+
+    private static boolean cacheCover(Context c, String id, Bitmap bitmap, boolean replace) throws Exception {
+        if (bitmap == null || bitmap.isRecycled()) return false;
+        synchronized (ART_IO) {
+            synchronized (LOCK) {
+                JSONObject item = state.getJSONObject("known").optJSONObject(id);
+                if (item == null || (!replace && !item.optString("artPath").isEmpty())) return false;
+            }
+            String path = saveArt(c, id, bitmap);
+            synchronized (LOCK) {
+                JSONObject known = state.getJSONObject("known"), item = known.optJSONObject(id);
+                if (item != null) known.put(id, copy(item).put("artPath", path));
+                else cleanCovers = true;
+                persist(c);
+                return item != null;
             }
         }
     }
 
-    private static String remember(Context c, JSONObject known, JSONObject item, Bitmap bitmap) throws Exception {
+    private static void remember(JSONObject known, JSONObject item) throws Exception {
         String id = item.getString("id");
         JSONObject previous = known.optJSONObject(id);
         if (previous != null) {
-            for (String key : new String[]{"artPath", "everPinned", "lastPinnedAt", "metadataStatus"}) {
+            for (String key : new String[]{"artPath", "everPinned", "lastPinnedAt", "metadataStatus", "metadataNextAttemptAt"}) {
                 if (previous.has(key)) item.put(key, previous.get(key));
             }
             for (String key : new String[]{"artist", "album", "mediaId", "durationMs"}) {
                 if (item.optString(key).isEmpty() && previous.has(key)) item.put(key, previous.get(key));
             }
         }
-        if (bitmap != null && (item.optString("artPath").isEmpty() || "media-session".equals(item.optString("source"))))
-            item.put("artPath", saveArt(c, id, bitmap));
         known.put(id, item);
-        return id;
     }
 
-    private static List<File> prune(Context c, JSONObject root) throws Exception {
+    private static void prune(JSONObject root) throws Exception {
         JSONObject known = root.getJSONObject("known");
-        if (known.length() <= 128) return Collections.emptyList();
-        List<File> expiredCovers = new ArrayList<>();
+        if (known.length() <= HISTORY_LIMIT) return;
         Set<String> kept = new HashSet<>(slotIds(root));
         for (SessionTracks session : sessions.values()) {
             kept.add(session.current);
             kept.addAll(session.queue);
         }
-        for (JSONObject item : sortedKnown(known)) {
+        kept.remove("");
+        List<JSONObject> history = sortedKnown(known);
+        history.sort((a, b) -> Long.compare(b.optLong("lastPinnedAt"), a.optLong("lastPinnedAt")));
+        for (JSONObject item : history) {
             String id = item.getString("id");
-            if (item.optBoolean("everPinned") || kept.size() < 128) kept.add(id);
+            if (kept.size() < HISTORY_LIMIT) kept.add(id);
             else if (!kept.contains(id)) {
                 known.remove(id);
-                if (!item.optString("artPath").isEmpty()) expiredCovers.add(new File(artDirectory(c), hash(id) + ".jpg"));
+                cleanCovers = true;
             }
         }
-        return expiredCovers;
     }
 
     private static List<JSONObject> sortedKnown(JSONObject known) throws Exception {
@@ -290,7 +391,7 @@ public final class MusicShelfStore {
     private static JSONObject live(JSONObject known, SessionTracks session) throws Exception {
         JSONObject item = known.optJSONObject(session.current);
         if (item == null) return null;
-        PlaybackState state = session.controller.getPlaybackState();
+        PlaybackState state = session.playback;
         boolean playing = state != null && state.getState() == PlaybackState.STATE_PLAYING;
         long position = state == null ? 0 : state.getPosition();
         if (playing && state.getLastPositionUpdateTime() > 0)
@@ -324,40 +425,49 @@ public final class MusicShelfStore {
     }
 
     static JSONArray slots(Context c) {
-        synchronized (LOCK) { return checked(() -> slots(data(c))); }
+        initialize(c);
+        synchronized (LOCK) { return checked(() -> slots(state)); }
     }
 
     public static JSONObject read(Context c) {
-        synchronized (LOCK) {
-            return checked(() -> {
-                JSONObject root = data(c), known = root.getJSONObject("known");
-                JSONArray currents = currentTracks(known), queue = new JSONArray(), history = new JSONArray();
-                JSONObject current = preferred(currents), sources = new JSONObject();
-                for (MusicSource source : MusicSource.values()) {
-                    SessionTracks session = sessions.get(source);
-                    sources.put(source.packageName, new JSONObject().put("name", source.label)
-                            .put("installed", session != null || c.getPackageManager().getLaunchIntentForPackage(source.packageName) != null)
-                            .put("session", session != null));
-                    if (session != null) for (String id : session.queue) {
-                        JSONObject item = known.optJSONObject(id);
-                        if (item != null) queue.put(copy(item));
-                    }
+        initialize(c);
+        return checked(() -> {
+            JSONObject root;
+            JSONArray currents;
+            Map<MusicSource, SessionTracks> active;
+            synchronized (LOCK) {
+                root = snapshot();
+                currents = currentTracks(root.getJSONObject("known"));
+                active = new EnumMap<>(sessions);
+            }
+            JSONObject known = root.getJSONObject("known");
+            JSONArray queue = new JSONArray(), history = new JSONArray();
+            JSONObject current = preferred(currents), sources = new JSONObject();
+            for (MusicSource source : MusicSource.values()) {
+                SessionTracks session = active.get(source);
+                sources.put(source.packageName, new JSONObject().put("name", source.label)
+                        .put("installed", session != null || c.getPackageManager().getLaunchIntentForPackage(source.packageName) != null)
+                        .put("session", session != null));
+                if (session != null) for (String id : session.queue) {
+                    JSONObject item = known.optJSONObject(id);
+                    if (item != null) queue.put(copy(item));
                 }
-                for (JSONObject item : sortedKnown(known)) history.put(copy(item));
-                JSONObject spotify = sources.getJSONObject(MusicSource.SPOTIFY.packageName);
-                return new JSONObject().put("revision", root.optLong("revision")).put("slots", slots(root))
-                        .put("currents", currents).put("current", current == null ? JSONObject.NULL : current)
-                        .put("queue", queue).put("known", history).put("sources", sources)
-                        .put("spotifyInstalled", spotify.getBoolean("installed")).put("spotifySession", spotify.getBoolean("session"))
-                        .put("likedImport", new JSONObject().put("available", false).put("reason", "SPOTIFY_CLIENT_ID_REQUIRED"));
-            });
-        }
+            }
+            for (JSONObject item : sortedKnown(known)) history.put(copy(item));
+            JSONObject spotify = sources.getJSONObject(MusicSource.SPOTIFY.packageName);
+            return new JSONObject().put("revision", root.optLong("revision")).put("slots", slots(root))
+                    .put("currents", currents).put("current", current == null ? JSONObject.NULL : current)
+                    .put("queue", queue).put("known", history).put("sources", sources)
+                    .put("spotifyInstalled", spotify.getBoolean("installed")).put("spotifySession", spotify.getBoolean("session"))
+                    .put("likedImport", new JSONObject().put("available", false).put("reason", "SPOTIFY_CLIENT_ID_REQUIRED"));
+        });
     }
 
     public static JSONObject get(Context c, String id) {
+        initialize(c);
         synchronized (LOCK) {
             return checked(() -> {
-                JSONObject known = data(c).getJSONObject("known");
+                JSONObject known = state.getJSONObject("known");
                 JSONArray currents = currentTracks(known);
                 if (id == null || id.isEmpty() || "current".equals(id)) {
                     JSONObject current = preferred(currents);
@@ -376,17 +486,18 @@ public final class MusicShelfStore {
     }
 
     static JSONObject pinCurrent(Context c, int requested, String pkg, String expectedId) {
+        initialize(c);
         JSONObject current;
         synchronized (LOCK) {
-            if (pkg.isEmpty()) current = get(c, "current");
+            if (pkg.isEmpty()) current = checked(() -> preferred(currentTracks(state.getJSONObject("known"))));
             else {
                 MusicSource source = MusicSource.forPackage(pkg);
                 if (source == null) throw new IllegalArgumentException("UNSUPPORTED_SOURCE");
                 SessionTracks session = sessions.get(source);
-                current = session == null ? null : checked(() -> live(data(c).getJSONObject("known"), session));
-                if (current == null) throw new IllegalStateException("NO_MEDIA_SESSION");
+                current = session == null ? null : checked(() -> live(state.getJSONObject("known"), session));
             }
         }
+        if (current == null) throw new IllegalStateException("NO_MEDIA_SESSION");
         return pin(c, requested, current.optString("id"), expectedId);
     }
 
@@ -401,49 +512,101 @@ public final class MusicShelfStore {
     }
 
     private static JSONObject pin(Context c, int requested, String id, MusicSource.Track shared, String expectedId) {
+        initialize(c);
         JSONObject result;
         synchronized (LOCK) {
             result = checked(() -> {
-                JSONObject root = data(c), known = root.getJSONObject("known"), item = known.optJSONObject(id);
+                JSONObject root = state, known = root.getJSONObject("known"), item = known.optJSONObject(id);
                 if (item == null && shared == null) throw new IllegalArgumentException("RECORD_NOT_FOUND");
                 List<String> slots = slotIds(root);
                 int index = ShelfSlots.target(slots, id, requested, expectedId);
                 if (id.equals(slots.get(index))) return copy(item).put("slot", index).put("status", "already-pinned");
                 if (item == null) {
                     item = record(shared.source, shared, "", shared.source.label + " track", "", "", "shared-track");
-                    known.put(id, item);
-                }
+                } else item = copy(item);
+                known.put(id, item);
                 item.put("everPinned", true).put("lastPinnedAt", System.currentTimeMillis());
                 root.getJSONArray("slots").put(index, id);
+                prune(root);
                 persist(c);
                 return copy(item).put("slot", index).put("status", "pinned");
             });
         }
-        if ("pinned".equals(result.optString("status"))) notifyChanged(c);
-        resolveIfNeeded(c, result);
+        if ("pinned".equals(result.optString("status"))) {
+            notifyChanged(c);
+            if (result.optString("artPath").isEmpty() && "current-queue".equals(result.optString("source"))) {
+                MusicSource source = source(result);
+                ClockData.onSessionThread(() -> loadQueueCover(c.getApplicationContext(), source, id));
+            }
+        }
+        resumeMissingMetadata(c);
         return result;
     }
 
-    private static void resolveIfNeeded(Context c, JSONObject item) {
-        MusicSource source = MusicSource.forPackage(item.optString("sourcePackage"));
-        if (source == null || (!item.optString("artPath").isEmpty() && !item.optString("title").equals(source.label + " track"))) return;
-        MusicSource.Track track = source.sessionTrack(item.optString("sourceUri"));
-        if (track != null) resolve(c, track);
+    private static void loadQueueCover(Context app, MusicSource source, String id) {
+        try {
+            if (!slotIsPinned(id)) return;
+            MediaController controller = ClockData.controller(source);
+            List<MediaSession.QueueItem> queue = controller == null ? null : controller.getQueue();
+            if (queue == null) return;
+            for (MediaSession.QueueItem entry : queue) {
+                MediaDescription d = entry.getDescription();
+                if (d.getIconBitmap() == null || !id.equals(queueRecord(source, d).optString("id"))) continue;
+                if (cacheCover(app, id, d.getIconBitmap(), false) && slotIsPinned(id)) notifyChanged(app);
+                return;
+            }
+        } catch (Exception error) { android.util.Log.w("TakuMusicShelf", "Cannot load pinned queue cover", error); }
     }
 
+    // Only the nine visible slots create network demand. One worker and one wakeup cover them all.
     static void resumeMissingMetadata(Context c) {
-        JSONArray shelf = slots(c);
-        for (int i = 0; i < shelf.length(); i++) {
-            JSONObject item = shelf.optJSONObject(i);
-            if (item != null) resolveIfNeeded(c, item);
+        Context app = c.getApplicationContext();
+        METADATA.wake(() -> resolveNext(app, System.currentTimeMillis()));
+    }
+
+    private static boolean missingMetadata(JSONObject item, MusicSource source) {
+        return item.optString("artPath").isEmpty() || item.optString("title").isEmpty()
+                || item.optString("title").equals(source.label + " track");
+    }
+
+    static long resolveNext(Context c, long now) {
+        initialize(c);
+        MusicSource.Track next = null;
+        long delay = Long.MAX_VALUE;
+        try {
+            synchronized (LOCK) {
+                JSONObject known = state.getJSONObject("known");
+                for (String id : slotIds(state)) {
+                    JSONObject item = known.optJSONObject(id);
+                    if (item == null) continue;
+                    MusicSource source = MusicSource.forPackage(item.optString("sourcePackage"));
+                    if (source == null || !missingMetadata(item, source)) continue;
+                    MusicSource.Track track = source.sessionTrack(item.optString("sourceUri"));
+                    if (track == null) continue;
+                    long remaining = Math.min(RETRY_MS, item.optLong("metadataNextAttemptAt") - now);
+                    if (remaining > 0) {
+                        delay = Math.min(delay, remaining);
+                        continue;
+                    }
+                    known.put(id, copy(item).put("metadataStatus", "pending").put("metadataNextAttemptAt", now + RETRY_MS));
+                    persist(c);
+                    next = track;
+                    break;
+                }
+            }
+            if (next != null) resolve(c, next);
+        } catch (Exception error) {
+            android.util.Log.w("TakuMusicShelf", "Cannot resolve shelf metadata", error);
         }
+        return next == null ? delay : 0;
     }
 
     static JSONObject remove(Context c, int index, String expectedId) {
+        initialize(c);
         JSONObject result;
         synchronized (LOCK) {
             result = checked(() -> {
-                JSONObject root = data(c);
+                JSONObject root = state;
                 ShelfSlots.check(slotIds(root), index, expectedId);
                 JSONArray slots = root.getJSONArray("slots");
                 Object previous = slots.get(index);
@@ -459,42 +622,55 @@ public final class MusicShelfStore {
         MusicShelfWidget.update(c);
     }
 
-    private static void resolve(Context c, MusicSource.Track track) {
-        Context app = c.getApplicationContext();
+    private static void resolve(Context app, MusicSource.Track track) throws Exception {
         String id = track.uri();
-        synchronized (LOCK) { if (!resolving.add(id)) return; }
-        NETWORK.execute(() -> {
+        JSONObject embed = new JSONObject();
+        try {
+            embed = new JSONObject(new String(download(track.embedUrl(), 256 * 1024), StandardCharsets.UTF_8));
+        } catch (Exception error) { android.util.Log.w("TakuMusicShelf", "oEmbed unavailable", error); }
+        String image = track.imageUrl(embed.optString("thumbnail_url"));
+        boolean addedCover = false;
+        if (!image.isEmpty() && get(app, id).optString("artPath").isEmpty()) {
             Bitmap art = null;
             try {
-                JSONObject embed = new JSONObject();
-                try {
-                    embed = new JSONObject(new String(download(track.embedUrl(), 256 * 1024), StandardCharsets.UTF_8));
-                } catch (Exception error) { android.util.Log.w("TakuMusicShelf", "oEmbed unavailable", error); }
-                String image = track.imageUrl(embed.optString("thumbnail_url"));
-                if (!image.isEmpty()) try {
-                    byte[] bytes = download(image, 3 * 1024 * 1024);
-                    art = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                } catch (Exception error) { android.util.Log.w("TakuMusicShelf", "Cover unavailable", error); }
-                if (embed.length() == 0 && art == null) return;
-                synchronized (LOCK) {
-                    JSONObject item = data(app).getJSONObject("known").optJSONObject(id);
-                    if (item == null) return;
-                    String title = item.optString("title");
-                    if (!embed.optString("title").isEmpty() && (title.isEmpty() || title.equals(track.source.label + " track")))
-                        item.put("title", embed.getString("title"));
-                    if (item.optString("artist").isEmpty()) item.put("artist", embed.optString("author_name"));
-                    if (art != null && item.optString("artPath").isEmpty()) item.put("artPath", saveArt(app, id, art));
-                    item.put("metadataStatus", embed.length() > 0 && !item.optString("artPath").isEmpty() ? "resolved" : "partial");
-                    persist(app);
+                byte[] bytes = download(image, 3 * 1024 * 1024);
+                art = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (art != null) {
+                    addedCover = cacheCover(app, id, art, false);
                 }
-                notifyChanged(app);
-            } catch (Exception error) { android.util.Log.w("TakuMusicShelf", "Cannot cache shared track", error); }
-            finally {
-                if (art != null) art.recycle();
-                synchronized (LOCK) { resolving.remove(id); }
+            } catch (Exception error) { android.util.Log.w("TakuMusicShelf", "Cover unavailable", error); }
+            finally { if (art != null) art.recycle(); }
+        }
+        boolean changed = addedCover;
+        synchronized (LOCK) {
+            JSONObject known = state.getJSONObject("known"), previous = known.optJSONObject(id);
+            if (previous == null) return;
+            JSONObject item = copy(previous);
+            String title = item.optString("title");
+            if (!embed.optString("title").isEmpty() && (title.isEmpty() || title.equals(track.source.label + " track"))) {
+                item.put("title", embed.getString("title"));
+                changed = !title.equals(item.getString("title")) || changed;
             }
-        });
+            if (item.optString("artist").isEmpty() && !embed.optString("author_name").isEmpty()) {
+                item.put("artist", embed.getString("author_name"));
+                changed = true;
+            }
+            if (missingMetadata(item, track.source)) {
+                item.put("metadataStatus", "pending").put("metadataNextAttemptAt", System.currentTimeMillis() + RETRY_MS);
+            } else {
+                item.put("metadataStatus", "resolved");
+                item.remove("metadataNextAttemptAt");
+            }
+            known.put(id, item);
+            persist(app);
+        }
+        if (changed && slotIsPinned(id)) notifyChanged(app);
     }
+
+    private static boolean slotIsPinned(String id) throws Exception {
+        synchronized (LOCK) { return slotIds(state).contains(id); }
+    }
+
     private static byte[] download(String address, int maximum) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setInstanceFollowRedirects(false);

@@ -37,6 +37,27 @@ public final class MusicControlTest {
         widgets.register(21, new ComponentName(ctx, Vinyl.class));
         widgets.register(22, new ComponentName(ctx, Video.class));
         widgets.register(23, new ComponentName(ctx, Vinyl.class));
+        android.app.PendingIntent menu = Widget.pi(ctx, 22, "menu", Sessions.Y, true);
+        equal(Setup.class, menu.intent.componentClass);
+        equal(true, (menu.flags & android.app.PendingIntent.FLAG_IMMUTABLE) != 0);
+        equal(22, menu.intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1));
+
+        Setup setup = new Setup();
+        setup.setPrefsDir(ctx.getPrefsDir());
+        setup.setIntent(new android.content.Intent("android.appwidget.action.APPWIDGET_CONFIGURE")
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 22));
+        setup.onCreate(null);
+        equal(false, setup.finished);
+        setup.finishSave("video", Sessions.Y);
+        equal(android.app.Activity.RESULT_OK, setup.resultCode);
+        equal(22, setup.resultIntent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1));
+        Setup unknown = new Setup();
+        unknown.setIntent(new android.content.Intent("android.appwidget.action.APPWIDGET_CONFIGURE")
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 999));
+        unknown.onCreate(null);
+        equal(true, unknown.finished);
+        equal(android.app.Activity.RESULT_CANCELED, unknown.resultCode);
+
         JSONObject vinyl = new JSONObject().put("appWidgetId", 21);
         JSONObject video = new JSONObject().put("appWidgetId", 22);
         try {

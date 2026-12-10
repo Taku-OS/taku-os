@@ -23,12 +23,16 @@ public final class ClockData {
         sessionEvents = new Handler(thread.getLooper());
         context = c.getApplicationContext();
         MediaSessionManager manager = c.getSystemService(MediaSessionManager.class);
-        try {
-            manager.addOnActiveSessionsChangedListener(ClockData::bind, null, sessionEvents);
-            bind(manager.getActiveSessions(null));
-        } catch (SecurityException e) { android.util.Log.w("TakuClock", "Media control permission unavailable", e); }
-        sessionEvents.post(() -> MusicShelfStore.resumeMissingMetadata(context));
+        sessionEvents.post(() -> {
+            try {
+                manager.addOnActiveSessionsChangedListener(ClockData::bind, null, sessionEvents);
+                bind(manager.getActiveSessions(null));
+            } catch (SecurityException e) { android.util.Log.w("TakuClock", "Media control permission unavailable", e); }
+            MusicShelfStore.resumeMissingMetadata(context);
+        });
     }
+
+    static void onSessionThread(Runnable work) { sessionEvents.post(work); }
 
     // Android orders active sessions by priority. Prefer the first playing session within that order.
     static MediaController controller(MusicSource source) {

@@ -13,11 +13,21 @@ import org.taku.widgetkit.CallerAccess;
 
 /** GUI and local Agents use the same shelf state and validation. */
 public final class DataProvider extends ContentProvider {
+    private static final ShelfWriteLimit WRITES = new ShelfWriteLimit();
+
     @Override public boolean onCreate() { return true; }
     @Override public Bundle call(String method, String arg, Bundle extras) {
         Bundle out = new Bundle();
-        if (!CallerAccess.allowed(getContext(), Binder.getCallingUid())) {
-            out.putString("result", CallerAccess.denied());
+        int uid = Binder.getCallingUid();
+        if (!CallerAccess.allowed(getContext(), uid, method)) {
+            out.putString("result", method != null && method.startsWith("music/")
+                    ? "{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"error\":\"Music shelf requires a trusted caller\"}"
+                    : CallerAccess.denied());
+            return out;
+        }
+        if (("music/pin".equals(method) || "music/pin-current".equals(method) || "music/add-link".equals(method))
+                && !WRITES.allow(uid, android.os.SystemClock.elapsedRealtime())) {
+            out.putString("result", "{\"ok\":false,\"code\":\"RATE_LIMITED\",\"error\":\"Too many shelf writes\"}");
             return out;
         }
         long token = Binder.clearCallingIdentity();
@@ -38,7 +48,7 @@ public final class DataProvider extends ContentProvider {
                     .put("expectedId", "Optional slot identity from music/get: null or omitted preserves unconditional writes; empty string requires an empty slot; mismatches return SHELF_CHANGED. Already-pinned songs return their existing slot without overwriting the target.")
                     .put("sources", "Spotify and YouTube Music. music/get returns currents and queue entries with sourcePackage and sourceUri. Only queues exposed by active MediaSessions are available.")
                     .put("links", "Spotify track URL/URI, YouTube Music or YouTube watch URL, or youtu.be video URL")
-                    .put("errors", "TRACK_LINK_REQUIRED, SHELF_FULL, SHELF_CHANGED, INVALID_SLOT, RECORD_NOT_FOUND, NO_MEDIA_SESSION, UNSUPPORTED_SOURCE")
+                    .put("errors", "TRACK_LINK_REQUIRED, SHELF_FULL, SHELF_CHANGED, INVALID_SLOT, RECORD_NOT_FOUND, NO_MEDIA_SESSION, UNSUPPORTED_SOURCE, RATE_LIMITED")
                     .put("spotifyLikedImport", "Unavailable without developer Client ID")
                     .put("foregroundActions", "open/play/toggle return agentCommand; execute it to open the source app or control the selected track without a player page"); break;
                 case "music/get": result = MusicShelfStore.read(context); break;

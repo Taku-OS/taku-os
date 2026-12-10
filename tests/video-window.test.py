@@ -58,6 +58,39 @@ def find_org_json_jar():
 
 
 ANDROID_STUBS = {
+    'android/os/Process.java': '''package android.os;
+public final class Process {
+    public static final int SYSTEM_UID = 1000, SHELL_UID = 2000;
+    public static int myUid() { return 11000; }
+}''',
+    'android/graphics/BitmapFactory.java': '''package android.graphics;
+public final class BitmapFactory {
+    public static Bitmap decodeFile(String path) { return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888); }
+    public static Bitmap decodeByteArray(byte[] data, int start, int size) { return decodeFile(null); }
+}''',
+    'android/util/LruCache.java': '''package android.util;
+public class LruCache<K, V> extends java.util.HashMap<K, V> {
+    public LruCache(int size) {}
+    protected int sizeOf(K key, V value) { return 1; }
+}''',
+    'org/taku/widgets/ClockData.java': '''package org.taku.widgets;
+import android.content.*;
+public final class ClockData {
+    public static void onSessionThread(Runnable work) { work.run(); }
+    public static org.json.JSONObject read(Context c) { return new org.json.JSONObject(); }
+    public static Intent alarmIntent(Context c) { return new Intent(); }
+    public static Intent clockIntent(Context c) { return new Intent(); }
+    public static Intent actionIntent(Context c, String command) { return new Intent(); }
+    public static boolean requiresActivity(String command) { return false; }
+    public static void command(Context c, String command) {}
+    public static android.media.session.MediaController active;
+    public static android.media.session.MediaController controller(MusicSource source) { return active; }
+}''',
+    'org/taku/widgets/MusicShelfWidget.java': '''package org.taku.widgets;
+public final class MusicShelfWidget {
+    public static int updates;
+    public static void update(android.content.Context c) { updates++; }
+}''',
     'android/Manifest.java': '''package android;
 public final class Manifest {
     public static final class permission {
@@ -140,11 +173,14 @@ public class Activity extends Context {
     public void onWindowFocusChanged(boolean focused) {}
     public Intent getIntent() { return intent; }
     public void setIntent(Intent i) { intent = i; }
-    public void setResult(int code) {}
-    public void setResult(int code, Intent i) {}
+    public int resultCode;
+    public Intent resultIntent;
+    public boolean finished;
+    public void setResult(int code) { resultCode = code; }
+    public void setResult(int code, Intent i) { resultCode = code; resultIntent = i; }
     public void setContentView(android.view.View v) {}
     public Window getWindow() { return window; }
-    public void finish() {}
+    public void finish() { finished = true; }
 }
 ''',
     'android/app/AlertDialog.java': '''package android.app;
@@ -182,9 +218,10 @@ public final class PendingIntent {
     public static final int FLAG_IMMUTABLE = 1 << 26;
     public static final int FLAG_UPDATE_CURRENT = 1 << 27;
     public final Intent intent;
-    private PendingIntent(Intent i) { this.intent = i; }
-    public static PendingIntent getActivity(Context c, int req, Intent i, int flags) { return new PendingIntent(i); }
-    public static PendingIntent getBroadcast(Context c, int req, Intent i, int flags) { return new PendingIntent(i); }
+    public final int flags;
+    private PendingIntent(Intent i, int flags) { this.intent = i; this.flags = flags; }
+    public static PendingIntent getActivity(Context c, int req, Intent i, int flags) { return new PendingIntent(i, flags); }
+    public static PendingIntent getBroadcast(Context c, int req, Intent i, int flags) { return new PendingIntent(i, flags); }
 }
 ''',
     'android/appwidget/AppWidgetManager.java': '''package android.appwidget;
@@ -293,8 +330,10 @@ public abstract class ContentProvider {
     'android/database/Cursor.java': 'package android.database; public interface Cursor {}',
     'android/os/Binder.java': '''package android.os;
 public class Binder {
-    public static long clearCallingIdentity() { return 0; }
-    public static void restoreCallingIdentity(long identity) {}
+    public static int uid = 1000;
+    public static int getCallingUid() { return uid; }
+    public static long clearCallingIdentity() { int before = uid; uid = Process.myUid(); return before; }
+    public static void restoreCallingIdentity(long identity) { uid = (int) identity; }
 }''',
     'android/content/ContentResolver.java': '''package android.content;
 import android.graphics.Bitmap;
@@ -335,6 +374,7 @@ public class Context {
     public void setPackageName(String pkg) { this.packageName = pkg; }
     public String getPackageName() { return packageName; }
     public void setPrefsDir(File dir) { this.prefsDir = dir; }
+    public File getFilesDir() { return prefsDir; }
     public File getPrefsDir() { return prefsDir; }
     public void grantPermission(String perm, boolean grant) {
         if (grant) grantedPermissions.add(perm); else grantedPermissions.remove(perm);
@@ -383,13 +423,15 @@ public class Intent {
     public Intent() {}
     public Intent(String action) { this.action = action; }
     public Intent(String action, Uri data) { this.action = action; this.data = data; }
-    public Intent(Context c, Class<?> cls) {}
+    public Class<?> componentClass;
+    public Intent(Context c, Class<?> cls) { componentClass = cls; }
     public Intent setAction(String a) { action = a; return this; }
     public String getAction() { return action; }
     public Intent setData(Uri d) { data = d; return this; }
     public Uri getData() { return data; }
     public Intent setPackage(String p) { pkg = p; return this; }
     public String getPackage() { return pkg; }
+    public ComponentName resolveActivity(android.content.pm.PackageManager pm) { return null; }
     public Intent addFlags(int f) { return this; }
     public Intent putExtra(String k, String v) { extras.put(k, v); return this; }
     public Intent putExtra(String k, int v) { extras.put(k, v); return this; }
@@ -422,13 +464,14 @@ public class SharedPreferences {
     public String getString(String k, String def) { Object v = data.get(k); return v instanceof String ? (String) v : def; }
     public boolean getBoolean(String k, boolean def) { Object v = data.get(k); return v instanceof Boolean ? (Boolean) v : def; }
     public Editor edit() { return new Editor(); }
+    public static Runnable beforeApply = () -> {};
     public final class Editor {
         private final Map<String, Object> updates = new HashMap<>();
         private final Map<String, Boolean> removals = new HashMap<>();
         public Editor putString(String k, String v) { removals.remove(k); updates.put(k, v); return this; }
         public Editor putBoolean(String k, boolean v) { removals.remove(k); updates.put(k, v); return this; }
         public Editor remove(String k) { updates.remove(k); removals.put(k, true); return this; }
-        public void apply() { commit(); }
+        public void apply() { beforeApply.run(); commit(); }
         public boolean commit() {
             for (String k : removals.keySet()) data.remove(k);
             data.putAll(updates);
@@ -453,6 +496,9 @@ import java.util.Map;
 public class PackageManager {
     public static final int PERMISSION_GRANTED = 0;
     public static final int PERMISSION_DENIED = -1;
+    public static final int SIGNATURE_MATCH = 0;
+    public int checkSignatures(int first, int second) { return second == 11001 ? SIGNATURE_MATCH : -1; }
+    public String[] getPackagesForUid(int uid) { return new String[]{"test.app"}; }
     public static class NameNotFoundException extends Exception {}
     private final Map<String, Resources> appResources = new HashMap<>();
     public void setResourcesForApplication(String pkg, Resources res) { appResources.put(pkg, res); }
@@ -490,6 +536,11 @@ public class Resources {
 ''',
     'android/graphics/Bitmap.java': '''package android.graphics;
 public final class Bitmap {
+    public enum CompressFormat { JPEG }
+    public static Runnable beforeCompress = () -> {};
+    public boolean compress(CompressFormat f, int q, java.io.OutputStream out) { beforeCompress.run(); return true; }
+    public void recycle() {}
+    public int getAllocationByteCount() { return w * h * 4; }
     public enum Config { ARGB_8888, HARDWARE }
     private final int w, h;
     private Bitmap(int w, int h) { this.w = w; this.h = h; }
@@ -620,6 +671,9 @@ public final class MediaDescription {
     }
     public String getMediaId() { return mediaId; }
     public CharSequence getTitle() { return title; }
+    public CharSequence getDescription() { return ""; }
+    private android.graphics.Bitmap icon;
+    public android.graphics.Bitmap getIconBitmap() { return icon; }
     public CharSequence getSubtitle() { return subtitle; }
     public Uri getMediaUri() { return mediaUri; }
     public Uri getIconUri() { return iconUri; }
@@ -627,12 +681,14 @@ public final class MediaDescription {
         private String mediaId;
         private CharSequence title, subtitle;
         private Uri mediaUri, iconUri;
+        private android.graphics.Bitmap icon;
+        public Builder setIconBitmap(android.graphics.Bitmap value) { icon = value; return this; }
         public Builder setMediaId(String id) { mediaId = id; return this; }
         public Builder setTitle(CharSequence t) { title = t; return this; }
         public Builder setSubtitle(CharSequence s) { subtitle = s; return this; }
         public Builder setMediaUri(Uri u) { mediaUri = u; return this; }
         public Builder setIconUri(Uri u) { iconUri = u; return this; }
-        public MediaDescription build() { return new MediaDescription(mediaId, title, subtitle, mediaUri, iconUri); }
+        public MediaDescription build() { MediaDescription d = new MediaDescription(mediaId, title, subtitle, mediaUri, iconUri); d.icon = icon; return d; }
     }
 }
 ''',
@@ -658,6 +714,7 @@ public final class MediaMetadata {
     private final Map<String, Object> values = new HashMap<>();
     private MediaMetadata() {}
     public CharSequence getText(String k) { Object v = values.get(k); return v instanceof CharSequence ? (CharSequence) v : null; }
+    public java.util.Set<String> keySet() { return values.keySet(); }
     public String getString(String k) { CharSequence c = getText(k); return c == null ? null : c.toString(); }
     public long getLong(String k) { Object v = values.get(k); return v instanceof Long ? (Long) v : 0L; }
     public Bitmap getBitmap(String k) { Object v = values.get(k); return v instanceof Bitmap ? (Bitmap) v : null; }
@@ -722,6 +779,9 @@ public final class PlaybackState {
     public PlaybackState(int state, long actions, long updatedAt, long activeQueueItemId) {
         this.state = state; this.actions = actions; this.updatedAt = updatedAt; this.activeQueueItemId = activeQueueItemId;
     }
+    public static final long ACTION_PLAY_FROM_URI = 1 << 13, ACTION_PLAY_FROM_MEDIA_ID = 1 << 10, ACTION_PLAY_FROM_SEARCH = 1 << 11;
+    public long getPosition() { return 0; }
+    public float getPlaybackSpeed() { return 1; }
     public int getState() { return state; }
     public long getActions() { return actions; }
     public long getLastPositionUpdateTime() { return updatedAt; }
@@ -758,6 +818,9 @@ public class MediaController {
         public void onSessionDestroyed() {}
     }
     public static class TransportControls {
+        public void playFromUri(android.net.Uri uri, android.os.Bundle args) {}
+        public void playFromMediaId(String id, android.os.Bundle args) {}
+        public void playFromSearch(String query, android.os.Bundle args) {}
         public boolean paused;
         public void play() { paused = false; }
         public void pause() { paused = true; }
@@ -846,6 +909,7 @@ public final class Uri {
 ''',
     'android/os/Bundle.java': '''package android.os;
 public class Bundle {
+    public String getString(String k) { return data.get(k); }
     private final java.util.Map<String, String> data = new java.util.HashMap<>();
     public void putString(String k, String v) { data.put(k, v); }
     public String getString(String k, String d) { return data.getOrDefault(k, d); }
@@ -913,6 +977,8 @@ public class DisplayMetrics {
 ''',
     'android/util/Log.java': '''package android.util;
 public class Log {
+    public static int w(String tag, String msg) { return 0; }
+    public static int w(String tag, String msg, Throwable error) { return 0; }
     public static int i(String tag, String msg) { return 0; }
 }
 ''',
@@ -1832,6 +1898,13 @@ class VideoWindowHostTests(unittest.TestCase):
             sources.append(str(HOME_UI_SRC / 'InlineVideoPlayer.java'))
             sources.append(str(HOME_UI_SRC / 'InlineVideoHost.java'))
 
+            widgets = ROOT / 'system/desktop-widgets'
+            shelf_src = widgets / 'clock/src/org/taku/widgets'
+            sources.extend(str(shelf_src / f'{name}.java') for name in (
+                'DataProvider', 'MusicShelfStore', 'MusicSource', 'ShelfSlots', 'ShelfWriteLimit', 'ShelfMetadataWorker'))
+            sources.append(str(widgets / 'shared/org/taku/widgetkit/CallerAccess.java'))
+            sources.append(str(widgets / 'tests/ShelfStoreTest.java'))
+
             cp = str(json_jar)
             compile_res = subprocess.run(
                 [javac, '-Xlint:all,-rawtypes,-unchecked,-overrides,-serial', '--release', '17',
@@ -1843,6 +1916,7 @@ class VideoWindowHostTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
             self.assertIn('VideoWindowHostTest: all assertions passed', result.stdout)
+            subprocess.run([java, '-ea', '-cp', run_cp, 'org.taku.widgets.ShelfStoreTest', str(root)], timeout=25, check=True)
 
 
 if __name__ == '__main__':
