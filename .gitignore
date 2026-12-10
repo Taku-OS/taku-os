@@ -25,6 +25,7 @@ credentials*
 userdata*
 *.log
 *.zip
+!image/bootanimation/bootanimation.zip
 *.tar.gz
 *.tgz
 *.mp4

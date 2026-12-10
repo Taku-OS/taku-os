@@ -20,6 +20,8 @@ FORBIDDEN_DOC_PATTERNS=(
 # Locked upstream provenance file (SHA-256 pinned in image/runtime-assets.lock.json).
 FORBIDDEN_SCAN_EXCLUDES={'system/assistant/design-system/source.json'}
 README_IMAGE_MAX_BYTES=1536*1024
+# Lineage's TARGET_BOOTANIMATION copies a ZIP from the source tree; image/bootanimation/generate.py renders it.
+ALLOWED_PREBUILT_ZIPS={'image/bootanimation/bootanimation.zip'}
 errors=[];links=0
 anchor_cache={}
 
@@ -66,7 +68,7 @@ for name in sorted(paths):
  rel_parts=p.relative_to(ROOT).parts
  if p.is_symlink():errors.append('Source symlink: '+name)
  if any(x in rel_parts for x in ('out','node_modules','.codex')):errors.append('Generated/private directory tracked: '+name)
- if p.suffix.lower() in ('.apk','.dex','.jar','.img','.qcow2','.pk8','.pem','.key','.jks','.keystore','.zip','.tgz'):errors.append('Forbidden generated/signing artifact: '+name)
+ if p.suffix.lower() in ('.apk','.dex','.jar','.img','.qcow2','.pk8','.pem','.key','.jks','.keystore','.zip','.tgz') and name not in ALLOWED_PREBUILT_ZIPS:errors.append('Forbidden generated/signing artifact: '+name)
  if p.name in ('auth.json','.env'):errors.append('Authentication artifact: '+name)
  if name in tracked and len(rel_parts)==1 and p.suffix=='.md' and p.name not in ALLOWED_ROOT_MD:
   errors.append('Unapproved root markdown file: '+name)

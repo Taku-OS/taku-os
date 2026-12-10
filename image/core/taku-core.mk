@@ -131,6 +131,7 @@ PRODUCT_COPY_FILES += \
     vendor/taku/system/assistant/design-system/licenses/HankenGrotesk-OFL.txt:$(TARGET_COPY_OUT_PRODUCT)/fonts/taku/HankenGrotesk-OFL.txt \
     vendor/taku/system/lockscreen/media/default_lock_wallpaper.jpg:$(TARGET_COPY_OUT_PRODUCT)/media/taku/lockscreen/default_lock_wallpaper.jpg
 PRODUCT_PRODUCT_PROPERTIES += ro.config.lock_wallpaper=/product/media/taku/lockscreen/default_lock_wallpaper.jpg
+TARGET_BOOTANIMATION := vendor/taku/image/bootanimation/bootanimation.zip
 
 # Locked, read-only ASR/TTS resources; no first-boot download or data seeding.
 ifeq ($(TAKU_NATIVE_ABI),arm64)
