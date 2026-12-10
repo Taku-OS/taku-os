@@ -1,14 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="surf_chrome_address">网站地址</string>
-    <string name="surf_chrome_enter_address">输入网站地址</string>
-    <string name="surf_chrome_go">打开</string>
+    <string name="surf_chrome_address">搜索或输入网址</string>
+    <string name="surf_chrome_enter_address">搜索或输入网址</string>
+    <string name="surf_chrome_go">前往</string>
     <string name="surf_chrome_cancel">取消</string>
+    <string name="surf_chrome_clear">清除</string>
     <string name="surf_chrome_back">返回</string>
     <string name="surf_chrome_forward">前进</string>
     <string name="surf_chrome_reload">重新加载</string>
+    <string name="surf_chrome_stop">停止加载</string>
     <string name="surf_chrome_tabs">标签页</string>
     <string name="surf_chrome_more">更多选项</string>
     <string name="surf_chrome_loading">正在加载页面</string>
     <string name="surf_chrome_load_error">无法打开页面</string>
+    <string name="surf_chrome_try_again">重试</string>
+    <string name="surf_chrome_edit_address">编辑网址</string>
+    <string name="surf_chrome_paste_and_go">粘贴并访问</string>
+    <string name="surf_chrome_copy_url">复制链接</string>
+    <string name="surf_chrome_copied">链接已复制</string>
+    <string name="surf_chrome_search_with">使用 %1$s 搜索“%2$s”</string>
+    <string name="surf_chrome_open_url">访问 %1$s</string>
+    <string name="surf_chrome_switch_tab">切换标签页</string>
+    <string name="surf_chrome_bookmark_add">添加书签</string>
+    <string name="surf_chrome_bookmark_remove">取消书签</string>
+    <string name="surf_chrome_find_hint">在页面中查找…</string>
+    <string name="surf_chrome_find_prev">上一个匹配项</string>
+    <string name="surf_chrome_find_next">下一个匹配项</string>
+    <string name="surf_start_tagline">快速、私密、支持智能体的浏览器</string>
+    <string name="surf_start_quick_access">快速访问</string>
+    <string name="surf_start_bookmarks">书签</string>
+    <string name="surf_start_web_apps">已安装的网页应用</string>
+    <string name="surf_start_recent">最近访问</string>
+    <string name="surf_start_see_all">查看全部</string>
+    <string name="surf_start_open_tabs_resume">已打开 %1$d 个标签页 · 查看</string>
+    <string name="surf_reader_title">阅读模式</string>
+    <string name="surf_reader_exit">退出阅读</string>
+    <string name="surf_reader_unavailable">当前页面未检测到可阅读的文章内容</string>
 </resources>
