@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "f93ea2f383662b1efa6f6d7637b1b7a71aa50d3d660850dbeb8a52324d86e4c5",
+  "patchSha256": "4104767512ca10b39ccddb1ad989404699bf32e65be0192fdcc5908aa2928cbd",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -39,7 +39,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandActivity.kt",
       "beforeSha256": null,
-      "afterSha256": "5709463c596dfa0d89ea6c2f23e09d0ed127a8292d094804f42edbaacdbfb59b",
+      "afterSha256": "85ca09ae09ac582e207b7e1b7e9c0264e96c8cda660cdacdf42654d6a762d527",
       "source": "system/island/src/com/android/systemui/taku/island/IslandActivity.kt"
     },
     {
@@ -93,13 +93,13 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt",
       "beforeSha256": null,
-      "afterSha256": "ec406ce3358399f0b89c2adf6e3f7d5248f64fb80486cc83be64c02e402259f6",
+      "afterSha256": "07677bc2fb338ae415872dca5d8e27386e3db266abeaf4c4e31fd56e34f53b39",
       "source": "system/island/src/com/android/systemui/taku/island/IslandEngine.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandExtractor.kt",
       "beforeSha256": null,
-      "afterSha256": "427573b7831a4f4829beb2c68598f29233e8b61ba4e529812d4983a0519b99db",
+      "afterSha256": "d31eb7a8652face6e809bc9fe7860907fd5789d31a9b8422ed96e1386cafe399",
       "source": "system/island/src/com/android/systemui/taku/island/IslandExtractor.kt"
     },
     {
@@ -123,7 +123,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java",
       "beforeSha256": null,
-      "afterSha256": "d570cfa0ab684145a110ec48155907e23e74198db2fe4b25545c367be1d117b6",
+      "afterSha256": "205ca8ea75b45e4ab9cc494a2ace93a75c1ec39f6cec28575bb2b5ed68124da3",
       "source": "system/island/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java"
     },
     {

@@ -18,6 +18,8 @@ if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:
 PY
 ISLAND="$ROOT/system/island"
 "$JDK/bin/javac" --release 17 -cp "$OUT/json-20240303.jar" -d "$OUT/classes" "$ISLAND"/tests/host-shims/android/util/*.java \
+  "$ISLAND/src/com/android/systemui/taku/island/IslandStore.java" \
+  "$ISLAND/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java" \
   "$ISLAND/src/com/android/systemui/taku/island/IslandPayload.java"
 compile_jvm "$OUT/classes" "$OUT/classes:$OUT/json-20240303.jar" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/island/LiveIslandCard.kt" \

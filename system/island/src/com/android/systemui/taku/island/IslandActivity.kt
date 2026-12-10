@@ -33,6 +33,8 @@ data class IslandActivity(
     val category: String? = null,
     /** Android notification tag (`sbn.tag`, empty string for an untagged SBN, null for non-notification sources). */
     val notificationTag: String? = null,
+    /** Platform-signed Taku Agent publisher, verified by PackageManager in [IslandExtractor], never from JSON. */
+    val takuPublisher: Boolean = false,
 ) {
     /** Capsule content (groups A and B); null means this activity never shows a capsule. */
     val compact: JSONObject? get() = payload.optJSONObject("compact")

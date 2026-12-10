@@ -1,6 +1,8 @@
 package org.agentos.agent.home
 
+import com.android.systemui.taku.island.IslandLockScreenPolicy
 import com.android.systemui.taku.island.IslandPayload
+import com.android.systemui.taku.island.IslandStore
 import org.agentos.agent.home.island.LiveIslandCard
 import org.json.JSONObject
 
@@ -91,6 +93,18 @@ fun main() {
   check(!safe.getJSONObject("expanded").has("tapAction") && !safe.getJSONObject("expanded").has("primaryAction"), "locked card cannot launch a chat")
   check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, safe, LiveIslandCard.TAG),
     "locked Live card routes to IslandTemplateCard so lock screen shows only End (no Close)")
+  // Producer -> consumer lockscreen action contract: trusted broadcast live_stop runs on secure lock screen; open/mute do not.
+  check(LiveIslandCard.TAG == IslandLockScreenPolicy.LIVE_TAG && LiveIslandCard.STOP == IslandLockScreenPolicy.LIVE_STOP_ACTION,
+    "Live tag and stop action id match SystemUI lock-screen policy")
+  val liveStopAllowed = IslandLockScreenPolicy.trustedLiveStopWhileLocked(
+    true, "custom", LiveIslandCard.TAG, LiveIslandCard.STOP, false, false)
+  check(liveStopAllowed && IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_ACTIVITY, false, null, false, liveStopAllowed),
+    "locked Live End stops immediately without keyguard bouncer")
+  for (actionId in listOf(LiveIslandCard.OPEN, LiveIslandCard.MUTE)) {
+    val allowed = IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", LiveIslandCard.TAG, actionId, false, false)
+    check(!allowed && !IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_ACTIVITY, false, null, false, allowed),
+      "locked Live $actionId still requires authentication")
+  }
   val noThread = LiveIslandCard.payload(base.copy(canOpen = false)).getJSONObject("expanded")
   check(!noThread.has("tapAction") && !noThread.has("primaryAction"), "threadless card declares no open action")
   check(LiveIslandCard.actions(base.copy(canOpen = false)) == listOf(LiveIslandCard.MUTE, LiveIslandCard.STOP), "threadless card can still pause and end")
