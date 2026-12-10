@@ -3,7 +3,8 @@
  * drags it taller or back, and dragging it down or Close dismisses it.
  *
  * Not connected, it shows the app and the button that starts the sign-in (Connecting… while that
- * is being opened). Connected, it shows the account, the permission chosen for each kind of tool
+ * is being opened); a sign-in that could not be started says why above that button, which tries
+ * again. The button stays at the foot of the sheet, and the content scrolls above it. Connected, it shows the account, the permission chosen for each kind of tool
  * with a menu to change it, every tool the app offers, and what the permissions mean; More holds
  * Disconnect.
  */
@@ -30,8 +31,10 @@ const policyKeys = {allow: 'connectorPolicyAllow', ask: 'connectorPolicyAsk', bl
 /** Actions/Attention foreground: dark in both themes. */
 const ATTENTION_INK = '#1B1B1B';
 
-export function ConnectorSheet({app, gateway, language, busy, height, topInset, bottomInset, still = false, onClose, onConnect, onDisconnect}: {
+export function ConnectorSheet({app, gateway, language, busy, connectError = '', height, topInset, bottomInset, still = false, onClose, onConnect, onDisconnect}: {
   app: ConnectorApp; gateway: ConnectorGateway; language: Language; busy: boolean;
+  /** Why this app's sign-in could not be started, in words; empty when the last attempt went through. */
+  connectError?: string;
   /** The page's height and its system insets: the sheet opens to half of it and drags up to just under the status bar. */
   height: number; topInset: number; bottomInset: number;
   /** Already open, without sliding up: the component catalog's still picture. */
@@ -40,7 +43,7 @@ export function ConnectorSheet({app, gateway, language, busy, height, topInset, 
 }) {
   const t = chatText(language);
   const connected = app.state === 'connected';
-  const {detail, loading, error, permit} = useConnectorDetail(gateway, app.id, connected);
+  const {detail, loading, error, saveError, permit} = useConnectorDetail(gateway, app.id, connected);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const half = Math.round(height * 0.5), full = Math.max(half, height - topInset - 8);
@@ -122,7 +125,6 @@ export function ConnectorSheet({app, gateway, language, busy, height, topInset, 
   const description = connectorDescription(app, language);
   const risks = detail ? connectorRisks.filter(risk => detail.counts[risk] > 0 || detail.tools.length === 0) : [];
   const total = detail?.tools.length ?? 0;
-  const footer = bottomInset + 16;
   return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
     <Animated.View style={[styles.scrim, {opacity: shift.interpolate({inputRange: [0, Math.max(1, half)], outputRange: [1, 0], extrapolate: 'clamp'})}]}>
       <Pressable testID="connector-sheet-scrim" accessibilityLabel={t('closeSheet')} style={StyleSheet.absoluteFill} onPress={dismiss}/>
@@ -137,7 +139,7 @@ export function ConnectorSheet({app, gateway, language, busy, height, topInset, 
           <RoundButton icon="close" label={t('closeSheet')} onPress={dismiss} testID="connector-sheet-close"/>
           {connected && <RoundButton icon="more" label={t('moreActions')} onPress={() => setMenu(current => current?.kind === 'more' ? null : {kind: 'more'})} testID="connector-sheet-more"/>}
         </View>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.body, {paddingBottom: footer + 40 + 24}]} onScrollBeginDrag={() => setMenu(null)}>
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={styles.body} onScrollBeginDrag={() => setMenu(null)}>
           <View style={styles.hero}>
             <View style={[styles.tile, {backgroundColor: ground}]}>
               <ConnectorLogo app={app} size={44}/>
@@ -173,6 +175,9 @@ export function ConnectorSheet({app, gateway, language, busy, height, topInset, 
                 </View>)}
                 {!!detail?.toolsCode && <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.cardRow, styles.rule]}>{t('connectorToolsUnavailable')}</Text>}
               </View>
+              {!!saveError && <Text testID="connector-permit-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.label]}>
+                {t('connectorPermitFailed')}
+              </Text>}
               <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>
                 {t(app.readOnly ? 'connectorReadOnlyNote' : 'connectorPermissionsNote')}
               </Text>
@@ -180,7 +185,8 @@ export function ConnectorSheet({app, gateway, language, busy, height, topInset, 
           </>}
           {!!error && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{t(connectorErrorKey(error))}</Text>}
         </ScrollView>
-        <View style={[styles.footer, {bottom: footer}]} pointerEvents="box-none">
+        <View style={[styles.footer, {paddingBottom: bottomInset + 16}]}>
+          {!!connectError && <Text testID="connector-sheet-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{connectError}</Text>}
           <Pressable testID={`connector-sheet-${button}`} accessibilityRole="button" accessibilityState={{disabled: button === 'connected' || busy, busy}}
             disabled={button === 'connected' || busy} onPress={onConnect}
             style={({pressed}) => [styles.action, button === 'connect' ? styles.actionPrimary : button === 'authorize' ? styles.actionAttention
@@ -241,7 +247,8 @@ const styles = themedStyles(() => StyleSheet.create({
   handleZone: {height: 28, alignItems: 'center', justifyContent: 'center'},
   handle: {width: 40, height: 5, borderRadius: 9999, backgroundColor: chatColors.iconDisabled},
   header: {height: 40, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-  body: {paddingHorizontal: 16, paddingTop: 8, gap: 24},
+  scroll: {flex: 1},
+  body: {paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24, gap: 24},
   hero: {alignItems: 'center', gap: 12, paddingHorizontal: 16},
   tile: {width: 72, height: 72, borderRadius: 20, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 4},
   group: {gap: 8},
@@ -253,7 +260,8 @@ const styles = themedStyles(() => StyleSheet.create({
   between: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   inline: {flexDirection: 'row', alignItems: 'center', gap: 8},
   down: {transform: [{rotate: '90deg'}]},
-  footer: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
+  // The action's own strip under the scrolling content, so no row ever passes behind the button.
+  footer: {paddingHorizontal: 24, paddingTop: 12, gap: 12, alignItems: 'center'},
   // Mobile Button 40: a 40 dp pill, 16 dp text, 4 dp between icon and label.
   action: {minWidth: 144, height: 40, paddingHorizontal: 24, borderRadius: 9999, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center'},
   actionPrimary: {backgroundColor: chatColors.pill},

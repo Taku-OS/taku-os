@@ -65,39 +65,46 @@ export function useConnectors(gateway: ConnectorGateway = connectorGateway): Con
 }
 
 export type ConnectorDetailState = {
-  detail: ConnectorDetail | null; loading: boolean; error: string;
+  detail: ConnectorDetail | null; loading: boolean;
+  /** Why the detail could not be read, and why the last permission chosen was not saved. */
+  error: string; saveError: string;
   permit: (risk: ConnectorRisk, policy: ConnectorPolicy) => Promise<void>;
 };
 
 /**
  * The detail of the app whose sheet is open, read when the sheet opens and again whenever the
  * app's connection changes ([connected]). A permission is shown as chosen at once and read back
- * from the broker, which has the last word.
+ * from the broker, which has the last word. One that could not be saved goes back to what it was
+ * and leaves [saveError], which stays through the read that follows until the next choice.
  */
 export function useConnectorDetail(gateway: ConnectorGateway, id: string, connected: boolean): ConnectorDetailState {
-  const [state, setState] = useState({id: '', detail: null as ConnectorDetail | null, loading: false, error: ''});
+  const [state, setState] = useState({id: '', detail: null as ConnectorDetail | null, loading: false, error: '', saveError: ''});
   const latest = useRef(0);
   const load = useCallback(async () => {
     const request = ++latest.current;
-    if (!id) { setState({id: '', detail: null, loading: false, error: ''}); return; }
-    setState(current => current.id === id ? {...current, loading: true, error: ''} : {id, detail: null, loading: true, error: ''});
+    if (!id) { setState({id: '', detail: null, loading: false, error: '', saveError: ''}); return; }
+    setState(current => current.id === id ? {...current, loading: true, error: ''} : {id, detail: null, loading: true, error: '', saveError: ''});
     try {
       const detail = await gateway.detail(id);
-      if (request === latest.current) setState({id, detail, loading: false, error: ''});
+      if (request === latest.current) setState(current => ({id, detail, loading: false, error: '', saveError: current.id === id ? current.saveError : ''}));
     } catch (error) {
       if (request === latest.current) setState(current => ({...current, loading: false, error: connectorErrorCode(error)}));
     }
   }, [gateway, id]);
   // Loads from the broker (external system) when the sheet opens and when the app connects or disconnects.
   useEffect(() => { void load(); }, [load, connected]);
+  const before = state.id === id ? state.detail?.permissions : undefined;
   const permit = useCallback(async (risk: ConnectorRisk, policy: ConnectorPolicy) => {
-    setState(current => current.detail ? {...current, detail: {...current.detail, permissions: {...current.detail.permissions, [risk]: policy}}, error: ''} : current);
+    const previous = before?.[risk];
+    setState(current => current.detail ? {...current, detail: {...current.detail, permissions: {...current.detail.permissions, [risk]: policy}}, saveError: ''} : current);
     try {
       await gateway.permit(id, risk, policy);
     } catch (error) {
-      setState(current => ({...current, error: connectorErrorCode(error)}));
+      // Not saved: the row shows the earlier choice again even if the read below fails too.
+      setState(current => ({...current, saveError: connectorErrorCode(error),
+        detail: current.detail && previous ? {...current.detail, permissions: {...current.detail.permissions, [risk]: previous}} : current.detail}));
     }
     await load();
-  }, [gateway, id, load]);
-  return {detail: state.id === id ? state.detail : null, loading: state.loading, error: state.error, permit};
+  }, [gateway, id, load, before]);
+  return {detail: state.id === id ? state.detail : null, loading: state.loading, error: state.error, saveError: state.id === id ? state.saveError : '', permit};
 }

@@ -25,8 +25,10 @@ const tools: [name: string, risk: ConnectorTool['risk']][] = [
  * `connected`: Gmail, Google Calendar and Notion connected and Slack waiting to be authorized;
  * `new`: signed in with nothing connected; `signed-out`: no Taku account; `unavailable`: signed in
  * while the connector service fails, so nothing is known about the connections.
+ * [faults] makes connect or permit fail with the error it returns, to show how a failure reads.
  */
-export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'signed-out' | 'unavailable' = 'connected'): ConnectorGateway {
+export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'signed-out' | 'unavailable' = 'connected',
+  faults: {connect?: () => Error; permit?: () => Error} = {}): ConnectorGateway {
   const apps: ConnectorApp[] = catalog.map(([id, name, category]) => ({id, name, category, state: 'available'}));
   const find = (id: string) => apps.find(app => app.id === id);
   if (variant === 'connected') {
@@ -43,6 +45,7 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
         apps: apps.map(app => ({...app}))};
     },
     async connect(id) {
+      if (faults.connect) throw faults.connect();
       const app = find(id);
       if (!app) throw new Error('UNKNOWN_CONNECTOR');
       app.state = 'authorizing';
@@ -64,6 +67,7 @@ export function createFixtureConnectorGateway(variant: 'connected' | 'new' | 'si
       };
     },
     async permit(id, risk, policy) {
+      if (faults.permit) throw faults.permit();
       permissions[id] = {...permissions[id], [risk]: policy};
     },
   };

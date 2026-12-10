@@ -4,7 +4,7 @@
  * connection state instead of the plugin list's + and More: Connect, Authorize (the user started
  * signing in but has not finished, or must sign in again) or Connected (tap to disconnect).
  */
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, BackHandler, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
@@ -53,6 +53,10 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
   // `taku-agent://connectors?status=failed`: the browser came back from a sign-in that did not finish.
   const returned = useLocalSearchParams<{status?: string}>().status === 'failed';
   const [notice, setNotice] = useState('');
+  // A connect that failed while its app's sheet was open: the sheet shows it, next to the button that tries again.
+  const [connectError, setConnectError] = useState<{id: string; text: string} | null>(null);
+  const openSheet = useRef(sheetId);
+  useEffect(() => { openSheet.current = sheetId; });
   const [dismissedReturn, setDismissedReturn] = useState(false);
   const [disconnecting, setDisconnecting] = useState<ConnectorApp | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
@@ -69,13 +73,15 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
   const connect = async (app: ConnectorApp) => {
     if (busyId) return;
     if (!connectors.signedIn) { openAccount(); return; }
-    setBusyId(app.id); setNotice(''); setDismissedReturn(true);
+    setBusyId(app.id); setNotice(''); setConnectError(null); setDismissedReturn(true);
     try {
       const result = await gateway.connect(app.id);
       if (result.authorizeUrl) await Linking.openURL(result.authorizeUrl);
     } catch (error) {
       // Anything that is not a gateway failure is the page failing to open: no browser.
-      setNotice(error instanceof AgentGatewayError ? t(connectorErrorKey(error.code)) : t('connectorBrowser'));
+      const text = error instanceof AgentGatewayError ? t(connectorErrorKey(error.code)) : t('connectorBrowser');
+      // The failure is shown where the user is: in the app's sheet, or on the page once that sheet has been closed.
+      if (openSheet.current === app.id) setConnectError({id: app.id, text}); else setNotice(text);
     } finally {
       // Authorizing lasts until the list has been read again, so the button never flashes back to Connect.
       await connectors.refresh();
@@ -95,8 +101,12 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
       void connectors.refresh();
     }
   };
-  // A failed action, or a sign-in that came back unfinished; it sits above the list, in the page's flow.
-  const message = notice || (returned && !dismissedReturn ? t('connectorAuthorizeFailed') : '');
+  // What the service banner says, when the list came back with a service failure.
+  const service = !connectors.loading && connectors.serviceCode ? t(connectorServiceKey(connectors.serviceCode, connectors.statesKnown)) : '';
+  // A failed action, or a sign-in that came back unfinished; it sits above the list, in the page's flow,
+  // unless the service banner below it already says the same.
+  const said = notice || (returned && !dismissedReturn ? t('connectorAuthorizeFailed') : '');
+  const message = said === service ? '' : said;
   const connected = connectedApps(connectors.apps, query, language);
   const sections = connectorSections(connectors.apps, query, language);
   const headerBottom = insets.top + 64;
@@ -130,10 +140,10 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
             <Text style={[chatType.bodyMdMedium(language === 'zh'), styles.onStrong]}>{t('connectorSignInAction')}</Text>
           </View>
         </Pressable>}
-        {!connectors.loading && !!connectors.serviceCode && <Pressable testID="connectors-unavailable" accessibilityRole="button"
+        {!!service && <Pressable testID="connectors-unavailable" accessibilityRole="button"
           onPress={() => { void connectors.refresh(); }} style={({pressed}) => [styles.signIn, pressed && styles.pressed]}>
           <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.grow]}>
-            {t(connectorServiceKey(connectors.serviceCode, connectors.statesKnown))}
+            {service}
           </Text>
           <View style={[styles.button, styles.buttonSecondary]}>
             <Text style={[chatType.bodyMdMedium(language === 'zh'), styles.primary]}>{t('connectorRetry')}</Text>
@@ -159,7 +169,8 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
         style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
     </View>
     {sheetApp && height > 0 && <ConnectorSheet key={sheetApp.id} app={sheetApp} gateway={gateway} language={language} busy={busyId === sheetApp.id}
-      height={height} topInset={insets.top} bottomInset={insets.bottom} still={sheet === sheetApp.id} onClose={() => setSheetId('')}
+      height={height} topInset={insets.top} bottomInset={insets.bottom} still={sheet === sheetApp.id}
+      connectError={connectError?.id === sheetApp.id ? connectError.text : ''} onClose={() => { setSheetId(''); setConnectError(null); }}
       onConnect={() => { void connect(sheetApp); }} onDisconnect={() => { setDialogError(''); setDisconnecting(sheetApp); }}/>}
     {disconnecting && <DeleteDialog title={t('disconnectTitle')} name={disconnecting.name} body={t('disconnectBody')} language={language}
       busy={dialogBusy} error={dialogError} confirmLabel={t('disconnect')} onCancel={() => setDisconnecting(null)}
