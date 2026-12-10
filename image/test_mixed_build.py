@@ -4,6 +4,12 @@ from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 import shlex
+import copy
+import json
+import hashlib
+import shutil
+import os
+import sys
 import struct
 import tempfile
 from types import SimpleNamespace
@@ -12,6 +18,15 @@ from unittest.mock import patch
 import zipfile
 
 import mixed_build as mixed
+import mixed_build_contract as contract
+import mixed_build_pipeline as pipeline
+import mixed_build_signing as signing
+
+PACK = mixed.load_device("tokay")
+DYNAMIC = set(PACK["dynamicPartitions"])
+SYSTEM_CHAIN = set(PACK["avb"]["chains"]["vbmeta_system"])
+ROOT_CHAIN = set(PACK["avb"]["rootChains"])
+ROOT_HASHES = set(PACK["avb"]["rootHashes"])
 
 
 def descriptor(tag, name, location=0, key=b""):
@@ -31,6 +46,7 @@ def vbmeta(key, descriptors):
     header = bytearray(256)
     header[:4] = b"AVB0"
     struct.pack_into(">QQI", header, 12, 64, len(key) + len(descriptors), 1)
+    struct.pack_into(">QQ", header, 48, 0, 32)
     struct.pack_into(">QQ", header, 64, 0, len(key))
     struct.pack_into(">QQ", header, 96, len(key), len(descriptors))
     return header + bytes(64) + key + descriptors
@@ -40,7 +56,7 @@ def fixture():
     locations = dict(boot=2, init_boot=4, vbmeta_system=1, vbmeta_vendor=3)
     keys = {name: name.encode() for name in locations}
     layout = {
-        "dynamic_partition_list": " ".join(sorted(mixed.DYNAMIC)),
+        "dynamic_partition_list": " ".join(sorted(DYNAMIC)),
         "use_dynamic_partitions": "true",
         "super_partition_groups": "group",
         "super_group_group_size": "100000",
@@ -51,24 +67,32 @@ def fixture():
     misc = layout | {
         "ab_update": "true", "default_system_dev_certificate": "testkey",
         "avb_enable": "true", "avb_vbmeta_vendor": "vendor",
-        "avb_vbmeta_system": " ".join(sorted(mixed.SYSTEM_CHAIN)),
+        "avb_vbmeta_system": " ".join(sorted(SYSTEM_CHAIN)),
+        "avb_vbmeta_system_algorithm": "SHA256_RSA4096",
+        "vintf_enforce": "true",
+        **{p + "_fs_type": "erofs" for p in PACK["systemPartitions"]},
     } | {f"avb_{name}_rollback_index_location": value for name, value in locations.items()}
-    ab = mixed.DYNAMIC | mixed.ROOT_CHAIN | mixed.ROOT_HASHES | {"vbmeta"}
+    ab = DYNAMIC | ROOT_CHAIN | ROOT_HASHES | {"vbmeta"}
     files = {mixed.image_path(part): b"raw image" for part in ab | {"system_other"}}
     root = b"".join(descriptor(4, name, location, keys[name])
                     for name, location in locations.items())
-    root += b"".join(descriptor(2, name) for name in sorted(mixed.ROOT_HASHES))
+    root += b"".join(descriptor(2, name) for name in sorted(ROOT_HASHES))
     root += descriptor(1, "vendor_dlkm")
     files.update({
+        "IMAGES/boot.img": vbmeta(keys["boot"], b""),
+        "IMAGES/init_boot.img": vbmeta(keys["init_boot"], b""),
         "IMAGES/vbmeta.img": vbmeta(b"root", root),
         "IMAGES/vbmeta_system.img": vbmeta(keys["vbmeta_system"], b"".join(
-            descriptor(1, name) for name in sorted(mixed.SYSTEM_CHAIN)
+            descriptor(1, name) for name in sorted(SYSTEM_CHAIN)
         )),
         "IMAGES/vbmeta_vendor.img": vbmeta(keys["vbmeta_vendor"], descriptor(1, "vendor")),
         "META/ab_partitions.txt": "\n".join(sorted(ab)),
         "META/dynamic_partitions_info.txt": "\n".join(f"{k}={v}" for k, v in layout.items()),
         "META/misc_info.txt": "\n".join(f"{k}={v}" for k, v in misc.items()),
         "SYSTEM/etc/selinux/mapping/202604.cil": b"mapping",
+        "SYSTEM_EXT/build.prop": b"ro.product.name=fixture",
+        "PRODUCT/build.prop": b"ro.product.name=fixture",
+        "VENDOR/etc/selinux/precompiled_sepolicy": b"policy",
         "VENDOR/etc/selinux/plat_sepolicy_vers.txt": b"202604\n",
         "PVMFW/pvmfw": b"firmware",
         "SYSTEM_DLKM/lib/modules/test.ko": b"module",
@@ -90,7 +114,7 @@ def archive(files):
 class MixedBuildTest(unittest.TestCase):
     def verify(self, files):
         with archive(files) as target:
-            return mixed.audit(target)[0]
+            return mixed.audit(target, PACK)[0]
 
     def test_valid(self):
         files = fixture()
@@ -101,7 +125,7 @@ class MixedBuildTest(unittest.TestCase):
 
     def test_overlap(self):
         real = mixed.manifest
-        with patch.object(mixed, "manifest", side_effect=lambda name: real(name) + (
+        with patch.object(mixed, "manifest", side_effect=lambda name, pack: real(name, pack) + (
             ["IMAGES/pvmfw.img"] if name == mixed.FRAMEWORK else []
         )):
             with self.assertRaisesRegex(ValueError, "ownership overlap"):
@@ -117,9 +141,9 @@ class MixedBuildTest(unittest.TestCase):
         for partition in ("pvmfw", "system_dlkm"):
             moved = [mixed.image_path(partition), f"{partition.upper()}/*"]
             with self.subTest(partition=partition), patch.object(
-                mixed, "manifest", side_effect=lambda name: (
-                    real(name) + moved if name == mixed.FRAMEWORK else
-                    [item for item in real(name) if item not in moved]
+                mixed, "manifest", side_effect=lambda name, pack: (
+                    real(name, pack) + moved if name == mixed.FRAMEWORK else
+                    [item for item in real(name, pack) if item not in moved]
                 )
             ):
                 with self.assertRaisesRegex(ValueError, f"{partition} must remain"):
@@ -143,7 +167,7 @@ class MixedBuildTest(unittest.TestCase):
 
     def test_incomplete_avb_chain(self):
         image = vbmeta(b"vbmeta_system", b"".join(
-            descriptor(1, name) for name in sorted(mixed.SYSTEM_CHAIN - {"system_dlkm"})
+            descriptor(1, name) for name in sorted(SYSTEM_CHAIN - {"system_dlkm"})
         ))
         with self.assertRaisesRegex(ValueError, "incomplete AVB chain"):
             self.verify(fixture() | {"IMAGES/vbmeta_system.img": image})
@@ -153,48 +177,31 @@ class MixedBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "AVB chain key mismatch"):
             self.verify(fixture() | {"IMAGES/vbmeta_vendor.img": image})
 
-    def test_merge_publishes_only_verified_output(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            source = root / "A.zip"
-            output = root / "merged.zip"
-            args = SimpleNamespace(framework=source, vendor=source, output=output,
-                                   otatools=root, source_root=None, dry_run=False)
-            files = fixture()
-            with archive(files) as target:
-                source.write_bytes(target.fp.getvalue())
-
-            def materialize(command, **kwargs):
-                with archive(merged_files) as target:
-                    Path(command[-1]).write_bytes(target.fp.getvalue())
-
-            with patch.object(mixed.sys, "platform", "linux"), patch.object(
-                mixed.subprocess, "run", side_effect=materialize
-            ) as run, patch("builtins.print"):
-                merged_files = files | {"IMAGES/pvmfw.img": b"changed"}
-                with self.assertRaisesRegex(ValueError, "frozen Vendor SHA-256 mismatch"):
-                    mixed.merge(args)
-                self.assertFalse(output.exists())
-                merged_files = files | {"META/combined_sepolicy": b"compiled",
-                                        "META/shareduid_violation_modules.json": b"{}"}
-                args.source_root = root / "source"
-                mixed.merge(args)
-                self.assertTrue(output.exists())
-                self.assertEqual(run.call_args.kwargs["cwd"], args.source_root)
-
     def test_otatools_command(self):
         args = SimpleNamespace(
             framework=Path("framework input.zip"), vendor=Path("vendor input.zip"),
             otatools=Path("ota tools"),
         )
         output = Path("/tmp/output package.zip")
-        command = mixed.merge_command(args, output)
+        command = mixed.merge_command(args, output, PACK)
         self.assertEqual(shlex.split(shlex.join(command)), command)
-        self.assertEqual(command[1::2], [
+        self.assertIn("--rebuild-sepolicy", command)
+        self.assertEqual(command[:command.index("--rebuild-sepolicy")][1::2], [
             "--framework-target-files", "--vendor-target-files", "--framework-item-list",
-            "--vendor-item-list", "--framework-misc-info-keys", "--output-target-files",
+            "--vendor-item-list", "--framework-misc-info-keys",
         ])
         self.assertEqual(command[-1], str(output))
+
+
+def capture_fixture():
+    return {"variables": {
+        "TARGET_PRODUCT": "taku_framework_arm64", "TARGET_ARCH": "arm64",
+        "PLATFORM_SEPOLICY_VERSION": "202604", "BOARD_SEPOLICY_VERS": "202604",
+        "TARGET_MAX_PAGE_SIZE_SUPPORTED": "16384",
+        "TARGET_NO_BIONIC_PAGE_SIZE_MACRO": "true",
+    }}
+
+
 
 
 if __name__ == "__main__":

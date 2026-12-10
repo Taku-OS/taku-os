@@ -15,7 +15,8 @@ import java.io.FileNotFoundException
  * Device-local Agent access to the home feed:
  * `content call --uri content://org.agentos.agent.home-feed --method feed/list --arg '{}'`.
  * Every method calls the same [FeedRepository] operation the home screen uses.
- * Open to device-local callers by product decision (see AGENTS.md); no extra permission.
+ * The Feed is shared owner data, not a collection of per-UID cards. Only trusted callers may
+ * use it; an App Permission Center scope grant does not confer ownership of another card.
  */
 class HomeFeedProvider : ContentProvider() {
   override fun onCreate() = true
@@ -24,10 +25,8 @@ class HomeFeedProvider : ContentProvider() {
     val out = Bundle()
     val callerUid = Binder.getCallingUid()
     val appCtx = context
-    // Asking Taku about a card or resetting the feed requires taku.root for third-party callers.
-    val scope = if (method == "feed/ask-taku" || method == "feed/reset") "taku.root" else "taku.control"
-    if (appCtx == null || !org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid, scope)) {
-      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Home feed access denied by App Permission Center").toString())
+    if (appCtx == null || !org.agentos.agent.home.TakuCallerAccess.isTrusted(appCtx, callerUid)) {
+      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Home feed requires a trusted caller").toString())
       return out
     }
     val identity = Binder.clearCallingIdentity()
@@ -89,8 +88,8 @@ class HomeFeedProvider : ContentProvider() {
   override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
     val callerUid = Binder.getCallingUid()
     val appCtx = context
-    if (appCtx == null || !org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)) {
-      throw FileNotFoundException("PERMISSION_DENIED: Home feed events denied by App Permission Center")
+    if (appCtx == null || !org.agentos.agent.home.TakuCallerAccess.isTrusted(appCtx, callerUid)) {
+      throw FileNotFoundException("PERMISSION_DENIED: Home feed events require a trusted caller")
     }
     val identity = Binder.clearCallingIdentity()
     try {

@@ -1,7 +1,7 @@
 # Same pinned Lineage framework and Taku runtime, with Goldfish x86_64 hardware,
 # for hosts that run x86_64 Android Emulator images (Windows/Linux x86_64 with WHPX/KVM).
 # Custom AOSP images carry no ARM translation, so ARM64-only prebuilts are left out
-# (see TAKU_NATIVE_ABI in image/taku-core.mk) and recorded in images.json.
+# (see TAKU_NATIVE_ABI in image/core/taku-core.mk) and recorded in images.json.
 -include vendor/taku/image/emulator/build-options.mk
 # The locked Google services/apps are ARM64-only; build.sh enforces this as well.
 TAKU_INCLUDE_GOOGLE_APPS := false
@@ -15,7 +15,7 @@ BOARD_EMULATOR_DYNAMIC_PARTITIONS_SIZE := 6442450944
 
 $(call inherit-product, device/generic/goldfish/64bitonly/product/sdk_phone64_x86_64.mk)
 $(call inherit-product, vendor/lineage/config/common_full_phone.mk)
-$(call inherit-product, vendor/taku/image/taku-core.mk)
+$(call inherit-product, vendor/taku/image/core/taku-core.mk)
 
 # Live Talk attaches this effect to its VOICE_COMMUNICATION AudioRecord session.
 PRODUCT_PACKAGES += libaudiopreprocessing

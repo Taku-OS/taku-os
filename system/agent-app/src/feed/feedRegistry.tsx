@@ -9,6 +9,7 @@ import {ICONS, feedCatalog, type IconName} from './feedCatalog';
 import {accent, containsCjk, content, fills, frosted, main, radii, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {levelAt} from './value';
 import {backdropFor, readableTone, readableIconAsset, type Backdrop} from './feedContrast';
+import {presetRenderers} from '../components/presets';
 import {FeedButton, FeedCornerTag, FeedHeader, FeedImage, FeedInset, FeedItem, FeedProgress, FeedSelection, FeedTags, FeedText, FeedValue} from './feedVisual';
 
 /** Reports a failed dispatch so the card can say so instead of pretending it worked. */
@@ -456,6 +457,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   Link: ({props, emit}) => <Pressable accessibilityRole="button" onPress={() => emit('press')} hitSlop={8} style={({pressed}) => [styles.link, pressed && styles.pressed]}>
     <T text={props.label} tone="secondary"/>
   </Pressable>,
+  ...presetRenderers,
 }});
 export {feedRegistry};
 

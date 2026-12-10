@@ -87,6 +87,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
         } else {
             String denied = AgentOpenAccessPolicy.denial(method,
+                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
                     scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
             if (denied != null) {
                 out.putString("result", error(denied).toString());

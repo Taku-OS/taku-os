@@ -19,7 +19,28 @@ DEFAULT = ROOT / 'out/tryon-native-deps'
 
 
 def verify(path, artifact):
-    return path.is_file() and path.stat().st_size == artifact['bytes'] and hashlib.sha256(path.read_bytes()).hexdigest() == artifact['sha256']
+    return (not path.is_symlink() and path.is_file()
+            and path.stat().st_size == artifact['bytes']
+            and hashlib.sha256(path.read_bytes()).hexdigest() == artifact['sha256'])
+
+
+def soong_inputs(root, caches=()):
+    """Verify staged Soong archives for TakuTryOn; return sorted relative paths to seal."""
+    root = Path(root)
+    lock_path = root / 'system/tryon/app/dependencies.lock.json'
+    lock = json.loads(lock_path.read_text())
+    rel_paths = []
+    for artifact in lock['artifacts']:
+        name = artifact['file']
+        if Path(name).name != name:
+            raise ValueError('invalid pinned TryOn artifact: ' + name)
+        rel = 'system/tryon/app/downloads/' + name
+        candidates = [root / rel, *(Path(c) / rel for c in caches)]
+        found = next((p for p in candidates if verify(p, artifact)), None)
+        if found is None:
+            raise ValueError('missing or mismatched TryOn Soong dependency (run prepare-native-deps.py --download --soong): ' + rel)
+        rel_paths.append(rel)
+    return sorted(rel_paths)
 
 
 def fetch_verified(path, artifact):

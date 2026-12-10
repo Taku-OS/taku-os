@@ -483,6 +483,42 @@ values from older images are preserved because their origin is unknown; inspect 
 an unwanted legacy value explicitly. When setting the same URL manually, remove the marker
 as shown above to release automatic ownership.
 
+## Device capabilities
+
+Read what this phone can do before relying on hardware: Live Talk barge-in, lens switching,
+calls, background screens, root runtime, 16 KB pages or the Island cutout layout.
+
+```sh
+sh /system_ext/bin/taku-device device.capabilities
+taku_call "$V" capabilities
+```
+
+`taku-device device.capabilities` returns `{"ok":true,"result":{"schema":"taku.device-capabilities/1","capabilities":[...]}}`.
+Each entry is `{id,status,reason,source,detail}`. `status` is `available`, `degraded` (works with a
+limitation) or `unavailable`; `reason` is a stable code, null only when available; `detail` is
+human-readable and may change. Ids and reasons:
+
+| id | Reasons |
+|---|---|
+| `aec` | `AEC_UNAVAILABLE`, `AUDIO_ENGINE_UNAVAILABLE` |
+| `liveTalk` | `AEC_UNAVAILABLE` (degraded: turn-taking), `AUDIO_ENGINE_UNAVAILABLE` |
+| `camera.multi` | `NO_LOGICAL_MULTI_CAMERA` (separate front/rear only), `SINGLE_CAMERA`, `NO_CAMERA`, `CAMERA_SERVICE_UNREADABLE` |
+| `telephony` | `NO_TELEPHONY_FEATURE`, `NO_SIM` |
+| `volte` | `NO_TELEPHONY_FEATURE`, `NO_IMS_FEATURE`, `NO_SIM` (IMS registration is not checked) |
+| `virtualDisplay` | `NO_SECONDARY_DISPLAY_FEATURE` |
+| `rootRuntime` | `RUNTIME_NOT_INSTALLED`, `RUNTIME_NOT_RUNNING` |
+| `pageSize16k` | `BOOTED_WITH_4K_PAGES`, `KERNEL_PAGE_SIZE_4K` |
+| `displayCutout` | `DISPLAY_UNREADABLE`; `detail` starts with `kind=none`, `center-hole`, `corner-hole`, `notch` or `landscape` |
+
+The probe is read-only and reads no unique identifiers. Its AEC and Live Talk rows come from
+`$V` method `capabilities` (no argument, no extras), which returns
+`{"ok":true,"result":{"schema":"taku.audio-capabilities/1","aecAvailable":true,"liveTalkDuplex":"full-duplex","liveTalkDegradedReason":null}}`.
+That is the same check Live Talk and the Taku Audio status screen use. It is read-only: no
+settings, keys or session data. Shell, system, root and platform-signed callers read it directly;
+other apps need `taku.control` or get `PERMISSION_DENIED`. A running session's actual mode
+(including `AEC_STOPPED` mid-session) is `result.liveTalk.duplex` and `degradedReason` from
+`assistant/get`. The Island's laid-out shape is `cutout` in its state.
+
 ## Taku Audio settings
 
 ```sh
@@ -562,6 +598,12 @@ taku_call "$D" reply/read '{"threadId":"THREAD_UUID","turnId":"TURN_ID","replyId
 ```
 
 `reply/read` takes required string `threadId,turnId` and optional `replyId`. Lists at most 32 summaries with up to 4,000 readable characters each; use the returned ID for the full typed component view, provenance, readable text and lifecycle. Invalid fields return `INVALID_ARGUMENT`; missing objects return `THREAD_UNAVAILABLE/TURN_UNAVAILABLE/REPLY_UNAVAILABLE`. Lifecycle: streaming, sealed, completed, failed, interrupted. Sealed awaits native success; failed/interrupted replies may retain valid partial content. Presentation does not prove external side effects.
+
+Preset replies (the model's single `preset` record: flight, hotel_list, weather, order_item, smart_home, list) read like any other card. `card.request.blocks` holds one block with `kind:"preset"`, `config.preset`, the lead-in sentence as `text` and the preset's facts as `data`; `config.fallbackFrom` names a requested preset whose data did not fit and was shown as `list`. A preset the user picks from (hotel_list, order_item options, list) also has an ordinary `choices` block `<presetBlockId>-choice` whose items mirror the data's `id` and title/label. Select with `card-view/apply` `{"kind":"selection","id":"<presetBlockId>-choice","itemIds":["ITEM_ID"]}`; with no selection, the GUI's buttons send the item the card shows first (`recommended`, `selected`, else the first). A `checklist` is the exception: its `<presetBlockId>-choice` block has `config.multi:true`, each item's `value` is `{"type":"boolean","value":<done>}`, and its selection is the set of ticked rows. It starts as the items the data marks `done` (also what `card-view/read` returns before any change), the user ticks and unticks rows on the card, and `card-view/apply` `{"kind":"selection","id":"<presetBlockId>-choice","itemIds":[...]}` sets the whole ticked set (`[]` unticks everything). Continuing a Panel keeps the user's ticks for a kept module ID, so a later `done` change in the data does not override a tick the user made. Smart-home switches and levels, music play state and price-alert marks show state only; changing them goes through the card's buttons. Buttons are the reply's declared actions; a `matter/dispatch` caller passes the chosen item itself in `values`, e.g. `{"<presetBlockId>-choice":["ITEM_ID"]}`. `readableText` lists the data's text. The card's light or dark look is chosen by where it is shown (chat appearance, Panel, Feed) and is not part of the data. A `mode:"panel"` reply may hold up to six preset modules (at most 8 blocks in all): each module's block also carries `config.span` (`full` or `half`; half only for weather, checklist, music and vehicle_status) and `config.actions`, the IDs of its own buttons; the page lays them out in that order, pairing adjacent half modules. Continuing a Panel keeps a module's place and selections when its block ID is kept. Feed cards (`taku-feed-1`) may also be one preset component with its Buttons as children. Images are an https source URL, `taku-media://attachment/<id>` (a sent image's composer-attachments file ID), `taku-media://crop/<sha256>` or `taku-media://cache/<sha256>`, `taku-media://app-icon/<packageName>` (the launcher icon of an app installed on the phone, used for brand and app logos), or a bundled `asset:feed/...` path.
+
+Composed replies (no preset) are ordinary `block`/`item`/`action` records. When the model sends no `element` records, the broker lays the card out itself, node for node as the app's own template: a root `Card` bound to `/data/title` and `/data/summary`, one widget per block in block order (`block-<id>`: text → `Column` holding `block-<id>-title` and `block-<id>-text` `Text`, metric → `Metric` or `TimeDisplay` for instant/duration values, collection/timeline/sources → `Collection` with that `role`, choices → `ChoiceGroup`, input → `Field`, route → `RouteView`, media → `MediaSurface`, progress → `Progress`, overlay → `Overlay`; a metric with `config.size` and `config.group` holds its group's later blocks as children with `expanded` bound to `/ui/views/<group>/expanded`), then a `Row` `actions` of `action-<id>` `Button`s whose press sends the declared reply with every choices block's selection. A reply that writes its own `element` records shows exactly those once they show every block and every action (the same coverage `done` requires); until then the snapshot keeps the automatic layout, so a reply that streams its blocks before its elements never shrinks to an empty `Card`, and if they still do not cover the card at `done` the sealed card keeps the automatic layout (the model's elements are not published). A composed card has no colour of its own: it is drawn on the standard card surface, and a `scene` field (or any colour) on `begin` or `card` is refused with `INVALID_REPLY_RECORD`. A composed block's or item's `image` takes the same image references as a preset (below). Before writing its own `element` records the model reads the layout rules with the read-only `taku_phone` tool `card_layout_guide` (no arguments; returns the element, binding, button and editable-control rules and the component catalog of the installed reply contract, or `REPLY_CONTRACT_UNAVAILABLE`).
+
+Card images come only from real sources. The `taku_phone` tool `crop_card_image {box:[x,y,width,height],packageName?}` takes a fresh frame of the thread's background screen and cuts a picture shown whole on it (same 720×1280 coordinates as `tap`; at least 24×24; `IMAGE_NOT_WHOLE_ON_SCREEN`, `IMAGE_BOX_TOO_SMALL`, `INVALID_IMAGE_BOX`) into a JPEG of at most 512 px, returning `{image:"taku-media://crop/<sha256>"}`. `fetch_card_image {pageUrl,entity,imageUrl?}` reads the public https page the facts came from and fetches `imageUrl` only when that page carries it, otherwise the page's `og:image`/`twitter:image` (`PAGE_HAS_NO_IMAGE`); it refuses non-https, non-443, credential and private-network hosts (`INVALID_IMAGE_URL`, `PRIVATE_IMAGE_HOST`), pages over 2 MB and images over 8 MB, re-encodes the image as a JPEG of at most 1024 px and caches it for 30 days with its source page, returning `{image:"taku-media://cache/<sha256>",source,pageUrl}`. Both are read-only phone operations. Fetching is on by default and is the setting Taku AI settings → Chat appearance → Photos in cards: `settings --user 0 get|put secure taku_card_image_fetch` (`0` off, `1` or unset on); off, the tool returns `IMAGE_FETCH_DISABLED`. The stored JPEGs are files under `/data/local/agentos/runtime/card-media/{crop,cache}/`, served to apps by the agent gateway (`content://org.agentos.assistant.agent-gateway/media/<kind>/<sha256>`). App icons are drawn on request by the gateway (`…/app-icon/<packageName>`, a 96 px PNG); a package that is not installed fails like any missing image and the card shows its letter placeholder.
 
 ## Background workspace App access
 
@@ -1008,7 +1050,7 @@ node system/agent-app/modules/taku-home/scripts/read-feed-events.mjs --serial "$
 
 `feed/list` returns `cards,pins,removed,eventCursor`. If loaded with no visible cards or pins, `emptyState` describes the Ask Taku invitation (`type,app,title,message,action`); null during load/error or with content. The invitation has no card ID and opens text without sending or recording. Retry load with `feed/load-more`. `feed/ask-taku` pre-fills the composer. `feed/ask-taku` and `feed/reset` require `taku.root` for ordinary third-party callers (trusted callers retain full access). Remove persists until restore, replacement or reset; reset preserves event history and UUID.
 
-`feed/generate` takes exactly one `prompt` or full `card`. Prompts use the Magpie `agent-ui.text` route; imported cards make no model call. Generation stores a new card first, returns `id,replaced:false` and the model route when relevant, and executes no card actions. Repeating generates another card. Limits: 96,000 UTF-8 bytes per request, 16,000 UTF-16 units per prompt, 96 body elements. Errors include `INVALID_SPEC`, `INVALID_MODEL_OUTPUT`, `RUNTIME_UNAVAILABLE`, `RUNTIME_TIMEOUT`, `RUNTIME_LOST`, `BUSY`, `STATE_WRITE_FAILED`. Check `feed/list` after lost replies. The host can run `node system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs --serial SERIAL --prompt TEXT` or `--json-file FILE`; optional `--adb PATH`.
+`feed/generate` takes exactly one `prompt` or full `card`. Prompts use the Magpie `agent-ui.text` route; imported cards make no model call. Generation stores a new card first, returns `id,replaced:false` and the model route when relevant, and executes no card actions. Repeating generates another card. Limits: 96,000 UTF-8 bytes per request, 16,000 UTF-16 units per prompt, 96 body elements. Errors include `INVALID_SPEC`, `INVALID_MODEL_OUTPUT`, `RUNTIME_UNAVAILABLE`, `MODEL_GATEWAY_NOT_READY`, `MODEL_GATEWAY_INVALID`, `RUNTIME_TIMEOUT`, `RUNTIME_LOST`, `BUSY`, `STATE_WRITE_FAILED`. The two `MODEL_GATEWAY_*` errors identify a missing/unreadable or malformed device-local gateway credential; the matching Magpie wrapper, authenticated gate and network guards must be installed and running. Updating only the APK/broker on an old image does not supply these components. Do not disable authentication or import desktop credentials. Check `feed/list` after lost replies. The host can run `node system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs --serial SERIAL --prompt TEXT` or `--json-file FILE`; optional `--adb PATH`.
 
 Read events after publication to receive choices. Finite replay ends with a checkpoint. `after` excludes a cursor (default `0`); `now` starts at the opening head; `follow=1` replays then waits. Use a quoted URI and URI-encode filter values. Up to 128 repeated `cardId` values or one literal `cardIdPrefix`, not both. Filters: `origin=gui|agent`, `op=action|publish|generate|remove|restore|pin|unpin|reorder-pins|retract|reset`. Invalid cursor, unknown/duplicate scalar fields, or URI over 16 KiB fails. Filters do not enforce ownership.
 
@@ -1287,12 +1329,21 @@ the key there, then repeat `live-start`. If the engine refuses the open request
 before naming a provider, Live Talk asks Taku Audio's settings read which key is
 missing. In that case `setup` arrives in a later snapshot with a higher
 `sequence`. A reconnect or stop discards the answer.
-Other errors include `NETWORK_FAILED`, `RESOURCE_BUSY`, and `AEC_UNAVAILABLE`.
+Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`.
+
+Missing echo cancellation no longer ends Live Talk. `result.liveTalk.duplex` is
+`full-duplex` or `turn-taking`. In `turn-taking` the microphone stays open but the
+engine ignores it while a reply plays and for 400 ms after, so speak after Taku
+finishes; barge-in is not available. `result.liveTalk.degradedReason` says why:
+`AEC_UNAVAILABLE` (the device has no AEC), `AEC_ENABLE_FAILED` (AEC could not be
+enabled for this session) or `AEC_STOPPED` (AEC stopped mid-session; the session
+switches without reconnecting). It is null in `full-duplex`. The chat shows the
+same notice.
 
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
 `lifecycle`, `provider`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`,
-`levels`, `task`, `error`, and `setup`. `provider` is the effective `fal-grok` or
+`levels`, `task`, `error`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective `fal-grok` or
 `gemini-live` returned by the Audio Engine. It is null until the engine
 accepts the open request for that connection. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.
@@ -1471,9 +1522,13 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 # wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
 #  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
 #  0 on the always-on display. Read-only.
-# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the lock screen needs no
-#  authentication, so a swipe up lifts it as one layer over Taku Home's background; progress 0 at
-#  rest … 1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
+# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the next swipe up lifts the lock
+#  screen as one layer over Taku Home's background: the lock screen is showing, needs no
+#  authentication, is not covered by another app (camera, call), the unlock screen is not showing,
+#  the shade and quick settings are closed, and the lock screen has come fully to rest since it last
+#  was not eligible (after waking, or returning from Home, the shade or another app). enabled is
+#  false in all other cases, including after the unlock; progress is then 0. progress 0 at rest …
+#  1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
 #  Read-only; there is no command that unlocks. `input motionevent DOWN|MOVE|UP X Y` from the bottom
 #  edge performs the user's swipe.
 cmd statusbar lockscreen notifications
@@ -1865,3 +1920,13 @@ the state, ask the user to verify it. After preparing the ride, call
 `taku_phone.handoff_for_review({title,summary})` to keep the same Uber
 screen and draft for user control. The user verifies the live quote and
 performs the final reservation and any payment in Uber.
+
+## Shared card access boundary
+
+`panels/*`, `card-view/*`, `matter/*` and `reply/read` on Assistant open access,
+all `feed/*` calls and `/events` streams on `org.agentos.agent.home-feed`, and
+`navigation` on `org.agentos.agent.panel-navigation` are trusted-only. UID 0,
+1000, 2000 and platform-signed components retain the existing commands and shared
+GUI state. Ordinary third-party apps receive `PERMISSION_DENIED` even with
+`taku.control` or `taku.root`: these resources have no per-UID ownership model.
+The denial occurs before parsing the request or clearing Binder identity.

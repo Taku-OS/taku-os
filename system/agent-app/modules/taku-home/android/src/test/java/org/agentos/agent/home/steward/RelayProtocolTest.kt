@@ -1,5 +1,6 @@
 package org.agentos.agent.home.steward
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigInteger
@@ -101,6 +102,66 @@ class RelayProtocolTest {
       old.get(3, TimeUnit.SECONDS)
       assertEquals("current", current.token)
     } finally { producer.shutdownNow() }
+  }
+
+  @Test fun previewPolicyRejectsCsp3BypassesMultipleHeadersAndCommaPolicies() {
+    val host = "preview--desk.sg.relay.taku.ai"
+    val valid = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; " +
+      "connect-src 'self' wss://$host; frame-src 'none'; worker-src 'none'; child-src 'none'; " +
+      "script-src-elem 'self' 'nonce-abc123'"
+    assertTrue(RelaySessionStore.previewPolicy(valid, host))
+    assertTrue(RelaySessionStore.previewPolicies(listOf(valid), host))
+    for (bad in listOf(
+      "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; script-src-elem https://evil.example",
+      "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; script-src-attr 'unsafe-eval'",
+      "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; style-src-elem https://evil.example",
+      "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; fenced-frame-src 'self'",
+      "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; navigate-to https://evil.example",
+      "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; script-src-elem",
+      "$valid, report-uri https://evil.example",
+    )) {
+      assertFalse(bad, RelaySessionStore.previewPolicy(bad, host))
+      assertFalse(bad, RelaySessionStore.previewPolicies(listOf(bad), host))
+    }
+    assertFalse(RelaySessionStore.previewPolicies(emptyList(), host))
+    assertFalse(RelaySessionStore.previewPolicies(
+      listOf(valid, "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-to endpoint"),
+      host,
+    ))
+  }
+
+  @Test fun previewPathAndAllowedUrlBlockTraversalCaseAndPercentEncodedTakuRoutes() {
+    val base = "https://preview--desk.sg.relay.taku.ai"
+    val origin = base.toHttpUrl()
+    val attach = "$base/_taku/session/attach?ticket=abc&next=%2F"
+    assertTrue(RelayPreviewProvider.previewPath("/"))
+    assertTrue(RelayPreviewProvider.previewPath("/index.html?x=1"))
+    for (badPath in listOf(
+      "/a/../_taku/session/attach",
+      "/%2e%2e/_taku/session/attach",
+      "/%5ftaku/session/attach",
+      "/_%74aku/x",
+      "/_TAKU/x",
+      "/_taku",
+      "//evil.com/x",
+    )) {
+      assertFalse(badPath, RelayPreviewProvider.previewPath(badPath))
+    }
+
+    assertTrue(RelayPreviewActivity.allowedUrl(origin, attach, attach, initial = true))
+    assertFalse(RelayPreviewActivity.allowedUrl(origin, attach, attach, initial = false))
+    assertTrue(RelayPreviewActivity.allowedUrl(origin, attach, "$base/app.js", initial = false))
+    for (badUrl in listOf(
+      "$base/a/../_taku/session/attach",
+      "$base//_taku/session/attach",
+      "$base/%5ftaku/session/attach",
+      "$base/_%74aku/x",
+      "$base/_TAKU/x",
+      "$base/_taku",
+      "https://evil.example/app.js",
+    )) {
+      assertFalse(badUrl, RelayPreviewActivity.allowedUrl(origin, attach, badUrl, initial = true))
+    }
   }
 
   private fun bytes(vararg values: Int) = values.map(Int::toByte).toByteArray()

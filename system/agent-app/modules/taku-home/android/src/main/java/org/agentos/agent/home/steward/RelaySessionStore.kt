@@ -298,7 +298,7 @@ internal class RelaySessionStore(
     call.timeout().timeout(10, TimeUnit.SECONDS)
     execute(route, call) { response ->
       StewardHttp.requireSuccess(response, "gate")
-      if (!previewPolicy(response.header("Content-Security-Policy").orEmpty(), route.origin.host)) {
+      if (!previewPolicies(response.headers("Content-Security-Policy"), route.origin.host)) {
         fail("PREVIEW_POLICY_REQUIRED")
       }
     }
@@ -403,7 +403,14 @@ internal class RelaySessionStore(
     val gateErrors = setOf("ERR_INVALID_REQUEST", "ERR_UNAUTHORIZED", "ERR_CLOCK_SKEW", "ERR_REPLAY_DETECTED",
       "ERR_FORBIDDEN_TARGET", "TARGET_NOT_FOUND", "MACHINE_OFFLINE")
 
+    fun previewPolicies(headers: List<String>, host: String): Boolean {
+      if (headers.isEmpty()) return false
+      val policies = headers.flatMap { it.split(',') }
+      return policies.isNotEmpty() && policies.all { previewPolicy(it, host) }
+    }
+
     fun previewPolicy(policy: String, host: String): Boolean {
+      if (policy.contains(',')) return false
       val directives = policy.split(';').mapNotNull {
         val parts = it.trim().split(Regex("\\s+")).filter(String::isNotEmpty)
         parts.takeIf { it.isNotEmpty() }
@@ -415,11 +422,15 @@ internal class RelaySessionStore(
       if (rules["object-src"] != listOf("'none'") || rules["base-uri"] != listOf("'none'") ||
         rules["form-action"] !in listOf(listOf("'self'"), listOf("'none'"))) return false
       val local = setOf("'self'", "'none'", "'unsafe-inline'", "data:", "blob:")
-      return rules.filterKeys { it.endsWith("-src") || it in setOf("base-uri", "form-action") }.all { (name, values) ->
+      return rules.filterKeys {
+        it.endsWith("-src") || it.endsWith("-src-elem") || it.endsWith("-src-attr") ||
+          it in setOf("base-uri", "form-action", "navigate-to")
+      }.all { (name, values) ->
         when (name) {
-          "connect-src" -> values.all { it in setOf("'self'", "'none'", "wss://$host") }
-          "frame-src", "worker-src", "child-src" -> values == listOf("'none'")
-          else -> values.all { it in local || it.startsWith("'nonce-") && it.endsWith("'") }
+          "connect-src" -> values.isNotEmpty() && values.all { it in setOf("'self'", "'none'", "wss://$host") }
+          "frame-src", "worker-src", "child-src", "fenced-frame-src" -> values == listOf("'none'")
+          "navigate-to" -> values in listOf(listOf("'self'"), listOf("'none'"))
+          else -> values.isNotEmpty() && values.all { it in local || (it.startsWith("'nonce-") && it.endsWith("'") && it.length > 8) }
         }
       } && !rules.containsKey("report-uri") && !rules.containsKey("report-to")
     }

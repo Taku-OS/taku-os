@@ -37,6 +37,16 @@ public final class AgentOpenAccessPolicy {
     }
 
     public static String denial(String method, Predicate<String> allowed) {
+        return denial(method, false, allowed);
+    }
+
+    public static String denial(String method, boolean trusted, Predicate<String> allowed) {
+        // These stores contain the phone owner's shared conversations, not UID-owned objects.
+        // A scope grant cannot confer ownership; deny before parsing or clearing Binder identity.
+        if (method.startsWith("panels/") || method.startsWith("card-view/") ||
+                method.startsWith("matter/") || method.equals("reply/read")) {
+            return trusted ? null : "PERMISSION_DENIED";
+        }
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 }

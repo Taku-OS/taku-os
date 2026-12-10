@@ -110,6 +110,21 @@ final class PhoneNativeTools {
     .put("text",new JSONObject().put("type","string").put("maxLength",4000))
     .put("target",new JSONObject().put("type","string").put("enum",new JSONArray().put("native").put("web"))),"text");
   tools.put(typeText);
+  tools.put(tool("crop_card_image",
+    "Cut a picture shown whole on your background screen (a product, hotel, dish or place photo, or a brand logo) for a card's image field."
+      + " observe_background first; box is [x, y, width, height] in the same 720x1280 coordinates as tap, tight around the picture only."
+      + " Returns {image:'taku-media://crop/<hash>'} to put in a preset's image field. Never crop text, messages, codes, account or payment details.",
+    new JSONObject().put("box",new JSONObject().put("type","array").put("minItems",4).put("maxItems",4).put("items",new JSONObject().put("type","number").put("minimum",0).put("maximum",1280)))
+      .put("packageName",string(256)),"box"));
+  tools.put(tool("fetch_card_image",
+    "Get a photo for a public entity in a card (a hotel, landmark, restaurant or product) from that entity's own public page:"
+      + " pageUrl is the https page your facts came from; imageUrl is optional and used only when that page shows it, otherwise the page's cover image is taken."
+      + " Returns {image:'taku-media://cache/<hash>',source} for a preset's image field. Never use it for private content, people or search-result pages.",
+    new JSONObject().put("pageUrl",string(2048)).put("imageUrl",string(2048)).put("entity",string(120)),"pageUrl","entity"));
+  tools.put(tool("card_layout_guide",
+    "Read-only. The rules for laying out a composed reply card yourself with element records: bindings, buttons, editable controls and every component's props."
+      + " Taku lays a composed card out automatically from its blocks; call this only when that layout cannot show the answer (a chart, pictures side by side, a custom arrangement) and before writing any element record.",
+    new JSONObject()));
   tools.put(tool("notebook_recall",
     "Read-only lookup of screenshots the user explicitly saved in Taku Notebook. Use this for a saved item such as a restaurant or a motion reference."
     + " For the latest saved restaurant, use category Restaurants and omit query. Category must match the full label."
@@ -271,6 +286,15 @@ final class PhoneNativeTools {
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
+  if(name.equals("card_layout_guide")){
+   try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}
+   catch(Exception unavailable){return failure("REPLY_CONTRACT_UNAVAILABLE");}
+  }
+  if(name.equals("fetch_card_image")){
+   String setting=TaskBroker.command("/system/bin/settings","get","secure",CardMedia.FETCH_SETTING).trim();
+   try{return text(CardMedia.fetch(args,!"0".equals(setting)).toString());}
+   catch(IOException refused){return failure(refused.getMessage()==null?"IMAGE_FETCH_FAILED":refused.getMessage());}
+  }
   if(name.equals("notebook_recall")){
    if(args.has("purpose")){
     if(!"pose_reference".equals(args.opt("purpose"))||args.has("queryAliases"))return failure("INVALID_ARGUMENT");
@@ -335,7 +359,7 @@ final class PhoneNativeTools {
     : name.equals("open_url") ? DedicatedScreens.Use.OPEN_LINK
     : name.equals("show_background") ? DedicatedScreens.Use.PRESENT
     : uberReview || bookingInput ? DedicatedScreens.Use.ACT_HELD
-    : name.equals("observe_background") || name.equals("device_info") ? DedicatedScreens.Use.LOOK
+    : name.equals("observe_background") || name.equals("device_info") || name.equals("crop_card_image") ? DedicatedScreens.Use.LOOK
     : DedicatedScreens.Use.ACT;
   String pkg = yelpSearch ? PhoneYelpSearchRoute.PACKAGE
     : uberReview ? PhoneRideReview.PACKAGE
@@ -434,7 +458,7 @@ final class PhoneNativeTools {
  }
  static JSONObject executeScreen(JSONObject call,JSONObject args,String name,PhoneExecutionScreens.Screen screen,PhoneActionObservation observation,String mode)throws Exception {
   // Every action renews the screen's wake lock and wakes a screen that slept, not only captures.
-  if(!name.equals("observe_background")&&!name.equals("device_info"))PhoneGestures.wake(screen);
+  if(!name.equals("observe_background")&&!name.equals("device_info")&&!name.equals("crop_card_image"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
    DiningPollInput.requireAutomationAvailable();
    return PhoneAppLaunch.open(screen,args.getString("packageName"),null);
@@ -470,6 +494,15 @@ final class PhoneNativeTools {
     try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}JSONObject frame=new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json")));screen.validateCapture(frame);
     File file=new File(screen.directory(),"screen.png");try(InputStream in=new FileInputStream(file)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);if(out.size()>3000000)throw new IOException("Screen image is too large");}
      return image(screen.json().put("frame",frame),"image/png",out.toByteArray());}
+   case "crop_card_image":{
+    // A fresh full frame: the picture the agent just observed, cut and re-encoded (CardMedia).
+    try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}
+    screen.validateCapture(new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json"))));
+    File frameFile=new File(screen.directory(),"screen.png");
+    if(!frameFile.isFile()||frameFile.length()>3000000)throw new IOException("SCREEN_FRAME_UNAVAILABLE");
+    try{return text(CardMedia.crop(java.nio.file.Files.readAllBytes(frameFile.toPath()),args.getJSONArray("box")).toString());}
+    catch(IOException refused){return failure(refused.getMessage()==null?"IMAGE_CROP_FAILED":refused.getMessage());}
+   }
    case "open_yelp_search":return text(PhoneYelpSearchRoute.open(args, screen, call).toString());
    case "tap":
     // On a dead screen Android drops the tap and input still reports success: ask the screen process first.
