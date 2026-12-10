@@ -335,6 +335,27 @@ has a fal key keeps `fal-grok`, and one with only a Gemini key keeps `gemini-liv
 The first key save stores that default. `live.gemini` and `live.moss` report
 `configured`, `masked`, and `error` for the separate Gemini and MOSS-Live keys. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
 `live.configured` reports whether the selected provider has a saved, readable key.
+`live.providers` is a read-only table of what each Live Talk provider supports, keyed
+by profile id. Each row is
+`{"camera":bool,"screen":bool,"robot":bool,"videoTransport":"none|encoded_stream|jpeg_frames","maxCameraFps":int,"standby":bool,"engineReconnect":bool,"silentContext":bool}`.
+The Audio Engine, the Taku Audio page and Live Talk decide by this table. No action
+changes it.
+
+| Profile | `camera` | `screen` | `robot` | `videoTransport` | `maxCameraFps` | `standby` | `engineReconnect` | `silentContext` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `fal-grok` | false | false | false | `none` | 5 | false | false | false |
+| `gemini-live` | true | true | true | `jpeg_frames` | 1 | false | false | false |
+| `moss-live` | true | true | true | `encoded_stream` | 5 | true | true | true |
+
+`camera` and `screen` are the video sources the provider accepts, and `robot` says
+whether robot mode runs with it. `videoTransport` is `encoded_stream` (an H.264 or
+VP8 stream) or `jpeg_frames` (single JPEG pictures). `maxCameraFps` is the most
+camera pictures per second the provider takes in. `standby` covers hot and cold
+standby and the always-on wake word. `engineReconnect` means the Audio Engine
+replaces a lost connection itself. `silentContext` means the provider takes a
+context note during the conversation without a turn. `audio.capabilities` carries
+the same object as `live.providers`, and its `live.video.providers` lists the
+providers with a video source (`["gemini-live","moss-live"]`).
 The Audio Engine checks provider authorization and applies voice policy at session open.
 ROM builds pre-grant `RECORD_AUDIO` and `POST_NOTIFICATIONS` to `org.agentos.audio`
 (`fixed="false"`), and `audio.capabilities` reports `CAPTURE_VIDEO_OUTPUT` alongside
@@ -343,11 +364,15 @@ shared logs; configure keys through Taku Audio settings (`org.agentos.audio/.Aud
 
 ### Live Talk camera and robot remote control
 
-With MOSS-Live, Live Talk can send the phone's back camera instead of the screen
-and drive a MOZI robot through its HTTP gateway. Taku Audio's page and these
-commands build the same settings commands, so the validation is the same.
+With MOSS-Live or Gemini Live, Live Talk can send the phone's back camera instead
+of the screen and drive a MOZI robot through its HTTP gateway. `live.providers`
+(above) says which provider supports the camera, the screen and robot mode. Taku
+Audio's page and these commands build the same settings commands, so the
+validation is the same.
 
 ```sh
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"selectLiveProvider","profileId":"gemini-live"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"selectLiveProvider","profileId":"moss-live"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveRobot","enabled":false}'
@@ -375,7 +400,7 @@ step. A command with none of the three fields is `INVALID_ARGUMENT`:
 | --- | --- |
 | `enabled` | JSON boolean. `true` returns `INVALID_ARGUMENT` while the address, sent or saved, is empty; so does clearing the address while robot control stays on. |
 | `endpoint` | `http://` or `https://`, a host (DNS name, IPv4 address or bracketed IPv6 address) and an optional port (1–65535); at most 200 printable ASCII characters without spaces; `""` clears it. A path other than a single trailing `/`, a query, a fragment or a `user@` part is refused. Plain `http` only for loopback (`127.0.0.0/8`, `localhost`, `[::1]`), `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local (`169.254.0.0/16`, `[fe80::…]`) and `.local` names; `https` for any host. Saved and returned in canonical form: scheme and host in lower case, the trailing `/` dropped. |
-| `fps` | JSON integer 1–5: camera frames per second sent in robot mode. |
+| `fps` | JSON integer 1–5: camera frames per second sent in robot mode. A provider sends at most its `maxCameraFps`. |
 
 `saveRobotToken` takes the bearer token the gateway prints at startup: 1 through
 256 printable ASCII characters (`0x21`–`0x7E`) without commas. It is not trimmed,
@@ -389,12 +414,23 @@ private root credential store beside the voice keys; the address, switch and
 leaves those three unchanged. A refused command saves nothing.
 
 Robot mode runs only when `enabled` is true, `endpoint` is nonempty,
-`tokenConfigured` is true and `live.profileId` is `moss-live`. A changed setting
-reaches the Audio Engine through the same settings subscription as the other
-voice settings and applies to the next Live Talk session. A running robot
+`tokenConfigured` is true and the selected provider's `robot` capability
+(`live.providers[live.profileId].robot`) is true: today `moss-live` and
+`gemini-live`. `live.robot` belongs to the phone, not to a provider. Switching
+between `moss-live` and `gemini-live` with `selectLiveProvider` keeps the
+address, the token, `fps` and `enabled`, so nothing has to be entered again. A
+changed setting reaches the Audio Engine through the same settings subscription
+as the other voice settings and applies to the next Live Talk session. A running robot
 session stops the robot and ends its robot mode when robot control is turned
-off, another Live provider is selected, the address changes, or the token is
-saved or removed.
+off, a Live provider without the `robot` capability is selected, the address
+changes, or the token is saved or removed.
+
+With Gemini Live the camera sends at most 1 picture per second (`maxCameraFps`),
+whatever `fps` says, a plain conversation opens without video, and standby and
+the always-on wake word are not available (`UNSUPPORTED_PROFILE`). Gemini Live
+video and robot control pass host tests against fakes and a scripted gateway.
+They have not been run on a real phone or against the real Gemini provider; the
+MOSS-Live path was run on a Pixel 9.
 
 Method `robot` with `status` returns `{ok:true,result:{state,reason,endpoint,enabled}}`.
 `state` is `off` (`reason` `ROBOT_DISABLED` or `ROBOT_NOT_CONFIGURED`) when robot
@@ -415,15 +451,19 @@ the outcome follows in `result.liveTalk.robot`) or `provider` (Taku Audio's
 `robot stop` confirmed it; `state` is the gateway state object). A failure
 carries the `robot stop` code or `ENGINE_UNAVAILABLE`. `assistant/live-get`
 reports `result.liveTalk.robot` as `{state,reason,motion}` or null, plus
-`robotMode`, `robotStopError` and `cameraEpoch`. `assistant/live-set-video`
+`robotMode`, `robotStopError` and `cameraEpoch`. `result.liveTalk.videoSources`
+lists the sources the session's provider accepts, in the order `screen`,
+`camera`; it is always present, and `[]` for a provider without video or before
+the provider is known. `assistant/live-set-video`
 accepts `source` `none`, `screen` or `camera`; `screen` and `camera` need an
-awake, unlocked phone (`DEVICE_LOCKED`). See "Live Talk camera and robot remote
+awake, unlocked phone (`DEVICE_LOCKED`), and a source the provider does not
+accept fails with `VIDEO_UNSUPPORTED`. See "Live Talk camera and robot remote
 control" in [Taku open access](../taku-open-access/SKILL.md) for the state
 table, the session fields and what to do after each code.
 
 | Code | Meaning |
 | --- | --- |
-| `ROBOT_DISABLED` | `live.robot.enabled` is false, or the Live provider is not `moss-live`. |
+| `ROBOT_DISABLED` | `live.robot.enabled` is false, or the selected Live provider's `robot` capability is false (today `fal-grok`). |
 | `ROBOT_NOT_CONFIGURED` | The gateway address is empty, or no token can be read (none saved, unreadable, or Voice AI is switched off). |
 | `ROBOT_UNREACHABLE` | The gateway did not answer usably: connection failure, timeout, a 5xx reply, or a stop that is still unconfirmed. |
 | `ROBOT_UNAUTHORIZED` | The gateway refused the token (401 or 403). The token it printed at startup has to be saved again. |
