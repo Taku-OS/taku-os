@@ -436,6 +436,7 @@ class SnapshotContract(unittest.TestCase):
             return p
         write('.gitignore', '*.apk\nout/\n')
         write('image/app-kit-files.txt', '')
+        write('image/app-kit-native.py', 'def stage(root, destination):\n    return []\n')
         write('image/runtime-assets.lock.json', '{"assets":[]}')
         write('system/assistant/markdown-dependencies.json', '{"assets":[]}')
         write('system/audio-engine/rom-input-lock.json', '{"sourceInputs":{},"assets":[]}')
