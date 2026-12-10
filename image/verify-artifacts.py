@@ -191,6 +191,9 @@ with zipfile.ZipFile(packages[0]) as archive:
     skill_root = 'assets/skills/taku-app-development/'
     assistant_assets = ['assets/native/protocol.json', skill_root + 'SKILL.md',
                         skill_root + 'references/native.md', 'res/raw/taku_harness.json']
+    music_skill = 'assets/skills/taku-music-widgets/SKILL.md'
+    if (expected_root / music_skill).is_file():
+        assistant_assets.append(music_skill)
     # Historical input snapshots predate the ROM menu kit.
     kit_manifest = repository / 'image/app-kit-files.txt'
     if kit_manifest.is_file():

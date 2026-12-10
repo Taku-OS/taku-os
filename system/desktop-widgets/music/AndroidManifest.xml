@@ -1,0 +1,95 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.taku.musicwidgets"
+    android:versionCode="6"
+    android:versionName="1.5">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36"/>
+    <uses-permission android:name="android.permission.MEDIA_CONTENT_CONTROL"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <queries>
+        <package android:name="com.spotify.music"/>
+        <package android:name="com.google.android.apps.youtube.music"/>
+        <provider android:authorities="org.agentos.agent.home-layout"/>
+    </queries>
+    <application
+        android:label="Taku Music"
+        android:allowBackup="false"
+        android:icon="@drawable/note"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <provider android:name=".MusicControlProvider" android:authorities="org.taku.musicwidgets.control"
+            android:exported="true" android:permission="org.agentos.permission.AGENT_CLIENT"/>
+        <receiver
+            android:name=".Entry"
+            android:exported="true"
+            android:permission="android.permission.BIND_APPWIDGET"
+            android:label="@string/entry_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/entry"/>
+        </receiver>
+        <receiver
+            android:name=".Vinyl"
+            android:exported="true"
+            android:permission="android.permission.BIND_APPWIDGET"
+            android:label="@string/vinyl_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/vinyl"/>
+        </receiver>
+        <receiver
+            android:name=".Video"
+            android:exported="true"
+            android:permission="android.permission.BIND_APPWIDGET"
+            android:label="@string/video_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/video"/>
+        </receiver>
+        <receiver android:name=".Keys" android:exported="false"/>
+        <activity
+            android:name=".LinkVideo"
+            android:label="Link MV to Taku"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".OpenPlayer"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <activity
+            android:name=".Setup"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".VideoMode"
+            android:label="@string/video_mode_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/video_mode_access"/>
+        </service>
+        <service
+            android:name=".Sessions"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+            <meta-data android:name="android.service.notification.default_filter_types" android:value="0"/>
+            <meta-data android:name="android.service.notification.disabled_filter_types" android:value="ongoing|conversations|alerting|silent"/>
+        </service>
+    </application>
+</manifest>

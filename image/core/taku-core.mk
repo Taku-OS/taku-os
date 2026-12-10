@@ -28,6 +28,7 @@ _taku_core_packages := \
     TakuAssistant \
     TakuAgent \
     TakuClock \
+    TakuMusic \
     TakuWeather \
     TakuAudioEngine \
     agentos-task-broker \
