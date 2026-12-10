@@ -25,6 +25,7 @@ _taku_core_packages := \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \
+    TakuLocalInstaller \
     TakuAssistant \
     TakuAgent \
     TakuClock \

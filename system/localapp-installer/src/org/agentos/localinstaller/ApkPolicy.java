@@ -1,0 +1,140 @@
+package org.agentos.localinstaller;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.PermissionInfo;
+import android.content.pm.Signature;
+import android.content.res.XmlResourceParser;
+import android.os.Build;
+import com.android.apksig.ApkSigner;
+import com.android.apksig.ApkVerifier;
+import com.android.apksig.apk.ApkSigningBlockNotFoundException;
+import com.android.apksig.apk.ApkUtils;
+import com.android.apksig.util.DataSources;
+import java.io.File;
+import java.io.RandomAccessFile;
+import java.security.MessageDigest;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+final class ApkPolicy {
+    private static final String ANDROID = "http://schemas.android.com/apk/res/android";
+    private static final Pattern NAME = Pattern.compile("org\\.agentos\\.localapp(?:\\.[a-z][a-z0-9_]*)+");
+    private static final Set<String> PERMISSIONS = Set.of("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE");
+
+    static void require(boolean condition, String message) {
+        if (!condition) throw new SecurityException(message);
+    }
+
+    static void checkName(String name) {
+        require(name != null && name.length() <= 223 && NAME.matcher(name).matches(), "Package outside the local app namespace");
+    }
+
+    static void checkPermission(String permission) {
+        require(PERMISSIONS.contains(permission), "Permission outside the local app allowlist");
+    }
+
+    static void checkSdk(int target, int device) {
+        require(target >= device, "Target SDK below the device SDK");
+    }
+
+    static PackageInfo inspect(Context context, File apk) throws Exception {
+        PackageManager pm = context.getPackageManager();
+        PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_PERMISSIONS);
+        require(info != null && info.applicationInfo != null, "Invalid base APK");
+        checkName(info.packageName);
+        checkSdk(info.applicationInfo.targetSdkVersion, Build.VERSION.SDK_INT);
+        require(info.sharedUserId == null, "Shared UIDs are forbidden");
+        if (info.requestedPermissions != null) for (String permission : info.requestedPermissions) {
+            checkPermission(permission);
+            PermissionInfo definition = pm.getPermissionInfo(permission, 0);
+            require("android".equals(definition.packageName) && definition.getProtection() == PermissionInfo.PROTECTION_NORMAL,
+                    "Permission is not a normal platform permission");
+        }
+        ApplicationInfo app = info.applicationInfo;
+        app.sourceDir = app.publicSourceDir = apk.getPath();
+        try (XmlResourceParser xml = pm.getResourcesForApplication(app).getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            while (xml.next() != XmlResourceParser.END_DOCUMENT) {
+                if (xml.getEventType() != XmlResourceParser.START_TAG) continue;
+                String tag = xml.getName();
+                if (tag.startsWith("uses-permission")) checkPermission(xml.getAttributeValue(ANDROID, "name"));
+                require(!Set.of("instrumentation", "overlay", "original-package", "adopt-permissions", "permission",
+                        "permission-group", "permission-tree", "static-library", "sdk-library", "package-verifier",
+                        "protected-broadcast").contains(tag), "Unsupported manifest declaration");
+                if (tag.equals("manifest")) {
+                    require(xml.getAttributeValue(null, "split") == null, "Split APKs are forbidden");
+                    require(xml.getAttributeValue(ANDROID, "sharedUserId") == null, "Shared UIDs are forbidden");
+                }
+                for (String attr : List.of("permission", "readPermission", "writePermission")) {
+                    String value = xml.getAttributeValue(ANDROID, attr);
+                    if (value != null) checkPermission(value);
+                }
+            }
+        }
+        return info;
+    }
+
+    static void checkUnsigned(File apk) throws Exception {
+        try (RandomAccessFile input = new RandomAccessFile(apk, "r")) {
+            try {
+                ApkUtils.findApkSigningBlock(DataSources.asDataSource(input));
+                throw new SecurityException("Expected an unsigned build");
+            } catch (ApkSigningBlockNotFoundException expected) { /* Unsigned input has no signing block. */ }
+        }
+        try (ZipFile zip = new ZipFile(apk)) {
+            Set<String> names = new HashSet<>();
+            var entries = zip.entries();
+            long expanded = 0;
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                require(names.size() < 16384 && names.add(name) && !name.startsWith("/") && !name.contains("\\")
+                        && !Arrays.asList(name.split("/")).contains(".."), "Ambiguous APK entry");
+                require(entry.getSize() >= 0 && entry.getSize() <= 67108864, "Invalid APK entry size");
+                expanded += entry.getSize();
+                require(expanded <= 134217728, "APK exceeds the expanded size limit");
+                require(!name.toUpperCase(Locale.ROOT).matches("META-INF/(SIG-.*|.*\\.(SF|RSA|DSA|EC))"), "Expected an unsigned build");
+            }
+        }
+    }
+
+    static void sign(File input, File output, DeviceIdentity identity) throws Exception {
+        var signer = new ApkSigner.SignerConfig.Builder("local", identity.key(), List.of(identity.certificate())).build();
+        new ApkSigner.Builder(List.of(signer)).setInputApk(input).setOutputApk(output)
+                .setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true)
+                .setV4SigningEnabled(false).build().sign();
+    }
+
+    static void verify(File apk, X509Certificate expected, int sdk) throws Exception {
+        var result = new ApkVerifier.Builder(apk).setMinCheckedPlatformVersion(sdk).setMaxCheckedPlatformVersion(sdk).build().verify();
+        require(result.isVerified() && (result.isVerifiedUsingV2Scheme() || result.isVerifiedUsingV3Scheme())
+                && result.getSignerCertificates().size() == 1
+                && MessageDigest.isEqual(expected.getEncoded(), result.getSignerCertificates().get(0).getEncoded()),
+                "APK signature does not match this device");
+    }
+
+    static void checkInstalled(PackageManager pm, String name, X509Certificate expected) throws Exception {
+        PackageInfo info;
+        try {
+            info = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.MATCH_UNINSTALLED_PACKAGES);
+        } catch (PackageManager.NameNotFoundException absent) { return; }
+        Signature[] signers = info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+        checkReplacement(info.applicationInfo == null ? ApplicationInfo.FLAG_SYSTEM : info.applicationInfo.flags,
+                signers != null && signers.length == 1 ? signers[0].toByteArray() : null, expected.getEncoded());
+    }
+
+    static void checkReplacement(int flags, byte[] installedSigner, byte[] expected) {
+        require((flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0, "System package replacement denied");
+        require(installedSigner != null && MessageDigest.isEqual(installedSigner, expected),
+                "Existing package belongs to a different signer");
+    }
+}

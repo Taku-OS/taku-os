@@ -3,6 +3,13 @@
   "version": "0.161.0",
   "assets": [
     {
+      "path": "system/localapp-installer/downloads/apksig.jar",
+      "url": "https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/8.10.1/apksig-8.10.1.jar",
+      "sha256": "c070ed1394629d74641aa0906f60b2ffa1ee77e6366a1f93437f59717b1aeb89",
+      "bytes": 506969,
+      "license": "Apache-2.0"
+    },
+    {
       "path": "adapters/network-client/downloads/FlClash-0.9.0-android-arm64-v8a.apk",
       "url": "https://github.com/chen08209/FlClash/releases/download/v0.9.0/FlClash-0.9.0-android-arm64-v8a.apk",
       "sha256": "ed06fb1ccf73156dbea07cf906b0ab2f2bececca29a510b288a5621868ff2bcf",

@@ -10,7 +10,8 @@
       "package": "org.agentos.agent",
       "versionCode": 41,
       "permissions": [
-        "org.agentos.permission.AGENT_CLIENT"
+        "org.agentos.permission.AGENT_CLIENT",
+        "org.agentos.permission.INSTALL_LOCAL_APP"
       ],
       "softwareKeyboardLayoutMode": "resize",
       "blockedPermissions": [
