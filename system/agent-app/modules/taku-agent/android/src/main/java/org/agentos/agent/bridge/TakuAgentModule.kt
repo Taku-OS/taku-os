@@ -591,6 +591,7 @@ class TakuAgentModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("call") { action: String, params: String ->
+      if (action == "relayControl") throw IOException("UNSUPPORTED_ACTION")
       val context = appContext.reactContext ?: throw IOException("Agent UI is not ready")
       callGateway(context.contentResolver, action, params, null)
     }.runOnQueue(appContext.backgroundCoroutineScope)

@@ -483,6 +483,42 @@ values from older images are preserved because their origin is unknown; inspect 
 an unwanted legacy value explicitly. When setting the same URL manually, remove the marker
 as shown above to release automatic ownership.
 
+## Device capabilities
+
+Read what this phone can do before relying on hardware: Live Talk barge-in, lens switching,
+calls, background screens, root runtime, 16 KB pages or the Island cutout layout.
+
+```sh
+sh /system_ext/bin/taku-device device.capabilities
+taku_call "$V" capabilities
+```
+
+`taku-device device.capabilities` returns `{"ok":true,"result":{"schema":"taku.device-capabilities/1","capabilities":[...]}}`.
+Each entry is `{id,status,reason,source,detail}`. `status` is `available`, `degraded` (works with a
+limitation) or `unavailable`; `reason` is a stable code, null only when available; `detail` is
+human-readable and may change. Ids and reasons:
+
+| id | Reasons |
+|---|---|
+| `aec` | `AEC_UNAVAILABLE`, `AUDIO_ENGINE_UNAVAILABLE` |
+| `liveTalk` | `AEC_UNAVAILABLE` (degraded: turn-taking), `AUDIO_ENGINE_UNAVAILABLE` |
+| `camera.multi` | `NO_LOGICAL_MULTI_CAMERA` (separate front/rear only), `SINGLE_CAMERA`, `NO_CAMERA`, `CAMERA_SERVICE_UNREADABLE` |
+| `telephony` | `NO_TELEPHONY_FEATURE`, `NO_SIM` |
+| `volte` | `NO_TELEPHONY_FEATURE`, `NO_IMS_FEATURE`, `NO_SIM` (IMS registration is not checked) |
+| `virtualDisplay` | `NO_SECONDARY_DISPLAY_FEATURE` |
+| `rootRuntime` | `RUNTIME_NOT_INSTALLED`, `RUNTIME_NOT_RUNNING` |
+| `pageSize16k` | `BOOTED_WITH_4K_PAGES`, `KERNEL_PAGE_SIZE_4K` |
+| `displayCutout` | `DISPLAY_UNREADABLE`; `detail` starts with `kind=none`, `center-hole`, `corner-hole`, `notch` or `landscape` |
+
+The probe is read-only and reads no unique identifiers. Its AEC and Live Talk rows come from
+`$V` method `capabilities` (no argument, no extras), which returns
+`{"ok":true,"result":{"schema":"taku.audio-capabilities/1","aecAvailable":true,"liveTalkDuplex":"full-duplex","liveTalkDegradedReason":null}}`.
+That is the same check Live Talk and the Taku Audio status screen use. It is read-only: no
+settings, keys or session data. Shell, system, root and platform-signed callers read it directly;
+other apps need `taku.control` or get `PERMISSION_DENIED`. A running session's actual mode
+(including `AEC_STOPPED` mid-session) is `result.liveTalk.duplex` and `degradedReason` from
+`assistant/get`. The Island's laid-out shape is `cutout` in its state.
+
 ## Taku Audio settings
 
 ```sh
@@ -1194,12 +1230,21 @@ the key there, then repeat `live-start`. If the engine refuses the open request
 before naming a provider, Live Talk asks Taku Audio's settings read which key is
 missing. In that case `setup` arrives in a later snapshot with a higher
 `sequence`. A reconnect or stop discards the answer.
-Other errors include `NETWORK_FAILED`, `RESOURCE_BUSY`, and `AEC_UNAVAILABLE`.
+Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`.
+
+Missing echo cancellation no longer ends Live Talk. `result.liveTalk.duplex` is
+`full-duplex` or `turn-taking`. In `turn-taking` the microphone stays open but the
+engine ignores it while a reply plays and for 400 ms after, so speak after Taku
+finishes; barge-in is not available. `result.liveTalk.degradedReason` says why:
+`AEC_UNAVAILABLE` (the device has no AEC), `AEC_ENABLE_FAILED` (AEC could not be
+enabled for this session) or `AEC_STOPPED` (AEC stopped mid-session; the session
+switches without reconnecting). It is null in `full-duplex`. The chat shows the
+same notice.
 
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
 `lifecycle`, `provider`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`,
-`levels`, `task`, `error`, and `setup`. `provider` is the effective `fal-grok` or
+`levels`, `task`, `error`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective `fal-grok` or
 `gemini-live` returned by the Audio Engine. It is null until the engine
 accepts the open request for that connection. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.
@@ -1378,9 +1423,13 @@ cmd statusbar lockscreen collapse              # drag down: tall clock, newest i
 # wallpaper:{source:"lock"|"shared"|"default"|"live"|null, opacity} = where the lock screen's picture
 #  comes from (null before it loads) and the layer's opacity: 1 from the moment the screen wakes,
 #  0 on the always-on display. Read-only.
-# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the lock screen needs no
-#  authentication, so a swipe up lifts it as one layer over Taku Home's background; progress 0 at
-#  rest … 1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
+# unlockSlide:{enabled, progress} = the swipe-up unlock. enabled = the next swipe up lifts the lock
+#  screen as one layer over Taku Home's background: the lock screen is showing, needs no
+#  authentication, is not covered by another app (camera, call), the unlock screen is not showing,
+#  the shade and quick settings are closed, and the lock screen has come fully to rest since it last
+#  was not eligible (after waking, or returning from Home, the shade or another app). enabled is
+#  false in all other cases, including after the unlock; progress is then 0. progress 0 at rest …
+#  1 lifted away. With a PIN, pattern or password, the swipe shows the unlock screen instead.
 #  Read-only; there is no command that unlocks. `input motionevent DOWN|MOVE|UP X Y` from the bottom
 #  edge performs the user's swipe.
 cmd statusbar lockscreen notifications
@@ -1484,6 +1533,37 @@ first unlock following reboot.
 ### Native assistant card dismissal
 
 Use `cmd statusbar island collapse` for the same presentation dismissal as the accessible Dismiss action or upward swipe. Read back `presentation.card` (null) and `presentation.reason`. Collapse leaves tasks and voice running; use `assistant/voice-cancel` to stop input separately. New explicit interaction increments `assistant/get.expansionRequest`; passive updates honor dismissal. See the installed Taku Island skill for its provider and Quickstep recents.
+
+## Taku Relay
+
+The owner’s Relay account and computer bindings are shared with My projects.
+Use `content call --uri content://org.agentos.assistant.open-access --method <method> --arg '<json>'`.
+Use an empty object for methods without arguments. A pairing approval binds a computer
+to the account. Access to shared projects still requires the computer’s existing Steward pairing.
+
+| Method | Arguments | Scope | Result |
+| --- | --- | --- | --- |
+| `taku_relay/status` | None | `taku.control` | `signedIn`, `environment` |
+| `taku_relay/regions` | None | `taku.control` | Available Relay regions |
+| `taku_relay/quota` | None | `taku.control` | `used`, `limit`, `effectivePlan`, `overLimit`, `upgradeRequired` |
+| `taku_relay/machines` | None | `taku.control` | Machines, targets, status, online state and quota |
+| `taku_relay/pairing/inspect` | `code`, format `XXXX-XXXX` | `taku.root` | Computer name, fingerprint and quota to review |
+| `taku_relay/pairing/approve` | `code`, optional `displayName`, `relayRegion` | `taku.root` | The bound machine |
+| `taku_relay/pairing/deny` | `code` | `taku.root` | `status: "denied"` |
+| `taku_relay/machines/update` | `machineId`, at least one of `displayName`, `relayRegion` | `taku.root` | The updated machine |
+| `taku_relay/machines/revoke` | `machineId` | `taku.root` | `revoked` and independently `kicked` |
+| `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
+| `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
+
+Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
+before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
+`ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,
+`MACHINE_OFFLINE`, `MACHINE_REVOKED`, `MACHINE_SUSPENDED` and `RATE_LIMITED`. Worker errors
+can include `details.retryAfter` in seconds or the quota fields on a limit rejection.
+A binding is removed when `revoked` is true. A false `kicked` means the edge has yet to confirm
+disconnection. After an ambiguous write failure, read the current state before retrying.
+The Assistant retains the Taku account credential. Key registration and session bootstrap are
+available only through the signature-checked native gateway.
 
 ## Onboarding accounts and Jev
 
@@ -1741,3 +1821,13 @@ the state, ask the user to verify it. After preparing the ride, call
 `taku_phone.handoff_for_review({title,summary})` to keep the same Uber
 screen and draft for user control. The user verifies the live quote and
 performs the final reservation and any payment in Uber.
+
+## Shared card access boundary
+
+`panels/*`, `card-view/*`, `matter/*` and `reply/read` on Assistant open access,
+all `feed/*` calls and `/events` streams on `org.agentos.agent.home-feed`, and
+`navigation` on `org.agentos.agent.panel-navigation` are trusted-only. UID 0,
+1000, 2000 and platform-signed components retain the existing commands and shared
+GUI state. Ordinary third-party apps receive `PERMISSION_DENIED` even with
+`taku.control` or `taku.root`: these resources have no per-UID ownership model.
+The denial occurs before parsing the request or clearing Binder identity.

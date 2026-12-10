@@ -7,8 +7,12 @@ the same Memory store and management operations. Arguments are JSON passed in
 `content call --arg`, and the returned Bundle's `result` is JSON with an `ok`
 field. The full commands ship with the assistant in the
 [skill documentation](../system/assistant/assets/skills/taku-open-access/SKILL.md).
-These interfaces let device-local callers read and change personal data. That
-is a deliberate product choice.
+Trusted device-local callers can read and change owner data. A third-party scope
+grant is not resource ownership: the shared Panel, Matter, card-view and reply
+interfaces are trusted-only, even with `taku.root`. The same applies to Home Feed
+calls/event streams and Panel navigation. They return `PERMISSION_DENIED` before
+parsing or dispatch for ordinary third-party UIDs. Trusted callers are UID 0, 1000,
+2000 and platform-signed components; the signed GUI gateway remains unchanged.
 
 There is no persistent Case data model or cost ledger, so Case lists and
 monetary totals cannot be returned from an authoritative GUI source. Token usage
@@ -128,10 +132,42 @@ The legacy `CodexHomeActivity` remains an explicit advanced-panel entry, not a H
 ASSIST candidate. Frontend launchers validate the destination certificate. `taku_home_prop`
 is a public HOME-package selector, so its SELinux read access is deliberately shared;
 this does not grant property writes. `WITH_ADB_INSECURE` appears only in the emulator product
-makefile, never the physical-device product.
+makefile, never the physical-device product; `image/release_variant.py scan` enforces this
+([release variants](release-variants.md)).
 
 Assistant `jev/*` and `account/login/*` methods (including reads and future methods)
 require `taku.root` from ordinary apps before argument parsing. `taku.control` alone
 returns `PERMISSION_DENIED`; local agent/root/system/shell and the signed gateway
 retain access. `account/login/start` and `jev/connect` also retain their trusted-caller
 credential restriction. `account/status` remains a redacted `taku.control` read.
+
+## Taku Relay
+
+The owner’s Relay account and computer bindings are shared with My projects.
+Use `content call --uri content://org.agentos.assistant.open-access --method <method> --arg '<json>'`.
+Use an empty object for methods without arguments. A pairing approval binds a computer
+to the account. Access to shared projects still requires the computer’s existing Steward pairing.
+
+| Method | Arguments | Scope | Result |
+| --- | --- | --- | --- |
+| `taku_relay/status` | None | `taku.control` | `signedIn`, `environment` |
+| `taku_relay/regions` | None | `taku.control` | Available Relay regions |
+| `taku_relay/quota` | None | `taku.control` | `used`, `limit`, `effectivePlan`, `overLimit`, `upgradeRequired` |
+| `taku_relay/machines` | None | `taku.control` | Machines, targets, status, online state and quota |
+| `taku_relay/pairing/inspect` | `code`, format `XXXX-XXXX` | `taku.root` | Computer name, fingerprint and quota to review |
+| `taku_relay/pairing/approve` | `code`, optional `displayName`, `relayRegion` | `taku.root` | The bound machine |
+| `taku_relay/pairing/deny` | `code` | `taku.root` | `status: "denied"` |
+| `taku_relay/machines/update` | `machineId`, at least one of `displayName`, `relayRegion` | `taku.root` | The updated machine |
+| `taku_relay/machines/revoke` | `machineId` | `taku.root` | `revoked` and independently `kicked` |
+| `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
+| `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
+
+Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
+before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
+`ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,
+`MACHINE_OFFLINE`, `MACHINE_REVOKED`, `MACHINE_SUSPENDED` and `RATE_LIMITED`. Worker errors
+can include `details.retryAfter` in seconds or the quota fields on a limit rejection.
+A binding is removed when `revoked` is true. A false `kicked` means the edge has yet to confirm
+disconnection. After an ambiguous write failure, read the current state before retrying.
+The Assistant retains the Taku account credential. Key registration and session bootstrap are
+available only through the signature-checked native gateway.

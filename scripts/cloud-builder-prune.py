@@ -36,7 +36,7 @@ RECEIPT_FILE_NAMES = frozenset({
     'google-services-artifacts.json', 'incremental-check.json',
     'input-manifest.json', 'kernel-artifacts.json', 'kernel-source-lock.json',
     'launcher-integration.json', 'ota-plan.json', 'overlay-manifest.json',
-    'prepared.json', 'product-branding-integration.json',
+    'prepared.json', 'privapp-permissions.json', 'product-branding-integration.json',
     'recents-integration.json', 'resolved-kernel-manifest.xml',
     'resolved-manifest.xml', 'resume-check.json', 'run-build.sh',
     'run-input.json', 'signature-verification.json', 'source-lock.json',

@@ -58,6 +58,18 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
 
   private fun panelKey(panelId: String) = "$PANEL_COMPONENT:$panelId"
 
+  /**
+   * A Home-owned root that is not a feed card or a directory Panel (My projects' page and Feed
+   * card), keyed by its component name; null when React Native is unavailable.
+   */
+  fun acquireRoot(component: String, props: Bundle = Bundle()): View? = acquire(component, component, props)
+
+  /** Detaches a Home-owned root; [stop] also ends its surface (the page left the pager window). */
+  fun releaseRoot(component: String, stop: Boolean) {
+    release(component)
+    if (stop) drop(component)
+  }
+
   private fun acquire(key: String, component: String, props: Bundle): View? {
     val reactHost = host ?: return null
     return try {

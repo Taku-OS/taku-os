@@ -161,12 +161,17 @@ def wake_suite(device, checks):
     """Waking shows the lock screen at once: the wallpaper layer is opaque immediately, no fade from black."""
     device.shell('input keyevent KEYCODE_SLEEP')
     time.sleep(1.5)
-    asleep = device.lockscreen('state')['state'].get('wallpaper') or {}
+    asleep = device.lockscreen('state')['state']
     device.shell('input keyevent KEYCODE_WAKEUP')
     # Read at once: the stock transition takes 500 ms, a cmd round trip far less.
-    awake = device.lockscreen('state')['state'].get('wallpaper') or {}
+    just_awake = device.lockscreen('state')['state']
+    awake = just_awake.get('wallpaper') or {}
     print(f"INFO screenshot {device.screenshot('wake-immediate')}")
-    checks.check('wallpaper opaque immediately on wake', awake.get('opacity') == 1, {'asleep': asleep, 'awake': awake})
+    checks.check('wallpaper opaque immediately on wake', awake.get('opacity') == 1,
+                 {'asleep': asleep.get('wallpaper'), 'awake': awake})
+    for moment, state in (('asleep', asleep), ('just awake', just_awake)):
+        slide = state.get('unlockSlide') or {}
+        checks.check(f'untouched unlock slide is at rest while {moment}', slide.get('progress') == 0, slide)
     checks.check('wallpaper source reported', awake.get('source') in ('lock', 'shared', 'default', 'live'), awake)
     print(f"INFO lock wallpaper source: {awake.get('source')}")
 
@@ -310,10 +315,13 @@ def bottom_unlock_suite(device, checks):
         width, height = device.size()
         device.shell(f'input swipe {width // 2} {height - 4} {width // 2} {int(height * 0.55)} 250')
         time.sleep(3)
-        state = device.lockscreen('state')
+        reply = device.lockscreen('state')
+        state = reply.get('state', {})
         top = device.top_activity()
-        checks.check('gesture bar swipe unlocks to Home', state.get('error') == 'KEYGUARD_NOT_SHOWING'
-                     or not state.get('state', {}).get('keyguardShowing'), [state, top])
+        checks.check('gesture bar swipe dismisses the keyguard', state.get('keyguardShowing') is False, reply)
+        slide = state.get('unlockSlide', {})
+        checks.check('completed unlock slide is disabled and at rest',
+                     slide.get('enabled') is False and slide.get('progress') == 0, slide)
         checks.check('lands on Taku Home', 'org.agentos.agent' in top, top)
     finally:
         device.shell(f'locksettings set-disabled {disabled}', check=False)
@@ -404,10 +412,19 @@ def unlock_slide_suite(device, checks):
         device.shell(f'input motionevent UP {x} {int(height * 0.95)}')
         time.sleep(1.5)
         rest = device.lockscreen('state')
+        slide = (rest.get('state') or {}).get('unlockSlide') or {}
         checks.check('released low: back at rest, still locked',
                      rest.get('ok') and rest['state'].get('keyguardShowing')
-                     and (rest['state'].get('unlockSlide') or {}).get('progress') == 0, rest)
+                     and slide.get('enabled') is True and slide.get('progress') == 0, rest)
+        # From this armed lock screen the top-edge gesture opens the locked shade.
+        device.shell(f'input swipe {x} 1 {x} {int(height * 0.85)} 450')
+        time.sleep(1)
+        shade = device.lockscreen('state')['state']
+        slide = shade.get('unlockSlide') or {}
+        checks.check('pulling down the locked shade disarms the unlock slide',
+                     shade.get('keyguardShowing') and slide.get('enabled') is False and slide.get('progress') == 0, shade)
     finally:
+        device.shell('cmd statusbar collapse', check=False)
         device.shell(f'locksettings set-disabled {disabled}', check=False)
 
 

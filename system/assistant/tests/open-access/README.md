@@ -72,3 +72,14 @@ arguments, so no screenshot, Jev request or background task was started.
 Main `ac97ce3` was merged, and the existing TakuAgent APK/source lock still passes
 `image/agent_ui.py check`; neither the APK nor its lock was changed. The isolated
 emulator was restored to deny mode and stopped after verification.
+
+## Shared card boundary
+
+Host policy tests deny every Panel/Matter/card-view operation and reply/read even
+when all scopes are granted, and preserve trusted access independently of grants.
+On an isolated emulator, `cards-setup` on the signed gateway probe enables yolo
+with root grants; `cards` on the unsigned probe first verifies both grants really
+apply, then checks the card endpoints, Feed calls/event streams and Panel navigation
+are denied. `trusted-cards` on the signed probe checks the same gates allow trusted
+callers through. Restore deny mode afterwards. Mutations use malformed JSON so
+no real task, model request, Feed reset or external action can run.

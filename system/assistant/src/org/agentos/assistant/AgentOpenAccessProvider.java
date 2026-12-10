@@ -83,6 +83,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
         } else {
             String denied = AgentOpenAccessPolicy.denial(method,
+                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
                     scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
             if (denied != null) {
                 out.putString("result", error(denied).toString());
@@ -95,7 +96,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
-                method.startsWith("taku_account/") || method.startsWith("taku_account_") ||
+                method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
@@ -148,6 +149,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
             if (arg != null && arg.length() > AgentGatewayProtocol.MAX_REQUEST) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
+            if (method.startsWith("taku_relay/")) {
+                JSONObject result = TakuRelayControl.openAccess(context, method, input);
+                JSONObject relayEnvelope = new JSONObject().put("ok", !result.has("error"));
+                if (result.has("error")) relayEnvelope.put("code", result.getString("error")).put("details", result);
+                else relayEnvelope.put("result", result);
+                return transport(out, relayEnvelope, caller);
+            }
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
             if (diningPoll) result = DiningPollAccess.execute(context, method, input);
