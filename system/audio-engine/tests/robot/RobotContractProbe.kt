@@ -49,7 +49,7 @@ fun main(args: Array<String>) {
       val done = bridge.awaitTask(taskId, 60_000L) { false }
       val task = done.body.optJSONObject("task")
       show("awaitTask $taskId", done, done.ok && task?.optString("status") == "done" && task.has("outcome") && task.optJSONObject("state") != null)
-      println("     outcome=${task?.optString("outcome")} ok=${task?.optBoolean("ok")} -> model sees ${MossRobotProtocol.taskResult(MossRobotProtocol.EXECUTE_MOTION, task ?: JSONObject()).output}")
+      println("     outcome=${task?.optString("outcome")} ok=${task?.optBoolean("ok")} -> model sees ${RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task ?: JSONObject()).output}")
     }
     feeding.interrupt()
   }

@@ -5,12 +5,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * MOSS-Live robot mode: the five `robot_*` tools, the instruction block that goes with them, and the
- * text rules around them (stop words, a reply that only talks about moving, what the model should do
- * after a result). Declared only while robot mode is on; the tools run inside this process
- * ([RobotFastPath]) and never reach Taku Agent. Free of Android types so host tests cover it.
+ * Robot mode, the same for every Live provider: the five `robot_*` tools ([SPECS]), the instruction block
+ * that goes with them, and the text rules around them (stop words, a reply that only talks about moving,
+ * what the model should do after a result). Nothing here knows a provider's wire format: [MossRobotWire]
+ * and [GeminiRobotWire] turn [SPECS] into that provider's tool declarations and find the robot calls in
+ * its frames. Declared only while robot mode is on; the tools run inside this process ([RobotFastPath])
+ * and never reach Taku Agent. Free of Android types so host tests cover it.
  */
-internal object MossRobotProtocol {
+internal object RobotProtocol {
     const val EXECUTE_MOTION = "robot_execute_motion"
     const val RECOVER = "robot_recover"
     const val PLAY_MOTION = "robot_play_motion"
@@ -31,48 +33,47 @@ internal object MossRobotProtocol {
 
     fun isRobotTool(name: String): Boolean = name.startsWith("robot_")
 
-    private fun string(description: String, values: List<String>? = null) = JSONObject().put("type", "string")
-        .apply { values?.let { put("enum", JSONArray(it)) } }.put("description", description)
-    private fun tool(name: String, mode: String, description: String, properties: JSONObject, required: List<String> = emptyList()) =
-        JSONObject().put("type", "function").put("name", name).put("execution_mode", mode).put("read_only", false)
-            .put("description", description)
-            .put("parameters", JSONObject().put("type", "object").put("properties", properties)
-                .apply { if(required.isNotEmpty()) put("required", JSONArray(required)) })
+    /** A tool parameter: [type] is `string`, `number`, `integer` or `boolean`; [values] the allowed strings, if limited. */
+    class Param(val name: String, val type: String, val description: String, val values: List<String>? = null)
+    /**
+     * One robot tool as every provider declares it. [waits]: the tool finishes inside one gateway request
+     * (`robot_gesture`, `robot_stop`), so the model waits for its answer; the others start a motion and
+     * answer when it has ended, while the model keeps talking.
+     */
+    class Spec(val name: String, val waits: Boolean, val description: String, val params: List<Param> = emptyList(), val required: List<String> = emptyList())
 
-    /** Tool declarations for `session.update`, in the order of [TOOLS]. Parameters are the gateway's HTTP fields. */
-    fun tools(): List<JSONObject> = listOf(
-        tool(EXECUTE_MOTION, "async_effect",
+    /** The five tools, in the order of [TOOLS]. Parameters are the gateway's HTTP fields. */
+    val SPECS: List<Spec> = listOf(
+        Spec(EXECUTE_MOTION, false,
             "Walk the MOZI robot. Every angle and distance is in MOZI's OWN body frame, not the phone picture. " +
                 "There is no rangefinder and no automatic obstacle avoidance: intent=drive walks dead straight along MOZI's current heading and WILL hit anything in front of it. " +
                 "When the camera shows an obstacle between MOZI and the goal, use intent=custom with one explicit multi-step detour in instruction " +
                 "(for example '先向右转35度，然后往前走85厘米，再向左转35度'). Use drive only for a clear straight lane (negative distance_cm backs up). " +
                 "Runs while you keep talking; the result arrives when MOZI has stopped and already carries its state.",
-            JSONObject()
-                .put("intent", string("custom for a multi-step sequence written in instruction (instruction is then required); drive, turn or side_step for one single step. " +
-                    "drive requires distance_cm; turn requires angle_deg; side_step requires direction and distance_cm.", INTENTS))
-                .put("instruction", string("For custom (required, at most 256 characters): short relative steps with explicit angles and distances, " +
-                    "e.g. '先向右转35度，然后往前走85厘米，再向左转35度' or '先后退25厘米，再向左转40度，然后往前走75厘米'."))
-                .put("distance_cm", JSONObject().put("type", "number").put("description",
-                    "Required for drive: centimetres, positive forward and negative backward, -120 to 120. Required for side_step: 5 to 40."))
-                .put("angle_deg", JSONObject().put("type", "number").put("description",
-                    "Required for turn: degrees from -180 to 180; negative turns to MOZI's own left, positive to MOZI's own right."))
-                .put("direction", string("Required for side_step: the side MOZI steps to, in its own body frame.", listOf("left", "right")))
-                .put("speed", JSONObject().put("type", "integer").put("description", "Walking speed percentage, a whole number from 30 to 100. Default 70.")),
+            listOf(
+                Param("intent", "string", "custom for a multi-step sequence written in instruction (instruction is then required); drive, turn or side_step for one single step. " +
+                    "drive requires distance_cm; turn requires angle_deg; side_step requires direction and distance_cm.", INTENTS),
+                Param("instruction", "string", "For custom (required, at most 256 characters): short relative steps with explicit angles and distances, " +
+                    "e.g. '先向右转35度，然后往前走85厘米，再向左转35度' or '先后退25厘米，再向左转40度，然后往前走75厘米'."),
+                Param("distance_cm", "number", "Required for drive: centimetres, positive forward and negative backward, -120 to 120. Required for side_step: 5 to 40."),
+                Param("angle_deg", "number", "Required for turn: degrees from -180 to 180; negative turns to MOZI's own left, positive to MOZI's own right."),
+                Param("direction", "string", "Required for side_step: the side MOZI steps to, in its own body frame.", listOf("left", "right")),
+                Param("speed", "integer", "Walking speed percentage, a whole number from 30 to 100. Default 70.")),
             listOf("intent")),
-        tool(RECOVER, "async_effect",
-            "Stand MOZI back up after a fall. The result arrives only once MOZI is really standing again and carries its state.", JSONObject()),
-        tool(PLAY_MOTION, "async_effect",
+        Spec(RECOVER, false,
+            "Stand MOZI back up after a fall. The result arrives only once MOZI is really standing again and carries its state."),
+        Spec(PLAY_MOTION, false,
             "Perform one of MOZI's full-body dance or action routines. Runs while you keep talking.",
-            JSONObject().put("motion_name", string("The routine to perform.", MOTIONS))
-                .put("loop", JSONObject().put("type", "boolean").put("description", "Repeat until $STOP is called. Default false.")),
+            listOf(Param("motion_name", "string", "The routine to perform.", MOTIONS),
+                Param("loop", "boolean", "Repeat until $STOP is called. Default false.")),
             listOf("motion_name")),
-        tool(GESTURE, "sync",
+        Spec(GESTURE, true,
             "Perform an upper-body gesture or posture right away. Raised or pointing hands stay held until lower_hands or stand.",
-            JSONObject().put("gesture", string("The gesture or posture.", GESTURES))
-                .put("duration_s", JSONObject().put("type", "number").put("description", "Seconds for animated gestures such as wave, nod, bow or cheer, 0.8 to 10. Default 2.6.")),
+            listOf(Param("gesture", "string", "The gesture or posture.", GESTURES),
+                Param("duration_s", "number", "Seconds for animated gestures such as wave, nod, bow or cheer, 0.8 to 10. Default 2.6.")),
             listOf("gesture")),
-        tool(STOP, "sync",
-            "Stop MOZI at once: cancels walking and any routine. Call it the moment the user says stop.", JSONObject()))
+        Spec(STOP, true,
+            "Stop MOZI at once: cancels walking and any routine. Call it the moment the user says stop."))
 
     /** Appended to the base instructions in robot mode (see [MossWireProtocol.instructions]). */
     val INSTRUCTIONS: String =
@@ -95,7 +96,9 @@ internal object MossRobotProtocol {
         "Still running: the one exception is a result that says status running or looping true. MOZI is then still moving and that call is over; do not ask for status. " +
         "When that motion ends by itself, a robot control note (trusted, not said by the user) gives you its final result: treat it exactly like a tool result, " +
         "look at the newest camera picture and follow its next field (robot_recover after a fall, the next robot_execute_motion segment if the goal is not reached).\n" +
-        "Falls: if a result says fallen, or you see MOZI lying on the floor, say so in a few words and call robot_recover right away. " +
+        "Falls: call robot_recover only when a tool result says fallen: true, or the picture clearly shows MOZI lying flat on its side, front or back on the floor. " +
+        "A camera looking down from above foreshortens a standing MOZI and hides its legs: that is not a fall, so never call robot_recover for the viewing angle alone. " +
+        "After a real fall, say so in a few words and call robot_recover right away. " +
         "When it returns, check MOZI's new facing in the picture (standing up may turn it) and continue toward the goal with robot_execute_motion.\n" +
         "Stopping: when the user says stop, halt or don't move (停, 停下, 别动, 站住), call robot_stop at once, before saying anything; " +
         "robot_stop is only for the robot, taku_agent action=stop still ends this conversation. After a stop, move again only when the user asks.\n" +
@@ -451,7 +454,7 @@ internal object MossRobotProtocol {
         return Result(out.put("next", if(tool == STOP) NEXT_STOPPED else "Done."))
     }
 
-    // --- Stall guard prompts (sent as commentary; MOSS-Live has no text input) ---
+    // --- Stall guard prompts (sent as a turn for the model: MOSS-Live commentary, a Gemini client turn) ---
 
     const val NUDGE_MOVE = "Robot control note, not said by the user: MOZI has stopped and is standing still, and you did not call a tool. " +
         "Look at the newest camera picture. If the user's goal is not reached, call $EXECUTE_MOTION now instead of talking; if it is reached, say so in one short sentence."

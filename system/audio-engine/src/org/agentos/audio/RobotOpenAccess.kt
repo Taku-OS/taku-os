@@ -14,7 +14,7 @@ internal object RobotOpenAccess {
     fun token(): String = EngineConfig.control(JSONObject().put("op", "robotCredential")).getString("key")
 
     private fun refusal(code: String) = JSONObject().put("ok", false).put("code", code).put("message", when(code) {
-        RobotCodes.DISABLED -> "Robot control is off. Turn it on in Taku Audio and choose MOSS-Live"
+        RobotCodes.DISABLED -> "Robot control is off. Turn it on in Taku Audio and choose a Live provider that supports it (" + AudioProfiles.liveProviders.values.filter { it.supportsRobot }.joinToString(" or ") { it.profileId } + ")"
         RobotCodes.NOT_CONFIGURED -> "Set the robot address and token in Taku Audio first"
         RobotCodes.UNREACHABLE -> "The robot gateway did not answer"
         RobotCodes.UNAUTHORIZED -> "The robot gateway refused the saved token"
@@ -27,7 +27,7 @@ internal object RobotOpenAccess {
     fun call(context: Context, arg: String?): JSONObject {
         if(arg != "status" && arg != "stop") throw AudioSettings.failure("INVALID_ARGUMENT")
         fun stopped(reply: RobotReply) = if(!reply.ok) refusal(reply.code) else JSONObject().put("ok", true).put("result", JSONObject().put("action", "stop")
-            .put("state", MossRobotProtocol.state(reply.state) ?: JSONObject.NULL))
+            .put("state", RobotProtocol.state(reply.state) ?: JSONObject.NULL))
         // A running session stops first, on its warm connection with its token in memory: no settings read comes before the stop.
         if(arg == "stop") RobotRemote.session?.let { return stopped(it.stopNow("agent")) }
         val live = AudioSettings.execute(context, AudioSettingsCommand.Read).live

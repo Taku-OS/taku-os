@@ -70,7 +70,9 @@ class OkHttpClient(val eventListenerFactory: EventListener.Factory? = null) {
   val dispatcher = Dispatcher()
   val connectionPool = Pool()
   val requests = mutableListOf<Request>()
-  fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket { requests.add(request); return WebSocket() }
+  /** The listener of every socket opened, in order, so a test can deliver frames as the socket thread does. */
+  val listeners = mutableListOf<WebSocketListener>()
+  fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket { requests.add(request); listeners.add(listener); return WebSocket() }
 }
 class Dispatcher { val executorService = Executor() }
 class Executor { var shutdown = false; fun shutdown() { shutdown = true } }

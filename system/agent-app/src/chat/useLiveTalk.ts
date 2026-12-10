@@ -44,6 +44,8 @@ export type LiveTalkState = {
   tasks?: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null}[];
   /** Shared screen or camera; `masked` means frames are withheld for privacy. */
   video?: LiveVideoState;
+  /** The video sources the provider's engine driver accepts, from Taku Audio's capability table; empty without video. */
+  videoSources?: ('screen' | 'camera')[];
   /** Robot mode: the robot link; null or absent outside robot mode, before the engine's first report and while not connected. */
   robot?: LiveRobotState | null;
   /** This conversation runs in robot mode (Taku Audio's setting read at entry, or a reported robot link); it holds while reconnecting or disconnected. */

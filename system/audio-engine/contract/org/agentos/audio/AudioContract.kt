@@ -143,12 +143,54 @@ interface AudioDriver {
     fun close()
 }
 
+/** How a Live provider takes video: not at all, as an encoded H.264/VP8 stream, or as single JPEG pictures. */
+enum class LiveVideoTransport(val wire: String) { NONE("none"), ENCODED_STREAM("encoded_stream"), JPEG_FRAMES("jpeg_frames") }
+
+/**
+ * What one Live Talk provider's engine driver supports ([AudioProfiles.liveProviders]).
+ *
+ * [supportsCamera], [supportsScreen]: the driver accepts that video source, sent as [videoTransport].
+ * [maxCameraFps]: the most camera pictures per second the provider takes in (the robot's frame rate setting
+ * stays within it). [supportsRobot]: robot mode (the `robot_*` tools, the camera on the robot and the
+ * emergency stop) runs with this provider. [supportsStandby]: hot and cold standby, and the always-on wake
+ * word that opens a session. [engineReconnect]: the driver replaces a lost connection by itself and Live
+ * Talk only shows its state. [silentContext]: the driver gives a context note to the model during the
+ * conversation, without a turn.
+ */
+data class LiveProviderCapabilities(val profileId: String, val supportsCamera: Boolean = false, val supportsScreen: Boolean = false,
+    val supportsRobot: Boolean = false, val videoTransport: LiveVideoTransport = LiveVideoTransport.NONE, val maxCameraFps: Int = 5,
+    val supportsStandby: Boolean = false, val engineReconnect: Boolean = false, val silentContext: Boolean = false) {
+    init {
+        require((videoTransport != LiveVideoTransport.NONE) == (supportsCamera || supportsScreen)) { "video transport and sources disagree for $profileId" }
+        // The robot is steered by sight: without the camera there is no robot mode.
+        require(!supportsRobot || supportsCamera) { "robot mode needs the camera for $profileId" }
+    }
+    val supportsVideo: Boolean get() = supportsCamera || supportsScreen
+    fun supports(source: String): Boolean = when(source) { "camera" -> supportsCamera; "screen" -> supportsScreen; else -> false }
+    /** The video sources the driver accepts, in the order Live Talk offers them. */
+    val videoSources: List<String> get() = listOfNotNull("screen".takeIf { supportsScreen }, "camera".takeIf { supportsCamera })
+}
+
 /** Implemented cloud profiles and the voices exposed by this build. */
 object AudioProfiles {
     const val LIVE_GROK = "fal-grok"
     const val LIVE_GEMINI = "gemini-live"
     const val LIVE_MOSS = "moss-live"
-    val live = setOf(LIVE_GROK, LIVE_GEMINI, LIVE_MOSS)
+    /**
+     * What each Live Talk provider's driver can do: the one table the engine, Taku Audio's settings read
+     * (`live.providers`), `audio.capabilities` and Live Talk decide by. A new provider is one driver and
+     * one row here; nothing else compares profile ids to find out what a provider supports.
+     */
+    val liveProviders: Map<String, LiveProviderCapabilities> = linkedMapOf(
+        LIVE_GROK to LiveProviderCapabilities(LIVE_GROK),
+        LIVE_GEMINI to LiveProviderCapabilities(LIVE_GEMINI, supportsCamera = true, supportsScreen = true, supportsRobot = true,
+            videoTransport = LiveVideoTransport.JPEG_FRAMES, maxCameraFps = 1),
+        LIVE_MOSS to LiveProviderCapabilities(LIVE_MOSS, supportsCamera = true, supportsScreen = true, supportsRobot = true,
+            videoTransport = LiveVideoTransport.ENCODED_STREAM, supportsStandby = true, engineReconnect = true, silentContext = true),
+    )
+    val live: Set<String> = liveProviders.keys
+    /** The capabilities of [profileId]; a profile this build does not know can do nothing. */
+    fun liveCapabilities(profileId: String?): LiveProviderCapabilities = liveProviders[profileId] ?: LiveProviderCapabilities(profileId.orEmpty())
     val dictation: Map<String,DictationBackend> = linkedMapOf(
         "zipformer" to DictationBackend("zipformer",listOf("zh-CN","en-US"),"LOCAL",true,false,null,5000),
         "fal-whisper" to DictationBackend("fal-whisper",listOf("zh-CN","en-US"),"CLOUD_AUDIO",false,true,60000,100000),

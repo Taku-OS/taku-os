@@ -31,12 +31,15 @@ private fun AudioClient.stops() = calls.filter { it.method == "audio.live.robot"
 private fun AudioClient.results() = calls.filter { it.method == "audio.live.result" }
 private fun AudioClient.opens() = calls.filter { it.method == "audio.session.open" }
 
-/** One Live Talk against the fake engine; [robotMode] is the Taku Audio robot mode read, [fallback] its own `robot stop`. */
+/**
+ * One Live Talk against the fake engine; [robotMode] is whether Taku Audio's settings read has the
+ * robot enabled (MOSS-Live selected, no capability table: an older Taku Audio), [fallback] its own `robot stop`.
+ */
 private class Robot(fallback: suspend () -> JSONObject? = { null }, robotMode: suspend () -> Boolean = { false }) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
-  val talk = LiveTalk(Context(), scope, delivery, {}, {}, robotMode = robotMode, robotFallback = fallback)
+  val talk = LiveTalk(Context(), scope, delivery, {}, {}, audioSettings = { settings(enabled = robotMode()) }, robotFallback = fallback)
   lateinit var client: AudioClient
   init {
     delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = status(id, "running"); LiveReceipt("accepted", id) }
@@ -82,14 +85,15 @@ fun main() = runBlocking {
   ScreenState.isUsable = true
   android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
 
-  // Robot mode is Taku Audio's setting: enabled, endpoint and token set, and MOSS-Live selected.
+  // Robot mode is Taku Audio's setting: enabled, endpoint and token set, and a provider that can run it
+  // selected. These reads carry no capability table, where that is MOSS-Live (LiveTalkCapabilitiesTest has the table).
   check(LiveRobotMode.active(settings()))
   check(!LiveRobotMode.active(null) && !LiveRobotMode.active(JSONObject()) && !LiveRobotMode.active(JSONObject().put("live", JSONObject().put("profileId", "moss-live"))))
   check(!LiveRobotMode.active(settings(enabled = false)) && !LiveRobotMode.active(settings(enabled = "true")))
   check(!LiveRobotMode.active(settings(endpoint = "")) && !LiveRobotMode.active(settings(endpoint = "  ")) && !LiveRobotMode.active(settings(endpoint = JSONObject.NULL)))
   check(!LiveRobotMode.active(settings(token = false)) && !LiveRobotMode.active(settings(token = JSONObject.NULL)))
   check(!LiveRobotMode.active(settings(profile = "gemini-live")) && !LiveRobotMode.active(settings(profile = "fal-grok")))
-  println("PASS robot mode: on only with MOSS-Live selected, enabled, an endpoint and a configured token")
+  println("PASS robot mode: on only with MOSS-Live selected (no capability table), enabled, an endpoint and a configured token")
 
   // Robot mode off: the engine default video, no robot in the snapshot, and never a robot IPC.
   val plain = Robot()

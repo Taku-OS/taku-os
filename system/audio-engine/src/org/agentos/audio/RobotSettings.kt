@@ -20,12 +20,16 @@ internal object RobotCodes {
  */
 internal data class AudioRobotSettings(val enabled: Boolean = false, val endpoint: String = "", val tokenConfigured: Boolean = false,
     val tokenMasked: String? = null, val fps: Int = DEFAULT_FPS) {
-    /** Robot mode runs only with MOSS-Live, an endpoint and a saved token. */
-    fun active(liveProfileId: String): Boolean = enabled && endpoint.isNotEmpty() && tokenConfigured && liveProfileId == AudioProfiles.LIVE_MOSS
+    /**
+     * Robot mode runs with a Live provider that supports it ([LiveProviderCapabilities.supportsRobot]), an
+     * endpoint and a saved token. The settings belong to the phone, not to a provider: switching between
+     * two providers that support robot mode keeps the address, the token and the frame rate.
+     */
+    fun active(liveProfileId: String): Boolean = unavailable(liveProfileId).isEmpty()
 
     /** Why robot mode is off, or "" when it can run. */
     fun unavailable(liveProfileId: String): String = when {
-        !enabled || liveProfileId != AudioProfiles.LIVE_MOSS -> RobotCodes.DISABLED
+        !enabled || !AudioProfiles.liveCapabilities(liveProfileId).supportsRobot -> RobotCodes.DISABLED
         endpoint.isEmpty() || !tokenConfigured -> RobotCodes.NOT_CONFIGURED
         else -> ""
     }

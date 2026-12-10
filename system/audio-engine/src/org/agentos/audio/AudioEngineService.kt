@@ -30,7 +30,7 @@ class AudioEngineService : Service(), LiveVideoHost {
     private val runtime = AudioRuntime(clock={SystemClock.elapsedRealtime()}) { request ->
         when (request.purpose) {
             "LIVE_TALK" -> when (request.profileId) {
-                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
+                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request, robotMode())
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
                 AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this), robotMode())
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
@@ -158,8 +158,8 @@ class AudioEngineService : Service(), LiveVideoHost {
     }
 
     /**
-     * Robot remote control for a MOSS-Live session about to open, or null when it is off, has no
-     * address or no saved token. The token is read from the configuration service when the session connects.
+     * Robot remote control for a Live session about to open, or null when it is off, has no address or
+     * no saved token, or the selected provider does not support it ([AudioProfiles.liveProviders]). The token is read from the configuration service when the session connects.
      */
     private fun robotMode(): RobotMode? {
         val settings=AudioRobotSettings.from(config?.optJSONObject("live")?.optJSONObject("robot"))
@@ -259,7 +259,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                 notifications.getNotificationChannel("audio-wake")?.importance!=android.app.NotificationManager.IMPORTANCE_NONE,
             configured=config!=null, enabled=config?.optBoolean("enabled")==true &&
                 config?.optBoolean("audioEnabled")==true && settings.alwaysOnWake,
-            providerReady=liveConfigured(config) && liveProfile(config)==AudioProfiles.LIVE_MOSS,
+            providerReady=liveConfigured(config) && AudioProfiles.liveCapabilities(liveProfile(config)).supportsStandby,
             lockAllowed=settings.lockScreenWakeEnabled, locked=AlwaysOnWake.locked(this),
             batteryPercent=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY), charging=battery.isCharging,
             saver=power.isPowerSaveMode, leaseBusy=runtime.resources("wake").busy,
@@ -536,7 +536,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         val snapshot=config
         val refusal=when {
             snapshot==null || !snapshot.optBoolean("enabled") || !snapshot.optBoolean("audioEnabled") -> "POLICY_DISABLED"
-            liveProfile(snapshot)!=AudioProfiles.LIVE_MOSS || !mossConfigured(snapshot) -> "PROVIDER_NOT_CONFIGURED"
+            !AudioProfiles.liveCapabilities(liveProfile(snapshot)).supportsStandby || !liveConfigured(snapshot) -> "PROVIDER_NOT_CONFIGURED"
             checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED -> "PERMISSION_DENIED"
             !android.media.audiofx.AcousticEchoCanceler.isAvailable() -> "AEC_UNAVAILABLE"
             runtime.resources(WAKE_OWNER).busy -> "RESOURCE_BUSY"
@@ -545,7 +545,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(refusal!=null) { capture.stop();wakeFailed(refusal,"");reconcileWake();return }
         val id=try {
             wakeLive=w
-            openSession(WAKE_OWNER,AudioRequest("LIVE_TALK",profileId=AudioProfiles.LIVE_MOSS,video="none"),"wake-"+UUID.randomUUID(),null,capture) { event -> deliverWake(w,event) }
+            openSession(WAKE_OWNER,AudioRequest("LIVE_TALK",profileId=liveProfile(snapshot),video="none"),"wake-"+UUID.randomUUID(),null,capture) { event -> deliverWake(w,event) }
         } catch(error: Exception) {
             if(wakeLive===w)wakeLive=null
             wakeFailed((error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE","")
@@ -917,7 +917,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         return JSONObject().put("speechInterruption",interruption).put("availability",availability).put("permissions",permissions).put("consumerAuthorized",authorizedConsumer(uid,snapshot))
             .put("dictation",JSONObject().put("assistant-entry",dictationView.toJson()))
             .put("live",JSONObject().put("configured",liveConfigured(snapshot)).put("profileId",liveProfile(snapshot)).put("echoCancelerAvailable",android.media.audiofx.AcousticEchoCanceler.isAvailable()).put("qualityVerified",false)
-                .put("video",JSONObject().put("providers",org.json.JSONArray().put(AudioProfiles.LIVE_MOSS))
+                .put("providers",AudioSettings.liveProviders())
+                .put("video",JSONObject().put("providers",org.json.JSONArray(AudioProfiles.liveProviders.values.filter { it.supportsVideo }.map { it.profileId }))
                     .put("screen",if(checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT)==PackageManager.PERMISSION_GRANTED)"system" else "consent")
                     .put("cameraPermission",checkSelfPermission("android.permission.CAMERA")==PackageManager.PERMISSION_GRANTED)))
             .put("resourceState",JSONObject().put("busy",resource.busy).put("purpose",resource.purpose).put("profileId",resource.profileId).put("phase",resource.phase?.name ?: "Idle")

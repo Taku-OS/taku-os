@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host-only: LiveTalk reconnect budget, video intent, standby receipts, live-text replies, async task results and robot mode.
+# Host-only: LiveTalk reconnect budget, video intent, standby receipts, live-text replies, async task results, robot mode and provider capabilities.
 set -euo pipefail
 MODULE=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$MODULE/../../../.." && pwd)
@@ -26,8 +26,10 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveHistoryContext.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveVoiceAnswer.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveRobotMode.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/LiveProviderCapabilities.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/LiveViewfinderWatch.kt" \
   "$MODULE/tests/live-talk/LiveTalkRobotTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkCapabilitiesTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkLockedTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkReportingTest.kt" \
@@ -57,6 +59,7 @@ compile_jvm "$OUT/classes" "$OUT/json-20240303.jar:$COROUTINES" \
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkHistoryTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkAsyncTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkRobotTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$OUT/json-20240303.jar:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkCapabilitiesTestKt
 # CON509-M3: the real Grok driver feeding the real LiveTalk, against the Audio Engine's socket/media fakes.
 AUDIO="$ROOT/system/audio-engine"
 rm -rf "$OUT/chain-classes"; mkdir -p "$OUT/chain-classes"

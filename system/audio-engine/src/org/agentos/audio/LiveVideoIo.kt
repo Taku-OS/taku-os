@@ -40,8 +40,10 @@ internal interface LiveVideoHost {
 }
 
 /**
- * Screen or camera frames for one Live Talk lease, hardware encoded for the provider. All capture and
- * codec work runs serially on one video thread; switching sources fully releases the previous one first.
+ * Screen or camera frames for one Live Talk lease, in the form the provider takes them ([Output]): a
+ * hardware encoded H.264/VP8 stream, or single JPEG pictures. Capture, rotation, the viewfinder and the
+ * privacy mask are the same for both; only the last step differs ([sink]). All capture and codec work
+ * runs serially on one video thread; switching sources fully releases the previous one first.
  *
  * Screen capture mirrors the default display into a non-secure virtual display, so SurfaceFlinger
  * leaves `FLAG_SECURE` windows (passwords, payments, DRM) black. The platform-signed system build holds
@@ -57,6 +59,18 @@ internal interface LiveVideoHost {
  * is ever made up.
  */
 internal class LiveVideoIo(private val context: Context, private val listener: Listener) {
+    /**
+     * What a capture hands to [Listener.frame]. [H264] and [VP8]: an encoded stream (codec config in front
+     * of every H.264 key frame). [JPEG]: one complete picture per frame, each reported as a key frame, at
+     * most [JPEG_LONG_SIDE] on its long side.
+     */
+    enum class Output(val mime: String?) {
+        H264(MediaFormat.MIMETYPE_VIDEO_AVC), VP8(MediaFormat.MIMETYPE_VIDEO_VP8), JPEG(null);
+        companion object {
+            /** The encoded stream for a provider's negotiated codec name (`h264` or `vp8`). */
+            fun encoded(codecName: String): Output = if(codecName == "vp8") VP8 else H264
+        }
+    }
     /**
      * Every callback carries the `capture` token its [start] was given, so the owner can tell one capture
      * instance from the next even when both share the same source and connection.
@@ -111,7 +125,18 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     private var previewPictureHeight = 0
     private var previewTurn = FloatArray(4)
     private var config: ByteArray? = null
-    private var mime = MediaFormat.MIMETYPE_VIDEO_AVC
+    private var output = Output.H264
+    /** [Output.JPEG] only: where the pictures are drawn, the pixels of the last one, and when the next screen picture is due. */
+    private var reader: android.media.ImageReader? = null
+    private var pixels: android.graphics.Bitmap? = null
+    private var packed: java.nio.ByteBuffer? = null
+    private var pictureDueNs = 0L
+    /**
+     * [Output.JPEG] only: the largest picture file, in bytes, the owner can send right now. A picture over it is
+     * compressed harder and then made smaller ([LiveCameraPolicy.JPEG_STEPS]); the smallest attempt is delivered even
+     * when it is still over, and the owner drops it. Any thread.
+     */
+    @Volatile var pictureBudget = Int.MAX_VALUE
     private var generation = 0L
     /** The owner's token for the running capture; 0 while stopped. Every callback is gated on [generation] first. */
     private var capture = 0L
@@ -131,11 +156,11 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     init { LiveViewfinder.bind(this) }
 
     /**
-     * Starts [source] (`screen` or `camera`) encoded as [codecName] (`h264` or `vp8`), replacing any
-     * current capture. [capture] is the owner's token for this start; every callback of this capture
-     * instance carries it. [fps] applies to the camera only; the screen stays at [MAX_FPS].
+     * Starts [source] (`screen` or `camera`) delivered as [output], replacing any current capture.
+     * [capture] is the owner's token for this start; every callback of this capture instance carries it.
+     * [fps] applies to the camera only; the screen stays at [MAX_FPS] ([JPEG_SCREEN_FPS] as pictures).
      */
-    fun start(source: String, codecName: String, capture: Long, fps: Int = MossWireProtocol.CAMERA_FPS) {
+    fun start(source: String, output: Output, capture: Long, fps: Int = MossWireProtocol.CAMERA_FPS) {
         require((source == "screen" || source == "camera") && capture != 0L)
         handler.post {
             stopNow()
@@ -143,7 +168,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             this.capture = capture
             this.source = source
             try {
-                mime = if(codecName == "vp8") MediaFormat.MIMETYPE_VIDEO_VP8 else MediaFormat.MIMETYPE_VIDEO_AVC
+                this.output = output
                 cameraFps = fps.coerceIn(MossWireProtocol.CAMERA_FPS_RANGE)
                 if(source == "screen") startScreen(current) else startCamera(current, bridged = false)
             } catch(error: Exception) {
@@ -178,10 +203,10 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
 
     private fun startScreen(current: Long) {
         val metrics = screenMetrics(context)
-        val (width, height) = scaled(metrics.width, metrics.height)
+        val (width, height) = scaled(metrics.width, metrics.height, longSide())
         val dpi = metrics.dpi
         screenWidth = width; screenHeight = height; screenRotation = metrics.rotation
-        val surface = encoder(current, width, height)
+        val surface = sink(current, width, height)
         val vdCallback = object : VirtualDisplay.Callback() {
             override fun onPaused() {
                 if(current == generation && source == "screen") reportSecure(secureMask.platform(paused = true))
@@ -255,17 +280,13 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         if(current != generation || source != "screen") return
         val vd = display ?: return
         val metrics = screenMetrics(context)
-        val (width, height) = scaled(metrics.width, metrics.height)
+        val (width, height) = scaled(metrics.width, metrics.height, longSide())
         if(width == screenWidth && height == screenHeight && metrics.rotation == screenRotation) return
-        val oldCodec = codec
-        val oldSurface = input
         try {
             vd.setSurface(null)
-            runCatching { oldCodec?.stop() }; runCatching { oldCodec?.release() }
-            runCatching { oldSurface?.release() }
-            codec = null; input = null; config = null
+            closeSink()
             screenWidth = width; screenHeight = height; screenRotation = metrics.rotation
-            val newSurface = encoder(current, width, height)
+            val newSurface = sink(current, width, height)
             vd.resize(width, height, metrics.dpi)
             vd.setSurface(newSurface)
             Log.i("AudioLive", "video screen resized size=${width}x$height rotation=${metrics.rotation}")
@@ -306,7 +327,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             val traits = manager.getCameraCharacteristics(id)
             val sizes = traits.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?.getOutputSizes(android.graphics.SurfaceTexture::class.java).orEmpty().map { it.width to it.height }
-            val size = LiveCameraPolicy.chooseSize(sizes, MAX_LONG_SIDE) ?: throw AudioFailure("CAMERA_UNAVAILABLE", "No camera size is available")
+            val size = LiveCameraPolicy.chooseSize(sizes, longSide()) ?: throw AudioFailure("CAMERA_UNAVAILABLE", "No camera size is available")
             cameraWidth = size.first; cameraHeight = size.second
             sensorOrientation = traits.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
             cameraFront = traits.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
@@ -314,11 +335,11 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             displayOrientation = LiveCameraPolicy.deviceOrientation(screenMetrics(context).rotation)
             deviceOrientation = displayOrientation
             cameraRotation = LiveCameraPolicy.rotationDegrees(sensorOrientation, deviceOrientation, cameraFront)
-            val (width, height) = LiveCameraPolicy.encodedSize(cameraWidth, cameraHeight, cameraRotation, MAX_LONG_SIDE)
+            val (width, height) = LiveCameraPolicy.encodedSize(cameraWidth, cameraHeight, cameraRotation, longSide())
             encodeWidth = width; encodeHeight = height
             updateCameraTurn()
             val renderer = LiveCameraGl().also { gl = it }
-            val target = renderer.open(encoder(current, width, height, cameraFps), cameraWidth, cameraHeight, handler) { cameraFrame(current) }
+            val target = renderer.open(sink(current, width, height, cameraFps), cameraWidth, cameraHeight, handler) { cameraFrame(current) }
             previewSurface?.let { if(!renderer.attachPreview(it)) detachPreviewNow() }
             trackOrientation(current)
             val fpsRange = traits.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
@@ -412,14 +433,12 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         displayOrientation = LiveCameraPolicy.deviceOrientation(screenMetrics(context).rotation)
         if(orientationSensor == null) deviceOrientation = displayOrientation
         val rotation = LiveCameraPolicy.rotationDegrees(sensorOrientation, deviceOrientation, cameraFront)
-        val (width, height) = LiveCameraPolicy.encodedSize(cameraWidth, cameraHeight, rotation, MAX_LONG_SIDE)
+        val (width, height) = LiveCameraPolicy.encodedSize(cameraWidth, cameraHeight, rotation, longSide())
         try {
             if(width != encodeWidth || height != encodeHeight) {
                 renderer.setEncoder(null)
-                runCatching { codec?.stop() }; runCatching { codec?.release() }
-                runCatching { input?.release() }
-                codec = null; input = null; config = null
-                renderer.setEncoder(encoder(current, width, height, cameraFps))
+                closeSink()
+                renderer.setEncoder(sink(current, width, height, cameraFps))
                 encodeWidth = width; encodeHeight = height
             }
             if(rotation != cameraRotation) Log.i("AudioLive", "video camera turned rotation=$rotation size=${width}x$height")
@@ -522,12 +541,101 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         previewSurface = null
     }
 
+    /** The longest side of the picture the provider gets. */
+    private fun longSide() = if(output == Output.JPEG) JPEG_LONG_SIDE else MAX_LONG_SIDE
+
+    /**
+     * The surface a capture draws into, [width] x [height]: a hardware encoder's input, or for
+     * [Output.JPEG] the reader its pictures are compressed from. Either one delivers on the video thread.
+     * [fps] above 0 is the camera: the renderer already paces its frames.
+     */
+    private fun sink(current: Long, width: Int, height: Int, fps: Int = 0): Surface =
+        if(output == Output.JPEG) pictures(current, width, height, fps) else encoder(current, width, height, fps)
+
+    /** Stops and releases the current [sink]; the capture that draws into it has let go of it first. */
+    private fun closeSink() {
+        runCatching { codec?.stop() }; runCatching { codec?.release() }; codec = null
+        runCatching { reader?.close() }; reader = null
+        runCatching { input?.release() }; input = null
+        runCatching { pixels?.recycle() }; pixels = null
+        packed = null
+        config = null; pictureDueNs = 0L
+    }
+
+    /**
+     * JPEG pictures: the capture draws RGBA frames into a reader, and every frame that is due leaves as
+     * one compressed picture. The camera's frames arrive already paced by the renderer; the mirrored
+     * screen draws whenever it changes, so it is paced here ([JPEG_SCREEN_FPS]) and a frame that is not
+     * due is dropped unread. Only the newest frame is ever taken: one that waited behind it is skipped,
+     * so a slow compression never builds a queue.
+     */
+    private fun pictures(current: Long, width: Int, height: Int, fps: Int): Surface {
+        val created = android.media.ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)
+        reader = created
+        pictureDueNs = 0L
+        created.setOnImageAvailableListener({ from ->
+            val image = runCatching { from.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            try {
+                if(current != generation || from !== reader) return@setOnImageAvailableListener
+                if(fps <= 0) {
+                    val due = LiveCameraPolicy.pace(pictureDueNs, System.nanoTime(), JPEG_SCREEN_FPS)
+                    if(due < 0L) return@setOnImageAvailableListener
+                    pictureDueNs = due
+                }
+                val data = jpeg(image, width, height)
+                if(source == "screen") inspectSecureFrame(current, true, data.size)
+                // The camera's time is the one the renderer stamped: the monotonic clock the microphone samples carry.
+                listener.frame(capture, source, image.timestamp / 1000, true, data)
+            } catch(error: Exception) {
+                fail(current, "CAPTURE_FAILED", error)
+            } finally {
+                runCatching { image.close() }
+            }
+        }, handler)
+        return created.surface.also { input = it }
+    }
+
+    /**
+     * One RGBA frame as a JPEG within [pictureBudget]: [width] x [height] at [JPEG_QUALITY] when that fits, else softer
+     * and then smaller ([LiveCameraPolicy.JPEG_STEPS]). The reader may pad its rows; only the picture's own pixels are
+     * read ([LiveCameraPolicy.packRows]).
+     */
+    private fun jpeg(image: android.media.Image, width: Int, height: Int): ByteArray {
+        val plane = image.planes[0]
+        val tight = packed?.takeIf { it.capacity() == width * height * 4 } ?: java.nio.ByteBuffer.allocateDirect(width * height * 4).also { packed = it }
+        LiveCameraPolicy.packRows(plane.buffer.apply { rewind() }, plane.rowStride, plane.pixelStride, width, height, tight)
+        val bitmap = pixels?.takeIf { it.width == width && it.height == height }
+            ?: android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888).also { pixels?.recycle(); pixels = it }
+        bitmap.copyPixelsFromBuffer(tight)
+        val budget = pictureBudget
+        var smaller: android.graphics.Bitmap? = null
+        var divisor = 1
+        try {
+            var data = ByteArray(0)
+            for((divide, quality) in LiveCameraPolicy.JPEG_STEPS) {
+                if(divide != divisor) {
+                    smaller?.recycle()
+                    smaller = android.graphics.Bitmap.createScaledBitmap(bitmap, maxOf(1, width / divide), maxOf(1, height / divide), true)
+                    divisor = divide
+                }
+                val out = java.io.ByteArrayOutputStream(JPEG_INITIAL_BYTES)
+                if(!(smaller ?: bitmap).compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)) throw IllegalStateException("jpeg")
+                data = out.toByteArray()
+                if(data.size <= budget) break
+            }
+            return data
+        } finally {
+            smaller?.recycle()
+        }
+    }
+
     /**
      * A surface-input hardware encoder whose output is delivered on the video thread. [fps] above 0 is
      * the camera: the renderer already paces its frames, and a stalled camera must not have its last
      * frame repeated as if it were new.
      */
     private fun encoder(current: Long, width: Int, height: Int, fps: Int = 0): Surface {
+        val mime = output.mime ?: throw IllegalStateException("no encoder for $output")
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
@@ -650,9 +758,7 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
         cameraStarted = false; encodeDueNs = 0L; encodeWidth = 0; encodeHeight = 0
         runCatching { display?.release() }; display = null
         runCatching { projection?.stop() }; projection = null
-        runCatching { codec?.stop() }; runCatching { codec?.release() }; codec = null
-        runCatching { input?.release() }; input = null
-        config = null
+        closeSink()
         source = "none"
         capture = 0L
         if(declared) { declared = false; runCatching { (context as? LiveVideoHost)?.videoForeground(camera = false, projection = false) } }
@@ -661,6 +767,11 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
     companion object {
         const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"
         const val MAX_LONG_SIDE = 720
+        /** [Output.JPEG]: a picture's long side, its quality, and how often a changing screen is sent. */
+        const val JPEG_LONG_SIDE = 640
+        const val JPEG_QUALITY = 75
+        const val JPEG_SCREEN_FPS = 1
+        private const val JPEG_INITIAL_BYTES = 96 * 1024
         const val MAX_FPS = 2f
         const val REPEAT_US = 3_000_000L
         const val BIT_RATE = 400_000

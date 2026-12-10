@@ -8,13 +8,14 @@ import org.json.JSONObject
  * token is set, never the token or its masked form.
  */
 internal object LiveRobotMode {
-  private const val MOSS = "moss-live"
-
-  /** Robot mode is on: MOSS-Live is selected and the robot is enabled with an endpoint and a token. */
+  /**
+   * Robot mode is on: the robot is enabled with an endpoint and a token, and the selected Live
+   * provider can run it (see [LiveProviderCapabilities.robot]).
+   */
   fun active(settings: JSONObject?): Boolean {
     val live = settings?.optJSONObject("live") ?: return false
     val robot = live.optJSONObject("robot") ?: return false
-    return live.optString("profileId") == MOSS && robot.opt("enabled") == true &&
-      (robot.opt("endpoint") as? String).orEmpty().isNotBlank() && robot.opt("tokenConfigured") == true
+    return robot.opt("enabled") == true && (robot.opt("endpoint") as? String).orEmpty().isNotBlank() &&
+      robot.opt("tokenConfigured") == true && LiveProviderCapabilities.from(settings, live.opt("profileId") as? String).robot
   }
 }

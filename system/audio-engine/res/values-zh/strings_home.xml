@@ -53,7 +53,7 @@
     <string name="audio_home_remove_gemini_key_summary">移除密钥会停止正在进行的 Gemini Live 会话。再次启动 Gemini Live 时需要密钥。</string>
     <string name="audio_home_robot_section">机器人遥控</string>
     <string name="audio_home_robot_enable">在实时语音对话中遥控机器人</string>
-    <string name="audio_home_robot_enable_summary">使用 MOSS-Live 时，实时语音对话会通过后置摄像头观察机器人并替你操控它。对话结束、暂停、断线或手机锁屏时，机器人会停下。更改在下次打开实时语音对话时生效。</string>
+    <string name="audio_home_robot_enable_summary">使用 MOSS-Live 或 Gemini Live 时，实时语音对话会通过后置摄像头观察机器人并替你操控它。对话结束、暂停、断线或手机锁屏时，机器人会停下。更改在下次打开实时语音对话时生效。</string>
     <string name="audio_home_robot_endpoint">机器人地址</string>
     <string name="audio_home_robot_endpoint_value">机器人地址：%1$s</string>
     <string name="audio_home_robot_endpoint_hint">http://192.168.1.20:8785</string>
