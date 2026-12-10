@@ -306,6 +306,7 @@ token, the frame rate and the switch, and applies to the next Live Talk session.
   | a submit gets no usable answer | unknown | owed | `ROBOT_UNREACHABLE`, aloud |
   | a task ends at the gateway | nobody, if it held the robot | none | holder: its result, aloud; Replaced: quiet |
   | a task's poll fails | unchanged | owed if it held the robot | holder: `ROBOT_UNREACHABLE`, aloud; Replaced: `preempted`, quiet |
+  | a task's poll finds the gateway no longer has it (`404 unknown_task`) | unchanged | owed if it held the robot | holder: `ROBOT_OUTCOME_UNKNOWN` (`outcome: unknown`), aloud: accepted and maybe moved, never `ROBOT_REJECTED`; Replaced: `preempted`, quiet |
   | the provider cancels the holder | unchanged | owed | none |
   | the provider cancels a command on the wire | unchanged | sent at once when no healthy task (followed or Detached) holds the robot and nothing is on its way; else owed once the gateway accepts it or its answer is lost | none |
   | a call is answered while its task runs on | unchanged: it is Detached and holds on | none | "looping" or "still executing", aloud |

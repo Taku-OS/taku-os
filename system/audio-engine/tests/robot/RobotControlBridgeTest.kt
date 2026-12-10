@@ -97,8 +97,10 @@ private fun run() {
   gateway.mode = "STAND"
   val invalid = bridge.executeMotion(JSONObject().put("intent", "custom"), 4L).kept()
   check(invalid.code == RobotCodes.REJECTED && invalid.error == "invalid_argument:instruction") { "400: $invalid" }
-  check(bridge.awaitTask("t-999999", 1_000L) { false }.kept().let { it.code == RobotCodes.REJECTED && it.error == "unknown_task" }) { "404 unknown task" }
-  check(bridge.awaitTask("../state", 1_000L) { false }.kept().code == RobotCodes.REJECTED) { "a task id is never a path" }
+  // CON-614: a task the gateway no longer knows is an unknown result, not a refusal; a 4xx refusal stays ROBOT_REJECTED (above).
+  check(bridge.awaitTask("t-999999", 1_000L) { false }.kept().let { it.code == RobotCodes.OUTCOME_UNKNOWN && it.error == "unknown_task" }) { "404 unknown task" }
+  val asked = gateway.seen.size
+  check(bridge.awaitTask("../state", 1_000L) { false }.kept().code == RobotCodes.OUTCOME_UNKNOWN && gateway.seen.size == asked) { "a task id is never a path" }
   gateway.failStatus = 503
   check(bridge.state().kept().let { it.code == RobotCodes.UNREACHABLE && it.error == "simulator_not_ready" }) { "503 -> unreachable" }
   check(bridge.stop().kept().ok) { "stop is answered even when everything else is refused" }
@@ -199,7 +201,7 @@ private fun run() {
   began = System.nanoTime()
   val record = bridge.task(running).kept()
   check(record.ok && record.body.getJSONObject("task").getString("status") == "running" && (System.nanoTime() - began) / 1_000_000 < 1_000) { "the record of a running task: $record" }
-  check(bridge.task("t-999999").kept().let { it.code == RobotCodes.REJECTED && it.error == "unknown_task" } && bridge.task("../state").kept().code == RobotCodes.REJECTED) { "unknown and malformed ids" }
+  check(bridge.task("t-999999").kept().let { it.code == RobotCodes.OUTCOME_UNKNOWN && it.error == "unknown_task" } && bridge.task("../state").kept().code == RobotCodes.OUTCOME_UNKNOWN) { "unknown and malformed ids" }
   // A wait that is cancelled while a poll is open ends with that poll's answer, without another request.
   requests = gateway.seen.size
   val waits = AtomicInteger()

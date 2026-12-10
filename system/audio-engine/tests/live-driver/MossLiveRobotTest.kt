@@ -821,7 +821,7 @@ private fun Bench.lineHeld(): java.util.concurrent.CountDownLatch {
  */
 private fun Bench.gatewayIdle(mode: String = "STAND", outcome: String? = null, task: String = "t-1") {
   link.activeTask = false; link.moving = false; link.mode = mode
-  answer(task) { if(outcome == null) RobotReply(RobotCodes.REJECTED, error = "unknown_task") else link.finished(task, outcome) }
+  answer(task) { if(outcome == null) RobotReply(RobotCodes.OUTCOME_UNKNOWN, error = "unknown_task") else link.finished(task, outcome) }
   check(fast.heartbeat()) { "fixture: the heartbeat runs" }
 }
 
@@ -1039,7 +1039,7 @@ private fun Rig.answeredRunning(id: String, loop: Boolean, tool: String = RobotP
 private fun Rig.over(outcome: String, record: Boolean = true) {
   link.activeTask = false; link.moving = false; link.outcome = outcome
   if(outcome == "fallen") link.mode = "FALLEN"
-  if(!record) link.poll = { RobotReply(RobotCodes.REJECTED, error = "unknown_task") }
+  if(!record) link.poll = { RobotReply(RobotCodes.OUTCOME_UNKNOWN, error = "unknown_task") }
 }
 /**
  * The motion is over and its record cannot be had: the gateway no longer has the task ([gone]) or cannot be asked. [advanced]: it was
@@ -1049,7 +1049,7 @@ private fun Rig.noRecord(lying: Boolean, advanced: Boolean, gone: Boolean) {
   link.activeTask = false; link.moving = false
   if(lying) link.mode = "FALLEN"
   if(advanced) link.epoch++
-  link.poll = { if(gone) RobotReply(RobotCodes.REJECTED, error = "unknown_task") else RobotReply(RobotCodes.UNREACHABLE, error = "SocketTimeoutException") }
+  link.poll = { if(gone) RobotReply(RobotCodes.OUTCOME_UNKNOWN, error = "unknown_task") else RobotReply(RobotCodes.UNREACHABLE, error = "SocketTimeoutException") }
 }
 private const val EXECUTE = RobotProtocol.EXECUTE_MOTION
 private const val RECOVER = RobotProtocol.RECOVER
@@ -1901,6 +1901,17 @@ private fun stoppedAtRobotSeen(only: String? = null) {
       owed.complete("p-1", EXECUTE, WALK); owed.link.pollFail = ""; owed.beat(); owed.beat()
       check(owed.link.stops == 1 && owed.driver.outputFor("p-1")!!.getString("code") == RobotCodes.UNREACHABLE && owed.driver.robotStopNotes().isEmpty() && !owed.driver.latched()) {
         "a stop the phone owed is its own: ${owed.driver.notes()}" }
+      // CON-614: the gateway lost the walk's record while it was followed. Not a refusal: the result is unknown, and MOZI may have moved.
+      val lost = driver(); lost.driver.say("往前走"); lost.beat(); lost.link.pollFail = RobotCodes.OUTCOME_UNKNOWN
+      lost.complete("u-1", EXECUTE, WALK); lost.link.pollFail = ""; lost.beat(); lost.beat()
+      check(lost.driver.outputFor("u-1")!!.let { it.getString("code") == RobotCodes.OUTCOME_UNKNOWN && it.getString("outcome") == "unknown" && !it.getBoolean("ok") &&
+        "rejected" !in it.getString("next").substringBefore("Nothing refused") && "do not say MOZI did not move" in it.getString("next") } && lost.link.stops == 1) {
+        "a lost record is an unknown result, never a refusal, and the phone still stops what may be running: ${lost.driver.outputFor("u-1")}" }
+      // The same walk refused by the gateway stays a refusal.
+      val refused = driver(); refused.driver.say("往前走"); refused.beat(); refused.link.failStart = RobotCodes.REJECTED
+      refused.complete("u-2", EXECUTE, WALK); refused.beat()
+      check(refused.driver.outputFor("u-2")!!.let { it.getString("code") == RobotCodes.REJECTED && !it.has("outcome") && "rejected this command" in it.getString("next") } && refused.link.stops == 0) {
+        "a refusal is still ROBOT_REJECTED: ${refused.driver.outputFor("u-2")}" }
     },
     // The gateway could not be reached, and when it answers again its counter is lower: it restarted, and whatever ran there is gone.
     // That is a stop at the robot too; the next command is planned under the new counter.

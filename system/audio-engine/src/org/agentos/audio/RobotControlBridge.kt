@@ -58,7 +58,7 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
     override fun gesture(args: JSONObject, expectedStopEpoch: Long) = call(submit, "POST", "/api/robot/gesture", task(args, expectedStopEpoch))
 
     override fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply {
-        if(!TASK_ID.matches(taskId)) return RobotReply(RobotCodes.REJECTED, error = "unknown_task")
+        if(!TASK_ID.matches(taskId)) return RobotReply(RobotCodes.OUTCOME_UNKNOWN, error = UNKNOWN_TASK)
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         var last: RobotReply? = null
         while(true) {
@@ -75,7 +75,7 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
 
     // Not a long-poll: the gateway answers `wait_ms=0` at once, so it gets the short timeouts of a state read.
     override fun task(taskId: String): RobotReply =
-        if(!TASK_ID.matches(taskId)) RobotReply(RobotCodes.REJECTED, error = "unknown_task") else call(quick, "GET", "/api/robot/tasks/$taskId?wait_ms=0", null)
+        if(!TASK_ID.matches(taskId)) RobotReply(RobotCodes.OUTCOME_UNKNOWN, error = UNKNOWN_TASK) else call(quick, "GET", "/api/robot/tasks/$taskId?wait_ms=0", null)
 
     override fun close() {
         closed = true
@@ -132,6 +132,8 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
         val code = when {
             error.startsWith("robot_not_ready") -> RobotCodes.NOT_READY
             error == "superseded_by_stop" -> RobotCodes.STOPPED
+            // The gateway no longer has the task's record: how it ended is unknown, and nothing was refused.
+            status == 404 && error == UNKNOWN_TASK -> RobotCodes.OUTCOME_UNKNOWN
             status == 401 || status == 403 -> RobotCodes.UNAUTHORIZED
             status in 400..499 -> RobotCodes.REJECTED
             else -> RobotCodes.UNREACHABLE
@@ -156,6 +158,8 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
         private const val BODY_MAX = 262_144L
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private val TASK_ID = Regex("[A-Za-z0-9._-]{1,64}")
+        /** The gateway's error for a task id it has no record of (`GET /api/robot/tasks/{id}`, 404). */
+        const val UNKNOWN_TASK = "unknown_task"
 
         /** A bridge for one request outside a Live session (the open-access `robot` method); close it afterwards. */
         fun oneShot(endpoint: String, token: () -> String): RobotControlBridge =

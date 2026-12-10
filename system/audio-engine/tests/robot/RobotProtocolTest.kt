@@ -280,8 +280,11 @@ fun main() {
   check("Do not claim MOZI arrived" in unknownWalk.result.output.getString("next") && "Tell the user" in unknownWalk.result.output.getString("next")) { "no arrival is made up: ${unknownWalk.result.output}" }
   val unknownRoutine = RobotProtocol.late(RobotProtocol.PLAY_MOTION, null, standing)
   check(!unknownRoutine.aloud && "Tell the user" !in unknownRoutine.result.output.getString("next")) { "a silent note does not ask the model to speak: ${unknownRoutine.result.output}" }
-  check(RobotProtocol.failure(RobotProtocol.EXECUTE_MOTION, RobotCodes.REJECTED, "unknown_task").let { it.follow == none && "Correct the arguments" !in it.output.getString("next") &&
-    "how it ended is unknown" in it.output.getString("next") }) { "a task the gateway no longer knows is not an argument to correct" }
+  check(RobotProtocol.failure(RobotProtocol.EXECUTE_MOTION, RobotCodes.OUTCOME_UNKNOWN, "unknown_task").let { it.follow == none && "Correct the arguments" !in it.output.getString("next") &&
+    it.output.getString("code") == RobotCodes.OUTCOME_UNKNOWN && it.output.getString("outcome") == "unknown" && "whether MOZI moved is unknown" in it.output.getString("next") &&
+    "do not say MOZI did not move" in it.output.getString("next") }) { "a task the gateway no longer knows is an unknown result, not a refusal or an argument to correct" }
+  check(RobotProtocol.failure(RobotProtocol.EXECUTE_MOTION, RobotCodes.REJECTED, "invalid_argument:distance_cm", detail = "out of range").let { it.output.getString("code") == RobotCodes.REJECTED &&
+    !it.output.has("outcome") && "rejected this command" in it.output.getString("next") }) { "a refusal stays a refusal" }
   val nothing = RobotProtocol.late(RobotProtocol.EXECUTE_MOTION, null, null)
   check(nothing.result.output.getString("outcome") == "unknown" && !nothing.result.output.has("state")) { "no state at all: still no invented outcome" }
   // Both messages fit one append, name the tool and are marked as not the user's words.

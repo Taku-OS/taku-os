@@ -293,7 +293,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
      * stop came since, it was not cancelled, and the user's stop is not in force.
      */
     private fun read(id: Long, call: Call, state: JSONObject) {
-        val fetched = if(call.taskId.isEmpty()) RobotReply(RobotCodes.REJECTED, error = "unknown_task") else
+        val fetched = if(call.taskId.isEmpty()) RobotReply(RobotCodes.OUTCOME_UNKNOWN, error = "unknown_task") else
             runCatching { link.task(call.taskId) }.getOrElse { RobotReply(RobotCodes.UNREACHABLE, error = it.javaClass.simpleName) }
         val seen = RobotProtocol.stopEpoch(state)
         val accepted = call.epoch
@@ -306,7 +306,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
             // The link went down, a stop was issued or seen, or a newer command took the robot while the record was read: nothing of it is told.
             if(!linked || closed || id != beat || own.detached() !== call) return@synchronized false
             // Not there yet; a gateway that says it has no such task will not have it later either.
-            if(task == null && fetched.code != RobotCodes.REJECTED) {
+            if(task == null && fetched.code != RobotCodes.REJECTED && fetched.code != RobotCodes.OUTCOME_UNKNOWN) {
                 if(unread !== call) { unread = call; unreadTries = 0 }
                 if(++unreadTries < RECORD_TRIES) return@synchronized false
             }

@@ -347,6 +347,7 @@ internal object RobotProtocol {
     /** The answer for a call that failed before or without a task outcome. [error] is the gateway's own code, never the token. */
     fun failure(tool: String, code: String, error: String = "", state: JSONObject? = null, detail: String = ""): Result {
         val out = JSONObject().put("ok", false).put("tool", tool).put("code", code)
+        if(code == RobotCodes.OUTCOME_UNKNOWN) out.put("outcome", "unknown")
         if(error.isNotEmpty()) out.put("error", error.take(120))
         if(detail.isNotEmpty()) out.put("detail", detail.take(240))
         state(state)?.let { out.put("state", it) }
@@ -357,8 +358,8 @@ internal object RobotProtocol {
             code == RobotCodes.STOPPED && error == STOPPED_BY_USER -> NEXT_USER_STOPPED
             code == RobotCodes.STOPPED && error == STOPPED_AT_ROBOT -> NEXT_STOPPED_AT_ROBOT + if(fallen(state)) NEXT_LYING else ""
             code == RobotCodes.STOPPED -> NEXT_STOPPED
-            // The gateway no longer has the task (it restarted): not an argument to correct, and how the motion ended is not known.
-            error == "unknown_task" -> "The robot no longer knows this motion, so how it ended is unknown. Tell the user; do not move MOZI again until they ask."
+            // The gateway no longer has the task (it restarted): not a refusal, not an argument to correct, and how the motion ended is not known.
+            code == RobotCodes.OUTCOME_UNKNOWN || error == "unknown_task" -> NEXT_OUTCOME_UNKNOWN
             code == RobotCodes.UNREACHABLE && error == "stop_unconfirmed" -> "A stop was sent but the robot has not confirmed it, so nothing new is started. " +
                 "Tell the user the robot cannot be reached; do not retry until they ask."
             code == RobotCodes.UNREACHABLE -> "The robot cannot be reached from the phone. Tell the user; do not retry until they ask."
@@ -486,6 +487,9 @@ internal object RobotProtocol {
 
     private const val NEXT_LATE_QUIET = "Nothing to do now; mention it only if the user asks."
     /** The record of the motion could not be read: nobody knows why it ended, so nothing follows from it but telling the user. */
+    /** [RobotCodes.OUTCOME_UNKNOWN]: the command was accepted and may have moved MOZI; only how it ended is not known. */
+    const val NEXT_OUTCOME_UNKNOWN = "The robot accepted this command but no longer knows how it ended, so whether MOZI moved is unknown. " +
+        "Nothing refused it: do not say MOZI did not move or that the command was rejected. Tell the user the result is unknown; do not move MOZI again until they ask."
     const val NEXT_LATE_UNKNOWN = "This motion is no longer running, but how it ended could not be read; it may have been stopped at the robot. " +
         "Do not claim MOZI arrived or finished, and do not move MOZI again until the user asks."
     private const val NEXT_LATE_TELL = " Tell the user briefly what you see."

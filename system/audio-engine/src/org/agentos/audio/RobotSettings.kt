@@ -12,6 +12,11 @@ internal object RobotCodes {
     const val STOPPED = "ROBOT_STOPPED"
     const val NOT_READY = "ROBOT_NOT_READY"
     const val REJECTED = "ROBOT_REJECTED"
+    /**
+     * A command the gateway accepted whose end cannot be read any more (`unknown_task`: the gateway lost the task's
+     * record, as after a restart). Nothing refused it: MOZI may have moved, partly or fully. Never [REJECTED].
+     */
+    const val OUTCOME_UNKNOWN = "ROBOT_OUTCOME_UNKNOWN"
 }
 
 /**
