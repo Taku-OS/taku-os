@@ -3,37 +3,34 @@
 
 The mark is the Logo Kit adaptive-icon foreground
 (system/assistant/res/drawable/ic_launcher_foreground.xml): a cream flag and an ember dot,
-drawn here on black. Two parts, 60 fps, 600x600 canvas centred on the screen:
+drawn small and centred on black. The whole mark fades as one; nothing moves or scales.
 
-  part0  `c`  0.9 s  the flag fades in while rising 14 px; the dot then grows in.
-  part1  `f`  2.0 s  loops until boot completes: a soft ember glow breathes around the dot.
-                     On boot completion it keeps playing while fading out over 0.5 s.
+  part0  `c`  0.7 s  the mark fades in.
+  part1  `f`  one still frame held until boot completes, then faded out over 0.5 s.
 
-Frames are opaque RGB on black, trimmed to their visible pixels (trim.txt) to keep
-texture memory small, and stored uncompressed as BootAnimation requires.
-The output is byte-for-byte reproducible for a given Pillow version.
+Frames are opaque RGB on black, trimmed to their visible pixels (trim.txt), and stored
+uncompressed as BootAnimation requires. The output is byte-for-byte reproducible for a
+given Pillow version.
 
 Usage: python3 image/bootanimation/generate.py [--out PATH] [--preview DIR]
 Requires Pillow (python3 -m pip install pillow).
 """
 import argparse
 import io
-import math
 import re
 import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 FPS = 60
-SIZE = 600
+SIZE = 400  # canvas, centred on the screen; frames are trimmed to the mark
 SS = 4  # supersampling for anti-aliased edges
 CREAM = (0xF3, 0xEF, 0xE4)
 EMBER = (0xFF, 0x5A, 0x1F)
-INTRO_FRAMES = 54
-LOOP_FRAMES = 120
-FADE_FRAMES = 30
+FADE_IN_FRAMES = 42
+FADE_OUT_FRAMES = 30
 
 # Logo Kit mark, adaptive-icon viewport units (before the icon's group transform).
 FLAG = ('M108.939 36.2588C107.769 36.2791 106.386 37.4337 103.622 39.7441L30.6357 100.748'
@@ -47,7 +44,7 @@ FLAG = ('M108.939 36.2588C107.769 36.2791 106.386 37.4337 103.622 39.7441L30.635
 DOT_CENTER = (156.8, 127.6)
 DOT_RADIUS = 42.9
 MARK_BOX = (28.73, 36.26, 199.7, 170.5)  # flag and dot bounds
-SCALE = 1.7  # mark is about 290 px wide on the 1080 px Pixel 9 / emulator screens
+SCALE = 1.1  # mark is about 188 px wide, roughly a sixth of the 1080 px screens
 ORIGIN = (SIZE / 2 - SCALE * (MARK_BOX[0] + MARK_BOX[2]) / 2,
           SIZE / 2 - SCALE * (MARK_BOX[1] + MARK_BOX[3]) / 2)
 
@@ -79,67 +76,32 @@ def flatten(path, steps=24):
     return points
 
 
-FLAG_POINTS = flatten(FLAG)
+def to_canvas(x, y):
+    return ((ORIGIN[0] + SCALE * x) * SS, (ORIGIN[1] + SCALE * y) * SS)
 
 
-def to_canvas(x, y, dy=0.0):
-    return ((ORIGIN[0] + SCALE * x) * SS, (ORIGIN[1] + SCALE * y + dy) * SS)
-
-
-def mask(draw_shape):
-    big = Image.new('L', (SIZE * SS, SIZE * SS), 0)
-    draw_shape(ImageDraw.Draw(big))
-    return big.resize((SIZE, SIZE), Image.Resampling.BOX)
-
-
-def flag_mask(dy):
-    return mask(lambda d: d.polygon([to_canvas(x, y, dy) for x, y in FLAG_POINTS], fill=255))
-
-
-def dot_mask(scale):
+def mark():
+    """The full-opacity mark on black."""
+    flag = Image.new('L', (SIZE * SS, SIZE * SS), 0)
+    ImageDraw.Draw(flag).polygon([to_canvas(x, y) for x, y in flatten(FLAG)], fill=255)
+    dot = Image.new('L', (SIZE * SS, SIZE * SS), 0)
     cx, cy = to_canvas(*DOT_CENTER)
-    r = DOT_RADIUS * SCALE * scale * SS
-    return mask(lambda d: d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=255))
-
-
-GLOW = dot_mask(1.45).filter(ImageFilter.GaussianBlur(26))
-
-
-def layer(base, color, coverage, opacity):
-    if opacity <= 0:
-        return base
-    alpha = coverage.point(lambda v: round(v * opacity))
-    return Image.composite(Image.new('RGB', base.size, color), base, alpha)
-
-
-def frame(flag_opacity, flag_dy, dot_opacity, dot_scale, glow):
+    r = DOT_RADIUS * SCALE * SS
+    ImageDraw.Draw(dot).ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
     image = Image.new('RGB', (SIZE, SIZE), (0, 0, 0))
-    image = layer(image, EMBER, GLOW, glow)
-    image = layer(image, CREAM, flag_mask(flag_dy), flag_opacity)
-    if dot_scale > 0:
-        image = layer(image, EMBER, dot_mask(dot_scale), dot_opacity)
+    for color, coverage in ((CREAM, flag), (EMBER, dot)):
+        coverage = coverage.resize((SIZE, SIZE), Image.Resampling.BOX)
+        image = Image.composite(Image.new('RGB', image.size, color), image, coverage)
     return image
 
 
-def ease_out(p):
-    p = min(max(p, 0.0), 1.0)
-    return 1 - (1 - p) ** 3
+def fade_in(logo, i):
+    p = (i + 1) / FADE_IN_FRAMES
+    opacity = p * p * (3 - 2 * p)  # smoothstep
+    return Image.blend(Image.new('RGB', logo.size, (0, 0, 0)), logo, opacity)
 
 
-def intro(i):
-    t = (i + 1) / FPS
-    flag = ease_out(t / 0.5)
-    dot = ease_out((t - 0.3) / 0.5)
-    return frame(flag, 14 * (1 - flag), dot, 0.6 + 0.4 * dot if dot > 0 else 0, 0)
-
-
-def loop(i):
-    breath = 0.5 - 0.5 * math.cos(2 * math.pi * i / LOOP_FRAMES)
-    return frame(1, 0, 1, 1 + 0.03 * breath, 0.34 * breath)
-
-
-def trimmed(image):
-    box = image.getbbox() or (SIZE // 2 - 1, SIZE // 2 - 1, SIZE // 2 + 1, SIZE // 2 + 1)
+def trimmed(image, box):
     left, top, right, bottom = box
     return image.crop(box), '%dx%d+%d+%d\n' % (right - left, bottom - top, left, top)
 
@@ -158,17 +120,19 @@ def entry(archive, name, data):
 
 
 def build(out, preview=None):
-    parts = [('part0', [intro(i) for i in range(INTRO_FRAMES)]),
-             ('part1', [loop(i) for i in range(LOOP_FRAMES)])]
+    logo = mark()
+    box = logo.getbbox()  # every frame shares the full mark's bounds
+    parts = [('part0', [fade_in(logo, i) for i in range(FADE_IN_FRAMES)]),
+             ('part1', [logo])]
     desc = ('%d %d %d\n' % (SIZE, SIZE, FPS)
             + 'c 1 0 part0 #000000\n'
-            + 'f 0 0 part1 %d #000000\n' % FADE_FRAMES)
+            + 'f 0 0 part1 %d #000000\n' % FADE_OUT_FRAMES)
     with zipfile.ZipFile(out, 'w') as archive:
         entry(archive, 'desc.txt', desc)
         for name, frames in parts:
             trims = []
             for index, image in enumerate(frames):
-                crop, trim = trimmed(image)
+                crop, trim = trimmed(image, box)
                 trims.append(trim)
                 entry(archive, '%s/%03d.png' % (name, index), png(crop))
                 if preview:
