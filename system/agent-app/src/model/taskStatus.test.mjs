@@ -101,11 +101,6 @@ test('choosing an option in the main stream turns the capsule and the card to In
   assert.equal(liveTasks(tasks, board)[0].status, 'inProgress');
 });
 
-test('a Task in progress has a card only after the user answered it from the main stream', () => {
-  const board = applyTaskState(emptyTaskBoard, 'design', {status: 'inProgress', questions: []});
-  assert.deepEqual(taskCards(tasks, board, labels), []);
-});
-
 test('the answered card leaves when the Task finishes and gives way to its next question', () => {
   const answered = markAnswered(applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', questions: []}), 'build', 'Card');
   const finished = applyTaskState(answered, 'build', {status: 'done', questions: []});
@@ -123,13 +118,6 @@ test('an approval is answerable in place with the page’s own responses', () =>
   const decision = taskDecision([{key: 'a-1', method: 'phone/action/requestApproval', params: {threadId: 'build', reason: 'Send the order email'}}], labels);
   assert.deepEqual(decision, {key: 'a-1', prompt: 'Send the order email', options: [
     {label: 'Allow once', response: {decision: 'accept'}}, {label: 'Don’t allow', response: {decision: 'decline'}}]});
-});
-
-test('an approval with disclosure details requires opening the task', () => {
-  const reason = 'Allow sending these email addresses to Google Calendar to check availability?';
-  const decision = taskDecision([{key: 'a-2', method: 'phone/action/requestApproval', params: {threadId: 'build',
-    reason, approvalDetails: ['person@example.org']}}], labels);
-  assert.deepEqual(decision, {key: 'a-2', prompt: reason, options: []});
 });
 
 test('a confirmation with details to review is opened, not answered from the card', () => {

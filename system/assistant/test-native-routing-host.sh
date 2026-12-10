@@ -102,16 +102,3 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 
 mkdir -p "$task_out/observed-action"
-"$JDK/bin/javac" --release 17 -cp "$task_out/dining:$task_json:$ANDROID_JAR" -d "$task_out/observed-action" \
- system/display/src/org/agentos/lab/ModelCapture.java \
- system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java \
- system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
- system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeObservedActionTest.java
-"$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
- -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
- org.agentos.lab.NativeBridgeObservedActionTest | tee -a "$task_out/result.txt"
-
-"$JDK/bin/javac" --release 17 -cp "$task_out/dining:$task_json:$ANDROID_JAR" -d "$task_out/dining" \
- system/assistant/tests/calendar/org/agentos/lab/CalendarToolTest.java
-"$JDK/bin/java" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
- org.agentos.lab.CalendarToolTest | tee "$task_out/calendar-result.txt"

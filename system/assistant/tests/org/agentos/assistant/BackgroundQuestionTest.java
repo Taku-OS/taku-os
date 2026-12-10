@@ -57,12 +57,6 @@ public final class BackgroundQuestionTest {
         check(approval.surface("ask-approval",1).placement().equals("bottom") && approval.surface("ask-approval",1).initialState().equals("expanded"),"Legacy approval remains expanded at bottom");
         check(approval.response("answer-0",1,1).getString("decision").equals("accept"),"Legacy accept remains compatible");
         check(approval.response("answer-1",1,1).getString("decision").equals("decline"),"Legacy decline remains compatible");
-        SurfaceSpec freeBusy=BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject()
-                .put("reason","Allow sending these email addresses to Google Calendar to check availability?")
-                .put("approvalDetails",new JSONArray().put("one@example.org\ntwo@example.org").put("three@example.org")),Locale.ENGLISH)
-                .surface("free-busy",1);
-        check(freeBusy.blocks().size()==2 && freeBusy.blocks().get(0).text().equals("one@example.org\ntwo@example.org")
-                && freeBusy.blocks().get(1).text().equals("three@example.org"),"Approval shows the complete address list");
         check(!BackgroundQuestion.supports("unrecognized") && BackgroundQuestion.supports("phone/confirmAction"),"Pending method routing");
         for(Object bad:new Object[]{"",true,123,JSONObject.NULL}) {
             JSONObject invalid=params();invalid.getJSONObject("arguments").put("title",bad);rejects(invalid);

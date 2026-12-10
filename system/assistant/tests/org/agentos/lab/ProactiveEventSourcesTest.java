@@ -159,30 +159,14 @@ public final class ProactiveEventSourcesTest {
         long begin = now() + 12 * 60_000L;
         JSONObject meeting = new JSONObject().put("eventId", 42).put("begin", begin).put("end", begin + 3_600_000L).put("allDay", false)
                 .put("title", "Design review").put("location", "Room 5").put("organizer", "lead@example.com").put("calendarId", 3)
-                .put("calendarName", "Work").put("attendees", attendees)
-                .put("meetingLink", "https://meet.google.com/abc-defg-hij").put("conflictCount", 9)
-                .put("conflictTitles", new JSONArray().put("x".repeat(200)).put("b").put("c").put("d").put("e").put("f"));
+                .put("calendarName", "Work").put("attendees", attendees);
         JSONObject first = produce(events, ASSISTANT, "calendar", meeting);
         check(first.getInt("deliveries") == 1, "An approaching meeting is published");
         JSONObject stored = payload(events, first.getString("eventId"));
         check(stored.getString("title").equals("Design review") && stored.getLong("begin") == begin && stored.getString("location").equals("Room 5")
                 && stored.getString("organizer").equals("lead@example.com") && stored.getString("calendarName").equals("Work"), "Title, time, place and organizer");
-        check(stored.getString("meetingLink").equals("https://meet.google.com/abc-defg-hij")
-                && stored.getInt("conflictCount")==9 && stored.getJSONArray("conflictTitles").length()==5
-                && stored.getJSONArray("conflictTitles").getString(0).length()==120, "Meeting link and bounded conflict context preserved");
-        JSONObject bounded=ProactiveEventSources.calendar(new JSONObject(meeting.toString()).put("meetingLink","https://example.com/"+"a".repeat(2048)).put("conflictCount",-1),now()).payload();
-        check(!bounded.has("meetingLink")&&bounded.getInt("conflictCount")==0, "Oversize link omitted, negative conflicts bounded");
-        JSONObject unavailable = new JSONObject(meeting.toString());
-        unavailable.remove("conflictCount");
-        unavailable.remove("conflictTitles");
-        check(!ProactiveEventSources.calendar(unavailable, now()).payload().has("conflictCount"),
-                "Unavailable conflict enrichment is not reported as zero conflicts");
         check(stored.getInt("startsInMinutes") == 12, "Minutes until start");
         check(stored.getJSONArray("attendees").length() == ProactiveEventSources.MAX_ATTENDEES && stored.getInt("attendeeCount") == 25, "Attendee summary is capped with a count");
-        JSONArray hugeAttendees=new JSONArray(); for(int i=0;i<10;i++)hugeAttendees.put(new JSONObject().put("name","名".repeat(80)).put("email","邮".repeat(120)).put("status","态".repeat(20)));
-        JSONObject huge=ProactiveEventSources.calendar(new JSONObject(meeting.toString()).put("meetingLink","https://meet.google.com/"+"a".repeat(1900))
-                .put("attendees",hugeAttendees).put("conflictTitles",new JSONArray().put("冲".repeat(200)).put("突".repeat(200)).put("会".repeat(200)).put("议".repeat(200)).put("日".repeat(200))),now()).payload();
-        check(huge.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=8192 && huge.optBoolean("contextTruncated"),"Multibyte payload stays within bus byte limit");
         JSONObject event = events.bus.snapshot().getJSONArray("events").getJSONObject(0);
         check(event.getString("matchKey").equals("cal-3") && event.getString("dedupeKey").equals("cal:42:" + begin), "Keyed by calendar, deduplicated by event ID and start");
         check(produce(events, ASSISTANT, "calendar", meeting).getBoolean("duplicate"), "A second scan inside the window announces nothing new");

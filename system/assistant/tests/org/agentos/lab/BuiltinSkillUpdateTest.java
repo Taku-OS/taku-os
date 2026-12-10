@@ -30,15 +30,6 @@ public final class BuiltinSkillUpdateTest {
         public void close() throws Exception { SkillUninstall.deleteTree(root.toPath()); }
     }
     public static void main(String[] args) throws Exception {
-        String calendar = Files.readString(java.nio.file.Path.of("system/assistant/assets/skills/taku-calendar/SKILL.md"));
-        try (Rig rig = new Rig()) {
-            rig.install(); rig.sync(calendar); rig.bodyIs(calendar, "calendar bundled bytes installed");
-            rig.sync(calendar); rig.bodyIs(calendar, "calendar repeated install stable");
-            TaskBroker.write(rig.body, calendar + "User note.\n"); rig.sync(calendar + "Update.\n");
-            rig.bodyIs(calendar + "User note.\n", "calendar local edits retained");
-        }
-        check(calendar.contains("confirm_action") && calendar.contains("EVENT_SOURCE_USER_GRANT_REQUIRED")
-            && calendar.contains("find_free_slots") && calendar.contains("memory_search"), "calendar safety and workflow contract");
         try (Rig rig = new Rig()) {
             rig.install();
             check(rig.record().getString("bodySha256").equals(HarnessStore.hash(V1)), "bootstrap verifies exact official bytes");

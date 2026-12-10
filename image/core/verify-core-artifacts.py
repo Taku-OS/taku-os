@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""Device-independent Taku Core artifact gate.
+
+Checks only what every product line (Pixel 9 tokay, MediaTek mt6897, public
+GSI, emulator) shares: Core module presence, platform-signature consistency of
+Core components, 16 KB page alignment of every ARM64 ELF Core ships (including
+JNI inside APKs and executables inside runtime tarballs), the absence of device
+/vendor/odm content in Core, and image size statistics. Device identity,
+partition layout and OTA metadata belong to image/devices/<dev>/.
+
+Certificate checks read the signer certificate embedded in each APK signing
+block; they establish *which* key signed a component, not that the signature
+is cryptographically valid (apksigner / verify-signatures.py own that).
+"""
+import argparse
+import fnmatch
+import gzip
+import hashlib
+import io
+import json
+import pathlib
+import re
+import struct
+import sys
+import tarfile
+import zlib
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CONFIG = pathlib.Path(__file__).resolve().with_name('core-artifacts.json')
+PAGE = 16384
+EM_AARCH64 = 183
+APK_SIG_BLOCK_MAGIC = b'APK Sig Block 42'
+# v3.1 carries the current (rotated) signer and takes precedence on Android 13+.
+APK_SIGNATURE_SCHEMES = (0x1b93ad61, 0xf05368c0, 0x7109871a)  # v3.1, v3, v2
+
+
+class CoreViolation(Exception):
+    pass
+
+
+def load_config(path=CONFIG):
+    return json.loads(pathlib.Path(path).read_text())
+
+
+# --- 16 KB page alignment -------------------------------------------------
+
+def elf_alignment(raw):
+    """Return None for non-ARM64 content, else a list of alignment problems."""
+    if len(raw) < 64 or raw[:4] != b'\x7fELF':
+        return None
+    if raw[4] != 2 or raw[5] != 1:
+        # 32-bit or big-endian ELF: only AArch64 ELF64 LE ships in Core.
+        machine = struct.unpack_from('<H' if raw[5] == 1 else '>H', raw, 18)[0]
+        return ['not an ELF64 little-endian object'] if machine == EM_AARCH64 else None
+    machine = struct.unpack_from('<H', raw, 18)[0]
+    if machine != EM_AARCH64:
+        return None
+    offset = struct.unpack_from('<Q', raw, 32)[0]
+    size, count = struct.unpack_from('<HH', raw, 54)
+    if size < 56 or count == 0 or offset + size * count > len(raw):
+        return ['invalid program header table']
+    problems = []
+    loads = 0
+    for index in range(count):
+        kind, _, p_offset, p_vaddr, _, p_filesz, _, p_align = struct.unpack_from('<IIQQQQQQ', raw, offset + index * size)
+        if kind != 1:
+            continue
+        loads += 1
+        if p_offset + p_filesz > len(raw):
+            problems.append('LOAD[%d] extends past the end of the file' % index)
+        elif p_align & (p_align - 1):
+            problems.append('LOAD[%d] p_align=0x%x is not a power of two' % (index, p_align))
+        elif p_align < PAGE:
+            problems.append('LOAD[%d] p_align=0x%x < 0x%x' % (index, p_align, PAGE))
+        elif p_offset % p_align != p_vaddr % p_align:
+            problems.append('LOAD[%d] offset/vaddr not congruent modulo p_align' % index)
+    if not loads:
+        problems.append('no PT_LOAD segments')
+    return problems
+
+
+def zip_data_offset(stream, info):
+    stream.seek(info.header_offset)
+    header = stream.read(30)
+    if header[:4] != b'PK\x03\x04':
+        raise CoreViolation('Corrupt ZIP local header: ' + info.filename)
+    name_length, extra_length = struct.unpack_from('<HH', header, 26)
+    return info.header_offset + 30 + name_length + extra_length
+
+
+def scan_native(name, raw, findings, depth=0):
+    """Scan one file (recursing into APK/JAR/ZIP and tar archives)."""
+    problems = elf_alignment(raw)
+    if problems is not None:
+        findings['elf'] += 1
+        for problem in problems:
+            findings['violations'].append(name + ': ' + problem)
+        return
+    if depth > 2:
+        return
+    if raw[:4] == b'PK\x03\x04':
+        try:
+            stream = io.BytesIO(raw)
+            with zipfile.ZipFile(stream) as archive:
+                for info in archive.infolist():
+                    if info.is_dir():
+                        continue
+                    inner = name + '!/' + info.filename
+                    data = archive.read(info)
+                    is_elf = data[:4] == b'\x7fELF'
+                    if (is_elf and info.filename.startswith('lib/') and info.compress_type == zipfile.ZIP_STORED
+                            and elf_alignment(data) is not None):
+                        # Uncompressed JNI is mmapped straight from the APK.
+                        if zip_data_offset(stream, info) % PAGE:
+                            findings['violations'].append(inner + ': stored JNI ZIP data offset not 16 KB aligned')
+                    if is_elf or data[:4] == b'PK\x03\x04' or data[:2] == b'\x1f\x8b':
+                        scan_native(inner, data, findings, depth + 1)
+        except zipfile.BadZipFile:
+            findings['violations'].append(name + ': unreadable ZIP container')
+        return
+    if raw[:2] == b'\x1f\x8b':
+        try:
+            raw = gzip.decompress(raw)
+        except (gzip.BadGzipFile, EOFError, OSError, zlib.error):
+            # A truncated runtime archive would hide its executables from this gate.
+            findings['violations'].append(name + ': unreadable gzip stream')
+            return
+        if raw[:4] == b'\x7fELF' or raw[:4] == b'PK\x03\x04':
+            # A gzip-compressed bare executable or archive is still shipped code.
+            scan_native(name + '!/', raw, findings, depth + 1)
+            return
+        if raw[257:262] != b'ustar':
+            return
+    if raw[257:262] == b'ustar':
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+                for member in archive:
+                    if not member.isfile():
+                        continue
+                    data = archive.extractfile(member).read()
+                    if data[:4] == b'\x7fELF' or data[:4] == b'PK\x03\x04':
+                        scan_native(name + '!/' + member.name, data, findings, depth + 1)
+        except (tarfile.TarError, EOFError, OSError):
+            findings['violations'].append(name + ': unreadable tar archive')
+
+
+def native_report(items):
+    """items: iterable of (name, bytes). Returns counts and violations."""
+    findings = {'files': 0, 'elf': 0, 'violations': []}
+    for name, raw in items:
+        findings['files'] += 1
+        scan_native(name, raw, findings)
+    return findings
+
+
+# --- APK signer certificates ---------------------------------------------
+
+def _lp(buf, pos):
+    length = struct.unpack_from('<I', buf, pos)[0]
+    start = pos + 4
+    if start + length > len(buf):
+        raise CoreViolation('Truncated APK signing block value')
+    return buf[start:start + length], start + length
+
+
+def apk_signer_certificate(raw):
+    """First signer certificate (DER) from an APK v3.1/v3/v2 signing block, or None."""
+    try:
+        return _apk_signer_certificate(raw)
+    except struct.error as error:
+        raise CoreViolation('Corrupt APK signing block: ' + str(error))
+
+
+def _apk_signer_certificate(raw):
+    eocd = raw.rfind(b'PK\x05\x06', max(0, len(raw) - 65557))
+    if eocd < 0 or eocd + 22 > len(raw):
+        return None
+    central = struct.unpack_from('<I', raw, eocd + 16)[0]
+    if central < 32 or central > eocd or raw[central - 16:central] != APK_SIG_BLOCK_MAGIC:
+        return None
+    block_size = struct.unpack_from('<Q', raw, central - 24)[0]
+    block_start = central - block_size - 8
+    if block_start < 0 or block_size < 24 or struct.unpack_from('<Q', raw, block_start)[0] != block_size:
+        raise CoreViolation('Invalid APK signing block size')
+    pairs = raw[block_start + 8:central - 24]
+    values = {}
+    pos = 0
+    while pos + 12 <= len(pairs):
+        length = struct.unpack_from('<Q', pairs, pos)[0]
+        if length < 4 or pos + 8 + length > len(pairs):
+            raise CoreViolation('Invalid APK signing block entry')
+        key = struct.unpack_from('<I', pairs, pos + 8)[0]
+        values[key] = pairs[pos + 12:pos + 8 + length]
+        pos += 8 + length
+    for scheme in APK_SIGNATURE_SCHEMES:
+        if scheme not in values:
+            continue
+        signers, _ = _lp(values[scheme], 0)
+        signer, _ = _lp(signers, 0)
+        signed_data, _ = _lp(signer, 0)
+        _digests, pos = _lp(signed_data, 0)
+        certificates, _ = _lp(signed_data, pos)
+        certificate, _ = _lp(certificates, 0)
+        return certificate
+    return None
+
+
+def parse_apkcerts(text):
+    result = {}
+    for line in text.splitlines():
+        fields = dict(re.findall(r'(\w+)="([^"]*)"', line))
+        if 'name' in fields:
+            result[fields['name']] = fields.get('certificate', '')
+    return result
+
+
+def verify_signatures(archive, names, config, expected_platform_sha256=None):
+    apks = {}
+    for entry in sorted(names):
+        if entry.endswith('.apk') and entry.split('/', 1)[0] in ('SYSTEM', 'SYSTEM_EXT', 'PRODUCT'):
+            apks.setdefault(entry.rsplit('/', 1)[1][:-4], []).append(entry)
+    declared = parse_apkcerts(archive.read('META/apkcerts.txt').decode()) if 'META/apkcerts.txt' in names else {}
+    platform = {}
+    presigned = {}
+    for module in config['platformSignedModules']:
+        if module not in apks:
+            continue  # Presence is the module gate's job; optional modules may be absent.
+        certificate = declared.get(module + '.apk')
+        # When the build declares certificates, every Core platform APK must be
+        # declared with the platform key; omission is not an exemption.
+        if declared and not (certificate or '').endswith('platform.x509.pem'):
+            raise CoreViolation('Core platform module is not declared with the platform key: '
+                                + module + ' -> ' + str(certificate))
+        for entry in apks[module]:
+            der = apk_signer_certificate(archive.read(entry))
+            if der is None:
+                raise CoreViolation('Core platform module has no v2/v3 APK signature: ' + entry)
+            fingerprint = hashlib.sha256(der).hexdigest()
+            if platform.setdefault(module, fingerprint) != fingerprint:
+                raise CoreViolation('Core platform module copies are signed by different keys: ' + module)
+    for module in config.get('platformPresignedModules', ()):
+        if module not in apks:
+            continue
+        certificate = declared.get(module + '.apk')
+        # Imported presigned with the dev platform key during build and re-signed
+        # with the release platform key by sign-release.py / mixed_build_signing.py.
+        if declared and certificate != 'PRESIGNED' and not (certificate or '').endswith('platform.x509.pem'):
+            raise CoreViolation('Platform-presigned module must declare PRESIGNED or platform key: '
+                                + module + ' -> ' + str(certificate))
+        for entry in apks[module]:
+            der = apk_signer_certificate(archive.read(entry))
+            if der is None:
+                raise CoreViolation('Platform-presigned module has no v2/v3 APK signature: ' + entry)
+            fingerprint = hashlib.sha256(der).hexdigest()
+            if platform.setdefault(module, fingerprint) != fingerprint:
+                raise CoreViolation('Platform-presigned module copies are signed by different keys: ' + module)
+    for module in config['presignedModules']:
+        if module not in apks:
+            continue
+        if declared.get(module + '.apk', 'PRESIGNED') != 'PRESIGNED':
+            raise CoreViolation('Presigned module was re-signed by the image key: ' + module)
+        for entry in apks[module]:
+            der = apk_signer_certificate(archive.read(entry))
+            if der is None:
+                raise CoreViolation('Presigned module has no v2/v3 APK signature: ' + entry)
+            fingerprint = hashlib.sha256(der).hexdigest()
+            if presigned.setdefault(module, fingerprint) != fingerprint:
+                raise CoreViolation('Presigned module copies are signed by different keys: ' + module)
+    fingerprints = set(platform.values())
+    if len(fingerprints) > 1:
+        raise CoreViolation('Core platform modules are signed by different keys: ' + json.dumps(platform, sort_keys=True))
+    if expected_platform_sha256 and fingerprints and fingerprints != {expected_platform_sha256}:
+        raise CoreViolation('Core platform key differs from the product line platform certificate: '
+                            + next(iter(fingerprints)))
+    return {'platformCertificateSha256': next(iter(fingerprints), None), 'platformModules': platform,
+            'presignedModules': presigned, 'cryptographicallyVerified': False}
+
+
+# --- Core leak gates ------------------------------------------------------
+
+def strip_comment(line, marker):
+    return line.split(marker, 1)[0] if marker in line else line
+
+
+def source_leaks(config, root=ROOT):
+    """Static gate: Core build sources reference no device, vendor or odm content."""
+    rules = config['coreLeak']
+    patterns = [(re.compile(p, re.IGNORECASE), p) for p in rules['forbiddenPatterns']]
+    allowed = [re.compile(p) for p in rules.get('allowedPatterns', [])]
+    files = set()
+    for pattern in rules['sources']:
+        files.update(path for path in root.glob(pattern) if path.is_file())
+    leaks = []
+    for path in sorted(files):
+        relative = path.relative_to(root).as_posix()
+        if any(fnmatch.fnmatch(relative, skip) for skip in rules.get('excludeSources', [])):
+            continue
+        marker = '//' if path.suffix == '.bp' else '#'
+        for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+            code = strip_comment(line, marker)
+            for regex in allowed:
+                code = regex.sub('', code)
+            for regex, source in patterns:
+                if regex.search(code):
+                    leaks.append('%s:%d: %s matches %s' % (relative, number, line.strip(), source))
+                    break
+    return leaks
+
+
+def is_core_entry(entry, config):
+    return (any(fnmatch.fnmatch(entry, pattern) for pattern in config['coreEntryPatterns'])
+            and not any(fnmatch.fnmatch(entry, pattern) for pattern in config.get('coreEntryExcludes', [])))
+
+
+def artifact_leaks(names, config):
+    """Core-owned files must live in system, system_ext or product only."""
+    leaks = []
+    for entry in sorted(names):
+        partition = entry.split('/', 1)[0]
+        if partition in config['forbiddenPartitions'] and is_core_entry(entry.split('/', 1)[-1], config):
+            leaks.append(entry)
+    return leaks
+
+
+# --- Entry points ---------------------------------------------------------
+
+class ProductTree:
+    """Read an unpacked product out directory through the target-files names."""
+    PARTITIONS = {'SYSTEM': 'system', 'SYSTEM_EXT': 'system_ext', 'PRODUCT': 'product',
+                  'VENDOR': 'vendor', 'ODM': 'odm', 'VENDOR_DLKM': 'vendor_dlkm', 'ODM_DLKM': 'odm_dlkm'}
+
+    class _Info:
+        def __init__(self, size):
+            self.file_size = size
+
+    def __init__(self, product, merged_system=False):
+        self.product = pathlib.Path(product)
+        self.paths = {}
+        for partition, directory in self.PARTITIONS.items():
+            if merged_system and partition in ('SYSTEM_EXT', 'PRODUCT'):
+                base = self.product / 'system' / directory
+            else:
+                base = self.product / directory
+                if partition in ('SYSTEM_EXT', 'PRODUCT') and not base.is_dir():
+                    # Merged layouts (GSI) nest these partitions under system/.
+                    base = self.product / 'system' / directory
+            if base.is_dir():
+                for path in base.rglob('*'):
+                    if path.is_file() and not path.is_symlink():
+                        rel = path.relative_to(base).as_posix()
+                        if merged_system and partition == 'SYSTEM' and rel.split('/', 1)[0] in ('system_ext', 'product'):
+                            continue
+                        self.paths[partition + '/' + rel] = path
+        for path in self.product.glob('*.img'):
+            self.paths['IMAGES/' + path.name] = path
+
+    def namelist(self):
+        return list(self.paths)
+
+    def read(self, name):
+        return self.paths[name].read_bytes()
+
+    def getinfo(self, name):
+        return self._Info(self.paths[name].stat().st_size)
+
+
+def properties(archive, path):
+    return dict(line.split('=', 1) for line in archive.read(path).decode().splitlines()
+                if '=' in line and not line.startswith('#'))
+
+
+def image_sizes(archive, names):
+    sizes = {entry[len('IMAGES/'):-4]: archive.getinfo(entry).file_size
+             for entry in sorted(names) if entry.startswith('IMAGES/') and entry.endswith('.img')}
+    return {'images': sizes, 'totalBytes': sum(sizes.values())}
+
+
+def _active_nameservers(raw_bytes):
+    servers = []
+    for line in raw_bytes.decode('utf-8', errors='strict').splitlines():
+        active = line.split('#', 1)[0].split(';', 1)[0].strip()
+        if not active:
+            continue
+        fields = active.split()
+        if fields[0] == 'nameserver':
+            servers.append(fields[1] if len(fields) == 2 else '')
+    return servers
+
+
+def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROOT, tryon_preinstall=False):
+    """Run every Core gate on an open target-files ZipFile; raise CoreViolation."""
+    config = config or load_config()
+    names = set(archive.namelist())
+    installed_names = {n for n in names if n.split('/', 1)[0] in config['corePartitions']}
+    for suffix in config['requiredSuffixes']:
+        if not any(n.endswith(suffix) for n in installed_names):
+            raise CoreViolation('Missing Taku integration: ' + suffix)
+    for entry in config['requiredEntries']:
+        if entry not in names:
+            raise CoreViolation('Missing Taku integration: ' + entry)
+    if tryon_preinstall:
+        tryon_entry = 'SYSTEM_EXT/app/TakuTryOn/TakuTryOn.apk'
+        if tryon_entry not in names or not archive.getinfo(tryon_entry).file_size:
+            raise CoreViolation('Missing requested TryOn integration: ' + tryon_entry)
+    if 'SYSTEM/etc/resolv.conf' in names:
+        raise CoreViolation('Core resolver configuration must not be installed in system')
+    if 'SYSTEM_EXT/etc/resolv.conf' not in names:
+        raise CoreViolation('Missing loopback resolver configuration')
+    try:
+        nameservers = _active_nameservers(archive.read('SYSTEM_EXT/etc/resolv.conf'))
+    except UnicodeDecodeError as error:
+        raise CoreViolation('Invalid loopback resolver configuration: ' + str(error))
+    if not nameservers or any(server != '127.0.0.1' for server in nameservers):
+        raise CoreViolation('Missing loopback resolver configuration')
+    product_props = properties(archive, 'PRODUCT/etc/build.prop') if 'PRODUCT/etc/build.prop' in names else {}
+    for key, token in config['requiredProductProperties'].items():
+        if token not in product_props.get(key, '').split(';'):
+            # Gesture navigation (one bottom handle) is the default mode.
+            raise CoreViolation('Gesture navigation is not the default navigation mode' if key.endswith('overlay.theme')
+                                else 'Missing Core product property: ' + key + '=' + token)
+    for suffix in config['navigationSuffixes']:
+        if not any(n.endswith(suffix) for n in installed_names):
+            raise CoreViolation('Missing navigation integration: ' + suffix)
+    leaks = source_leaks(config, root) + artifact_leaks(names, config)
+    if leaks:
+        raise CoreViolation('Device/vendor content leaked into Core:\n  ' + '\n  '.join(leaks))
+    core_entries = sorted(n for n in names if n.split('/', 1)[0] in config['corePartitions']
+                          and is_core_entry(n.split('/', 1)[1], config))
+    native = native_report((entry, archive.read(entry)) for entry in core_entries)
+    if native['violations']:
+        raise CoreViolation('Core ARM64 ELF is not 16 KB page aligned:\n  ' + '\n  '.join(native['violations']))
+    signatures = verify_signatures(archive, names, config, expected_platform_sha256)
+    core_bytes = sum(archive.getinfo(entry).file_size for entry in core_entries)
+    return {'schema': 'taku.core-verification/1', 'coreEntries': len(core_entries), 'coreBytes': core_bytes,
+            'pageAlignment': {'pageSize': PAGE, 'scannedFiles': native['files'], 'arm64Elf': native['elf']},
+            'signatures': signatures, 'sizes': image_sizes(archive, names), 'sourceLeakGate': 'passed'}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--target-files', type=pathlib.Path, help='target-files ZIP to verify')
+    parser.add_argument('--prebuilt', type=pathlib.Path, action='append', default=[],
+                        help='prebuilt ARM64 asset (APK, ELF, tar.gz) to check for 16 KB alignment')
+    parser.add_argument('--source-only', action='store_true', help='only run the static Core leak gate')
+    parser.add_argument('--platform-certificate-sha256', help='expected platform signer DER SHA-256')
+    parser.add_argument('--output', type=pathlib.Path)
+    args = parser.parse_args(argv)
+    config = load_config()
+    try:
+        if args.target_files:
+            with zipfile.ZipFile(args.target_files) as archive:
+                report = verify_archive(archive, config, args.platform_certificate_sha256)
+        else:
+            leaks = source_leaks(config)
+            if leaks:
+                raise CoreViolation('Device/vendor content leaked into Core:\n  ' + '\n  '.join(leaks))
+            report = {'schema': 'taku.core-verification/1', 'sourceLeakGate': 'passed'}
+        if args.prebuilt:
+            native = native_report((str(path), path.read_bytes()) for path in args.prebuilt)
+            if native['violations']:
+                raise CoreViolation('Prebuilt ARM64 ELF is not 16 KB page aligned:\n  ' + '\n  '.join(native['violations']))
+            report['prebuilts'] = {'pageSize': PAGE, 'scannedFiles': native['files'], 'arm64Elf': native['elf']}
+    except CoreViolation as error:
+        raise SystemExit(str(error))
+    text = json.dumps(report, indent=2) + '\n'
+    if args.output:
+        args.output.write_text(text)
+    print(text, end='')
+
+
+if __name__ == '__main__':
+    main()

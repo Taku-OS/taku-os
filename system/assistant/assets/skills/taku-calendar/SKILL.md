@@ -104,15 +104,10 @@ calendar details within the authorized conversation; never write schedules as a 
 The same operations are available with:
 `content call --uri content://org.agentos.assistant.calendar --method calendars --arg '{}'`.
 Other method names match the action names above; pass arguments without action as a JSON string.
-All calls use the central `taku.control` permission gate. Calendar writes, RSVP, FreeBusy with
-`emails`, and OAuth administration require the root broker, Android root, system, ADB shell or a
-platform-signed component authorized by the App Permission Center.
-The native tool requests one-time approval for writes, RSVPs and external FreeBusy, and blocks them
-in read-only conversations. Responses are `{ok:true,result}` or
-`{ok:false,code}`. Key errors: CALENDAR_PERMISSION_DENIED, CALENDAR_EVENT_NOT_FOUND,
-CALENDAR_SELECTION_AMBIGUOUS, CALENDAR_WRITABLE_SYNCED_REQUIRED, CALENDAR_TIMEZONE_INVALID,
-CALENDAR_RANGE_INVALID, CALENDAR_TOO_MANY_INSTANCES_NARROW_WINDOW and
-CALENDAR_RECURRING_EDIT_REQUIRES_SERIES_POLICY. Never convert an error into a success claim.
+All methods, including calendar/event lists, local reads, OAuth status and job status,
+are restricted to root, system, ADB shell and platform-signed components. Ordinary apps
+cannot access device-account data through this provider, even with `taku.root` or
+`taku.control` grants; unauthorized calls return `CALENDAR_PERMISSION_DENIED`.
 
 Direct `content call` requests for `respond`, `oauth_complete`, and `find_free_slots` with `emails`
 return `{ok:true,pending:true,jobId}` immediately. Poll using the same caller UID with

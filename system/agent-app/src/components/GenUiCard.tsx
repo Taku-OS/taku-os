@@ -15,6 +15,8 @@ import {FeedButton, FeedPressable, FeedStatus, FeedText} from '../feed/feedVisua
 import {list, record, type Json} from '../model/session';
 import {formatUiValue} from './genuiFormat';
 import {openAiSetup} from '../native/aiSetup';
+import {CardSurfaceContext, CardThemeContext, cardThemeFor} from '../feed/cardTheme';
+import {useChatAppearance} from '../chat/chatTheme';
 
 interface CardProps {threadId: string; presentation: CardPresentation; language: Language; active?: boolean; preload?: boolean; surface?: 'chat' | 'panel'}
 
@@ -49,6 +51,8 @@ function savedInputText(entry: Json, language: Language): string {
 function LiveCard({threadId, presentation, language, active = true, preload = false, surface = 'chat'}: CardProps) {
   const t = textFor(language);
   const card = useGenUiCard(threadId, presentation, active, preload);
+  // The host picks the variant: the chat follows its appearance (dark by default), a Panel is light.
+  const theme = cardThemeFor(surface === 'panel' ? 'panel' : 'chat', useChatAppearance());
   const request = card.request, primary = card.presentation.kind === 'primary' ? card.presentation.reply : null;
   const {store, spec, dispatch, pin} = card;
   const [pinBusy, setPinBusy] = useState(false), [pinError, setPinError] = useState('');
@@ -132,13 +136,18 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
           only for panel replies; no pin control sits under a message (Figma 2-4, 300:1001). */}
       {!!pinMessage && <FeedStatus state="error" text={pinMessage}/>}
     </View>;
-  return <CardLanguage.Provider value={language}><CardMatter.Provider value={`${threadId}/${request.key}`}>
-    {surface === 'panel' ? <Pressable accessible={false} onLongPress={openPanelMenu}>{content}</Pressable> : content}
-  </CardMatter.Provider></CardLanguage.Provider>;
+  return <CardThemeContext.Provider value={theme}><CardSurfaceContext.Provider value={surface === 'panel' ? 'panel' : 'chat'}>
+    <CardLanguage.Provider value={language}><CardMatter.Provider value={`${threadId}/${request.key}`}>
+      {surface === 'panel' ? <Pressable accessible={false} onLongPress={openPanelMenu}>{content}</Pressable> : content}
+    </CardMatter.Provider></CardLanguage.Provider>
+  </CardSurfaceContext.Provider></CardThemeContext.Provider>;
 }
 
 export function GenUiCard(props: CardProps & {superseded?: boolean}) {
-  if (props.superseded) return <FeedStatus state="info" text={[presentationRequest(props.presentation).title, textFor(props.language)('cardUpdatedBelow')].filter(Boolean).join(' · ')}/>;
+  const theme = cardThemeFor(props.surface === 'panel' ? 'panel' : 'chat', useChatAppearance());
+  if (props.superseded) return <CardThemeContext.Provider value={theme}>
+    <FeedStatus state="info" text={[presentationRequest(props.presentation).title, textFor(props.language)('cardUpdatedBelow')].filter(Boolean).join(' · ')}/>
+  </CardThemeContext.Provider>;
   return <LiveCard {...props}/>;
 }
 

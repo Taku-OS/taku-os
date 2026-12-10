@@ -39,13 +39,9 @@ public final class CalendarProvider extends ContentProvider {
     }
 
     private static void authorize(Context context, int callingUid, String method, JSONObject input) {
-        // The native tool arrives through the root broker. App grants cover local reads only.
-        boolean localRead = switch (method) {
-            case "calendars", "instances", "get", "conflicts", "oauth_status" -> true;
-            case "find_free_slots" -> !input.has("emails");
-            default -> false;
-        };
-        if (!localRead && !AppPermissionCatalog.isSystemOrShellUid(callingUid)
+        // Calendars, event IDs and OAuth state belong to the device account, not to an
+        // arbitrary app UID. A broad root/control grant is not account ownership.
+        if (!AppPermissionCatalog.isSystemOrShellUid(callingUid)
                 && !AppPermissionCatalog.isPlatformSignedUid(context, callingUid)) {
             throw new SecurityException("CALENDAR_PERMISSION_DENIED");
         }

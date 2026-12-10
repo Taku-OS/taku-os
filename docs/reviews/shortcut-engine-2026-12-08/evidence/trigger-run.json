@@ -1,0 +1,36 @@
+{
+  "runId": "bc57fb82-c84c-4d2d-bfd1-cfd2b18b98c6",
+  "requestId": "432599c4-1807-4cdf-bd30-47c320c5a335",
+  "kind": "trigger",
+  "title": "QA Double number",
+  "appId": "",
+  "effect": "read",
+  "status": "succeeded",
+  "createdAtMs": 1796723417550,
+  "startedAtMs": 1796723417802,
+  "finishedAtMs": 1796723418723,
+  "lastCompletedStepId": "double",
+  "failedStepId": null,
+  "errorCode": null,
+  "interactionStatus": "none",
+  "cleanupState": "released",
+  "outputState": "available",
+  "shortcutId": "2b5a85eb-8f95-41c9-8fc4-86c45cecf98d",
+  "revision": 1,
+  "triggerId": "0c4e73b8-e130-4a01-8156-10467951fa49",
+  "trace": [
+    {
+      "stepId": "double",
+      "op": "setVar",
+      "status": "ok",
+      "durationMs": 0,
+      "detail": "math"
+    }
+  ],
+  "outputs": {
+    "double": {
+      "value": 42,
+      "capturedAtMs": 1796723418267
+    }
+  }
+}

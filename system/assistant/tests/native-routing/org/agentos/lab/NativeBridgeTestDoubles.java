@@ -52,6 +52,50 @@ final class PhoneSurf {
     static void turnEnded(String thread, String turn) {}
 }
 
+final class WorkspaceInspection {
+    record ToolResult(JSONObject reply) {}
+    static long deadlineNanos() { return System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5); }
+    static ToolResult prepareTool(JSONObject call, long deadline) { throw new AssertionError("Inspection requires Android"); }
+    static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+}
+
+final class ShortcutDefinition {
+    enum Effect { READ, WRITE }
+    boolean getNeedsConversationConfirmation() { return true; }
+}
+final class ShortcutFailure extends Exception {
+    String getReason() { return null; }
+    String getDetail() { return null; }
+}
+final class ShortcutMatcher {
+    static final ShortcutMatcher INSTANCE = new ShortcutMatcher();
+    JSONArray candidatesToJson(java.util.List<?> candidates) { return new JSONArray(); }
+}
+final class ShortcutEngine {
+    static final class PreparedModelRun {
+        ShortcutDefinition.Effect getEffect() { return ShortcutDefinition.Effect.WRITE; }
+        ShortcutDefinition getDefinition() { return new ShortcutDefinition(); }
+        String getShortcutId() { return ""; }
+        int getRevision() { return 0; }
+        String getRequestId() { return ""; }
+        void clearInputs() {}
+    }
+    static final class AmbiguousSelectorException extends Exception {
+        java.util.List<?> getCandidates() { return java.util.List.of(); }
+    }
+    static String normalizeErrorCode(Throwable failure) { return "INTERNAL"; }
+    PreparedModelRun prepareModelRun(String thread, String turn, JSONObject arguments) { throw new AssertionError("Shortcuts require Android"); }
+    JSONObject executeModelRun(PreparedModelRun prepared, kotlin.jvm.functions.Function0<kotlin.Unit> requireTurnActive) { throw new AssertionError("Shortcuts require Android"); }
+    void cancelTurnRuns(String thread, String turn) {}
+}
+final class ShortcutEngineOnDevice {
+    private static final ShortcutEngine ENGINE = new ShortcutEngine();
+    static ShortcutEngine shared() { return ENGINE; }
+    static void initialize() {}
+    static JSONObject control(JSONObject input) { throw new AssertionError("Shortcuts require Android"); }
+    static JSONObject modelToolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+}
+
 final class PhoneGestures {
     static volatile String badCancellation="";
     static final java.util.List<String> cancellations=new java.util.concurrent.CopyOnWriteArrayList<>();

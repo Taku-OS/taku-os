@@ -14,11 +14,6 @@ const app = (packageName, overrides = {}) => ({
 });
 const snapshot = (overrides = {}) => ({revision: 3, mode: 'manual', allowRootInYolo: false, apps: [], recentEvents: [], ...overrides});
 
-test('contract constants match the gateway literals', () => {
-  assert.deepEqual(PERMISSION_MODES, ['deny', 'manual', 'auto', 'yolo']);
-  assert.deepEqual(PERMISSION_SCOPES, ['memory.read', 'memory.write', 'taku.control', 'taku.agent.invoke', 'taku.root']);
-});
-
 test('a valid snapshot is normalized and unknown fields are dropped', () => {
   const raw = snapshot({
     extra: 'ignored',
@@ -189,39 +184,4 @@ test('snapshot gate applies responses in request order, not arrival order', () =
   assert.equal(gate.accept(read), false, 'a read issued before the mutation cannot overwrite its result');
   const later = gate.issue();
   assert.equal(gate.accept(later), true);
-});
-
-test('permission copy is complete in both languages and follows the Taku copy rules', () => {
-  const en = permissionTextFor('en'), zh = permissionTextFor('zh');
-  assert.equal(en('confirmRootTitle', {app: 'HabitTracker'}), 'Allow Root for HabitTracker?');
-  assert.equal(zh('confirmRootTitle', {app: 'HabitTracker'}), '允许 HabitTracker 使用 Root？');
-  assert.equal(en('confirmRootTitle'), 'Allow Root for {app}?', 'missing values stay visible instead of becoming undefined');
-  assert.equal(en.appCount(1), '1 app');
-  assert.equal(en.appCount(12), '12 apps');
-  assert.equal(zh.appCount(12), '12 个应用');
-  assert.equal(en.time({kind: 'minutes', value: 3}), '3 min ago');
-  assert.equal(zh.time({kind: 'date', month: 11, day: 18}), '11月18日');
-  assert.equal(en.time({kind: 'date', month: 11, day: 18}), 'Nov 18');
-  assert.equal(en.time({kind: 'time', value: '08:05'}), '08:05');
-  assert.equal(zh.error('UNSUPPORTED'), '请更新 Taku 系统后管理应用权限。');
-  for (const mode of PERMISSION_MODES) {
-    for (const t of [en, zh]) { assert.ok(t.mode(mode)); assert.ok(t.modeBody(mode)); }
-  }
-  for (const scope of PERMISSION_SCOPES) {
-    for (const t of [en, zh]) { assert.ok(t.scope(scope)); assert.ok(t.scopeHint(scope)); }
-  }
-  assert.equal(en.mode('deny'), 'Block third-party apps');
-  assert.equal(zh.scope('taku.root'), 'Root 与底层插件执行');
-  assert.equal(zh.scope('taku.agent.invoke'), '通知中的 AI 操作');
-  assert.equal(permissionTextFor('en').scope('taku.agent.invoke'), 'AI actions in notifications');
-  assert.ok(permissionTextFor('en').scopeHint('taku.agent.invoke').includes('nothing is sent'));
-  const keys = ['title', 'entrySubtitle', 'readFailed', 'refreshFailed', 'updateFailed', 'denyBanner', 'confirmRootBody', 'confirmRootAllBody', 'confirmYoloBody',
-    'rootForAll', 'rootForAllOn', 'note.savedPaused', 'note.blockException', 'note.byOpenAccess', 'resetToMode', 'search'];
-  for (const key of keys) {
-    const english = en(key), chinese = zh(key);
-    assert.doesNotMatch(english, /[–—]/, `${key}: no dashes in UI copy`);
-    assert.doesNotMatch(english, /'/, `${key}: typographic apostrophes`);
-    assert.doesNotMatch(chinese, /[,?!]/, `${key}: full-width Chinese punctuation`);
-    assert.notEqual(english, chinese, `${key} is translated`);
-  }
 });

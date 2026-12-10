@@ -1,0 +1,11 @@
+android_app {
+    name: "TakuActionRecorder",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.kt"],
+    resource_dirs: ["res"],
+    asset_dirs: ["assets"],
+    static_kotlin_stdlib: true,
+    sdk_version: "current",
+    certificate: "platform",
+    system_ext_specific: true,
+}
