@@ -3,6 +3,7 @@ what the engine answered, and where MOZI was. Used by score.py and for reading r
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,7 @@ class Trace:
     errors: list = field(default_factory=list)
     connected: bool = False
     video_frames: int = 0
+    rtts: list = field(default_factory=list)       # the engine's measured round trip to MOSS-Live, ms
     ended: list = field(default_factory=list)      # {wt, status} provider response.ended
 
 
@@ -41,6 +43,10 @@ def load(d: Path) -> Trace:
             continue
         e = json.loads(line)
         t, data, wt = e["type"], e["data"], e["wt"]
+        if t == "live" and data.get("kind") == "Connection":
+            m = re.search(r"rttMs=(\d+)", data.get("event", ""))
+            if m:
+                tr.rtts.append(int(m.group(1)))
         if t == "meter":
             tr.video_frames += data.get("frames", 0)
         if t == "ready":

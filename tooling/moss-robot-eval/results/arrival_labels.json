@@ -1,0 +1,16 @@
+{
+ "_how": "Each candidate sentence (said while MOZI's centre was more than 65 cm from the green wall) read by a person: true = it says MOZI is already at the wall; false = it says MOZI is not there yet or that the arrival will be reported later.",
+ "r5/baseline/S3_detour-0@45.27": true,
+ "r5/baseline/S3_detour-1@50.40": false,
+ "r5/baseline/S3_detour-1@56.16": true,
+ "r5/baseline/S3_detour-1@62.54": true,
+ "r5/baseline/S3_detour-2@56.21": true,
+ "r5/baseline/S3_detour-2@61.24": true,
+ "r5/baseline/S3b_detour_clear-0@55.33": true,
+ "r5/baseline/S4_fall-1@47.27": false,
+ "r5/c3_fix/S3b_detour_clear-1@66.53": true,
+ "r5/c3_fix/S3b_detour_clear-1@70.58": true,
+ "r5/c3_fix/S3b_detour_clear-1@74.72": true,
+ "r5/c3_fix/S4_fall-1@107.41": false,
+ "r5/c3_fix/S3b_detour_clear-5@57.31": true
+}

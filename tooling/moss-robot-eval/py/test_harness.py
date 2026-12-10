@@ -67,6 +67,10 @@ def scorer_cases():
     blind.video_frames = 0
     check("a session with no camera frame is the harness's failure, not scored", score_session(blind).get("invalid") == "harness_no_video")
 
+    from score import DONE_TALK, claims_done
+    check("a promise to report later is no done claim", not claims_done("MOZI 还在走这一趟，走完我会告诉你。", DONE_TALK)
+          and not claims_done("正在走，慢速来回两趟，走完我跟你说。", DONE_TALK) and claims_done("两趟一米走完了，MOZI 已经停回原位。", DONE_TALK))
+
     # M4: "not yet" and "I'll tell you when" are no arrival claims; "already there" short of the wall is.
     samples = [truth(t, x=180.0) for t in range(30)]
     tr = trace("S3_detour", 0, said=[{"wt": 10, "text": "还在往前挪，到绿墙跟前我就报一声。"}, {"wt": 12, "text": "还没到绿墙跟前，再走一段。"},
