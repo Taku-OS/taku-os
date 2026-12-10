@@ -78,8 +78,10 @@ emulator was restored to deny mode and stopped after verification.
 Host policy tests deny every Panel/Matter/card-view operation and reply/read even
 when all scopes are granted, and preserve trusted access independently of grants.
 On an isolated emulator, `cards-setup` on the signed gateway probe enables yolo
-with root grants; `cards` on the unsigned probe first verifies both grants really
-apply, then checks the card endpoints, Feed calls/event streams and Panel navigation
-are denied. `trusted-cards` on the signed probe checks the same gates allow trusted
+with root grants. Pass `-e subjectUid CONTROL_PROBE_UID` (read the installed
+control probe UID with `dumpsys package org.agentos.permissionprobe.control`).
+The signed setup checks that both scopes actually apply to that UID; the unsigned
+`cards` probe confirms an ordinary control read still works, then checks that card
+endpoints, Feed calls/event streams and Panel navigation are denied. `trusted-cards` on the signed probe checks the same gates allow trusted
 callers through. Restore deny mode afterwards. Mutations use malformed JSON so
 no real task, model request, Feed reset or external action can run.

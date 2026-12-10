@@ -8,8 +8,10 @@ import org.json.JSONObject;
 /** Runs as its own ordinary app UID on an isolated emulator; never submits a real mutation. */
 public final class OpenAccessProbe extends Instrumentation {
     private String mode;
+    private int subjectUid;
     @Override public void onCreate(Bundle arguments) {
         mode = arguments.getString("mode", "control");
+        subjectUid = Integer.parseInt(arguments.getString("subjectUid", "-1"));
         start();
     }
     private JSONObject call(String authority, String method, String arg) throws Exception {
@@ -24,19 +26,26 @@ public final class OpenAccessProbe extends Instrumentation {
                 JSONObject configured = call("org.agentos.assistant.agent-gateway", "setAppPermissionMode",
                         new JSONObject().put("mode", "yolo").put("allowRootInYolo", true).toString());
                 if (!configured.optBoolean("ok")) throw new AssertionError("Fixture policy failed: " + configured);
-                output.putString("result", "{\"passed\":true,\"mode\":\"yolo\",\"allowRootInYolo\":true}");
+                int uid = subjectUid;
+                if (uid < 10000) throw new AssertionError("Supply the installed control probe's ordinary subjectUid");
+                for (String scope : new String[]{"taku.control", "taku.root"}) {
+                    JSONObject grant = call("org.agentos.assistant.permissions", "check",
+                            new JSONObject().put("uid", uid).put("scope", scope).toString());
+                    if (!grant.optBoolean("allowed")) throw new AssertionError("Missing test grant: " + grant);
+                }
+                output.putString("result", new JSONObject().put("passed", true).put("mode", "yolo")
+                        .put("allowRootInYolo", true).put("untrustedUid", uid).put("bothGrantsVerified", true).toString());
                 finish(-1, output); return;
             }
             if (mode.equals("cards") || mode.equals("trusted-cards")) {
                 boolean trusted = mode.equals("trusted-cards");
                 int checks = 0;
                 if (!trusted) {
-                    for (String scope : new String[]{"taku.control", "taku.root"}) {
-                        JSONObject grant = call("org.agentos.assistant.permissions", "check",
-                                new JSONObject().put("uid", android.os.Process.myUid()).put("scope", scope).toString());
-                        if (!grant.optBoolean("allowed")) throw new AssertionError("Missing test grant: " + grant);
-                        checks++;
-                    }
+                    // The permission-check host is itself trusted-only. Setup verifies both
+                    // grants there; an ordinary read proves this caller is not simply blocked globally.
+                    if (!call(open, "reactions/options", "{}").optBoolean("ok"))
+                        throw new AssertionError("Ordinary control read failed");
+                    checks++;
                 }
                 for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                         "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",

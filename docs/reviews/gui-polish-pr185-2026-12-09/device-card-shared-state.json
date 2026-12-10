@@ -1,0 +1,88 @@
+{
+  "source": "synthetic fixture on isolated emulator",
+  "panelId": "a04934ba-15d7-4a40-9299-cd3a89cc17f8",
+  "matterId": "dbdd19a9-3a38-4ef2-9e5b-5579e441a82e/security-checklist",
+  "before": {
+    "matterId": "dbdd19a9-3a38-4ef2-9e5b-5579e441a82e/security-checklist",
+    "uiRevision": 0,
+    "ui": {
+      "fields": {},
+      "collections": {
+        "todo-choice": {
+          "selectedItemIds": [
+            "jr"
+          ],
+          "edited": false,
+          "source": {
+            "kind": "choices",
+            "multi": true,
+            "itemTypes": {
+              "jr": {
+                "type": "boolean"
+              },
+              "yen": {
+                "type": "boolean"
+              }
+            }
+          },
+          "needsReview": false
+        }
+      },
+      "views": {}
+    }
+  },
+  "after": {
+    "matterId": "dbdd19a9-3a38-4ef2-9e5b-5579e441a82e/security-checklist",
+    "uiRevision": 1,
+    "ui": {
+      "fields": {},
+      "collections": {
+        "todo-choice": {
+          "selectedItemIds": [],
+          "edited": true,
+          "source": {
+            "kind": "choices",
+            "multi": true,
+            "itemTypes": {
+              "jr": {
+                "type": "boolean"
+              },
+              "yen": {
+                "type": "boolean"
+              }
+            }
+          },
+          "needsReview": false
+        }
+      },
+      "views": {}
+    }
+  },
+  "apply": {
+    "matterId": "dbdd19a9-3a38-4ef2-9e5b-5579e441a82e/security-checklist",
+    "uiRevision": 1,
+    "ui": {
+      "fields": {},
+      "collections": {
+        "todo-choice": {
+          "selectedItemIds": [],
+          "edited": true,
+          "source": {
+            "kind": "choices",
+            "multi": true,
+            "itemTypes": {
+              "jr": {
+                "type": "boolean"
+              },
+              "yen": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "views": {}
+    },
+    "replayed": false
+  }
+}
