@@ -53,8 +53,9 @@ package org.agentos.audio
  *
  * Beside the phase: [Call.cancelled] (the provider stopped waiting; the call is never answered),
  * the stop fence ([generation]: a call stamped before a stop is never sent after it, and an answer
- * that asks for a next step turns into `ROBOT_STOPPED`), and the user's stop latch (kept by the fast
- * path: robot calls are refused before they get here until the user says something new).
+ * that asks for a next step or says its motion goes on turns into `ROBOT_STOPPED`), and the user's
+ * stop latch (kept by the fast path: robot calls are refused before they get here until the user
+ * says something new).
  *
  * ## Two kinds of stop
  *
@@ -94,7 +95,7 @@ package org.agentos.audio
  * | [submitted] Lost (transport error, unusable answer) | unknown: it becomes the orphan | owed | its failure, aloud |
  * | [followed] Over (the gateway says the task is done) | nobody if it held the robot | none (a cancelled holder keeps its debt) | holder: its result, aloud; Replaced: quiet |
  * | [followed] Lost (the poll failed) | unchanged; if it held the robot it is the orphan | owed | holder: the failure, aloud; Replaced: quiet `preempted` |
- * | [followed] Detached (a loop was started, or the task still runs when the wait ended) | unchanged: a holder is Detached and holds on | none (a cancelled holder keeps its debt) | "looping" or "still executing", aloud |
+ * | [followed] Detached (a loop was started, or the task still runs when the wait ended) | unchanged: a holder is Detached and holds on | none (a cancelled holder keeps its debt) | "looping" or "still executing", aloud; `ROBOT_STOPPED` when a stop ended the call first; Replaced: quiet `preempted` |
  * | [cancel] Owning | unchanged; it is the orphan | owed | none, ever |
  * | [cancel] Submitting | unchanged | sent as soon as nothing else is at stake (no healthy holder, no successor); otherwise decided when its submit resolves (Accepted or Lost: orphan; Refused: nothing) | none |
  * | [cancel] Queued | unchanged; the call will be Dropped | none of its own: it has done nothing at the gateway. A stop already owed that was waiting for this command is sent now | none |
@@ -121,14 +122,15 @@ package org.agentos.audio
  * | [submitted] Refused for a later command | unchanged: it holds on | none | the refusal, aloud |
  * | [submitted] Lost for a later command | unknown | owed, as for any lost submit | the failure, aloud |
  * | [cancel] of a later command on the wire | unchanged | none now; that command's outcome decides (Accepted or Lost: orphan; Refused: nothing) | none |
- * | [stop] (user, model, lifecycle, picture lost, lock, standby) | nobody: it is Stopped | this is the stop | none of its own, and no late result: what the gateway reports for it afterwards is dropped |
- * | a stop at the robot is seen ([witness]) | nobody: it is Stopped | none | its end is told once, as that stop (a late result with `halt`); what its record says is not told any more |
+ * | [stop] (user, model, lifecycle, picture lost, lock, standby) | nobody: it is Stopped | this is the stop | none of its own, and no late result: what the gateway reports for it afterwards is dropped. An answer of it that the model does not have yet (held back for a command on its way, or waiting to be sent) is `ROBOT_STOPPED` |
+ * | a stop at the robot is seen ([witness]) | nobody: it is Stopped | none | its end is told once, as that stop (a late result with `halt`); what its record says is not told any more. With its answer still held back for a command on its way, that answer is the one that tells it (`ROBOT_STOPPED`) |
  * | [drop] (connection gone) | unchanged until the stop that follows | the caller stops | none, and no late result |
  *
  * "Owed" means: sent now when there is no [successor], else left to its outcome. "Aloud" means
  * `reply` (the driver sends `response.create` and arms the stall guard from the result's follow);
  * an aloud answer is parked while there is an [heir] and becomes quiet when the gateway accepts it.
- * After a stop an aloud answer that asked for a next step is `ROBOT_STOPPED` and arms nothing.
+ * After a stop an aloud answer that asked for a next step, or said the motion goes on ("looping",
+ * "still executing"), is `ROBOT_STOPPED` and arms nothing: [unstopped] is the one test for both.
  * Parked answers are released newest first, so the answer of the task that held the robot is the
  * last one the model is asked about and the one the guard watches.
  *
@@ -152,8 +154,8 @@ package org.agentos.audio
  * - I6 state: [active] names a pending call while one moves or is about to move the robot, and
  *   [detached] names the answered call whose motion holds the robot, until its end was reported.
  * - I7 stop at the robot: once an answer showed a stop made at the robot, no call from before it is
- *   sent, no result of such a call asks the model to go on, and no late result of such a motion is
- *   told except, once, the stop itself; this holds from the moment the answer is taken in, also
+ *   sent, no result of such a call asks the model to go on or says its motion goes on, and no late
+ *   result of such a motion is told except, once, the stop itself; this holds from the moment the answer is taken in, also
  *   while it cannot be judged yet. The phone sends no stop for it. Nothing but such a stop is read as
  *   one: not the phone's own stop, not a recovery's own advance, whichever answer shows them first.
  *   An answer that showed such a stop is acted on by the time nothing of the phone's is unanswered,
@@ -437,7 +439,7 @@ internal class RobotOwnership<R>(private val notice: ((Call) -> R)? = null) {
     }
 
     /**
-     * A result of a call stamped [stopGeneration] may still ask the model to go on: no stop came since, the phone's own or one seen made
+     * A result of a call stamped [stopGeneration] may still ask the model to go on, or say that its motion goes on: no stop came since, the phone's own or one seen made
      * at the robot, and the gateway's counter is not waiting to be judged while a stop of this phone is unanswered. In that last case a
      * stop is out anyway, and the counter may show one made at the robot on top of it ([witness]).
      */

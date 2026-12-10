@@ -224,8 +224,11 @@ internal object MossRobotProtocol {
     /** What the model should do after a result; [Move] and [Recover] expect another tool call. */
     enum class Follow { None, Move, Recover }
 
-    /** A tool's answer for the model: [output] is the `function_call_output`, [follow] arms the stall guard. */
-    class Result(val output: JSONObject, val follow: Follow = Follow.None)
+    /**
+     * A tool's answer for the model: [output] is the `function_call_output`, [follow] arms the stall guard. [running]: the
+     * answer says the motion goes on after it ([looping], [stillRunning]), which is only true while no stop came since.
+     */
+    class Result(val output: JSONObject, val follow: Follow = Follow.None, val running: Boolean = false)
 
     private val STATE_KEYS = listOf("mozi_mode", "is_moving", "fallen", "active_motion", "active_gesture", "vision_only", "nav_status")
     private val OK_OUTCOMES = setOf("arrived", "idle", "recovered", "finished")
@@ -267,6 +270,10 @@ internal object MossRobotProtocol {
     const val NEXT_STOPPED_AT_ROBOT = "MOZI was stopped at the robot itself (its stop button, its dashboard or its safety watchdog), not by you. " +
         "Tell the user briefly, and do not call any robot tool again until the user gives a new instruction."
     const val STOPPED_AT_ROBOT = "stopped_at_robot"
+    /** After the user's stop ended a motion that was under way: as [NEXT_USER_STOPPED], without saying the command was not executed. */
+    const val NEXT_USER_STOPPED_MOTION = "The user stopped MOZI, which ended this motion. Do not call any robot tool again until the user gives a new instruction."
+    /** A stop of this phone that is not the user's (the model's own `robot_stop`, a stop the phone owed) ended a motion that was under way. */
+    const val STOPPED_WHILE_RUNNING = "stopped_while_running"
     const val CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE"
 
     /**
@@ -319,6 +326,20 @@ internal object MossRobotProtocol {
      */
     fun stoppedAtRobot(tool: String, state: JSONObject?, ended: Boolean = false): Result =
         failure(tool, RobotCodes.STOPPED, STOPPED_AT_ROBOT, state).also { if(ended) it.output.put("motion_finished", true) }
+
+    /**
+     * The answer in place of one that said the motion of [tool] goes on ([Result.running]) when a stop came before the model
+     * had it: `ROBOT_STOPPED`, `motion_finished`, the robot's [state] and no [Follow]. [why] names the stop as every stopped
+     * answer does: [STOPPED_AT_ROBOT] (the same answer as [stoppedAtRobot] for an ended motion), [STOPPED_BY_USER], or
+     * [STOPPED_WHILE_RUNNING] for any other stop of this phone. The command was executed and the stop ended it, so nothing
+     * here says the motion still runs, promises a later result or says the command did not run.
+     */
+    fun stoppedWhileRunning(tool: String, why: String, state: JSONObject?): Result =
+        if(why == STOPPED_AT_ROBOT) stoppedAtRobot(tool, state, ended = true)
+        else failure(tool, RobotCodes.STOPPED, why, state).also {
+            it.output.put("motion_finished", true)
+            if(why == STOPPED_BY_USER) it.output.put("next", NEXT_USER_STOPPED_MOTION)
+        }
 
     /** The answer for a call that failed before or without a task outcome. [error] is the gateway's own code, never the token. */
     fun failure(tool: String, code: String, error: String = "", state: JSONObject? = null, detail: String = ""): Result {
@@ -452,6 +473,14 @@ internal object MossRobotProtocol {
     const val NEXT_LATE = " When it ends by itself you will get a robot control note with its final result."
     const val NEXT_RUNNING = "MOZI is still executing this command. Call $STOP if it should stop; otherwise wait and watch the camera.$NEXT_LATE"
     const val NEXT_LOOPING = "MOZI keeps repeating this routine until you call $STOP.$NEXT_LATE"
+    /** The answer of a looping routine, given when the gateway started it: it never finishes by itself, and the model is told so instead of waiting for it. */
+    fun looping(tool: String, state: JSONObject?): Result =
+        Result(done(tool, state, JSONObject().put("started", true).put("looping", true)).output.put("next", NEXT_LOOPING), running = true)
+
+    /** The answer of a task that still runs when the wait for it ends ("still executing"). */
+    fun stillRunning(tool: String): Result = Result(JSONObject().put("ok", false).put("tool", tool).put("status", "running").put("motion_finished", false)
+        .put("next", NEXT_RUNNING), running = true)
+
     private const val NEXT_LATE_QUIET = "Nothing to do now; mention it only if the user asks."
     /** The record of the motion could not be read: nobody knows why it ended, so nothing follows from it but telling the user. */
     const val NEXT_LATE_UNKNOWN = "This motion is no longer running, but how it ended could not be read; it may have been stopped at the robot. " +

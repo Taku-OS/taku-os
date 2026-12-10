@@ -200,6 +200,8 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     private var unreadTries = 0
     /** A read of a task's record is under way ([read]): one at a time, whatever the heartbeats find meanwhile. */
     private var reading = false
+    /** The call whose own answer told the model of the stop at the robot that ended its motion ([settle]); that stop's late notice is then not sent on top of it ([late]). */
+    private var stopSaid: String? = null
     /** Worker thread only. */
     private val guard = RobotStallGuard()
 
@@ -633,9 +635,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         // a recovery advances it by starting, and whatever a heartbeat showed while the answer was on its way is compared with it only now.
         decide { own.submitted(call, RobotOwnership.Sent.Accepted, null, call.epoch.takeIf { it >= 0L }) }
         if(tool == MossRobotProtocol.PLAY_MOTION && args.opt("loop") == true) {
-            // A looping routine never finishes by itself; the model is told so instead of waiting for it.
-            val result = MossRobotProtocol.done(tool, synchronized(lock) { lastState }, JSONObject().put("started", true).put("looping", true))
-            result.output.put("next", MossRobotProtocol.NEXT_LOOPING)
+            // A looping routine never finishes by itself; the model is told so instead of waiting for it. Unless the answer accepting
+            // it showed a stop (the transition just above): then this is the answer of a stopped call, and [settle] says so.
+            val result = MossRobotProtocol.looping(tool, synchronized(lock) { lastState })
             decide(ended = true) { own.followed(call, RobotOwnership.End.Detached, Answer(result), quiet = false) }
             return null
         }
@@ -645,25 +647,28 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     /**
      * Follows the started task [taskId] of [call] to its end. Not serialised: a newer command is sent while this waits.
      * A stop made at the robot is not looked for here: the stop counter in the answer goes through [take] like every
-     * other, and the stop it shows moves the stop fence, which turns a result that asks for a next step into
-     * `ROBOT_STOPPED` where it is sent ([settle]), also when the stop is seen after this result was made.
+     * other, and the stop it shows moves the stop fence, which turns a result that asks for a next step, and one that
+     * says the task still runs, into `ROBOT_STOPPED` where it is sent ([settle]), also when the stop is seen after this
+     * result was made.
      */
     private fun follow(call: Call, taskId: String) {
         val tool = call.tool
         val waited = link.awaitTask(taskId, TASK_BUDGET_MS) { call.cancelled || synchronized(lock) { closed } }
+        val task = waited.body.optJSONObject("task")
         val (stale, stopped) = synchronized(lock) {
             // What a task the gateway has replaced reports late is not the robot's state any more; the stop counter in it still counts.
-            if(own.speaksFor(call)) take(waited, stopped = false) else witness(waited)
+            // The same for an answer that says the task still runs when a stop has ended its call: it was made before that stop.
+            val outdated = waited.ok && task?.optString("status") != "done" && call.stopGeneration != own.generation
+            if(own.speaksFor(call) && !outdated) take(waited, stopped = false) else witness(waited)
             own.replaced(call) to (call.stopGeneration != own.generation)
         }
         deliver()
-        val task = waited.body.optJSONObject("task")
         val (end, answer) = when {
             // The task was started and can no longer be followed: [own] stops it unless a newer command takes it over.
             !waited.ok -> RobotOwnership.End.Lost to if(stale) replaced(tool) else failed(tool, waited)
-            task == null || task.optString("status") != "done" -> RobotOwnership.End.Detached to
-                Answer(MossRobotProtocol.Result(JSONObject().put("ok", false).put("tool", tool).put("status", "running").put("motion_finished", false)
-                    .put("next", MossRobotProtocol.NEXT_RUNNING)))
+            // Still running when the wait ended. For a task the gateway has replaced since, that answer was made before the newer
+            // command took the robot and is not true any more: the call ends quietly, like everything else that comes back late for it.
+            task == null || task.optString("status") != "done" -> RobotOwnership.End.Detached to if(stale) replaced(tool) else Answer(MossRobotProtocol.stillRunning(tool))
             // Replaced by a stop: that is a stop. Replaced by the model's own newer command: nothing to report.
             task.optString("outcome") == "preempted" -> RobotOwnership.End.Over to
                 if(stopped) Answer(MossRobotProtocol.failure(tool, RobotCodes.STOPPED, "preempted", task.optJSONObject("state"))) else replaced(tool)
@@ -675,22 +680,39 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     }
 
     /**
-     * [output] as it may be sent now. A result that tells the model to go on ("call robot_execute_motion
-     * now", "call robot_recover now") is only true while no stop came after the call: if one did, between
-     * the task's end and this moment, the answer is `ROBOT_STOPPED` with the stop hint instead. Which stop
-     * it was is said in `error`: `stopped_at_robot` for one made at the robot ([book]), `stopped_by_user`
-     * for the user's, `stopped_after_finish` for any other stop of this phone.
+     * [output] as it may be sent now. Two kinds of answer are only true while no stop came after the call: one that tells
+     * the model to go on ("call robot_execute_motion now", "call robot_recover now"), and one that says the motion goes on
+     * ("MOZI keeps repeating this routine", "MOZI is still executing this command": [MossRobotProtocol.Result.running]).
+     * If a stop did come, of any kind, between the answer being made and this moment, the answer is `ROBOT_STOPPED` with
+     * the stop hint instead. Which stop it was is said in `error`: `stopped_at_robot` for one made at the robot ([book]),
+     * `stopped_by_user` for the user's, and for any other stop of this phone `stopped_after_finish` when the task had
+     * ended, `stopped_while_running` when it was said to go on.
+     *
+     * Every answer passes here before the model gets it: when a transition releases it ([book]: the call's own result, and
+     * one that was held back for a newer command and is released by the stop) and again when the driver's worker takes it
+     * off its queue. An answer that says the motion goes on never comes true again once its call was stopped, and no late
+     * result follows for a call that was stopped before it was answered, so this is where the model hears of the stop.
+     * Where a late notice of a stop at the robot does follow (the answer was made, the call Detached, and the stop was seen
+     * before the worker sent the answer on), the answer says it and the notice is dropped ([late]): told once.
      */
     fun settle(output: Signal.Output): Signal.Output {
         val ran = output.stopGeneration ?: return output
-        if(output.result.follow == MossRobotProtocol.Follow.None) return output
+        val running = output.result.running
+        if(output.result.follow == MossRobotProtocol.Follow.None && !running) return output
         val (why, state) = synchronized(lock) {
             if(own.unstopped(ran)) return output
-            (if(!latched) "stopped_after_finish" else if(latchedAtRobot) MossRobotProtocol.STOPPED_AT_ROBOT else MossRobotProtocol.STOPPED_BY_USER) to lastState
+            val why = if(!latched) (if(running) MossRobotProtocol.STOPPED_WHILE_RUNNING else "stopped_after_finish")
+                else if(latchedAtRobot) MossRobotProtocol.STOPPED_AT_ROBOT else MossRobotProtocol.STOPPED_BY_USER
+            // The answer was on its way to the model when the stop at the robot was seen: it tells of that stop now, in place of the late notice queued behind it.
+            if(running && why == MossRobotProtocol.STOPPED_AT_ROBOT) stopSaid = output.callId
+            why to lastState
         }
         val tool = output.result.output.optString("tool")
-        val result = if(why == MossRobotProtocol.STOPPED_AT_ROBOT) MossRobotProtocol.stoppedAtRobot(tool, state, ended = output.result.output.optBoolean("motion_finished"))
-            else MossRobotProtocol.failure(tool, RobotCodes.STOPPED, why, state)
+        val result = when {
+            running -> MossRobotProtocol.stoppedWhileRunning(tool, why, state)
+            why == MossRobotProtocol.STOPPED_AT_ROBOT -> MossRobotProtocol.stoppedAtRobot(tool, state, ended = output.result.output.optBoolean("motion_finished"))
+            else -> MossRobotProtocol.failure(tool, RobotCodes.STOPPED, why, state)
+        }
         return Signal.Output(output.generation, output.callId, result, output.reply, ran)
     }
 
@@ -710,14 +732,16 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
      * The late result [late] is about to be sent on its connection. True when it may still be: no stop
      * of any kind since its motion was accepted (the phone's own or one seen made at the robot), no stop
      * latch in force, and the gateway has accepted no command since. The news of a stop at the robot
-     * ([Signal.Late.halt]) is itself told under the latch that stop closed, and only until the next stop. The model then gets its turn for an [RobotFastPath.Signal.Late.aloud] one
+     * ([Signal.Late.halt]) is itself told under the latch that stop closed, only until the next stop, and not when the call's
+     * own answer already told it ([settle]). The model then gets its turn for an [RobotFastPath.Signal.Late.aloud] one
      * through [nudge], as soon as nobody speaks, and the stall guard watches from there when the result
      * asks for a next step (only one read from the task's record does); a robot command the model has
      * issued by itself meanwhile makes the result silent context.
      */
     fun late(late: Signal.Late, now: Long): Boolean {
         val (valid, acting) = synchronized(lock) {
-            val valid = !closed && linked && (!latched || late.halt && latchedAtRobot) && own.unstopped(late.stopGeneration) && own.speaksFor(late.call) && !late.call.cancelled
+            val valid = !closed && linked && (!latched || late.halt && latchedAtRobot) && own.unstopped(late.stopGeneration) && own.speaksFor(late.call) && !late.call.cancelled &&
+                !(late.halt && late.call.id == stopSaid)
             if(valid && late.aloud) graceUntil = now + GRACE_MS
             valid to (own.active() != null)
         }
