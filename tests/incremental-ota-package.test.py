@@ -147,9 +147,9 @@ class IncrementalPackage(unittest.TestCase):
             if duplicate:
                 archive.writestr("SYSTEM/build.prop", text(props))
 
-    def invoke(self, options=None, output=None):
+    def invoke(self, options=None, old=None, output=None):
         return subprocess.run([sys.executable, str(SCRIPT), "--source-root", str(self.source),
-                               "--source-target-files", str(self.old), "--target-target-files", str(self.new),
+                               "--source-target-files", str(old or self.old), "--target-target-files", str(self.new),
                                "--output-dir", str(output or self.output)], capture_output=True, text=True,
                               env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TAKU_TEST_OPTIONS=json.dumps(options or {})))
 
@@ -193,6 +193,11 @@ class IncrementalPackage(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(before, {str(p): (sha(p), p.stat().st_mtime_ns) for p in self.output.rglob("*") if p.is_file()})
 
+    def test_existing_empty_output_is_also_refused(self):
+        self.output.mkdir()
+        self.assert_failure(self.invoke(), "File exists")
+        self.assertEqual(list(self.output.iterdir()), [])
+
     def test_java_must_come_from_captured_build_not_host(self):
         self.environment.write_text(json.dumps([{"Key": "ANDROID_JAVA_HOME", "Value": "/usr/lib/jvm/host"}]))
         self.assert_failure(self.invoke(), "escapes source-root")
@@ -200,6 +205,16 @@ class IncrementalPackage(unittest.TestCase):
     def test_missing_captured_java_is_rejected(self):
         self.environment.write_text("[]")
         self.assert_failure(self.invoke(), "captured ANDROID_JAVA_HOME")
+
+    def test_java_executable_is_required(self):
+        (self.java_home / "bin/java").unlink()
+        self.assert_failure(self.invoke(), "Java executable")
+
+    def test_relative_input_rejected(self):
+        self.assert_failure(self.invoke(old=pathlib.Path("A-target.zip")), "absolute path")
+
+    def test_same_input_rejected(self):
+        self.assert_failure(self.invoke(old=self.new), "paths must differ")
 
     def test_wrong_device_platform_and_variant_rejected(self):
         variants = [({"ro.build.version.release": "16"}, None, "Android 17"),

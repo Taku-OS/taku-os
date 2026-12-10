@@ -103,6 +103,11 @@ class AudioRom(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'whitespace'):
             verify.rom.model_makefile([spaced, 'unexpected name'])
 
+    def test_stale_bridge_is_rejected(self):
+        self.files['SYSTEM_EXT/etc/taku-audio/taku-audio-bridge.jar'] = b'old'
+        with self.assertRaisesRegex(ValueError, 'asset differs'):
+            self.check()
+
     def test_altered_apk_content_is_rejected(self):
         with mock.patch.object(verify.rom, 'apk_entries', return_value={'classes.dex': 'old'}):
             with self.assertRaisesRegex(ValueError, 'APK content differs'):
