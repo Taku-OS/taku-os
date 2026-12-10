@@ -5,8 +5,12 @@ The mark is the Logo Kit adaptive-icon foreground
 (system/assistant/res/drawable/ic_launcher_foreground.xml): a cream flag and an ember dot,
 drawn small and centred on black. The whole mark fades as one; nothing moves or scales.
 
-  part0  `c`  0.7 s  the mark fades in.
-  part1  `f`  one still frame held until boot completes, then faded out over 0.5 s.
+  part0  `c`  1.2 s  the mark fades in.
+  part1  `p`  one still frame, held until boot completes.
+  part2  `c`  1.0 s  the mark fades out; `c` parts always play to completion.
+
+Both fades follow a smoothstep curve, gentle at both ends. The fade-out is rendered here
+rather than using an `f` part, whose built-in fade is linear.
 
 Frames are opaque RGB on black, trimmed to their visible pixels (trim.txt), and stored
 uncompressed as BootAnimation requires. The output is byte-for-byte reproducible for a
@@ -29,8 +33,8 @@ SIZE = 400  # canvas, centred on the screen; frames are trimmed to the mark
 SS = 4  # supersampling for anti-aliased edges
 CREAM = (0xF3, 0xEF, 0xE4)
 EMBER = (0xFF, 0x5A, 0x1F)
-FADE_IN_FRAMES = 42
-FADE_OUT_FRAMES = 30
+FADE_IN_FRAMES = 72
+FADE_OUT_FRAMES = 60
 
 # Logo Kit mark, adaptive-icon viewport units (before the icon's group transform).
 FLAG = ('M108.939 36.2588C107.769 36.2791 106.386 37.4337 103.622 39.7441L30.6357 100.748'
@@ -95,10 +99,17 @@ def mark():
     return image
 
 
-def fade_in(logo, i):
-    p = (i + 1) / FADE_IN_FRAMES
+def faded(logo, p):
     opacity = p * p * (3 - 2 * p)  # smoothstep
     return Image.blend(Image.new('RGB', logo.size, (0, 0, 0)), logo, opacity)
+
+
+def fade_in(logo, i):
+    return faded(logo, (i + 1) / FADE_IN_FRAMES)
+
+
+def fade_out(logo, i):
+    return faded(logo, 1 - (i + 1) / FADE_OUT_FRAMES)
 
 
 def trimmed(image, box):
@@ -123,10 +134,12 @@ def build(out, preview=None):
     logo = mark()
     box = logo.getbbox()  # every frame shares the full mark's bounds
     parts = [('part0', [fade_in(logo, i) for i in range(FADE_IN_FRAMES)]),
-             ('part1', [logo])]
+             ('part1', [logo]),
+             ('part2', [fade_out(logo, i) for i in range(FADE_OUT_FRAMES)])]
     desc = ('%d %d %d\n' % (SIZE, SIZE, FPS)
             + 'c 1 0 part0 #000000\n'
-            + 'f 0 0 part1 %d #000000\n' % FADE_OUT_FRAMES)
+            + 'p 0 0 part1 #000000\n'
+            + 'c 1 0 part2 #000000\n')
     with zipfile.ZipFile(out, 'w') as archive:
         entry(archive, 'desc.txt', desc)
         for name, frames in parts:
