@@ -31,6 +31,8 @@ public final class MagpieWorkerRelayTest {
         AtomicReference<String> lastPath = new AtomicReference<>();
         AtomicReference<String> lastAuth = new AtomicReference<>();
         AtomicReference<String> lastProxyAuth = new AtomicReference<>();
+        AtomicReference<String> lastLength = new AtomicReference<>();
+        AtomicReference<String> lastTransfer = new AtomicReference<>();
         AtomicReference<String> lastBody = new AtomicReference<>();
         CountDownLatch releaseSecondSseChunk = new CountDownLatch(1);
 
@@ -41,6 +43,8 @@ public final class MagpieWorkerRelayTest {
             lastMethod.set(ex.getRequestMethod());
             lastPath.set(ex.getRequestURI().toString());
             lastAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
+            lastLength.set(ex.getRequestHeaders().getFirst("Content-Length"));
+            lastTransfer.set(ex.getRequestHeaders().getFirst("Transfer-Encoding"));
             lastProxyAuth.set(ex.getRequestHeaders().getFirst("Proxy-Authorization"));
             byte[] body = ex.getRequestBody().readAllBytes();
             lastBody.set(new String(body, StandardCharsets.UTF_8));
@@ -165,6 +169,48 @@ public final class MagpieWorkerRelayTest {
                             + "{\"items\":true}");
             checkStatus(compactResp, 200, "compact route");
             check("/v1/responses/compact".equals(lastPath.get()), "compact path forwarded");
+
+            // Real HTTP framing after a length-changing rewrite; preserve SSE and unrelated routes.
+            String screenshots = ScreenScreenshotWindowTest.fixture(7).put("unicode", "中文").toString();
+            String expected = ScreenScreenshotWindowTest.trim(screenshots);
+            for (String route : new String[]{"/v1/responses", "/v1/responses?test=1", "/v1/responses/compact"}) {
+                String response = rawRequest(port, "POST " + route + " HTTP/1.1\r\nHost: localhost\r\n"
+                        + "Authorization: Bearer " + w2 + "\r\nContent-Type: application/json\r\n"
+                        + "Content-Length: " + screenshots.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + screenshots);
+                checkStatus(response, 200, "rewrite route " + route);
+                String wanted = route.endsWith("/compact") ? screenshots : expected;
+                check(wanted.equals(lastBody.get()), "correct forwarded image window " + route);
+                check(Integer.parseInt(lastLength.get()) == wanted.getBytes(StandardCharsets.UTF_8).length, "recomputed content length");
+                check(lastTransfer.get() == null, "no conflicting transfer encoding");
+                if (!route.endsWith("/compact")) check(response.contains("data: [DONE]"), "SSE unaffected by rewrite");
+            }
+            // Content-Encoding, chunked framing and server-side continuation remain opaque.
+            for (String extra : new String[]{"Content-Encoding: gzip\r\n", "Transfer-Encoding: chunked\r\n"}) {
+                boolean chunkedRequest = extra.startsWith("Transfer");
+                String wire = chunkedRequest ? Integer.toHexString(screenshots.getBytes(StandardCharsets.UTF_8).length) + "\r\n" + screenshots + "\r\n0\r\n\r\n" : screenshots;
+                String response = rawRequest(port, "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + w2 + "\r\n"
+                        + extra + (chunkedRequest ? "" : "Content-Length: " + screenshots.getBytes(StandardCharsets.UTF_8).length + "\r\n") + "\r\n" + wire);
+                checkStatus(response, 200, "opaque framing");
+                check(screenshots.equals(lastBody.get()), "opaque body retained");
+            }
+            for (String body : new String[]{"{bad-json", ScreenScreenshotWindowTest.fixture(6).put("previous_response_id", "fixture-response").toString()}) {
+                checkStatus(rawRequest(port, "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + w2
+                        + "\r\nContent-Length: " + body.length() + "\r\n\r\n" + body), 200, "fail-open body");
+                check(body.equals(lastBody.get()), "fail-open exact bytes");
+            }
+            // A client waiting for 100 Continue must not deadlock while we buffer the body.
+            try (Socket waiting = new Socket("127.0.0.1", port)) {
+                waiting.setSoTimeout(5000);
+                waiting.getOutputStream().write(("POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + w2
+                        + "\r\nExpect: 100-continue\r\nContent-Length: " + screenshots.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                BufferedReader reader = new BufferedReader(new InputStreamReader(waiting.getInputStream(), StandardCharsets.UTF_8));
+                check(reader.readLine().contains("100 Continue"), "continue before body read");
+                check(reader.readLine().isEmpty(), "continue header end");
+                waiting.getOutputStream().write(screenshots.getBytes(StandardCharsets.UTF_8));
+                check(reader.readLine().contains("200"), "continued request response");
+                while (reader.readLine() != null) { }
+                check(expected.equals(lastBody.get()), "continued body rewritten");
+            }
 
             // 6. Per-worker revocation only invalidates the revoked worker.
             relay.revokeWorkerToken("worker-1");

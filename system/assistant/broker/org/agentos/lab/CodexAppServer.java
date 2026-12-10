@@ -558,6 +558,11 @@ public final class CodexAppServer implements AutoCloseable {
                                         .put("version", "0.1.0"))
                         .put("capabilities", new JSONObject().put("experimentalApi", true)));
         send(new JSONObject().put("method", "initialized"));
+        try {
+            BuiltinMcpConfig.ensure(new File("/data/local/agentos/home/.codex"), this::call);
+        } catch (Exception unavailable) {
+            // Optional bootstrap must not stop chat. Never log config values or RPC errors.
+        }
     }
 
     boolean signedIn() throws Exception {

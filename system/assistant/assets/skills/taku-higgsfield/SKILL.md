@@ -7,6 +7,31 @@ description: Find product photos in the phone album, make or resume a video thro
 
 Use the authorized Higgsfield MCP for upload, quoting, submission, and status. Use the real Higgsfield Assets page in background Chrome for record verification and download. Keep the selected filenames, confirmed media IDs, quoted settings, and job ID together so the same job can be resumed.
 
+## Connection and authorization
+
+Taku offers the official OAuth MCP endpoint `https://mcp.higgsfield.ai/mcp` once in
+`/data/local/agentos/home/.codex/config.toml` as `[mcp_servers.higgsfield]` with only
+`url`; no API key is needed. Existing, disabled, edited or subsequently removed
+configuration is respected. The receipt `taku-higgsfield-mcp.offered-v1` in the same
+directory records that the offer was made; it is not a credential. After a failed
+first write or deliberate removal, restore the connector explicitly with
+`codex mcp add higgsfield --url https://mcp.higgsfield.ai/mcp` if the user requests it.
+
+Before an MCP creation workflow, inspect the current MCP catalog/auth status
+(`mcpServerStatus/list`, or `codex mcp list`). If `higgsfield` is `notLoggedIn`,
+requires OAuth, or has no tools because authorization is missing, clearly tell the
+user: “需要先完成 Higgsfield MCP 授权登录，完成后我才能继续使用接口。”
+The on-device entry is `codex mcp login higgsfield`: it prints the authorization
+link; open that link on this phone and let the user complete the original login
+UI. Do not request, read or copy OAuth tokens or credentials. After login, reload
+with `config/mcpServer/reload` (or start a new conversation) and verify the catalog
+and workspace. If status is `unknown` and the tool list is empty, say that the
+connection/authorization could not be verified and offer this login entry; do not
+claim that the account is connected. Missing/disabled configuration also needs an explicit explanation.
+Do not silently switch an unauthenticated MCP task into browser clicking. If the
+user explicitly requested Cinema Studio or website operation, follow the Chrome
+workflow below; that choice does not require MCP authorization.
+
 ## Check the account and find the photos
 
 - Discover the `higgsfield` server and its live tools through the current conversation's MCP catalog. Use the authorized account and workspace. If an earlier submission is uncertain, check the existing job or the recent video records (`show_generations` with `type: "video"` and `only_completed: false`), plus the real website's Assets and account Usage, before starting another. A missing record alone does not resolve a transport timeout or establish the credit outcome.

@@ -41,6 +41,7 @@ final class MagpieWorkerRelay {
     private static final int BODY_TIMEOUT_MS = 60_000;
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int IO_BUF_BYTES = 16 * 1024;
+    private static final Semaphore SCREEN_REWRITE_CAPACITY = new Semaphore(1);
 
     private static final Set<String> STRIPPED_HEADERS = Set.of(
             "host",
@@ -456,6 +457,30 @@ final class MagpieWorkerRelay {
                     CONNECT_TIMEOUT_MS);
             upstream.setTcpNoDelay(true);
 
+            if (expect100Continue && "HTTP/1.1".equals(version)) {
+                clientOut.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                clientOut.flush();
+            }
+            client.setSoTimeout(BODY_TIMEOUT_MS);
+            BufferedSocketInput bodyIn = new BufferedSocketInput(headerBuf, headerEnd, totalRead, clientIn);
+            byte[] rewritten = null;
+            boolean identityEncoding = true;
+            for (Map.Entry<String, String> entry : parsedHeaders) {
+                if (entry.getKey().equalsIgnoreCase("Content-Encoding")
+                        && !entry.getValue().equalsIgnoreCase("identity")) identityEncoding = false;
+            }
+            // Codex's HTTP Responses transport sends a fixed-size JSON body. Chunked,
+            // compressed and over-budget requests keep the original streaming path.
+            if ("POST".equals(method) && "/v1/responses".equals(path) && !chunked
+                    && identityEncoding && contentLength > 0 && contentLength <= ScreenScreenshotWindow.MAX_BYTES
+                    && SCREEN_REWRITE_CAPACITY.tryAcquire()) {
+                try {
+                    ByteArrayOutputStream buffered = new ByteArrayOutputStream((int) contentLength);
+                    copyFixedBody(bodyIn, buffered, contentLength);
+                    rewritten = ScreenScreenshotWindow.trim(buffered.toByteArray());
+                } finally { SCREEN_REWRITE_CAPACITY.release(); }
+            }
+
             StringBuilder forward = new StringBuilder(1024);
             forward.append(method).append(' ').append(target).append(" HTTP/1.1\r\n");
             forward.append("Host: 127.0.0.1:").append(upstreamPort).append("\r\n");
@@ -463,25 +488,22 @@ final class MagpieWorkerRelay {
             forward.append("Connection: close\r\n");
             for (Map.Entry<String, String> entry : parsedHeaders) {
                 String lower = entry.getKey().toLowerCase(Locale.ROOT);
-                if (STRIPPED_HEADERS.contains(lower) || connectionTokens.contains(lower)) {
+                if (STRIPPED_HEADERS.contains(lower) || connectionTokens.contains(lower)
+                        || rewritten != null && (lower.equals("content-length") || lower.equals("transfer-encoding"))) {
                     continue;
                 }
                 forward.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
             }
+            if (rewritten != null) forward.append("Content-Length: ").append(rewritten.length).append("\r\n");
             forward.append("\r\n");
 
             OutputStream upstreamOut = upstream.getOutputStream();
             upstreamOut.write(forward.toString().getBytes(StandardCharsets.ISO_8859_1));
             upstreamOut.flush();
 
-            if (expect100Continue && "HTTP/1.1".equals(version)) {
-                clientOut.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                clientOut.flush();
-            }
-
-            client.setSoTimeout(BODY_TIMEOUT_MS);
-            BufferedSocketInput bodyIn = new BufferedSocketInput(headerBuf, headerEnd, totalRead, clientIn);
-            if (chunked) {
+            if (rewritten != null) {
+                upstreamOut.write(rewritten);
+            } else if (chunked) {
                 copyChunkedBody(bodyIn, upstreamOut);
             } else if (contentLength > 0) {
                 copyFixedBody(bodyIn, upstreamOut, contentLength);

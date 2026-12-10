@@ -41,8 +41,10 @@ CP="$JSON_JAR:$ANDROID_JAR"
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
   system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
+  system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
   system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
   system/assistant/tests/org/agentos/lab/TakuProxyRelayTest.java \
+  system/assistant/tests/org/agentos/lab/ScreenScreenshotWindowTest.java \
   system/assistant/tests/org/agentos/lab/MagpieWorkerRelayTest.java
 for test in \
   org.agentos.assistant.TakuAccountStoreTest \

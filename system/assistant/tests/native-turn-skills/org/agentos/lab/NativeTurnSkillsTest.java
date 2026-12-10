@@ -287,7 +287,9 @@ public final class NativeTurnSkillsTest {
                 Files.writeString(new File(root, "rpc.jsonl").toPath(), line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
                 String method = request.getString("method");
                 JSONObject response = new JSONObject().put("id", request.getInt("id")), result = new JSONObject();
-                if (method.equals("skills/list")) {
+                if (method.equals("config/read")) {
+                    result.put("config", new JSONObject()).put("layers", new JSONArray());
+                } else if (method.equals("skills/list")) {
                     if (new File(root, "fail-refresh").exists()) {
                         output.println(response.put("error", new JSONObject().put("code", -32000).put("message", "fixture discovery failure")));
                         continue;
