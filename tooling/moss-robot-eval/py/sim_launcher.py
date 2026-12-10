@@ -33,6 +33,14 @@ def main() -> None:
         holder["mcu"] = self
 
     vm.VirtualRobotMCU.__init__ = init
+    from sim_mcu import robot_gateway as rg
+    orig_gw = rg.RobotGateway.__init__
+
+    def gw_init(self, *a, **k):  # the gateway too: a scenario can make it forget its tasks (an unknown result)
+        orig_gw(self, *a, **k)
+        holder["gateway"] = self
+
+    rg.RobotGateway.__init__ = gw_init
 
     def truth() -> dict:
         mcu = holder["mcu"]
@@ -71,6 +79,14 @@ def main() -> None:
         res = json.loads(mcu.rpc_apply_push(float(body.get("dvx", 0.9)), float(body.get("dvy", 0.0))))
         return web.json_response(res)
 
+    async def forget_tasks(_request: web.Request) -> web.Response:
+        """The gateway loses its task records (as after a restart); the motion itself runs on."""
+        gw = holder.get("gateway")
+        n = len(gw._tasks) if gw else 0
+        if gw:
+            gw._tasks.clear()
+        return web.json_response({"forgotten": n})
+
     async def get_truth(_request: web.Request) -> web.Response:
         return web.json_response(truth())
 
@@ -81,6 +97,7 @@ def main() -> None:
         app.router.add_post("/setup", setup)
         app.router.add_post("/push", push)
         app.router.add_get("/truth", get_truth)
+        app.router.add_post("/forget_tasks", forget_tasks)
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", args.admin_port).start()

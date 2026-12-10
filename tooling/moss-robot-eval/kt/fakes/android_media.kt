@@ -111,8 +111,10 @@ class AudioTrack(private val rate: Int = 48000) {
   }
   val playbackHeadPosition: Int get() { advance(); return head.toInt() }
   @Synchronized fun play() { advance(); playState=PLAYSTATE_PLAYING; lastNs=System.nanoTime() }
-  @Synchronized fun pause() { advance(); playState=0 }
-  @Synchronized fun flush() { advance(); written = head }
+  @Synchronized fun pause() { advance(); playState=2 }
+  /** As Android's: flush discards what was not played yet and resets the playback head to zero. */
+  @Synchronized fun flush() { advance(); written = 0; head = 0; lastNs = System.nanoTime() }
+  @Synchronized fun stop() { advance(); playState = 1; written = 0; head = 0 }
   fun release() {}
   @Synchronized fun write(b:ByteArray,o:Int,n:Int,mode:Int): Int {
     advance()

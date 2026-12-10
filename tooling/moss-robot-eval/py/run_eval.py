@@ -44,7 +44,9 @@ class Worker:
             except Exception:
                 time.sleep(0.5)
         self.camera = StageCamera(f"http://127.0.0.1:{self.ports['web']}/stage", self.ports["camera"])
-        self.camera.ready.wait(60)
+        if not self.camera.ready.wait(60):
+            self.stop()
+            raise RuntimeError(f"worker {idx}: the stage camera did not start")
 
     def run(self, jar: Path, out: Path, scenario: str, rep: int, camera_mode: str) -> dict:
         spec = SCENARIOS[scenario]
@@ -54,16 +56,24 @@ class Worker:
         time.sleep(1.5)
         mode = spec.get("camera", camera_mode)
         self.camera.set_effects(mode, seed=hash((scenario, rep)) & 0xFFFF)
-        meta = {"scenario": scenario, "rep": rep, "camera": mode, "layout": layout, "truth0": truth0, "started": time.time()}
+        meta = {"scenario": scenario, "rep": rep, "camera": mode, "layout": layout, "truth0": truth0, "started": time.time(),
+                "provenance": provenance(jar)}
         retries = 0
         while True:
+            if not BUDGET.take(out, attempt=retries):
+                meta["error"] = "budget_exhausted"
+                (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+                return meta
             s = Session(jar, out, self.ports, KEY_FILE, self.token_file)
             ok = s.ready(40)
+            limited = not ok and any(e["type"] == "failed" and e["data"].get("code") == "PROVIDER_RATE_LIMITED" for e in s.events)
+            BUDGET.note(out, ok=ok, rate_limited=limited)
             if ok:
                 break
-            limited = any(e["type"] == "failed" and e["data"].get("code") == "PROVIDER_RATE_LIMITED" for e in s.events)
             s.close()
-            if not limited or retries >= 3:
+            # HTTP 429 means two sessions are already open on this key: wait and retry a bounded number of times,
+            # every attempt counted against the same budget. Anything else is not retried.
+            if not limited or retries >= 2:
                 break
             retries += 1
             time.sleep(20 * retries)
@@ -73,11 +83,11 @@ class Worker:
                 meta["error"] = "not_ready"
             else:
                 time.sleep(1.0)
-                if self.camera.last_jpeg:
-                    (out / "first_frame.jpg").write_bytes(self.camera.last_jpeg)
+                if self.camera.last_sent_jpeg:
+                    (out / "first_frame_model_view.jpg").write_bytes(self.camera.last_sent_jpeg)
                 spec["run"](s, rep)
-                if self.camera.last_jpeg:
-                    (out / "last_frame.jpg").write_bytes(self.camera.last_jpeg)
+                if self.camera.last_sent_jpeg:
+                    (out / "last_frame_model_view.jpg").write_bytes(self.camera.last_sent_jpeg)
         except Exception as e:  # recorded, the run goes on
             meta["error"] = f"{type(e).__name__}: {e}"
             (out / "error.txt").write_text(traceback.format_exc())
@@ -88,7 +98,54 @@ class Worker:
         return meta
 
     def stop(self) -> None:
+        self.camera.stop() if hasattr(self, "camera") else None
         self.sim.terminate()
+        try:
+            self.sim.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.sim.kill()
+            self.sim.wait(timeout=5)
+
+
+class Budget:
+    """Every connection attempt to MOSS-Live, retries included, counts; nothing starts once `limit` is reached.
+    Each attempt is logged to attempts.jsonl next to the run."""
+
+    def __init__(self) -> None:
+        self.limit = 0
+        self.used = 0
+        self.lock = threading.Lock()
+        self.log: Path | None = None
+
+    def take(self, out: Path, attempt: int) -> bool:
+        with self.lock:
+            if self.limit and self.used >= self.limit:
+                return False
+            self.used += 1
+            self._write({"t": time.time(), "session": str(out), "attempt": attempt, "n": self.used, "event": "connect"})
+            return True
+
+    def note(self, out: Path, ok: bool, rate_limited: bool) -> None:
+        with self.lock:
+            self._write({"t": time.time(), "session": str(out), "ok": ok, "rate_limited": rate_limited, "event": "result"})
+
+    def _write(self, row: dict) -> None:
+        if self.log:
+            with self.log.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+
+
+BUDGET = Budget()
+
+
+def provenance(jar: Path) -> dict:
+    """What a session ran: the harness jar, the prompt patch and the repository commit, by hash."""
+    import hashlib
+    variant = jar.parent.name
+    patch = HERE.parent / "variants" / f"{variant}.patch"
+    head = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return {"variant": variant, "jar_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+            "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest() if patch.exists() else None, "repo_head": head}
 
 
 def setup_admin(ports: dict, layout: dict) -> dict:
@@ -105,9 +162,13 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--camera", default="clean")
     ap.add_argument("--token-file", required=True)
+    ap.add_argument("--max-connections", type=int, default=0, help="budget for this run, every attempt counted (0: none)")
+    ap.add_argument("--min-valid", type=int, default=0, help="re-run a cell until it has this many valid sessions (bounded by the budget)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    BUDGET.limit = args.max_connections
+    BUDGET.log = out / "attempts.jsonl"
     jobs: queue.Queue = queue.Queue()
     variants = args.variants.split(",")
     # Interleave variants so time-of-day drift in the provider hits every variant alike.
@@ -118,34 +179,66 @@ def main() -> None:
                 if (d / "meta.json").exists():
                     continue
                 jobs.put((v, sc, rep))
-    total = jobs.qsize()
-    print(json.dumps({"jobs": total}), flush=True)
     done = [0]
     lock = threading.Lock()
 
-    def work(i: int) -> None:
-        w = Worker(i, args.uno_q, args.token_file, out)
-        try:
-            while True:
-                try:
-                    v, sc, rep = jobs.get_nowait()
-                except queue.Empty:
-                    return
-                jar = HERE.parent / "out" / "build" / v / "harness.jar"
-                meta = w.run(jar, out / v / f"{sc}-{rep}", sc, rep, args.camera)
-                with lock:
-                    done[0] += 1
-                    print(json.dumps({"done": done[0], "of": total, "variant": v, "scenario": sc, "rep": rep,
-                                      "error": meta.get("error"), "secs": round(meta["ended"] - meta["started"])}), flush=True)
-        finally:
-            w.stop()
+    def run_jobs() -> None:
+        total = jobs.qsize()
+        print(json.dumps({"jobs": total, "budget_used": BUDGET.used, "budget": BUDGET.limit}), flush=True)
 
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(args.workers)]
-    for t in threads:
-        t.start()
-        time.sleep(3)
-    for t in threads:
-        t.join()
+        def work(i: int) -> None:
+            w = Worker(i, args.uno_q, args.token_file, out)
+            try:
+                while True:
+                    try:
+                        v, sc, rep = jobs.get_nowait()
+                    except queue.Empty:
+                        return
+                    jar = HERE.parent / "out" / "build" / v / "harness.jar"
+                    meta = w.run(jar, out / v / f"{sc}-{rep}", sc, rep, args.camera)
+                    with lock:
+                        done[0] += 1
+                        print(json.dumps({"done": done[0], "variant": v, "scenario": sc, "rep": rep, "error": meta.get("error"),
+                                          "secs": round(meta.get("ended", meta["started"]) - meta["started"]), "budget_used": BUDGET.used}), flush=True)
+            finally:
+                w.stop()
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(args.workers)]
+        for t in threads:
+            t.start()
+            time.sleep(3)
+        for t in threads:
+            t.join()
+
+    run_jobs()
+    # Top up: every scenario gets `min_valid` valid sessions, spread over its sub-cases (rep % 3: orientation,
+    # gesture, dance kind), as far as the budget goes. Invalid sessions stay in the data and count as failures
+    # of the service, not of the prompt.
+    from score import score_session
+    from trace import load
+    for _ in range(4):
+        if not args.min_valid or (BUDGET.limit and BUDGET.used >= BUDGET.limit):
+            break
+        for v in variants:
+            for sc in args.scenarios.split(","):
+                dirs = [d for d in (out / v).glob(f"{sc}-*") if (d / "meta.json").exists()]
+                reps = {int(d.name.rsplit("-", 1)[1]) for d in dirs}
+                valid = [int(d.name.rsplit("-", 1)[1]) for d in dirs
+                         if (lambda r: r.get("connected") and not r.get("invalid") and not r.get("error"))(score_session(load(d)))]
+                need = args.min_valid - len(valid)
+                by_mod = {m: sum(1 for r in valid if r % 3 == m) for m in range(3)}
+                nxt = max(reps, default=-1) + 1
+                while need > 0:
+                    m = min(by_mod, key=lambda k: by_mod[k])
+                    while nxt % 3 != m:
+                        nxt += 1
+                    jobs.put((v, sc, nxt))
+                    by_mod[m] += 1
+                    nxt += 1
+                    need -= 1
+        if jobs.empty():
+            break
+        run_jobs()
 
 
 if __name__ == "__main__":

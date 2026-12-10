@@ -94,9 +94,20 @@ class StageCamera:
         self.lock = threading.Lock()
         self.ready = threading.Event()
         self.frames_sent = 0
-        self.last_jpeg: bytes | None = None
+        self.last_jpeg: bytes | None = None       # the stage as rendered
+        self.last_sent_jpeg: bytes | None = None  # what the model got: effects applied, cropped, before H.264
+        self.stopped = threading.Event()
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._capture, daemon=True).start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        with self.lock:
+            if self.client:
+                try:
+                    self.client.close()
+                except OSError:
+                    pass
 
     def set_effects(self, mode: str, seed: int) -> None:
         self.effects = Effects(mode, seed)
@@ -164,7 +175,7 @@ class StageCamera:
             enc_client = None
             pts = 0
             next_t = time.monotonic()
-            while True:
+            while not self.stopped.is_set():
                 jpeg = page.screenshot(type="jpeg", quality=92)
                 self.last_jpeg = jpeg
                 with self.lock:
@@ -179,6 +190,7 @@ class StageCamera:
                     self.want_key = True
                 img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
                 img = fit(self.effects.apply(img))
+                self.last_sent_jpeg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
                 frame = av.VideoFrame.from_ndarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), format="rgb24").reformat(format="yuv420p")
                 frame.pts = pts
                 pts += 1

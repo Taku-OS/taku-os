@@ -72,8 +72,10 @@ class Session:
              "--camera-port", str(ports["camera"]), "--gateway", f"http://127.0.0.1:{ports['web']}",
              "--robot-token-file", token_file],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(out / "jvm.stderr", "w"), text=True, bufsize=1)
-        threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=self._poll, daemon=True).start()
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._poller = threading.Thread(target=self._poll, daemon=True)
+        self._reader.start()
+        self._poller.start()
 
     def now(self) -> float:
         return round(time.monotonic() - self.t0, 3)
@@ -154,19 +156,26 @@ class Session:
         with self.lock:
             return dict(self.truth[-1]) if self.truth else {}
 
-    def quiet_for(self, seconds: float, timeout: float) -> None:
-        """Until the model has answered the last thing said, and then said nothing, called nothing and MOZI
-        has not moved for `seconds` (or `timeout`)."""
+    def quiet_for(self, seconds: float, timeout: float, first_response: float = 60.0) -> bool:
+        """Waits for the end of what the last user turn (or stop, or push) set off, in three windows:
+
+        1. the first response: until the model answered (speech, audio or a tool call) after it, at most
+           `first_response` seconds. Silence before that is never taken for an end (C614-M5).
+        2. activity: while the model speaks, its audio is still playing, or MOZI moves, nothing ends.
+        3. quiet: `seconds` with none of that ends the wait.
+        `timeout` bounds the whole wait. When a window runs out, a `censored` mark records it, so a cut
+        observation is never scored as a complete one. Returns True when the wait ended by quiet.
+        """
         start = self.now()
         with self.lock:
             said = [m["wt"] for m in self.marks if m["mark"] in ("said", "estop", "robot_side_stop", "push")]
         since = said[-1] if said else start
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            answered = False
+            answered, playing = False, False
             with self.lock:
                 last = start
-                for ev in self.events[-600:]:
+                for ev in self.events[-1500:]:
                     if ev["type"] == "ws_in":
                         f = ev["data"].get("frame")
                         kind = f.get("action", "") if isinstance(f, dict) else ""
@@ -174,12 +183,22 @@ class Session:
                             last = max(last, ev["wt"])
                             if ev["wt"] > since:
                                 answered = True
+                    elif ev["type"] == "live" and ev["data"].get("kind") == "Playback":
+                        playing = "state=speaking" in ev["data"].get("event", "")
+                        last = max(last, ev["wt"])
                 for tr in self.truth[-300:]:
                     if tr.get("is_moving") or tr.get("control_mode") not in ("idle", None) or tr.get("mozi_mode") in ("WALK", "RECOVER"):
                         last = max(last, tr["wt"])
-            if (answered or self.now() - since > 25) and self.now() - last >= seconds:
-                return
+            now = self.now()
+            if not answered:
+                if now - since > first_response:
+                    self.mark("censored", window="first_response", waited=round(now - since, 1))
+                    return False
+            elif not playing and now - last >= seconds:
+                return True
             time.sleep(0.5)
+        self.mark("censored", window="timeout", waited=round(self.now() - start, 1))
+        return False
 
     def close(self) -> None:
         try:
@@ -187,8 +206,14 @@ class Session:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
         self._stop = True
-        time.sleep(0.3)
+        # Everything the JVM wrote is read before the session is saved.
+        self._reader.join(timeout=10)
+        self._poller.join(timeout=5)
         with self.lock:
             (self.out / "host_events.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in self.events))
             (self.out / "truth.jsonl").write_text("\n".join(json.dumps(t, ensure_ascii=False) for t in self.truth))
