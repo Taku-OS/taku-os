@@ -77,6 +77,10 @@ dontaudit taku_broker tmpfs:file execute;
 
 binder_call(system_server, taku_broker)
 binder_call({ platform_app_all taku_system_app priv_app }, taku_broker)
+# UiAutomation routes requests through system_server; ordinary apps return their
+# accessibility result via a Binder callback. Without this, Chrome's getRoot()
+# is null even for its sole focused window. No socket, fd or data access is granted.
+allow untrusted_app_all taku_broker:binder call;
 allow system_server taku_broker:fifo_file { getattr read write };
 allow surfaceflinger taku_broker:fifo_file { getattr read write };
 

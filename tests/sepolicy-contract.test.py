@@ -97,6 +97,10 @@ class SepolicyContractTests(unittest.TestCase):
             for index, line in enumerate(lines, 1):
                 if line.lstrip().startswith('neverallow'):
                     continue
+                # UiAutomation hands apps a result callback. This one-way Binder call
+                # is not the broker control socket and grants no fd, file or socket access.
+                if path.name == 'taku_broker.te' and line.strip() == 'allow untrusted_app_all taku_broker:binder call;':
+                    continue
                 self.assertIsNone(
                     bare_system_app.search(line),
                     f'{path.name}:{index} grants rules to generic system_app instead of taku_system_app',
@@ -105,6 +109,20 @@ class SepolicyContractTests(unittest.TestCase):
                     untrusted_rx.search(line),
                     f'{path.name}:{index} must not grant direct broker/data rules to untrusted_app',
                 )
+
+    def test_accessibility_callback_and_photo_boundary(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('allow untrusted_app_all taku_broker:binder call;', broker)
+        worker = self.read_te('taku_agent_worker.te')
+        self.assertNotRegex(worker, r'(?m)^\s*(?:allow|binder_call)[^\n]*(?:mediaprovider|fuse|sdcard|media_rw)')
+        self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
+        self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
+        manifest = (ROOT / 'system/assistant/AndroidManifest.xml').read_text()
+        self.assertIn('android.permission.READ_CLIPBOARD_IN_BACKGROUND', manifest)
+        startup = (ROOT / 'image/runtime/start').read_text()
+        self.assertIn('pm grant org.agentos.assistant android.permission.READ_CLIPBOARD_IN_BACKGROUND', startup)
+        helper = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneTextInput.java').read_text()
+        self.assertIn('case Process.SYSTEM_UID -> "org.agentos.assistant";', helper)
 
     def test_runtime_secret_isolation_and_agent_worker_domain(self):
         """C1 (P1-5a): isolate plaintext secrets in taku_secret_file and Codex in taku_agent_worker."""

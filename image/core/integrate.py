@@ -18,6 +18,7 @@ PATCHES = (
     'apply-display-audio-patch.py',
     'apply-display-power-patch.py',
     'apply-system-uid-cli-patch.py',
+    'apply-bash-getcwd-patch.py',
     'apply-island-patches.py',
     'apply-lockscreen-patches.py',
 )

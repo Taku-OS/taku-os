@@ -185,6 +185,9 @@ public final class PhoneTextInput {
             if (window.getDisplayId() != display || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
             AccessibilityNodeInfo root = window.getRoot();
             // Do not guess a unique editor when another application window cannot be inspected.
+            // In Enforcing builds a null Chrome root can mean its accessibility Binder
+            // callback was denied, including for the only focused window. Fix the callback
+            // policy; skipping unknown roots or pasting globally would break display isolation.
             if (root == null) throw new IOException("BACKGROUND_WINDOW_UNAVAILABLE");
             queue.add(root);
         }
@@ -298,7 +301,10 @@ public final class PhoneTextInput {
         Clipboard(int user) throws Exception {
             this.user = user;
             callingPackage = switch (Process.myUid()) {
-                case Process.SYSTEM_UID -> "android";
+                // "android" does not request READ_CLIPBOARD_IN_BACKGROUND. Attribute
+                // this system-UID helper to our signed assistant, which does; retain
+                // all permission/app-op/unlock and clipboard restoration checks below.
+                case Process.SYSTEM_UID -> "org.agentos.assistant";
                 case Process.SHELL_UID -> "com.android.shell";
                 default -> throw new IOException("WEB_CLIPBOARD_CALLER_UNSUPPORTED");
             };

@@ -66,6 +66,12 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
     },
+    # No generic resolver or mutations: fixed image scope, trusted UID/signature
+    # enforcement before identity clearing, bounded snapshots and read-only fds.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.PhotoLibraryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java',
+    },
     ('system/assistant/AndroidManifest.xml', 'provider', '.EventSourceProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/EventSourceProvider.java',
@@ -270,7 +276,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 30)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 31)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):

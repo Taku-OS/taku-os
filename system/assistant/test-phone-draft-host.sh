@@ -16,3 +16,6 @@ mkdir -p "$task_out/classes" "$task_out/android-classes"
   system/assistant/tests/org/agentos/lab/PhoneDraftRootAvailabilityTest.java
 "$JDK/bin/java" -cp "$task_out/android-classes:$ANDROID_JAR" org.agentos.lab.PhoneDraftRootAvailabilityTest
 echo 'Foreground draft host tests and Android adapter compilation passed; no device was changed.'
+
+# Background input selection and the read-only image query contract are independent checks.
+bash system/assistant/test-phone-text-input-host.sh

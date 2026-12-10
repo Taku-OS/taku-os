@@ -16,7 +16,7 @@ cp "$OUTPUT/resources.apk" "$OUTPUT/unsigned.apk"
 SIGNING=../../out/development-signing
 python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 JAVA_HOME="$JDK" "$TOOLS/apksigner" sign --key "$SIGNING/platform.pk8" --cert "$SIGNING/platform.x509.pem" --out "$OUTPUT/fixture.apk" "$OUTPUT/aligned.apk"
-"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/helper-classes" broker/org/agentos/lab/PhoneTextInput.java tests/phone-input/PhoneTextInputAcceptanceProbe.java
+"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/helper-classes" broker/org/agentos/lab/PhoneTextInput.java tests/phone-input/PhoneTextInputAcceptanceProbe.java tests/phone-input/PhoneWebInputAcceptanceProbe.java
 # Compile against the API, but never package an alternate draft helper into the probe jar.
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/compile-only" broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/PhoneDraftTarget.java broker/org/agentos/lab/PhoneDraftHandoff.java
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$OUTPUT/compile-only" -d "$OUTPUT/helper-classes" tests/phone-input/PhoneDraftHandoffAcceptanceProbe.java
