@@ -146,13 +146,52 @@ private fun slowHeartbeatAnswer() {
 }
 
 /**
+ * CON579-R9-M1 on the production threads. A looping routine runs, answered long ago, and is stopped at the robot. The next
+ * heartbeat's answer shows the later stop counter: the motion's end is told once as that stop, robot commands wait for the
+ * user, no `/api/robot/stop` is sent for a robot that is stopped already, and heartbeats go on. After the user's next words
+ * a command runs under the new counter.
+ */
+private fun stoppedAtTheRobot() {
+  val gateway = FakeRobotGateway(TOKEN); val live = Live(gateway)
+  try {
+    gateway.taskMs = 60_000L
+    live.fast.connected()
+    live.until(3_000, "the first heartbeat") { gateway.heartbeats > 0 }
+    live.fast.toolCall(1L, "A", MossRobotProtocol.PLAY_MOTION, DANCE)
+    check(live.output("A").optBoolean("looping")) { "fixture: a motion runs" }
+    Thread.sleep(1_000)
+    check(live.lates.isEmpty() && live.fast.moving() && !live.fast.stoppedByUser) { "fixture: it runs on and nothing is told" }
+    val since = System.nanoTime(); val before = gateway.epoch
+    gateway.stopAtRobot()
+    val late = live.lates.poll(3, TimeUnit.SECONDS) ?: error("the stop at the robot was never told")
+    val took = (System.nanoTime() - since) / 1_000_000
+    check(late.halt && late.aloud && late.result.follow == MossRobotProtocol.Follow.None && late.result.output.let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == MossRobotProtocol.STOPPED_AT_ROBOT }) {
+      "told as a stop made at the robot: ${late.result.output}" }
+    check(live.fast.late(late, 0L) && live.fast.stoppedByUser && !live.fast.moving()) { "it may be told, and robot commands wait for the user" }
+    live.fast.toolCall(1L, "B", MossRobotProtocol.PLAY_MOTION, DANCE)
+    check(live.output("B").let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == MossRobotProtocol.STOPPED_AT_ROBOT }) { "the model's next command is refused" }
+    Thread.sleep(2_600)
+    check(gateway.stops == 0 && gateway.epoch == before + 1 && gateway.seen.count { it.path == "/api/robot/play_motion" } == 1) { "the phone sent no stop of its own and started nothing: ${gateway.stops} stops" }
+    check(live.maxGap(since) < GAP_MAX_MS && live.lates.isEmpty() && "stopped" in live.states) { "heartbeats go on (${live.maxGap(since)} ms apart at most), nothing more is told, and the link shows stopped: ${live.states}" }
+    // The user's next instruction opens the latch; the next command is planned under the counter the stop left.
+    live.fast.heard("再跳一次", 0L, final = true)
+    live.fast.toolCall(1L, "C", MossRobotProtocol.PLAY_MOTION, DANCE)
+    check(live.output("C").optBoolean("looping") && JSONObject(gateway.seen.last { it.path == "/api/robot/play_motion" }.body).getLong("expected_stop_epoch") == before + 1) { "after the user's new words a command runs under the new counter" }
+    Thread.sleep(1_800)
+    check(gateway.stops == 0 && live.fast.moving() && !live.fast.stoppedByUser && live.lates.isEmpty()) { "and runs on: the counter it was accepted under is not taken for another stop" }
+    println("PASS robot heartbeat (R9-M1): a routine stopped at the robot is told as that stop $took ms later by the production heartbeat, robot commands wait for the user, " +
+      "the phone sends no stop request (0 in 2.6 s) and keeps its heartbeats (${live.maxGap(since)} ms apart at most); the next command after the user's words runs under the new counter")
+  } finally { live.close(); gateway.close() }
+}
+
+/**
  * CON579-R7-M2 on the real clock; see the functions above. Each section has its own gateway and
  * session; the first three run side by side to keep the run short, the last one alone because it
  * looks for the record thread by name. `RobotHeartbeatTestKt <name>` runs one of `record`, `told`,
- * `heartbeat`, `ends`.
+ * `heartbeat`, `atRobot`, `ends`.
  */
 fun main(args: Array<String>) {
-  val all = linkedMapOf("record" to ::slowRecordBesideANewTask, "told" to ::slowRecordThenTold, "heartbeat" to ::slowHeartbeatAnswer, "ends" to ::recordReadEnds)
+  val all = linkedMapOf("record" to ::slowRecordBesideANewTask, "told" to ::slowRecordThenTold, "heartbeat" to ::slowHeartbeatAnswer, "atRobot" to ::stoppedAtTheRobot, "ends" to ::recordReadEnds)
   val failed = java.util.concurrent.atomic.AtomicReference<Throwable>()
   fun run(name: String) { try { (all[name] ?: error("unknown section $name"))() } catch(error: Throwable) { failed.compareAndSet(null, error); error.printStackTrace() } }
   val names = args.ifEmpty { all.keys.toTypedArray() }

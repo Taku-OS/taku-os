@@ -54,6 +54,9 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
   }
   override fun close() = server.stop(0)
 
+  /** Somebody stops the robot at the robot (its stop button, its dashboard, its watchdog): the stop counter advances, running tasks end, and no `/api/robot/stop` was asked for. */
+  fun stopAtRobot(outcome: String = "superseded_by_stop") = synchronized(lock) { epoch++; cmdSeq++; tasks.values.filter { !done(it) }.forEach { it.outcome = outcome }; lock.notifyAll() }
+
   private fun active(): Task? = tasks.values.lastOrNull { it.outcome == null && System.currentTimeMillis() < it.finishAt }
   private fun state(): JSONObject = synchronized(lock) {
     val running = active()

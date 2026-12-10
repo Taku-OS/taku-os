@@ -129,11 +129,13 @@ ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotControlBridgeTestKt
 # The production threads on the real clock: RobotFastPath with its real heartbeat ticker and record thread over the real
 # gateway client against the local gateway. A task record that hangs for 10 s, heartbeats that are never answered: a newly
-# accepted motion is still fed well inside the gateway's 2.5 s watchdog (about 11 s of wall clock).
+# accepted motion is still fed well inside the gateway's 2.5 s watchdog; a routine stopped at the robot is told by the
+# next heartbeat with no stop request from the phone (about 11 s of wall clock).
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotHeartbeatTestKt
 # Robot ownership: every ordering of submit outcomes, poll results, calls answered while their motion runs on (a loop,
 # a wait that ran out), the heartbeat and the task record that report such a motion over (told to the model once), cancels,
-# and stops (also travelling, lost and sent again) over two and three task calls against a small gateway, each bounded
-# configuration on its own thread;
-# no orphan motion, no wrong stop, cancel honoured, order, voice, state (RobotOwnership.kt).
-"$JDK/bin/java" -Xmx1g -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotOwnershipTestKt
+# stops (also travelling, lost and sent again) and stops made at the robot beside recoveries, seen in the stop counter of
+# answers that arrive in any order, over two and three task calls against a small gateway, each bounded configuration on
+# its own thread (about 17 million states, which need the larger heap);
+# no orphan motion, no wrong stop, cancel honoured, order, voice, state, stop at the robot (RobotOwnership.kt).
+"$JDK/bin/java" -Xmx3g -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotOwnershipTestKt
