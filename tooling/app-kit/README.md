@@ -17,7 +17,7 @@ bash tooling/app-kit/bootstrap-dependencies.sh
 
 The device path remains `/data/local/agentos/light-app-lab/free-app-kit`. `generate.sh` calls on-phone Codex to generate arbitrary React/API code; `build.sh` bundles JSX and previews it; `package-app.sh` produces a real independent APK for the same app; `mini-app` calls its public interfaces. See [API.md](API.md), `api/example.mjs`, and `seed/`.
 
-The preview path requires the Android-native Node and esbuild runtimes and the WebView host. Its standalone WebView packager uses the legacy development layout and a locally provisioned identity.
+The preview path requires the Android-native Node and esbuild runtimes and the WebView host. Its standalone WebView packager uses the legacy development layout and the system local app installer.
 
 Bootstrap pins React 18.3.1, ReactDOM 18.3.1, and Android ARM64 esbuild 0.25.10. The API lockfile pins Ajv 6.14.0. Downloads, node_modules, apps/state, generation logs, and APKs are ignored; corresponding MIT licenses are retained. Dependency updates need separate compatibility acceptance.
 
@@ -25,7 +25,7 @@ The API service listens only on localhost:8765 and exposes business functions/st
 
 ## Java native APK path
 
-[`build-native.sh`](build-native.sh) targets an already prepared Android development environment. Starting from a generated project's `src/` Java files and `AndroidManifest.xml`, it runs ECJ, D8, aapt2/aapt, zipalign, and apksigner on the device, installs the APK, and launches it on an explicitly selected display. It uses neither a precompiled business shell nor web assets. Because it installs and launches an app, it is not a read-only check or a host-only compilation command.
+[`build-native.sh`](build-native.sh) targets an already prepared Android development environment. Starting from a generated project's `src/` Java files and `AndroidManifest.xml`, it runs ECJ, D8, aapt2/aapt, and zipalign on the device, submits the unsigned APK to the system installer, and launches it on an explicitly selected display. It uses neither a precompiled business shell nor web assets. Because it installs and launches an app, it is not a read-only check or a host-only compilation command.
 
 ### Install the compiler on demand
 
@@ -48,11 +48,40 @@ To prewarm a development device, select a serial whose adb shell can write the i
 sh tooling/app-kit/prewarm-toolchain.sh SERIAL out/app-kit/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz
 ```
 
-Both builders prefer the new directory. Set `TOOLCHAIN_DIR` for a unified installation with a `native/` subdirectory. Existing `APP_KIT_TOOLCHAIN_DIR` and `APP_KIT_NATIVE_DIR` overrides remain available for split layouts. Devices with only the legacy installation use `light-app-lab/toolchain` and its sibling `native`. Overrides must be absolute.
+Preflight returns 78 when the trusted installer cannot be reached by the current caller.
+The builders read Java compiler inputs from the verified installation. On ARM64 the three
+native executables live under `/system_ext/bin/taku-app-kit` and their libraries under
+`/system_ext/lib64/taku-app-kit`. Firmware builders supply the locked archive at
+`out/app-kit/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz` or set `TAKU_APP_KIT_ARCHIVE`.
+Snapshot preparation verifies the archive and extracted members and ships the associated notices.
+The worker runs these ELF files from the read-only system partition with its existing SELinux permissions.
 
-Preflight verifies the default toolchain against the ROM lock. Running the downloaded ELF binaries also requires permission to execute files under the runtime data directory. The hardened Agent worker policy grants ordinary file access there. Its executable types do not include `taku_data_file`. Use the development shell for the native compiler until the hardened runtime has a supported execution path.
+### Sign and install a local app
 
-APK signing requires a separate device-specific identity. The unified layout looks in `/data/local/agentos/app-kit-signing/`. Existing development setups can set `APP_KIT_SIGNING_DIR` to their private signing directory. Missing build files exit 69. A missing identity exits 78 (`APP_KIT_STATUS=missing_signing_identity`). Per-device key provisioning and the controlled install service are separate work. Supply the project path and `TAKU_APP_DISPLAY` when invoking the native builder.
+Use a lowercase package under `org.agentos.localapp.` and target at least the current device SDK.
+The installer accepts standalone APKs with no permissions or with only INTERNET and ACCESS_NETWORK_STATE.
+It rejects shared UIDs, instrumentation, overlays, custom permission declarations and privileged component permissions.
+From the system Agent, submit an unsigned, aligned APK using the same entry point as the builders.
+
+```sh
+CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli build/aligned.apk
+```
+
+The platform-signed installer has a dedicated UID. It stages bounded Binder chunks in its
+private no-backup directory. Android Keystore generates a non-exportable RSA key on first use.
+The installer verifies the v2/v3 signature and checks the installed signer before replacement.
+The Taku approval card shows the package, version, permissions and exact APK digest. Both first
+installs and updates require a fresh selection. Cancellation, dismissal and expiry discard the
+request. The installer hashes the bytes written to its PackageInstaller session and checks the
+approved digest before committing. A same-device update preserves app data. Clearing the signing
+identity prevents replacement of previously signed packages. The system image reserves the namespace
+at APK session validation for the dedicated installer UID.
+
+#### Approval input review
+
+The installer accepts the action callback from the existing Taku card host. The callback binds the action
+to one pending request. This UI does not distinguish a physical tap from a system Agent operating the screen.
+Input isolation needs separate review before relying on physical user presence as a security boundary.
 
 ### Reproduce and publish a release
 

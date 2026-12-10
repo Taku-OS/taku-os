@@ -2,7 +2,7 @@
 
 The development ROM installs the manifest, Java sources, web template and build
 scripts under `/system_ext/etc/taku/app-kit`. Run the menu builder from an
-Android shell with permission to read the input and install for the active user.
+owner-user system Agent with access to the input.
 
 For a lightweight ordering experience, prefer an available Web or Mini-App shell.
 The fixed native template serves requests for a separately installed APK or
@@ -14,15 +14,13 @@ sh "$kit/install-toolchain.sh" --install
 sh "$kit/menu-app/build.sh" --check-env && sh "$kit/menu-app/build.sh" /path/to/menu.json
 ```
 
-Preflight checks the ROM template, compiler files, native executables, library directory
-and then the device's signing identity. It returns 0 with `APP_KIT_STATUS=files_present`
-when these paths are present. Exit 69 identifies missing build files. Exit 78 identifies
-missing signing files. Both stop before creating a project. Exit 2 indicates invalid
-arguments or a relative override. See the [native toolchain instructions](../README.md#install-the-compiler-on-demand)
-for offline prewarming, overrides and legacy paths. Execution requires Android API 36+.
+Preflight checks the ROM template, compiler files, native executables and library directory. It returns 0 with `APP_KIT_STATUS=files_present`
+when the paths are present and the trusted installer answers. Exit 69 identifies missing files; exit 78 identifies an unavailable installer. The system installer owns the device signing key.
+See the [native toolchain instructions](../README.md#install-the-compiler-on-demand) for provisioning.
+Execution requires Android API 36+.
 
 On a successful build, stdout contains one line of the form
-`taku-menu-app:org.agentos.generated.menu.m` followed by 32 lowercase hexadecimal
+`taku-menu-app:org.agentos.localapp.menu.m` followed by 32 lowercase hexadecimal
 digits. The script checks that the package is installed and exposes the Chat
 launch action before emitting this receipt. The app stays closed. Validation
 and build failures exit nonzero and send diagnostics to stderr.

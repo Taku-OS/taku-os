@@ -12,7 +12,7 @@ import android.util.Base64
 import java.io.ByteArrayOutputStream
 
 internal object MenuAppLaunch {
-  private val packagePattern = Regex("org\\.agentos\\.generated\\.menu\\.m[a-f0-9]{32}")
+  private val packagePattern = Regex("org\\.agentos\\.(?:generated|localapp)\\.menu\\.m[a-f0-9]{32}")
   private const val OPEN_ACTION = "org.agentos.generated.menu.OPEN"
   private const val TEMPLATE_VERSION = "org.agentos.generated.menu.TEMPLATE_VERSION"
 

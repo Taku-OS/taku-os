@@ -31,7 +31,7 @@ fails, show the menu in Chat and update the total as the user chooses dishes.
 Start source lookup once the branch and dishes are confirmed and prepare dish details in parallel.
 
 For other native Android components and platform APIs, read [native.md](references/native.md).
-Its first-use installer provisions the compiler. APK signing requires a separate identity.
+Its first-use installer provisions the compiler. The system installer signs with the device key and presents an approval card.
 Doric and HapJS are historical alternatives. Use them only when their host is installed
 and suits the request.
 

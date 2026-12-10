@@ -7,8 +7,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 const builder = fileURLToPath(new URL('../tooling/app-kit/menu-app/build.sh', import.meta.url));
-const compilerFiles = ['ecj.jar', 'd8.dex', 'android.jar', 'android.classes.jar',
-  'apksigner.dex'];
+const compilerFiles = ['ecj.jar', 'd8.dex', 'android.jar', 'android.classes.jar'];
 const nativeTools = ['aapt', 'aapt2', 'zipalign'];
 
 function fixture(t) {
@@ -19,7 +18,7 @@ function fixture(t) {
   writeFileSync(join(root, 'menu.json'), '{}');
   const run = arg => spawnSync('sh', [builder, arg], {
     cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root, APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
+    env: {PATH: `${native}:${process.env.PATH}`, TMPDIR: root, APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
   });
   return {root, compiler, native, run};
 }
@@ -27,7 +26,8 @@ function fixture(t) {
 function provisionToolchain(compiler, native) {
   mkdirSync(compiler);
   mkdirSync(join(native, 'lib'), {recursive: true});
-  for (const name of [...compilerFiles, 'debug.pk8', 'debug.x509.pem']) writeFileSync(join(compiler, name), '');
+  for (const name of compilerFiles) writeFileSync(join(compiler, name), '');
+  writeFileSync(join(native, 'app_process'), '#!/bin/sh\n[ "$3" = --check ]\n', {mode: 0o755});
   for (const name of nativeTools) writeFileSync(join(native, name), '#!/bin/sh\nexit 99\n', {mode: 0o755});
 }
 
@@ -59,6 +59,12 @@ test('preflight accepts custom tool directories and requires executable native f
   assert.equal(ready.stdout.trimEnd(), 'APP_KIT_STATUS=files_present');
   assert.equal(ready.stderr, '');
   assert.deepEqual(readdirSync(root, {recursive: true}).sort(), before);
+
+  const systemClient = join(native, 'app_process');
+  writeFileSync(systemClient, '#!/bin/sh\nexit 1\n');
+  const unavailable = run('--check-env');
+  assert.equal(unavailable.status, 78, unavailable.stderr);
+  assert.match(unavailable.stderr, /APP_KIT_STATUS=installer_unavailable/);
 
   rmSync(join(native, 'zipalign'));
   writeFileSync(join(native, 'zipalign'), '', {mode: 0o644});
@@ -102,10 +108,10 @@ cmd() { echo 22.00 > "$TMPDIR/uptime"; echo "$PACKAGE/.MainActivity"; }
     .replace('/proc/uptime', '"$TEST_UPTIME"');
   const run = clockPath => spawnSync('sh', ['-c', script, builder, 'menu.json'], {
     cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root, TAKU_AGENTOS_ROOT: root, TEST_UPTIME: clockPath,
+    env: {PATH: `${native}:${process.env.PATH}`, TMPDIR: root, TAKU_AGENTOS_ROOT: root, TEST_UPTIME: clockPath,
       APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
   });
-  const receipt = /^taku-menu-app:org\.agentos\.generated\.menu\.m[0-9a-f]{32}\n$/;
+  const receipt = /^taku-menu-app:org\.agentos\.localapp\.menu\.m[0-9a-f]{32}\n$/;
   writeFileSync(clock, '10.00 0.00\n');
   const timed = run(clock);
   assert.equal(timed.status, 0, timed.stderr);

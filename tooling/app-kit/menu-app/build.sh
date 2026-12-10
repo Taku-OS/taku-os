@@ -63,19 +63,12 @@ if [ "${#ID}" -ne 32 ]; then
   echo 'Could not generate a 128-bit menu ID' >&2
   exit 1
 fi
-PACKAGE="org.agentos.generated.menu.m$ID"
+PACKAGE="org.agentos.localapp.menu.m$ID"
 umask 077
 mkdir -p "$LAB/generated"
 PROJECT="$LAB/generated/$PACKAGE"
 mkdir "$PROJECT"
-CLEANUP_INSTALL=false
-cleanup() {
-  if [ "$CLEANUP_INSTALL" = true ]; then
-    pm uninstall --user current "$PACKAGE" >&2 || true
-  fi
-  rm -rf "$PROJECT"
-}
-trap cleanup EXIT
+trap 'rm -rf "$PROJECT"' EXIT
 trap 'exit 1' HUP INT TERM
 
 mkdir -p "$PROJECT/assets" "$PROJECT/src" "$PROJECT/validation/classes" "$PROJECT/validation/dex"
@@ -101,10 +94,9 @@ for source in MainActivity RecommendationLinks; do
     "$KIT/src/$source.java" > "$PROJECT/src/$source.java"
 done
 sh "$BUILDER" --install-only "$PROJECT" >&2
-CLEANUP_INSTALL=true
 report_step_time package-and-install
 
-APK_PACKAGE=$(LD_LIBRARY_PATH="$APP_KIT_NATIVE_DIR/lib" "$APP_KIT_NATIVE_DIR/aapt" dump badging "$PROJECT/build/app.apk" | \
+APK_PACKAGE=$(LD_LIBRARY_PATH="$APP_KIT_LIB_DIR" "$APP_KIT_NATIVE_DIR/aapt" dump badging "$PROJECT/build/aligned.apk" | \
   sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 if [ "$APK_PACKAGE" != "$PACKAGE" ]; then
   echo 'The generated APK package does not match' >&2
@@ -120,7 +112,6 @@ case "$RESOLVED" in
   "$PACKAGE/.MainActivity"|"$PACKAGE/$PACKAGE.MainActivity") ;;
   *) echo 'The installed menu cannot be opened from Chat' >&2; exit 1;;
 esac
-CLEANUP_INSTALL=false
 report_step_time verify-installation
 step_start_ms=$build_start_ms
 report_step_time total

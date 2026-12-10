@@ -49,6 +49,7 @@ class ToolchainTests(unittest.TestCase):
         pack['write_archive'](self.source, self.archive, self.lock['files'])
         self.pin_archive()
         self.env = {'PATH': str(self.bin) + os.pathsep + os.environ['PATH'], 'TAKU_AGENTOS_ROOT': str(self.root)}
+        self.command('app_process', '#!/bin/sh\n[ "$3" = --check ]')
         self.command('getprop', '#!/bin/sh\nprintf "%s\\n" "${TEST_ABI:-arm64-v8a}"')
         # Map the Android flock and Toybox rename/exchange commands to host syscalls.
         if not shutil.which('flock'):
@@ -238,14 +239,14 @@ print(200, end='')
         self.assertEqual(result.stdout.strip(), 'APP_KIT_TOOLCHAIN=installed')
         self.assertEqual(self.run_script('--verify').returncode, 0)
 
-    def test_builders_find_default_tools_and_distinguish_signing(self):
+    def test_builders_use_the_unified_compiler_without_a_signing_file(self):
         shutil.copytree(KIT / 'menu-app', self.work / 'menu-app')
         for name in ('build-native.sh', 'build-environment.sh'):
             shutil.copy(KIT / name, self.work / name)
 
         def build(script, arg, env):
             return subprocess.run(['sh', self.work / script, arg], env=env, text=True, capture_output=True)
-        env = dict(self.env, APP_KIT_SIGNING_DIR=str(self.work / 'identity'))
+        env = dict(self.env, APP_KIT_NATIVE_DIR=str(self.root / 'toolchain/native'))
         # The unified install path wins even when an incomplete legacy tree exists.
         (self.root / 'light-app-lab/toolchain').mkdir(parents=True)
         for script, arg in [('menu-app/build.sh', '--check-env'), ('build-native.sh', 'project')]:
@@ -253,14 +254,6 @@ print(200, end='')
             self.assertEqual(result.returncode, 69)
             self.assertIn('install-toolchain.sh --install', result.stderr)
         self.assertEqual(self.install().returncode, 0)
-        for script, arg in [('menu-app/build.sh', '--check-env'), ('build-native.sh', 'project')]:
-            result = build(script, arg, env)
-            self.assertEqual(result.returncode, 78, result.stderr)
-            self.assertIn('missing_signing_identity', result.stderr)
-        identity = Path(env['APP_KIT_SIGNING_DIR'])
-        identity.mkdir()
-        for name in ('debug.pk8', 'debug.x509.pem'):
-            (identity / name).touch()
         self.assertEqual(build('menu-app/build.sh', '--check-env', env).returncode, 0)
         override = dict(env, TOOLCHAIN_DIR=str(self.work / 'unavailable'))
         self.assertEqual(build('menu-app/build.sh', '--check-env', override).returncode, 69)
@@ -287,12 +280,12 @@ exec sh "$INSTALLER" "$@"''')
         tools = lab / 'toolchain'
         tools.mkdir(parents=True)
         shutil.copytree(self.source / 'native', lab / 'native')
-        for name in pack['JAVA'] | {'debug.pk8', 'debug.x509.pem'}:
+        for name in pack['JAVA']:
             (tools / name).touch()
         for name in pack['NATIVE']:
             (lab / name).chmod(0o755)
         result = subprocess.run(['sh', KIT / 'menu-app/build.sh', '--check-env'],
-                                env=self.env, text=True, capture_output=True)
+                                env=dict(self.env, APP_KIT_NATIVE_DIR=str(lab / 'native')), text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 

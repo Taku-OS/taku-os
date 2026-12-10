@@ -2,25 +2,16 @@
 root=${TAKU_AGENTOS_ROOT:-/data/local/agentos}
 LAB=$root/light-app-lab
 default_tools=$root/toolchain
-default_native=$default_tools/native
-signing_default=$root/app-kit-signing
-if [ ! -e "$default_tools" ] && [ ! -L "$default_tools" ] && [ -z "${TOOLCHAIN_DIR:-}" ]; then
-  if [ -d "$LAB/toolchain" ]; then
-    default_tools=$LAB/toolchain
-    signing_default=$LAB/toolchain
-  fi
-  if [ -d "$LAB/native" ]; then default_native=$LAB/native; fi
-fi
-
-# Older explicit compiler directories also contained the local development identity.
-if [ -n "${APP_KIT_TOOLCHAIN_DIR:-}" ] && [ "$APP_KIT_TOOLCHAIN_DIR" != "$root/toolchain" ] && [ -z "${TOOLCHAIN_DIR:-}" ]; then
-  signing_default=$APP_KIT_TOOLCHAIN_DIR
-fi
-export APP_KIT_SIGNING_DIR="${APP_KIT_SIGNING_DIR:-$signing_default}"
-if [ -n "${TOOLCHAIN_DIR:-}" ]; then default_native=$TOOLCHAIN_DIR/native; fi
+if [ ! -e "$default_tools" ] && [ -d "$LAB/toolchain" ]; then default_tools=$LAB/toolchain; fi
 export APP_KIT_TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-${APP_KIT_TOOLCHAIN_DIR:-$default_tools}}"
-export APP_KIT_NATIVE_DIR="${APP_KIT_NATIVE_DIR:-$default_native}"
-for directory in "$APP_KIT_TOOLCHAIN_DIR" "$APP_KIT_NATIVE_DIR" "$APP_KIT_SIGNING_DIR"; do
+export APP_KIT_NATIVE_DIR="${APP_KIT_NATIVE_DIR:-/system_ext/bin/taku-app-kit}"
+if [ "$APP_KIT_NATIVE_DIR" = /system_ext/bin/taku-app-kit ]; then
+  APP_KIT_LIB_DIR=/system_ext/lib64/taku-app-kit
+else
+  APP_KIT_LIB_DIR=$APP_KIT_NATIVE_DIR/lib
+fi
+export APP_KIT_LIB_DIR
+for directory in "$APP_KIT_TOOLCHAIN_DIR" "$APP_KIT_NATIVE_DIR"; do
   case "$directory" in /*) ;; *) echo "Expected absolute app-kit directory: $directory" >&2; exit 2 ;; esac
 done
 
@@ -30,8 +21,12 @@ missing_path() {
   missing=true
 }
 
+local_app_installer() {
+  CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli "$@"
+}
+
 check_build_environment() {
-  for name in ecj.jar d8.dex android.jar android.classes.jar apksigner.dex; do
+  for name in ecj.jar d8.dex android.jar android.classes.jar; do
     path=$APP_KIT_TOOLCHAIN_DIR/$name
     [ -f "$path" ] && [ -r "$path" ] || missing_path toolchain_file "$path"
   done
@@ -39,7 +34,7 @@ check_build_environment() {
     path=$APP_KIT_NATIVE_DIR/$name
     [ -f "$path" ] && [ -x "$path" ] || missing_path executable "$path"
   done
-  path=$APP_KIT_NATIVE_DIR/lib
+  path=$APP_KIT_LIB_DIR
   [ -d "$path" ] && [ -x "$path" ] || missing_path library_dir "$path"
   if [ "$missing" = false ] && [ "$APP_KIT_TOOLCHAIN_DIR" = "$root/toolchain" ]; then
     sh "$1/install-toolchain.sh" --verify >/dev/null || missing_path invalid_toolchain "$root/toolchain"
@@ -49,13 +44,8 @@ check_build_environment() {
     echo 'Prepare the listed ROM files or run sh /system_ext/etc/taku/app-kit/install-toolchain.sh --install for missing tools.' >&2
     exit 69
   fi
-  for name in debug.pk8 debug.x509.pem; do
-    path=$APP_KIT_SIGNING_DIR/$name
-    [ -f "$path" ] && [ -r "$path" ] || missing_path signing_file "$path"
-  done
-  if [ "$missing" = true ]; then
-    echo 'APP_KIT_STATUS=missing_signing_identity' >&2
-    echo 'This device needs its own signing identity. The toolchain installer provides compiler tools only.' >&2
+  if ! local_app_installer --check; then
+    echo 'APP_KIT_STATUS=installer_unavailable' >&2
     exit 78
   fi
 }

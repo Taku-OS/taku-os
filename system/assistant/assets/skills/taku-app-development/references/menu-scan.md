@@ -22,7 +22,7 @@ sh "$kit/menu-app/build.sh" --check-env
 On ARM64, exit 69 lists missing build files. For missing compiler tools, run
 `sh "$kit/install-toolchain.sh" --install` once and repeat preflight.
 A demo device can be prewarmed with `--install --archive /absolute/path/to/toolchain.tar.gz`.
-Exit 78 means the device needs a separate signing identity. See [native.md](native.md)
+The system installer creates the device identity and asks the user to approve the exact APK. See [native.md](native.md)
 for paths and overrides. Exit 0 (`APP_KIT_STATUS=files_present`) allows APK generation
 on API 36+. If setup remains incomplete, use an available shell or give the user the menu,
 prices and ordering suggestions in Chat. Clear the build marker and omit the APK receipt.
