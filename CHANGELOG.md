@@ -30,6 +30,7 @@ Versioned, user-facing records following Keep a Changelog conventions. Source-pr
 - Add `taku_phone.inspect_ui` and `workspaces/inspectUi` for on-demand reading of visible Android controls on an Agent-controlled BScreen.
 
 ### Fixed
+- Return to the Connector list after browser authorization instead of restoring the app's detail sheet; keep launch failures in the sheet for retry.
 - Require trusted callers for the shared Home Assistant session, including Character preview metadata and controls; app root/control grants cannot access another session.
 - Restrict global LIVE Try-On observer controls to trusted system, Agent and ADB callers; third-party root/control grants cannot expose or control the user's current LIVE session.
 - Restrict generated-digest secret-scan exceptions to reviewed source lock paths; dotted credential keys and unrelated lock files remain findings.

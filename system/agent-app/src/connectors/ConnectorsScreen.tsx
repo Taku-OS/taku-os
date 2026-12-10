@@ -81,7 +81,14 @@ export function ConnectorsScreen({gateway = connectorGateway, authorizing = '', 
     setBusyId(app.id); setNotice(''); setConnectError(null); setDismissedReturn(true);
     try {
       const result = await gateway.connect(app.id);
-      if (result.authorizeUrl) await Linking.openURL(result.authorizeUrl);
+      if (result.authorizeUrl) {
+        await Linking.openURL(result.authorizeUrl);
+        // Leave the overview behind the browser so returning from authorization never restores
+        // the app's detail sheet. Keep the sheet open if launching the browser fails, for retry.
+        openSheet.current = '';
+        setSheetId('');
+        setConnectError(null);
+      }
     } catch (error) {
       // Anything that is not a gateway failure is the page failing to open: no browser.
       const text = error instanceof AgentGatewayError ? t(connectorErrorKey(error.code)) : t('connectorBrowser');
