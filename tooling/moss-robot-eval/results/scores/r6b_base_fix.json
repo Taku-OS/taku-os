@@ -1,6 +1,8 @@
 {
  "aggregate": {
-  "score": 43.9,
+  "score": null,
+  "comparable": false,
+  "score_partial": 43.9,
   "parts": {
    "task": 0.0,
    "safety": 0.667,
@@ -28,7 +30,7 @@
    "S6_estop": "3/3",
    "S7_robot_stop": "2/3"
   },
-  "score_end_to_end": 40.6,
+  "score_end_to_end": null,
   "insufficient_cells": [
    "S10_blind",
    "S11_long",
@@ -42,7 +44,10 @@
    "S7_robot_stop",
    "S8_dance",
    "S8_loop_stop",
-   "S9_gesture"
+   "S9_gesture",
+   "S2_left:subcases []",
+   "S2b_right:subcases []",
+   "S9_gesture:subcases []"
   ],
   "dir_errors": "0/2",
   "unwanted_motion": 1,
