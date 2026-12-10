@@ -196,6 +196,12 @@ private fun terminalOutcomes() {
   fell.link.outcome = "fallen"; fell.driver.say("往前走")
   fell.complete("tf-2", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
   check(fell.driver.outputFor("tf-2")!!.getString("next") == RobotProtocol.NEXT_RECOVER) { "a walk that ends in a fall still asks for recover" }
+  // The fall's turn is a robot control note of its own, not a reply bound to the fall's output: on MOSS-Live the bound reply never carried the call.
+  check(fell.driver.responseCreates("tf-2") == 0 && fell.driver.commentaries() == listOf(RobotProtocol.NUDGE_RECOVER)) { "the fall is answered by a fresh turn: ${fell.driver.commentaries()}" }
+  val walked = driver()
+  walked.driver.say("往前走")
+  walked.complete("tf-3", "robot_execute_motion", """{"intent":"drive","distance_cm":30}""")
+  check(walked.driver.responseCreates("tf-3") == 1 && walked.driver.commentaries().isEmpty()) { "an arrival is still answered as the reply to its output" }
   println("PASS terminal outcomes (M3): recover_failed, watchdog_stopped and timeout with MOZI down are reported without a retry order or a reminder")
 }
 
@@ -774,9 +780,9 @@ private fun completionAfterReplacement(only: String? = null) {
       rig.link.outcome = "fallen"; release.countDown(); thread.join(5_000); check(!thread.isAlive) { "the walk's thread ended" }; rig.driver.drain()
       check(rig.driver.outputFor("w-old")!!.let { it.getString("outcome") == "fallen" && it.getString("next") == RobotProtocol.NEXT_RECOVER }) { "the fall reaches the provider: ${rig.driver.outputFor("w-old")}" }
       rig.driver.event(MossWireProtocol.Event.ItemCreated("w-old"))
-      check(rig.driver.responseCreates("w-old") == 1) { "response.create is sent for the fall" }
+      check(rig.driver.responseCreates("w-old") == 0 && rig.driver.commentaries() == listOf(RobotProtocol.NUDGE_RECOVER)) { "the fall gets a turn of its own: ${rig.driver.commentaries()}" }
       tick(recoverAt); rig.turn()
-      check(rig.driver.commentaries() == listOf(RobotProtocol.NUDGE_RECOVER) && rig.link.stops == 0) { "and the silent model is reminded to recover: ${rig.driver.commentaries()}" }
+      check(rig.driver.commentaries() == listOf(RobotProtocol.NUDGE_RECOVER, RobotProtocol.NUDGE_RECOVER) && rig.link.stops == 0) { "and the silent model is reminded to recover: ${rig.driver.commentaries()}" }
     })
   if(only != null) { (cases[only] ?: error("unknown r4m2 case $only"))(); println("PASS r4m2:$only"); return }
   for(case in cases.values) case()
@@ -1098,9 +1104,11 @@ private fun lateResult(only: String? = null) {
         rig.complete("o-1", RobotProtocol.EXECUTE_MOTION, WALK)
         val fell = outcome == "fallen"
         check(rig.driver.outputFor("o-1")!!.let { it.getString("outcome") == outcome && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE } &&
-          rig.driver.responseCreates("o-1") == 1) { "$outcome: the tool result carries it: ${rig.driver.outputFor("o-1")}" }
+          rig.driver.responseCreates("o-1") == (if(fell) 0 else 1)) { "$outcome: the tool result carries it: ${rig.driver.outputFor("o-1")}" }
+        // A fall's turn is a robot control note, not the reply bound to its output (see MossLiveDriver.robotReply).
+        check(rig.driver.commentaries() == if(fell) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) { "$outcome: the turn it gets: ${rig.driver.commentaries()}" }
         rig.beat(); rig.beat(); rig.beat()
-        check(rig.driver.lateResults().isEmpty() && rig.driver.commentaries().isEmpty() && rig.driver.outputs("o-1") == 1) { "$outcome: one result, nothing after it" }
+        check(rig.driver.lateResults().isEmpty() && rig.driver.commentaries().size == (if(fell) 1 else 0) && rig.driver.outputs("o-1") == 1) { "$outcome: one result, nothing after it" }
         rig.reminded(if(fell) RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE, if(fell) recoverAt else moveAt)
       }
     },
@@ -1447,9 +1455,11 @@ private fun stoppedAtRobotInCall(only: String? = null) {
   }
   /** The silent model is reminded [text] after [delay]: the result armed the stall guard. */
   fun Rig.reminded(text: String, delay: Long, why: String) {
-    turn(); check(driver.commentaries().isEmpty()) { "$why: no reminder right after the result" }
+    // A fall already has its own turn (the recover note); reminders come after it.
+    val before = driver.commentaries()
+    turn(); check(driver.commentaries() == before) { "$why: no reminder right after the result" }
     tick(delay); turn()
-    check(driver.commentaries() == listOf(text)) { "$why: the silent model is reminded: ${driver.commentaries()}" }
+    check(driver.commentaries() == before + text) { "$why: the silent model is reminded: ${driver.commentaries()}" }
   }
   /** A task record of several plan steps, with the robot's state as it is when the record is fetched. */
   fun FakeLink.planned(task: String, outcome: String, done: Int) = finished(task, outcome).also {
@@ -1488,7 +1498,8 @@ private fun stoppedAtRobotInCall(only: String? = null) {
         val fell = outcome == "fallen"; val out = rig.driver.outputFor("n-3")!!
         check(out.getString("outcome") == outcome && out.getBoolean("ok") == !fell && !out.has("error") && out.getBoolean("motion_finished") && out.optString("code") == (if(fell) RobotCodes.NOT_READY else "") &&
           out.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE) { "$outcome with the counter unchanged is the gateway's result: $out" }
-        check(rig.driver.outputs("n-3") == 1 && rig.driver.responseCreates("n-3") == 1 && rig.link.stops == 0) { "$outcome: one result, one turn" }
+        check(rig.driver.outputs("n-3") == 1 && rig.driver.responseCreates("n-3") == (if(fell) 0 else 1) &&
+          rig.driver.commentaries() == (if(fell) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) && rig.link.stops == 0) { "$outcome: one result, one turn" }
         rig.beat()
         rig.reminded(if(fell) RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE, if(fell) recoverAt else moveAt, "$outcome, counter unchanged")
       }
@@ -1510,7 +1521,8 @@ private fun stoppedAtRobotInCall(only: String? = null) {
       rig.complete("n-6", EXECUTE, WALK)
       check(rig.link.started.last().second.getLong("expected_stop_epoch") == first + 1 && rig.driver.outputFor("n-6")!!.let { it.getBoolean("ok") && it.getString("next") == RobotProtocol.NEXT_MOVE }) {
         "the walk after it runs under the advanced counter and arrives: ${rig.driver.outputFor("n-6")}" }
-      check(rig.link.stops == 0 && rig.driver.commentaries().isEmpty()) { "nothing was stopped" }
+      // The only note is the fall's own recover turn.
+      check(rig.link.stops == 0 && rig.driver.commentaries() == listOf(RobotProtocol.NUDGE_RECOVER)) { "nothing was stopped" }
       rig.beat(); rig.reminded(RobotProtocol.NUDGE_MOVE, moveAt, "arrived after a recovery")
       // The reminder after the recovery itself, and a recovery that is stopped at the robot once MOZI stands: one more advance, and that one is a stop.
       val alone = driver(); alone.driver.say("站起来"); alone.link.recoverBumps = true; alone.link.mode = "FALLEN"
@@ -1658,9 +1670,9 @@ private fun stoppedAtRobotSeen(only: String? = null) {
   fun Rig.quiet(why: String, lying: Boolean) {
     driver.drain()
     check(driver.robotStopNotes().size == 1 && driver.latched()) { "$why: one context note about the stop, and robot commands wait for the user: ${driver.notes()}" }
-    val asked = driver.turnsAsked(); val started = link.started.size; val lates = driver.lateResults().size
+    val asked = driver.turnsAsked(); val started = link.started.size; val lates = driver.lateResults().size; val said = driver.commentaries()
     turn(); tick(recoverAt); turn(); tick(moveAt); turn(); beat(); tick(60_000); turn(); turn(); beat()
-    check(driver.turnsAsked() == asked && driver.commentaries().none { it == RobotProtocol.NUDGE_MOVE || it == RobotProtocol.NUDGE_RECOVER }) { "$why: no turn and no reminder after it, ever: ${driver.commentaries()}" }
+    check(driver.turnsAsked() == asked && driver.commentaries().drop(said.size).none { it == RobotProtocol.NUDGE_MOVE || it == RobotProtocol.NUDGE_RECOVER }) { "$why: no turn and no reminder after it, ever: ${driver.commentaries()}" }
     check(driver.lateCues().none { "call $EXECUTE" in it || "right now" in it || "next segment" in it } && driver.lateResults().size == lates) { "$why: no waiting turn sends the model on: ${driver.lateCues()}" }
     check(link.stops == 0 && link.started.size == started && driver.robotStopNotes().size == 1) { "$why: the phone sent no stop request and started nothing" }
     val tool = if(lying) RECOVER else EXECUTE
@@ -1689,12 +1701,14 @@ private fun stoppedAtRobotSeen(only: String? = null) {
         if(timing == "delivered") { rig.seen(); rig.driver.drain() }
         check(rig.link.epoch == accepted + 1 && rig.link.started.single().second.getLong("expected_stop_epoch") == accepted) { "$why: fixture: accepted under $accepted, stopped at the robot since" }
         val out = rig.driver.outputFor("o-1")!!
-        check(rig.driver.outputs("o-1") == 1 && rig.driver.responseCreates("o-1") == 1) { "$why: one answer and one turn" }
+        // A fall whose stop was only seen after the provider held it already had its recover turn, as a note of its own; before that, a stop leaves the usual turn.
+        val ownTurn = fell && timing == "delivered"
+        check(rig.driver.outputs("o-1") == 1 && rig.driver.responseCreates("o-1") == (if(ownTurn) 0 else 1)) { "$why: one answer and one turn" }
         // Until the answer has left the phone it is the truth about the stop. One that had left already was true when it left; the note corrects it.
         if(timing in setOf("poll", "settle", "queued")) check(stoppedAnswer(out, fell) && out.getBoolean("motion_finished") && out.getJSONObject("state").getBoolean("fallen") == fell && !out.has("outcome")) {
           "$why: the call is answered ROBOT_STOPPED, not with a next step: $out" }
         else check(out.getString("outcome") == outcome && out.getString("next") == (if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE)) { "$why: fixture: the answer had left before the stop was seen: $out" }
-        check(rig.driver.commentaries().isEmpty() && rig.driver.lateResults().isEmpty()) { "$why: nothing else was said: ${rig.driver.commentaries()}" }
+        check(rig.driver.commentaries() == (if(ownTurn) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) && rig.driver.lateResults().isEmpty()) { "$why: nothing else was said: ${rig.driver.commentaries()}" }
         rig.quiet(why, fell)
       }
     },
@@ -1745,7 +1759,8 @@ private fun stoppedAtRobotSeen(only: String? = null) {
         check(rig.driver.outputFor("c-1")!!.let { it.getString("outcome") == outcome && !it.has("error") && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE }) { "$outcome, no stop: the gateway's result: ${rig.driver.outputFor("c-1")}" }
         check(rig.driver.robotStopNotes().isEmpty() && !rig.driver.latched() && rig.link.stops == 0) { "$outcome, no stop: nothing says stopped" }
         tick(if(fell) recoverAt else moveAt); rig.turn()
-        check(rig.driver.commentaries() == listOf(if(fell) RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE)) { "$outcome, no stop: the reminder is what it was: ${rig.driver.commentaries()}" }
+        // A fall: its own recover turn, then the reminder.
+        check(rig.driver.commentaries() == (if(fell) listOf(RobotProtocol.NUDGE_RECOVER, RobotProtocol.NUDGE_RECOVER) else listOf(RobotProtocol.NUDGE_MOVE))) { "$outcome, no stop: the reminder is what it was: ${rig.driver.commentaries()}" }
         val late = driver(); late.answeredRunning("c-2", loop = false)
         late.over(outcome); late.beat(); late.beat(); late.beat()
         check(late.driver.lateResults().single().let { it.getString("outcome") == outcome && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE } &&

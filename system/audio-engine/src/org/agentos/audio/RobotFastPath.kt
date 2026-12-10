@@ -711,6 +711,13 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
 
     // --- What the driver's worker reports ---
 
+    /**
+     * The provider holds the fall result [output]: true when its turn should be a recover note of its own rather than the reply bound
+     * to the output (see [MossLiveDriver]). Only while no stop came since its call ran, the rule [delivered] arms the guard by.
+     */
+    fun recoverTurn(output: Signal.Output): Boolean = output.reply && output.result.follow == RobotProtocol.Follow.Recover &&
+        synchronized(lock) { output.stopGeneration.let { it == null || own.unstopped(it) } }
+
     /** The provider holds the answer [output] and the model was asked to go on: watch that it does. */
     fun delivered(output: Signal.Output, now: Long) {
         val (generation, void) = synchronized(lock) { graceUntil = now + GRACE_MS; own.generation to (output.stopGeneration != null && !own.unstopped(output.stopGeneration)) }

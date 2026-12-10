@@ -158,6 +158,9 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
      * with it first (a provider that has to be asked for the model's next turn asks here), and the stall
      * guard watches that the model goes on. False when [callId] is not a robot answer waiting for this.
      */
+    /** A fall result whose turn is a recover note of its own ([RobotFastPath.recoverTurn]). */
+    fun recoverTurn(output: RobotFastPath.Signal.Output): Boolean = fast?.recoverTurn(output) == true
+
     fun confirmed(callId: String, then: (RobotFastPath.Signal.Output) -> Unit = {}): Boolean {
         val output = outputs.remove(callId) ?: return false
         then(output)

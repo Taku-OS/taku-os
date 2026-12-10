@@ -1108,7 +1108,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is MossWireProtocol.Event.ToolCall -> toolCall(event)
             is MossWireProtocol.Event.ToolCalls -> event.calls.forEach(::toolCall)
             // The provider holds a robot answer: ask the model to continue (it now sees the newest frames); the bridge watches that it does.
-            is MossWireProtocol.Event.ItemCreated -> if(!robot.confirmed(event.callId) { if(it.reply) send(MossWireProtocol.responseCreate(event.callId)) }) calls[event.callId]?.takeIf { it.sent }?.let {
+            // A fall is the exception: in a reply bound to the fall's output MOSS-Live never produced the robot_recover call (0 of 23 falls
+            // on the real service), while a fresh commentary turn did every time. So the fall gets its turn as a robot control note.
+            is MossWireProtocol.Event.ItemCreated -> if(!robot.confirmed(event.callId) { if(it.reply) send(robotReply(it)) }) calls[event.callId]?.takeIf { it.sent }?.let {
                 // A control receipt needs no spoken reply: asking for one would end the standby it confirms.
                 if(!it.control) send(MossWireProtocol.responseCreate(it.id))
                 // The spoken outcome of an async task follows; keep the connection until it starts.
@@ -1582,6 +1584,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(locked && !videoMasked) stopVideo("DEVICE_LOCKED", masked = true)
         else if(!locked && videoMasked && !videoStandby) videoCodec?.let { startVideo(videoWanted, it) }
     }
+
+    /** The turn the model gets for a robot answer the provider now holds (see the ItemCreated case). */
+    private fun robotReply(output: RobotFastPath.Signal.Output): String =
+        if(robot.recoverTurn(output)) MossWireProtocol.commentary(RobotProtocol.NUDGE_RECOVER)
+        else MossWireProtocol.responseCreate(output.callId)
 
     private fun sendVideo(frame: Work.Video) {
         if(!videoSending || frame.source != videoWanted || videoMasked || videoProtectedMasked) return
