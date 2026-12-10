@@ -203,7 +203,7 @@ class AssistantSession private constructor(private val context: Context, private
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
     endRequested = { endLiveTalk() },
-    robotMode = { withContext(Dispatchers.IO) { LiveRobotMode.active(LiveTalkSetup.readAudioSettings(context)) } },
+    audioSettings = { withContext(Dispatchers.IO) { LiveTalkSetup.readAudioSettings(context) } },
     robotFallback = { withContext(Dispatchers.IO) { LiveTalkSetup.stopRobot(context) } })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
@@ -625,7 +625,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   /**
    * `hot` or `cold` puts the open Live Talk session into that standby now; `wake` resumes the conversation.
-   * Returns once queued (MOSS-Live only, else `UNSUPPORTED_PROFILE`); the outcome is the snapshot's
+   * Returns once queued (only with a provider that has standby, else `UNSUPPORTED_PROFILE`); the outcome is the snapshot's
    * `standbyState` and `standbyReason`.
    */
   fun setLiveStandby(sessionId: String, mode: String) {

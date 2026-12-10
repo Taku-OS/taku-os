@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
+import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoSources, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
   liveViewfinderNote, liveViewfinderShown, liveViewfinderSize, nextVideoSource, toggleVideoSource} from './liveVideo.ts';
 import {chatText} from './chatText.ts';
 
@@ -32,12 +32,69 @@ test('a source chip turns its source on, and off again only when it is the one r
   }
 });
 
-test('video is offered only on an active, unmuted MOSS-Live connection', () => {
-  assert.equal(liveVideoSupported('moss-live', 'active', false), true);
-  assert.equal(liveVideoSupported('moss-live', 'active', true), false);
-  assert.equal(liveVideoSupported('moss-live', 'connecting', false), false);
-  assert.equal(liveVideoSupported('gemini-live', 'active', false), false);
-  assert.equal(liveVideoSupported(null, 'active', false), false);
+const liveState = (provider, videoSources, lifecycle = 'active', muted = false) => ({provider, lifecycle, muted, ...(videoSources ? {videoSources} : {})});
+
+test('video is offered only on an active, unmuted connection of a provider with a video source', () => {
+  // MOSS-Live: the same with the capability table and with a snapshot from before it.
+  for (const sources of [['screen', 'camera'], undefined]) {
+    assert.equal(liveVideoSupported(liveState('moss-live', sources)), true);
+    assert.equal(liveVideoSupported(liveState('moss-live', sources, 'active', true)), false);
+    assert.equal(liveVideoSupported(liveState('moss-live', sources, 'connecting')), false);
+  }
+  // Another provider has video exactly when the table says so.
+  assert.equal(liveVideoSupported(liveState('gemini-live', ['screen', 'camera'])), true);
+  assert.equal(liveVideoSupported(liveState('gemini-live', ['camera'])), true);
+  assert.equal(liveVideoSupported(liveState('gemini-live', ['camera'], 'active', true)), false);
+  assert.equal(liveVideoSupported(liveState('gemini-live', ['camera'], 'disconnected')), false);
+  assert.equal(liveVideoSupported(liveState('gemini-live', [])), false);
+  assert.equal(liveVideoSupported(liveState('fal-grok', [])), false);
+  // The table wins over the provider's name, also for MOSS-Live.
+  assert.equal(liveVideoSupported(liveState('moss-live', [])), false);
+  // Without the field: the rule from before the table.
+  assert.equal(liveVideoSupported(liveState('gemini-live')), false);
+  assert.equal(liveVideoSupported(liveState('fal-grok')), false);
+  assert.equal(liveVideoSupported(liveState(null)), false);
+  assert.equal(liveVideoSupported(null), false);
+  assert.equal(liveVideoSupported(undefined), false);
+});
+
+test('video sources come from the snapshot, in offer order, and fall back to the rule before the table', () => {
+  assert.deepEqual(liveVideoSources(liveState('gemini-live', ['camera', 'screen'])), ['screen', 'camera']);
+  assert.deepEqual(liveVideoSources(liveState('gemini-live', ['camera'])), ['camera']);
+  assert.deepEqual(liveVideoSources(liveState('gemini-live', ['screen', 'hologram'])), ['screen']);
+  assert.deepEqual(liveVideoSources(liveState('fal-grok', [])), []);
+  assert.deepEqual(liveVideoSources(liveState('moss-live')), ['screen', 'camera']);
+  assert.deepEqual(liveVideoSources(liveState('gemini-live')), []);
+  // A malformed field is no table.
+  assert.deepEqual(liveVideoSources({provider: 'moss-live', videoSources: 'camera'}), ['screen', 'camera']);
+  assert.deepEqual(liveVideoSources({provider: 'gemini-live', videoSources: null}), []);
+  assert.deepEqual(liveVideoSources(null), []);
+});
+
+test('a provider with one video source: the button toggles it, robot mode offers its chip', () => {
+  // Camera only: the button opens the camera and no chip repeats it; robot mode shows the Camera chip.
+  assert.equal(nextVideoSource('none', ['camera']), 'camera');
+  assert.equal(nextVideoSource('camera', ['camera']), 'none');
+  assert.deepEqual(liveVideoChips(false, ['camera']), []);
+  assert.deepEqual(liveVideoChips(true, ['camera']), ['camera']);
+  assert.equal(liveVideoLabel('none', true, ['camera']), 'liveVideoShareCamera');
+  assert.equal(liveVideoLabel('camera', true, ['camera']), 'liveVideoStop');
+  // Screen only: no Camera chip is offered.
+  assert.equal(nextVideoSource('none', ['screen']), 'screen');
+  assert.deepEqual(liveVideoChips(false, ['screen']), []);
+  assert.deepEqual(liveVideoChips(true, ['screen']), ['screen']);
+  assert.equal(liveVideoLabel('none', true, ['screen']), 'liveVideoShareScreen');
+  // Both (MOSS-Live, Gemini Live with the table): as without the argument.
+  assert.equal(nextVideoSource('none', ['screen', 'camera']), 'screen');
+  assert.equal(nextVideoSource('camera', ['screen', 'camera']), 'none');
+  assert.deepEqual(liveVideoChips(false, ['screen', 'camera']), ['camera']);
+  assert.deepEqual(liveVideoChips(true, ['screen', 'camera']), ['screen', 'camera']);
+  assert.equal(liveVideoLabel('none', true, ['screen', 'camera']), 'liveVideoShareScreen');
+  // No source: nothing to turn on, nothing offered.
+  assert.equal(nextVideoSource('none', []), 'none');
+  assert.deepEqual(liveVideoChips(true, []), []);
+  assert.equal(liveVideoLabel('none', false, []), 'liveVideoUnavailable');
+  for (const language of ['en', 'zh']) assert.ok(chatText(language)('liveVideoShareCamera'));
 });
 
 test('labels describe the next action', () => {

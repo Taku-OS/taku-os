@@ -136,6 +136,11 @@ internal data class LiveTalkSnapshot(
   val robotStopError: String? = null,
   /** Bumped by every engine report that the camera is starting or running: a viewfinder lends its surface again. */
   val cameraEpoch: Long = 0,
+  /**
+   * The video sources [provider]'s engine driver accepts (`screen`, `camera`, in that order), from
+   * Taku Audio's capability table; empty for a provider without video and before the provider is known.
+   */
+  val videoSources: List<String> = emptyList(),
 ) {
   val open get() = lifecycle != "closed"
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
@@ -159,6 +164,7 @@ internal data class LiveTalkSnapshot(
     .put("standbyReason", standbyReason ?: JSONObject.NULL)
     .put("robot", robot?.json() ?: JSONObject.NULL).put("robotMode", robotMode)
     .put("robotStopError", robotStopError ?: JSONObject.NULL).put("cameraEpoch", cameraEpoch)
+    .put("videoSources", JSONArray(videoSources))
 }
 
 internal class LiveTalk(
@@ -175,10 +181,11 @@ internal class LiveTalk(
    */
   private val endRequested: (() -> Unit)? = null,
   /**
-   * Whether Taku Audio's robot mode is on (enabled, endpoint and token set, MOSS-Live selected), read
-   * once per entry beside the connection. A robot-mode conversation opens with the back camera.
+   * Taku Audio's settings read (null when it did not answer), made once per entry beside the
+   * connection. It says whether robot mode is on ([LiveRobotMode]; such a conversation opens with the
+   * back camera) and what each Live provider can do ([LiveProviderCapabilities]).
    */
-  private val robotMode: suspend () -> Boolean = { false },
+  private val audioSettings: suspend () -> JSONObject? = { null },
   /**
    * Taku Audio's own emergency stop (its provider's `robot` `stop`): the envelope it answered
    * (`ok` with `result`, or `code`), null when it did not answer. Used when this conversation's
@@ -303,8 +310,13 @@ internal class LiveTalk(
      * default, which is the back camera in robot mode (decided from each entry's read, never stored here).
      */
     var videoIntent: String? = null
-    /** This entry's robot mode read (see [robotMode]); the engine open waits for it, briefly. */
+    /** This entry's robot mode, from its [audioSettings] read; the engine open waits for it, briefly. */
     var robotProbe: kotlinx.coroutines.Deferred<Boolean>? = null
+    /**
+     * The latest [audioSettings] read that answered in this conversation: its capability table decides
+     * what the provider can do. Null until one answers, which is an older Taku Audio's rule ([capabilities]).
+     */
+    var audioSettings: JSONObject? = null
     /** Emergency stops awaiting the engine's reply, by IPC id: null for a lifecycle stop, else the caller's waiter (null on success, else the error code). */
     val robotStops = HashMap<String, kotlinx.coroutines.CompletableDeferred<String?>?>()
     /** When the robot was last reported to start moving (elapsed realtime). */
@@ -389,7 +401,7 @@ internal class LiveTalk(
       prior.reconnecting = false
       prior.timing = ConnectTiming(entry)
       probeRobot(prior)
-      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null, standby = "active", wakeMode = null, wakeWord = null, standbyReason = null,
+      update(prior) { it.copy(lifecycle = "connecting", provider = null, videoSources = emptyList(), error = null, setup = null, standby = "active", wakeMode = null, wakeWord = null, standbyReason = null,
         connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
       return
     }
@@ -406,14 +418,26 @@ internal class LiveTalk(
   private fun probeRobot(s: Session) {
     s.robotProbe?.cancel()
     s.robotProbe = scope.async {
-      val on = try { robotMode() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { false }
+      val settings = try { audioSettings() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
       if (!isActive) throw CancellationException()
+      // A read that did not answer is robot mode off; the capability table an earlier entry read stays.
+      val on = LiveRobotMode.active(settings)
+      if (settings != null) s.audioSettings = settings
       // This entry's answer replaces the last one; a robot link the engine has reported keeps the mode on.
       val mode = on || s.view.robot != null
-      if (session === s && s.view.open && s.view.robotMode != mode) update(s) { it.copy(robotMode = mode) }
+      val sources = capabilities(s).videoSources
+      if (session === s && s.view.open && (s.view.robotMode != mode || s.view.videoSources != sources))
+        update(s) { it.copy(robotMode = mode, videoSources = sources) }
       on
     }
   }
+
+  /**
+   * What this conversation's provider can do, by Taku Audio's capability table. Before the settings
+   * read answers (slow, failed, or an older Taku Audio without the table) it is the rule from before
+   * the table existed; before the engine names the provider, nothing.
+   */
+  private fun capabilities(s: Session): LiveProviderCapabilities = LiveProviderCapabilities.from(s.audioSettings, s.view.provider)
 
   /** Robot mode as read for this entry; false until the read has finished. */
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -733,9 +757,9 @@ internal class LiveTalk(
     s.handoffTextId = null
     if (text != null) recoverHandoff(text)
     val provider = s.view.provider
-    // MOSS-Live retries inside the Audio Engine with the audio route and foreground service held, and
-    // reports `reconnecting` meanwhile; when it closes, its own retries are already used up.
-    val retryable = code in AUTO_RETRY_ERRORS && provider !in ENGINE_RECONNECT_PROVIDERS && s.everConnected && !s.view.muted &&
+    // A driver that reconnects by itself retries inside the Audio Engine with the audio route and foreground
+    // service held, and reports `reconnecting` meanwhile; when it closes, its own retries are already used up.
+    val retryable = code in AUTO_RETRY_ERRORS && !capabilities(s).engineReconnect && s.everConnected && !s.view.muted &&
       s.reconnectAttempts < MAX_AUTO_RECONNECT
     s.reconnecting = retryable
     if (retryable) {
@@ -802,7 +826,7 @@ internal class LiveTalk(
           s.timing.engineOpen = result.optJSONObject("connectTiming")
           val provider = (result.opt("profileId") as? String)?.takeIf(String::isNotBlank)
             ?: return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
-          update(s) { it.copy(provider = provider) }
+          update(s) { it.copy(provider = provider, videoSources = LiveProviderCapabilities.from(s.audioSettings, provider).videoSources) }
           syncInitialMute(s, engine)
         }
         s.muteId -> if (!ok) disconnect(s, code)
@@ -965,7 +989,7 @@ internal class LiveTalk(
       // The engine started reconnecting an established conversation by itself. Notes it accepted but
       // had not sent yet died with the old connection, so every task's progress is shared again once
       // connected (the regular poll sends it once); replies to notes from before do not roll anything back.
-      if (phase in ENGINE_RECONNECT_PHASES && s.view.provider in ENGINE_RECONNECT_PROVIDERS &&
+      if (phase in ENGINE_RECONNECT_PHASES && capabilities(s).engineReconnect &&
         s.view.lifecycle == "active" && s.view.connection.phase !in ENGINE_RECONNECT_PHASES) {
         s.progressNotes.clear()
         (listOfNotNull(s.task) + s.background).forEach { task ->
@@ -976,7 +1000,7 @@ internal class LiveTalk(
       }
       // A conversation the engine reconnected by itself is ready again: results its old connection
       // could not confirm are announced now, the ordinary way.
-      val reconnected = phase == "connected" && s.view.provider in ENGINE_RECONNECT_PROVIDERS &&
+      val reconnected = phase == "connected" && capabilities(s).engineReconnect &&
         s.view.lifecycle == "active" && s.view.connection.phase in ENGINE_RECONNECT_PHASES
       update(s) {
         val retrying = s.reconnecting && phase != "connected"
@@ -1493,7 +1517,9 @@ internal class LiveTalk(
     val s = session ?: return
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
     if (!s.connected || s.view.muted) throw AssistantException("LIVE_CONNECTING", "Resume Live Talk before sharing video")
-    if (s.view.provider !in VIDEO_PROVIDERS) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
+    val provider = capabilities(s)
+    if (!provider.accepts(source)) throw AssistantException("VIDEO_UNSUPPORTED",
+      if (provider.accepts("none")) "The selected Live Talk provider does not support $source video" else "The selected Live Talk provider does not support video")
     s.videoIntent = source
     if (source != "none") s.client?.promoteForeground()
     // Reflect switching immediately so GUI and Agent see feedback without waiting for MediaCodec or camera setup.
@@ -1586,10 +1612,13 @@ internal class LiveTalk(
     }
   }
 
-  /** Keeps MOSS-Live silently informed about actual screen or camera visibility without prompting speech. */
+  /**
+   * Keeps the model silently informed about actual screen or camera visibility without prompting
+   * speech, with providers that take silent context.
+   */
   private fun noteVideo(s: Session, video: LiveVideoView) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby != "active") return
+    if (!s.connected || s.view.muted || !capabilities(s).silentContext || s.view.standby != "active") return
     if (video.phase == "switching" || video.reason == "STANDBY" || video.reason == "RECONNECTING") return
     val key = "${video.source}:${video.active}:${video.masked}:${video.phase}:${video.reason.orEmpty()}"
     if (s.lastNotedVideo == key) return
@@ -1609,11 +1638,11 @@ internal class LiveTalk(
   /**
    * Background task progress (both state transitions and live execution steps) reaches the model
    * as silent context that never prompts it to speak, so a running task stays current without
-   * interrupting the conversation. Only MOSS-Live supports it.
+   * interrupting the conversation. Only providers that take silent context get it.
    */
   private fun noteProgress(s: Session, task: Task) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
+    if (!s.connected || s.view.muted || !capabilities(s).silentContext) return
     // Cold standby is disconnected on purpose; progress is shared again after it wakes.
     if (s.view.standby == "cold_standby") return
     // The engine is reconnecting by itself: nothing reaches the model now. The next poll after it is
@@ -1701,7 +1730,7 @@ internal class LiveTalk(
 
   private fun noteLock(s: Session) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby == "cold_standby") return
+    if (!s.connected || s.view.muted || !capabilities(s).silentContext || s.view.standby == "cold_standby") return
     send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", if (s.view.lockScreenMode)
       "The phone is now locked. Conversation, task status and history still work. Do not delegate phone actions (submit, steer, cancel, confirm) or turn on screen or camera sharing; ask the user to unlock first."
       else "The phone is unlocked again. Normal delegation is available."))
@@ -1736,7 +1765,8 @@ internal class LiveTalk(
    * On every ready connection (first connect, engine reconnect, cold standby wake): the preloaded
    * turns this connection did not open with, and the tasks of this session, as silent context.
    * Every provider keeps what it was told in its own session; a fresh provider session gets it again
-   * here. Only MOSS-Live has `status`/`history`, so only it hears the task list.
+   * here. The task list is for a model that follows its tasks through silent context (and asks
+   * `status`/`history` about them), so only a provider that takes silent context hears it.
    */
   private fun restoreContext(s: Session) {
     val engine = s.engineId ?: return
@@ -1753,7 +1783,7 @@ internal class LiveTalk(
       }
     }
     val tasks = (s.completed + s.background + listOfNotNull(s.task)).filter { it.receipt?.taskId != null }
-    if (tasks.isNotEmpty() && s.view.provider in VIDEO_PROVIDERS) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
+    if (tasks.isNotEmpty() && capabilities(s).silentContext) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
       "${it.receipt?.taskId}: ${it.state.replace('_', ' ')}"
     }.take(CONTEXT_CHUNK))
     for (note in notes) send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", note)) ?: return
@@ -1849,15 +1879,15 @@ internal class LiveTalk(
   }
 
   /**
-   * Sends a `status` reply. With MOSS-Live, finished results it carries are held from announcements
-   * until the provider confirms the reply (see [StatusOffer]); other providers send no confirmation, so
-   * their results are still announced afterwards.
+   * Sends a `status` reply. With a provider that takes silent context, finished results it carries are
+   * held from announcements until the provider confirms the reply (see [StatusOffer]); other providers
+   * send no confirmation, so their results are still announced afterwards.
    */
   private fun statusReply(s: Session, callId: String, summary: StatusSummary) {
     // Only results the reply carries whole count as reported once confirmed; a shortened one is still announced.
     val delivered = summary.complete.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
     val id = toolReply(s, callId, "status", summary.text) ?: return
-    if (delivered.isEmpty() || s.view.provider !in VIDEO_PROVIDERS) return
+    if (delivered.isEmpty() || !capabilities(s).silentContext) return
     holdOffer(s, id, StatusOffer(callId, delivered))
   }
 
@@ -2133,7 +2163,7 @@ internal class LiveTalk(
     require(mode in setOf("hot", "cold", "wake"))
     val s = session ?: return
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
-    if (s.view.provider !in STANDBY_PROVIDERS) throw AssistantException("UNSUPPORTED_PROFILE", "The selected Live Talk provider does not support standby")
+    if (!capabilities(s).standby) throw AssistantException("UNSUPPORTED_PROFILE", "The selected Live Talk provider does not support standby")
     if (s.view.muted) throw AssistantException("MIC_MUTED", "Resume the microphone first")
     if (callId == null && mode != "wake") {
       val reached = s.view.standby == if (mode == "hot") "hot_standby" else "cold_standby"
@@ -2230,20 +2260,14 @@ internal class LiveTalk(
     val VIDEO_SOURCES = setOf("none", "screen", "camera")
     /** Robot states and stop reasons on the wire: one short lowercase word. */
     private val ROBOT_WORD = Regex("[a-z_]{1,32}")
-    /** How long the engine open waits for the robot mode read before using the default video. */
+    /** How long the engine open waits for the Taku Audio settings read (robot mode) before using the default video. */
     private const val ROBOT_PROBE_MS = 1_500L
     /** How long an emergency stop waits for the engine session's answer before Taku Audio's own stop is asked. */
     private const val ROBOT_STOP_REPLY_MS = 1_500L
     /** A reported motion holds announcements at most this long: the provider waits 120 s for a tool call. */
     private const val ROBOT_HOLD_MS = 120_000L
-    /** Providers whose engine driver accepts video and silent context. */
-    private val VIDEO_PROVIDERS = setOf("moss-live")
-    /** Providers whose engine driver implements hot and cold standby. */
-    private val STANDBY_PROVIDERS = setOf("moss-live")
     /** Connection phases during which an engine-side reconnect is still in progress. */
     private val ENGINE_RECONNECT_PHASES = setOf("connecting", "handshaking", "reconnecting")
-    /** Providers whose Audio Engine driver reconnects by itself; Live Talk only shows its state. */
-    private val ENGINE_RECONNECT_PROVIDERS = setOf("moss-live")
     const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (MOSS-Live, Grok Voice via fal, or Google Gemini Live)."
     private const val RESPONSE_GRACE_MS = 8_000L
     /** A polite stop lets its receipt reach the model before Live Talk closes; never longer. */

@@ -3,17 +3,37 @@ import type {LiveRobotState, LiveTalkState, LiveVideoState} from './useLiveTalk'
 
 export type LiveVideoSource = 'none' | 'screen' | 'camera';
 
-/** The video button toggles screen sharing on, and whatever is being shared (screen or camera) off. */
-export function nextVideoSource(current: LiveVideoSource): LiveVideoSource {
-  return current === 'none' ? 'screen' : 'none';
+export type LiveVideoSources = ('screen' | 'camera')[];
+const ALL_SOURCES: LiveVideoSources = ['screen', 'camera'];
+
+/**
+ * The video sources this conversation's provider accepts, in the order they are offered: the
+ * snapshot's `videoSources`, which is Taku Audio's capability table. A snapshot without the field
+ * follows the rule from before the table existed (MOSS-Live has both, nobody else has video).
+ */
+export function liveVideoSources(state: Pick<LiveTalkState, 'provider' | 'videoSources'> | null | undefined): LiveVideoSources {
+  if (!state) return [];
+  if (Array.isArray(state.videoSources)) return ALL_SOURCES.filter(source => state.videoSources!.includes(source));
+  return state.provider === 'moss-live' ? ALL_SOURCES : [];
+}
+
+/** The source the video button turns on: the screen, or the camera with a provider that only takes the camera. */
+function buttonSource(sources: LiveVideoSources): 'screen' | 'camera' | null {
+  return sources.includes('screen') ? 'screen' : sources[0] ?? null;
+}
+
+/** The video button toggles its source (screen sharing where supported) on, and whatever is being shared off. */
+export function nextVideoSource(current: LiveVideoSource, sources: LiveVideoSources = ALL_SOURCES): LiveVideoSource {
+  return current === 'none' ? buttonSource(sources) ?? 'none' : 'none';
 }
 
 /**
- * The source chips under the video status. The video button already shares the screen, so a plain
- * conversation only gains the Camera chip; robot mode, which opens with the camera, offers both.
+ * The source chips under the video status, among the [sources] the provider accepts. The video
+ * button already turns its own source on (the screen), so a plain conversation only gains the other
+ * one (Camera); robot mode, which opens with the camera, offers every source.
  */
-export function liveVideoChips(robotMode: boolean | null | undefined): ('screen' | 'camera')[] {
-  return robotMode ? ['screen', 'camera'] : ['camera'];
+export function liveVideoChips(robotMode: boolean | null | undefined, sources: LiveVideoSources = ALL_SOURCES): LiveVideoSources {
+  return robotMode ? sources : sources.filter(source => source !== buttonSource(sources));
 }
 
 /** A source chip turns its own source on, or off again when it is the one running. */
@@ -21,15 +41,16 @@ export function toggleVideoSource(chip: 'screen' | 'camera', video: LiveVideoSta
   return video?.source === chip && video.phase !== 'error' ? 'none' : chip;
 }
 
-/** Video is offered only by providers whose engine driver streams frames, on a live, unmuted connection. */
-export function liveVideoSupported(provider: string | null | undefined, lifecycle: string | undefined, muted: boolean | undefined): boolean {
-  return provider === 'moss-live' && lifecycle === 'active' && !muted;
+/** Video is offered only by providers whose engine driver accepts a video source, on a live, unmuted connection. */
+export function liveVideoSupported(state: Pick<LiveTalkState, 'provider' | 'videoSources' | 'lifecycle' | 'muted'> | null | undefined): boolean {
+  return liveVideoSources(state).length > 0 && state?.lifecycle === 'active' && !state.muted;
 }
 
 /** Accessibility label key describing what the next press does. */
-export function liveVideoLabel(current: LiveVideoSource, supported: boolean) {
+export function liveVideoLabel(current: LiveVideoSource, supported: boolean, sources: LiveVideoSources = ALL_SOURCES) {
   if (!supported) return 'liveVideoUnavailable' as const;
-  return current === 'none' ? 'liveVideoShareScreen' as const : 'liveVideoStop' as const;
+  if (current !== 'none') return 'liveVideoStop' as const;
+  return buttonSource(sources) === 'camera' ? 'liveVideoShareCamera' as const : 'liveVideoShareScreen' as const;
 }
 
 /**

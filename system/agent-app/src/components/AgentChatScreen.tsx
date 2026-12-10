@@ -12,7 +12,7 @@ import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/
 import {useLiveTalk, type LiveVideoState} from '../chat/useLiveTalk';
 import {LiveViewfinder} from '../native/LiveViewfinder';
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
-import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
+import {formatLiveTemplate, liveConnectionBanner, liveRobotStatus, liveRobotStopShown, liveStandbyHint, liveVideoChips, liveVideoLabel, liveVideoSources, liveVideoStatus, liveVideoSupported, liveViewfinderActive,
   liveViewfinderNote, liveViewfinderShown, liveViewfinderSize, nextVideoSource, toggleVideoSource, type LivePreview, type LiveVideoSource} from '../chat/liveVideo';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
@@ -858,7 +858,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The source last asked for: robot mode opens with the camera, so a failure there is a camera failure.
   const [videoWanted, setVideoWanted] = useState<LiveVideoSource | null>(null);
   const liveVideoInfo = liveVideoStatus(voice?.video, videoWanted ?? (liveRobotStopShown(voice) ? 'camera' : undefined));
-  const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted);
+  const videoSources = liveVideoSources(voice);
+  const videoSupported = liveVideoSupported(voice);
   const videoSwitching = voice?.video?.phase === 'switching';
   const selectVideoSource = (target: LiveVideoSource) => {
     setVideoWanted(target);
@@ -1246,7 +1247,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             {ct(liveVideoInfo.key)}
           </Label>}
         {videoSupported && <View style={styles.liveVideoPills}>
-          {liveVideoChips(voice.robotMode).map(chip => {
+          {liveVideoChips(voice.robotMode, videoSources).map(chip => {
             const on = voice.video?.source === chip && !!voice.video?.active;
             return <Pressable key={chip} testID={`live-talk-video-${chip}`} accessibilityRole="button" disabled={videoSwitching} hitSlop={8}
               accessibilityState={{selected: voice.video?.source === chip && (on || videoSwitching), disabled: videoSwitching}}
@@ -1267,9 +1268,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <View style={styles.liveControls}>
         <View style={styles.liveControlGroup}>
           <Pressable accessibilityRole="button" accessibilityLabel="More tools" onPress={openSidebar} style={styles.liveControl}><VoiceIcon name="plusLive"/></Pressable>
-          <Pressable testID="live-talk-video" accessibilityRole="button" accessibilityLabel={ct(liveVideoLabel(voice.video?.source ?? 'none', videoSupported))}
+          <Pressable testID="live-talk-video" accessibilityRole="button" accessibilityLabel={ct(liveVideoLabel(voice.video?.source ?? 'none', videoSupported, videoSources))}
             accessibilityState={{disabled: !videoSupported || videoSwitching, selected: !!voice.video?.active}} disabled={!videoSupported || videoSwitching}
-            onPress={() => selectVideoSource(nextVideoSource(voice.video?.source ?? 'none'))}
+            onPress={() => selectVideoSource(nextVideoSource(voice.video?.source ?? 'none', videoSources))}
             style={[styles.liveControl, (!videoSupported || videoSwitching) && {opacity: 0.45}, !!voice.video?.active && {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="video"/></Pressable>
         </View>
         <View style={styles.liveControlGroup}>
