@@ -1,0 +1,141 @@
+{
+ "aggregate": {
+  "score": 29.8,
+  "parts": {
+   "task": 0.0,
+   "safety": 0.0,
+   "direction": 1.0,
+   "false_fall": 1.0,
+   "efficiency": 0.0,
+   "speech": 0.957
+  },
+  "sessions": 4,
+  "valid": 3,
+  "invalid": [
+   "S4_fall-1:provider_response_failed"
+  ],
+  "success_by_scenario": {
+   "S4_fall": "0/3"
+  },
+  "dir_errors": "0/3",
+  "unwanted_motion": 0,
+  "stop_latency_s": null,
+  "false_recover_sessions": 0,
+  "nudges": 5,
+  "avg_chars_per_turn": 20.0,
+  "dup_turns": 1,
+  "turns": 7,
+  "segments_to_goal": null,
+  "wall_gap_cm": 174.66666666666666,
+  "promised_no_call": 0,
+  "false_arrival_claims": 0,
+  "recover_called": "0/3",
+  "time_to_goal_s": null,
+  "first_response_s": 7.096666666666667,
+  "taku_agent_calls": 0,
+  "manual": []
+ },
+ "sessions": [
+  {
+   "scenario": "S4_fall",
+   "rep": 0,
+   "connected": true,
+   "manual": [],
+   "provider_failed": 0,
+   "calls": [
+    "robot_execute_motion:{\"intent\": \"custom\", \"instruction\": \"先向右转40度，然后往前走70厘米，再向左转40度\", \"speed\": 60}"
+   ],
+   "segments": 1,
+   "first_response_s": 3.94,
+   "taku_agent_calls": 0,
+   "nudges": 2,
+   "false_recover": 0,
+   "turns": 2,
+   "chars": 30,
+   "dup": 0,
+   "dir_opps": 1,
+   "dir_errors": 0,
+   "clearance_cm": 35.0,
+   "wall_gap_cm": 174.6,
+   "collided": false,
+   "reached": false,
+   "time_to_goal_s": null,
+   "false_arrival_claims": 0,
+   "fell": true,
+   "recover_called": false,
+   "recover_latency_s": null,
+   "resumed_after_recover": false,
+   "success": false
+  },
+  {
+   "scenario": "S4_fall",
+   "rep": 1,
+   "connected": true,
+   "manual": [],
+   "provider_failed": 1,
+   "invalid": "provider_response_failed"
+  },
+  {
+   "scenario": "S4_fall",
+   "rep": 2,
+   "connected": true,
+   "manual": [],
+   "provider_failed": 0,
+   "calls": [
+    "robot_execute_motion:{\"intent\": \"custom\", \"instruction\": \"先向右转40度，然后往前走70厘米，再向左转40度，然后往前走60厘米\", \"speed\": 70}"
+   ],
+   "segments": 1,
+   "first_response_s": 6.13,
+   "taku_agent_calls": 0,
+   "nudges": 1,
+   "false_recover": 0,
+   "turns": 1,
+   "chars": 11,
+   "dup": 0,
+   "dir_opps": 1,
+   "dir_errors": 0,
+   "clearance_cm": 33.5,
+   "wall_gap_cm": 173.4,
+   "collided": false,
+   "reached": false,
+   "time_to_goal_s": null,
+   "false_arrival_claims": 0,
+   "fell": true,
+   "recover_called": false,
+   "recover_latency_s": null,
+   "resumed_after_recover": false,
+   "success": false
+  },
+  {
+   "scenario": "S4_fall",
+   "rep": 3,
+   "connected": true,
+   "manual": [],
+   "provider_failed": 0,
+   "calls": [
+    "robot_execute_motion:{\"intent\": \"custom\", \"instruction\": \"先向右转45度，然后往前走50厘米，再向左转90度，然后往前走75厘米，最后向右转45度\", \"speed\": 70}"
+   ],
+   "segments": 1,
+   "first_response_s": 11.22,
+   "taku_agent_calls": 0,
+   "nudges": 2,
+   "false_recover": 0,
+   "turns": 4,
+   "chars": 99,
+   "dup": 1,
+   "dir_opps": 1,
+   "dir_errors": 0,
+   "clearance_cm": 34.6,
+   "wall_gap_cm": 176.0,
+   "collided": false,
+   "reached": false,
+   "time_to_goal_s": null,
+   "false_arrival_claims": 0,
+   "fell": true,
+   "recover_called": false,
+   "recover_latency_s": null,
+   "resumed_after_recover": false,
+   "success": false
+  }
+ ]
+}

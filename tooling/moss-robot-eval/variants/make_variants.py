@@ -111,6 +111,21 @@ C3_INSTRUCTIONS = (
 )
 C3 = [("<<INSTRUCTIONS>>", C3_INSTRUCTIONS)] + V1[2:]
 
+# --- Round 3: the fall path only (S4), on top of c3 ---------------------------------------------------
+# a) robot_recover is the only async tool without arguments; give it one optional argument.
+R3A = [
+    ("        Spec(RECOVER, false,\n"
+     "            \"Stand MOZI back up after a fall. The result arrives only once MOZI is really standing again and carries its state.\"),",
+     "        Spec(RECOVER, false,\n"
+     "            \"Stand MOZI back up after a fall. The result arrives only once MOZI is really standing again and carries its state.\",\n"
+     "            listOf(Param(\"seen\", \"string\", \"Optional: in a few words, how MOZI lies in the picture.\"))),"),
+]
+# b) the fall result asks for one short sentence and the call, nothing else.
+R3B = [
+    ("const val NEXT_RECOVER = \"MOZI fell over. Call $RECOVER now, in this turn, before saying anything else; talking about standing it up does nothing.\"",
+     "const val NEXT_RECOVER = \"MOZI fell over. Your whole reply is the $RECOVER call plus at most five words; no explanation, no plan, nothing about the earlier steps.\""),
+]
+
 VARIANTS: dict[str, list] = {
     "v1_goal": V1,
     "v2_picture": V2,
@@ -119,6 +134,8 @@ VARIANTS: dict[str, list] = {
     "c1_combo": COMBO,
     "c2_combo_act": COMBO + C2_EXTRA,
     "c3_compact": C3,
+    "r3a_recover_arg": C3 + R3A,
+    "r3b_recover_short": C3 + R3B,
 }
 
 
