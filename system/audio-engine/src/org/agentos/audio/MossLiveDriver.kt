@@ -1177,12 +1177,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         when(command) {
             is LiveAudioCommand.Text -> {
-                // MOSS-Live has no user text input; typed text reaches the model as spoken-reply context.
+                // MOSS-Live has no user text input; short typed text goes in commentary, while longer
+                // messages persist the complete text via ordered thinking parts before a short commentary cue.
+                if(command.text.length > 12000) throw AudioFailure("QUEUE_BACKLOG", "Live transcript exceeds capacity")
                 output?.let { stopTurn(it.runId, it.turnId) }
-                val turn = newInput()
-                appendText(turn.text, command.text)
-                finalizeInput()
-                send(MossWireProtocol.typedUserCommentary(command.text))
+                if(MossWireProtocol.typedUserEvents(command.text).all { send(it) }) {
+                    val turn = newInput()
+                    appendText(turn.text, command.text)
+                    finalizeInput()
+                }
             }
             is LiveAudioCommand.Result -> {
                 // Server-driven turn-taking: announce at any quiet gap, not only right after the confirming input.

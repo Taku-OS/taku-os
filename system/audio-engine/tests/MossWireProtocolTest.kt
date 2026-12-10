@@ -116,10 +116,41 @@ fun main() {
     check(item.getString("type") == "function_call_output" && item.getString("call_id") == "call-1" && json(item.getString("output")).getString("state") == "accepted", "tool output item")
     check(json(MossWireProtocol.responseCreate("call-1")).getJSONObject("response").getJSONArray("call_ids").getString(0) == "call-1", "response.create continues the call")
     check(json(MossWireProtocol.commentary("y".repeat(5000))).getString("content").length == MossWireProtocol.APPEND_CHARS, "commentary bounded")
-    val typedText = json(MossWireProtocol.typedUserCommentary("帮我查一下手机里装的计算器是什么版本")).getString("content")
+    // CON-628 M1: typed user messages deliver complete text at every allowed length up to 12,000 chars.
+    val shortTypedEvents = MossWireProtocol.typedUserEvents("帮我查一下手机里装的计算器是什么版本").map(::json)
+    check(shortTypedEvents.size == 1 && shortTypedEvents[0].getString("action") == "session.commentary.append", "short typed message stays a single commentary event")
+    val typedText = shortTypedEvents[0].getString("content")
     check(typedText.contains("taku_agent_submit") && typedText.contains("taku_agent") &&
         typedText.contains("instead of guessing") && typedText.contains("帮我查一下手机里装的计算器是什么版本"), "typed commentary preserves tool-calling intent")
-    check(json(MossWireProtocol.typedUserCommentary("z".repeat(5000))).getString("content").length == MossWireProtocol.APPEND_CHARS, "typed commentary bounded")
+    val constraintTail = "只查版本，不要更新或卸载任何应用。"
+    val exactShortFit = "a".repeat(1839 - constraintTail.length) + constraintTail
+    val exactShortEvents = MossWireProtocol.typedUserEvents(exactShortFit).map(::json)
+    check(exactShortEvents.size == 1 && exactShortEvents[0].getString("action") == "session.commentary.append" &&
+        exactShortEvents[0].getString("content").length == MossWireProtocol.APPEND_CHARS &&
+        exactShortEvents[0].getString("content").endsWith(constraintTail), "1839-char typed message fits in one commentary without truncation")
+    for (length in listOf(1840, 1867, 1951, 1952, 2000, 2400, 12000)) {
+        val body = "x".repeat(length - constraintTail.length) + constraintTail
+        val events = MossWireProtocol.typedUserEvents(body).map(::json)
+        check(events.size >= 2 && events.all { it.getString("content").length <= MossWireProtocol.APPEND_CHARS }, "typed events bounded at $length")
+        val thinkingEvents = events.dropLast(1)
+        val cueEvent = events.last()
+        check(thinkingEvents.all { it.getString("action") == "session.thinking.append" }, "typed body persisted as thinking parts at $length")
+        check(cueEvent.getString("action") == "session.commentary.append" &&
+            cueEvent.getString("content").contains("taku_agent_submit") &&
+            cueEvent.getString("content").contains("taku_agent") &&
+            cueEvent.getString("content").contains("instead of guessing"), "long typed cue preserves tool-calling intent at $length")
+        val reassembled = thinkingEvents.joinToString("") { it.getString("content").replace(Regex("^\\[part \\d+/\\d+] "), "") }
+        check(reassembled == "The user typed this message instead of speaking:\n$body" && reassembled.endsWith(constraintTail),
+            "full $length-char typed message including tail arrives intact")
+    }
+    // Surrogate pair crossing the multi-part chunk boundary must never split.
+    val surrogateBody = "a".repeat(1926) + "😀".repeat(20) + constraintTail
+    val surrogateEvents = MossWireProtocol.typedUserEvents(surrogateBody).map(::json)
+    val surrogateThinking = surrogateEvents.dropLast(1)
+    check(surrogateThinking.all { it.getString("content").length <= MossWireProtocol.APPEND_CHARS &&
+        !Character.isHighSurrogate(it.getString("content").last()) }, "surrogate pair not split across typed thinking parts")
+    val surrogateJoined = surrogateThinking.joinToString("") { it.getString("content").replace(Regex("^\\[part \\d+/\\d+] "), "") }
+    check(surrogateJoined == "The user typed this message instead of speaking:\n$surrogateBody", "surrogate typed body intact")
     check(json(MossWireProtocol.thinking("progress")).getString("action") == "session.thinking.append", "silent context")
     val shortNotice = json(MossWireProtocol.taskResultCommentary("小红书已打开")).getString("content")
     check(shortNotice.contains("小红书已打开") && shortNotice.contains("4 to 8 words"), "short task result included directly in commentary")

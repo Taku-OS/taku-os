@@ -391,16 +391,61 @@ fun main() {
     check(!cue.contains("did not finish") && !cue.contains(body)) { "cue guessed failure or carried the long body: $cue" }
   }
   println("PASS R9-M2/M3: task results keep their full text in context and get a neutral cue, regardless of wording")
-  // CON-628: live-text commentary must preserve delegation intent rather than prompting a direct guessed reply.
+  // CON-628: live-text commentary preserves delegation intent and delivers full text without tail truncation.
   val typedDriver = readyDriver()
+  liveEvents.clear()
   typedDriver.live(LiveAudioCommand.Text("帮我查一下手机里装的计算器是什么版本"))
   typedDriver.drain()
   val typedCommentary = typedDriver.sent().lastOrNull { it.optString("action") == "session.commentary.append" }?.getString("content").orEmpty()
+  check(typedDriver.sent().none { it.optString("action") == "session.thinking.append" }) { "short typed text should stay one commentary frame" }
   check(typedCommentary.contains("taku_agent_submit") && typedCommentary.contains("taku_agent") &&
     typedCommentary.contains("instead of guessing") && typedCommentary.contains("帮我查一下手机里装的计算器是什么版本")) {
     "typed commentary=$typedCommentary"
   }
-  println("PASS CON-628: LiveAudioCommand.Text preserves tool-calling delegation guidance")
+  check(liveEvents.filterIsInstance<LiveAudioEvent.Input>().lastOrNull()?.let { it.final && it.text == "帮我查一下手机里装的计算器是什么版本" } == true) {
+    "short typed final input missing"
+  }
+  val con628Tail = "只查版本，不要更新或卸载任何应用。"
+  for (length in listOf(1867, 5000)) {
+    val longTypedDriver = readyDriver()
+    liveEvents.clear()
+    val prefixLen = length - con628Tail.length
+    val longBody = "请检查本机计算器。".repeat(prefixLen / 9) + "a".repeat(prefixLen % 9) + con628Tail
+    check(longBody.length == length) { "length=${longBody.length}" }
+    longTypedDriver.live(LiveAudioCommand.Text(longBody))
+    longTypedDriver.drain()
+    val sentFrames = longTypedDriver.sent()
+    val thinkingParts = sentFrames.filter { it.optString("action") == "session.thinking.append" }.map { it.getString("content") }
+    val cue = sentFrames.lastOrNull { it.optString("action") == "session.commentary.append" }?.getString("content").orEmpty()
+    check(thinkingParts.isNotEmpty() && thinkingParts.all { it.length <= MossWireProtocol.APPEND_CHARS }) { "thinking parts invalid for $length" }
+    val joined = thinkingParts.joinToString("") { it.replace(Regex("^\\[part \\d+/\\d+] "), "") }
+    check(joined == "The user typed this message instead of speaking:\n$longBody" && joined.endsWith(con628Tail)) {
+      "long typed text lost tail at $length: tail=${joined.takeLast(40)}"
+    }
+    check(cue.contains("taku_agent_submit") && cue.contains("taku_agent") && cue.contains("instead of guessing")) {
+      "long typed cue=$cue"
+    }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Input>().lastOrNull()?.let { it.final && it.text == longBody } == true) {
+      "long typed final input mismatch at $length"
+    }
+  }
+  // Failure consistency (T4/T7): if a multi-part send fails mid-way, commentary is not sent and local input history is not finalized.
+  val failTypedDriver = readyDriver()
+  liveEvents.clear()
+  val failSocket = failTypedDriver.get("socket") as WebSocket
+  var sendCalls = 0
+  failSocket.onSend = { ++sendCalls == 1 }
+  val failLongBody = "请核对本机设置。".repeat(300) + con628Tail
+  failTypedDriver.live(LiveAudioCommand.Text(failLongBody))
+  val sendThrew = runCatching { failTypedDriver.drain() }.isFailure
+  check(sendThrew) { "mid-stream typed send failure should fail the command" }
+  check(failSocket.messages.map(::JSONObject).none { it.optString("action") == "session.commentary.append" }) {
+    "commentary cue sent despite failed thinking part"
+  }
+  check(liveEvents.none { it is LiveAudioEvent.Input && it.final && it.text == failLongBody }) {
+    "unsent typed text was finalized into local input history"
+  }
+  println("PASS CON-628: LiveAudioCommand.Text preserves tool-calling delegation guidance, full text (1867 & 5000 chars), and failure consistency")
   // R10-M1: only the provider's conversation.item.created confirms a tool output (ToolDelivered); a reply
   // queued and then dropped by a mute before it was sent is never confirmed.
   liveEvents.clear()

@@ -155,12 +155,25 @@ internal object MossWireProtocol {
         return parts.mapIndexed { i, part -> thinking("[part ${i + 1}/${parts.size}] $part") }
     }
 
+    private const val TYPED_USER_PREFIX =
+        "The user typed this message instead of speaking. Treat it as a normal user request, calling $SUBMIT_TOOL_NAME or $TOOL_NAME whenever needed instead of guessing:\n"
+    private const val TYPED_USER_LONG_THINKING_PREFIX =
+        "The user typed this message instead of speaking:\n"
+    private const val TYPED_USER_LONG_CUE =
+        "The user typed a long message instead of speaking; the complete text is in your context. Treat it as a normal user request, calling $SUBMIT_TOOL_NAME or $TOOL_NAME whenever needed instead of guessing, and respond to it."
+
     /**
-     * Wraps a typed user message for `session.commentary.append` so MOSS treats it like a normal
-     * spoken user request and delegates to Taku Agent instead of guessing an immediate spoken answer.
+     * Wire events for a typed user message (`audio.live.text`, up to 12,000 chars). Short messages
+     * go out in one `session.commentary.append`; longer messages persist the complete text across
+     * ordered `session.thinking.append` parts (never truncating or splitting surrogate pairs) before
+     * a short `session.commentary.append` trigger.
      */
-    fun typedUserCommentary(text: String): String =
-        commentary("The user typed this message instead of speaking. Treat it as a normal user request, calling $SUBMIT_TOOL_NAME or $TOOL_NAME whenever needed instead of guessing:\n$text")
+    fun typedUserEvents(text: String): List<String> {
+        if (TYPED_USER_PREFIX.length + text.length <= APPEND_CHARS) {
+            return listOf(commentary(TYPED_USER_PREFIX + text))
+        }
+        return thinkingParts(TYPED_USER_LONG_THINKING_PREFIX + text) + commentary(TYPED_USER_LONG_CUE)
+    }
 
     /**
      * Builds the spoken commentary prompt for a trusted Taku Agent task outcome.
