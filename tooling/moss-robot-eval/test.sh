@@ -8,3 +8,4 @@ mkdir -p "$here/out/tests"
 "$KOTLINC" "$here/kt/fakes/android_media.kt" "$here/kt/fakes/android_os.kt" "$here/kt/tests/FakeAudioTrackTest.kt" -include-runtime -jvm-target 17 -nowarn -d "$here/out/tests/fakes.jar"
 "$JAVA_HOME/bin/java" -cp "$here/out/tests/fakes.jar" FakeAudioTrackTestKt
 python3 "$here/py/test_harness.py"
+python3 "$here/py/test_review_contracts.py"

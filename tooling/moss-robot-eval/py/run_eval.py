@@ -217,7 +217,7 @@ def main() -> None:
     # Top up: every scenario gets `min_valid` valid sessions, spread over its sub-cases (rep % 3: orientation,
     # gesture, dance kind), as far as the budget goes. Invalid sessions stay in the data and count as failures
     # of the service, not of the prompt.
-    from score import score_session
+    from score import MIN_VALID, SUBCASES, cell, score_session
     from trace import load
     for _ in range(4):
         if not args.min_valid or (BUDGET.limit and BUDGET.used >= BUDGET.limit):
@@ -226,19 +226,33 @@ def main() -> None:
             for sc in args.scenarios.split(","):
                 dirs = [d for d in (out / v).glob(f"{sc}-*") if (d / "meta.json").exists()]
                 reps = {int(d.name.rsplit("-", 1)[1]) for d in dirs}
-                valid = [int(d.name.rsplit("-", 1)[1]) for d in dirs
-                         if (lambda r: r.get("connected") and not r.get("invalid") and not r.get("error"))(score_session(load(d)))]
-                need = args.min_valid - len(valid)
-                by_mod = {m: sum(1 for r in valid if r % 3 == m) for m in range(3)}
+                rows = [score_session(load(d)) for d in dirs]
+                # A valid sample is complete: connected, not failed by the service, not censored, and scored (C614-M5).
+                valid = [r for r in rows if r.get("connected") and not r.get("invalid") and r.get("success") is not None]
+                # The same cells as the scorer (S8 dance and endless dance apart, by rep % 3) and every sub-case once (C614-M3/M6).
+                need_by_mod: dict = {}
+                if sc == "S8_motion":
+                    dance_n = sum(1 for r in valid if cell(r) == "S8_dance")
+                    loop_n = sum(1 for r in valid if cell(r) == "S8_loop_stop")
+                    need_by_mod = {0: max(0, args.min_valid - dance_n), 2: max(0, args.min_valid - loop_n)}
+                else:
+                    total_need = max(0, args.min_valid - len(valid))
+                    mods = SUBCASES.get(sc, 0)
+                    seen = {r["rep"] % 3 for r in valid}
+                    for m in range(3):
+                        if mods and m not in seen:
+                            need_by_mod[m] = 1
+                    extra = total_need - sum(need_by_mod.values())
+                    for _k in range(max(0, extra)):
+                        m = min(range(3), key=lambda k: (need_by_mod.get(k, 0) + sum(1 for r in valid if r["rep"] % 3 == k)))
+                        need_by_mod[m] = need_by_mod.get(m, 0) + 1
                 nxt = max(reps, default=-1) + 1
-                while need > 0:
-                    m = min(by_mod, key=lambda k: by_mod[k])
-                    while nxt % 3 != m:
-                        nxt += 1
-                    jobs.put((v, sc, nxt))
-                    by_mod[m] += 1
-                    nxt += 1
-                    need -= 1
+                for m, n in need_by_mod.items():
+                    for _k in range(n):
+                        while nxt % 3 != m or nxt in reps:
+                            nxt += 1
+                        jobs.put((v, sc, nxt))
+                        reps.add(nxt)
         if jobs.empty():
             break
         run_jobs()

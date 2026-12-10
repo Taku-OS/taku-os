@@ -127,12 +127,16 @@ class StageCamera:
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("127.0.0.1", self.port))
         srv.listen(2)
+        srv.settimeout(0.5)   # accept wakes up to see a stop, on every platform
         self.srv = srv
         while not self.stopped.is_set():
             try:
                 conn, _ = srv.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
+            conn.settimeout(None)
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with self.lock:
                 if self.client:

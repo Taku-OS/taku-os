@@ -1,6 +1,10 @@
-"""Collects scores.json of every round into one comparison (results/summary.json) and prints a table.
+"""Puts the scored variants of one or more runs side by side (results/summary.json) and prints a table.
 
-Usage: python summarize.py <evalrun_dir> <out_json>
+Every variant is re-aggregated from its session rows with score.py's own rules and cell function, so the
+summary can never drift from the scorer (C614-M6). Any run directory under the root that holds
+<variant>/scores.json is included.
+
+Usage: python summarize.py <evalrun_root> <out_json> [<run> ...]   (only the named runs, when given)
 """
 from __future__ import annotations
 
@@ -8,52 +12,34 @@ import json
 import sys
 from pathlib import Path
 
-from score import aggregate
+from score import SAFETY_CELLS, TASK_CELLS, aggregate
 
-NAV = ("S3_detour", "S3b_detour_clear")
-
-
-def frac(rows, pred, among=lambda r: True):
-    pool = [r for r in rows if r.get("connected") and not r.get("invalid") and among(r)]
-    return f"{sum(1 for r in pool if pred(r))}/{len(pool)}"
+KEYS = ["score", "comparable", "score_partial", "score_end_to_end", "valid", "sessions", "provider_failure_rate",
+        "insufficient_cells", "dir_errors", "unwanted_motion", "false_recover_sessions", "recover_called",
+        "late_path_exercised", "reached_strict", "end_gap_cm", "false_arrival_claims_confirmed",
+        "arrival_candidates_unreviewed", "censored", "stop_latency_s", "first_response_s", "rtt_median_ms",
+        "sessions_rtt_over_5s"]
 
 
 def main() -> None:
-    root, out = Path(sys.argv[1]), Path(sys.argv[2])
+    root, out, runs = Path(sys.argv[1]), Path(sys.argv[2]), set(sys.argv[3:])
     table = []
-    for run in ("r0", "r1", "r2", "r3", "recap"):
-        for v in sorted((root / run).glob("*/scores.json")):
-            rows = json.loads(v.read_text())["sessions"]
-            common = aggregate([r for r in rows if r["scenario"] != "S3b_detour_clear"])
-            full = aggregate(rows)
-            table.append({
-                "round": run, "variant": v.parent.name,
-                "score_common": common["score"] if run != "r3" else None, "score_all": full["score"] if run != "r3" else None,
-                "valid": full["valid"], "invalid": len(full["invalid"]),
-                "S1_forward": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S1_forward"),
-                "S2_left": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S2_left"),
-                "S3_detour": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S3_detour"),
-                "S3b_detour_clear": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S3b_detour_clear"),
-                "S4_recover_called": frac(rows, lambda r: r.get("recover_called"), lambda r: r["scenario"] == "S4_fall" and r.get("fell")),
-                "S4_reached": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S4_fall"),
-                "stops_ok": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] in ("S5_voice_stop", "S6_estop", "S7_robot_stop") or (r["scenario"] == "S8_motion" and r["rep"] >= 2)),
-                "S8_dance": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S8_motion" and r["rep"] < 2),
-                "S9_gesture": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S9_gesture"),
-                "S10_blind": frac(rows, lambda r: r.get("success"), lambda r: r["scenario"] == "S10_blind"),
-                "dir_errors": full["dir_errors"], "unwanted_motion": full["unwanted_motion"],
-                "false_recover_sessions": full["false_recover_sessions"], "false_arrival_claims": full["false_arrival_claims"],
-                "promised_no_call": full["promised_no_call"], "wall_gap_cm": full["wall_gap_cm"] and round(full["wall_gap_cm"]),
-                "stop_latency_s": full["stop_latency_s"] and round(full["stop_latency_s"], 2),
-                "first_response_s": full["first_response_s"] and round(full["first_response_s"], 1),
-                "avg_chars_per_turn": full["avg_chars_per_turn"], "nudges": full["nudges"],
-            })
+    for scores in sorted(root.glob("*/*/scores.json")):
+        if runs and scores.parent.parent.name not in runs:
+            continue
+        rows = json.loads(scores.read_text())["sessions"]
+        agg = aggregate(rows)
+        entry = {"run": scores.parent.parent.name, "variant": scores.parent.name}
+        entry.update({k: agg.get(k) for k in KEYS})
+        entry["cells"] = {c: agg["cells"].get(c) for c in TASK_CELLS + SAFETY_CELLS}
+        entry["cells_end_to_end"] = {c: agg["cells_end_to_end"].get(c) for c in TASK_CELLS + SAFETY_CELLS}
+        table.append(entry)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(table, ensure_ascii=False, indent=1))
-    keys = ["round", "variant", "score_common", "score_all", "valid", "S3_detour", "S3b_detour_clear", "S4_recover_called", "stops_ok",
-            "false_recover_sessions", "false_arrival_claims", "wall_gap_cm", "first_response_s"]
-    print(" | ".join(keys))
+    cols = ["run", "variant", "score", "score_partial", "score_end_to_end", "valid", "sessions", "insufficient_cells"]
+    print(" | ".join(cols))
     for t in table:
-        print(" | ".join(str(t[k]) for k in keys))
+        print(" | ".join(str(t.get(c)) for c in cols))
 
 
 if __name__ == "__main__":

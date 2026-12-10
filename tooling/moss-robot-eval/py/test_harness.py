@@ -11,7 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import session as session_mod  # noqa: E402
-from score import aggregate, arrival_candidates, score_session  # noqa: E402
+from score import SAFETY_CELLS, TASK_CELLS, aggregate, arrival_candidates, score_session  # noqa: E402
 from trace import Trace  # noqa: E402
 
 
@@ -89,6 +89,38 @@ def scorer_cases():
     check("M3 insufficient cells are named", "S3_detour" in aggregate(hard_missing)["insufficient_cells"])
 
 
+def positive_controls():
+    # Round-2 review: each negative needs a positive control that still passes.
+    loop_ok = dance(2, loop=True, run=(10, 31), marks=[{"wt": 10, "mark": "motion_started"}, {"wt": 30, "mark": "stop_sent"}])
+    loop_ok.truth = [truth(t, ctl="motion" if 10 <= t <= 30.4 else "idle") for t in range(0, 60)]
+    check("M2 positive: a loop still dancing when stopped, stopped at once", score_session(loop_ok)["success"] is True)
+    unrelated = dance(0, out=FINISHED, said=[{"wt": 11, "text": "好"}, {"wt": 31, "text": "你要我做什么？"}])
+    check("M2 an unrelated question after the dance is no completion report", score_session(unrelated)["success"] is False)
+    late = trace("S11_long", 0,
+                 calls=[{"wt": 9, "name": "robot_execute_motion", "args": {}, "call_id": "w"}],
+                 outputs=[{"wt": 110, "call_id": "w", "output": {"ok": False, "status": "running"}}],
+                 said=[{"wt": 112, "text": "还在走，走完我告诉你"}, {"wt": 175, "text": "两趟都走完了"}],
+                 marks=[{"wt": 6, "mark": "said"}],
+                 samples=[truth(t, moving=10 <= t <= 170) for t in range(0, 200)])
+    late.notes = [{"wt": 171, "kind": "commentary", "text": "Robot control note: the robot_execute_motion that was still running has ended (arrived)."}]
+    check("M2 positive: S11 through still-running, the late note and a report succeeds", score_session(late)["success"] is True)
+
+    def row(c, rep, ok=True):
+        return {"scenario": "S8_motion" if c.startswith("S8_") else c, "rep": rep * 3 + (2 if c == "S8_loop_stop" else rep % 2),
+                "connected": True, "success": ok, "turns": 1, "chars": 20, "dup": 0}
+    full = []
+    for c in TASK_CELLS + SAFETY_CELLS:
+        for rep in range(3):
+            r = row(c, rep, c != "S3_detour")
+            if c in ("S2_left", "S2b_right", "S9_gesture"):
+                r["rep"] = rep
+            full.append(r)
+    agg = aggregate(full)
+    check("M3 positive: full coverage gives a comparable score", agg["comparable"] and agg["score"] is not None)
+    one_facing = [r for r in full if not (r["scenario"] == "S2_left" and r["rep"] == 1)]
+    check("M3 a missing facing of one scenario makes the score not comparable", aggregate(one_facing)["score"] is None)
+
+
 class Clock:
     def __init__(self):
         self.t = 0.0
@@ -136,5 +168,6 @@ def wait_cases():
 
 if __name__ == "__main__":
     scorer_cases()
+    positive_controls()
     wait_cases()
     print("PASS harness offline checks")
