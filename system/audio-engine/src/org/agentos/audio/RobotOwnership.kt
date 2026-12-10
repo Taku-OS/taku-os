@@ -93,7 +93,7 @@ package org.agentos.audio
  * |---|---|---|---|
  * | [cancel] of its id after its answer was posted | unchanged | none | none: the call is not pending, the cancel is not taken (null) |
  * | [cancel] of its id while its answer is parked behind a command on its way | unchanged; it is the orphan, like a cancelled Owning call | owed | none: the parked answer is dropped |
- * | [ended] (a heartbeat sent after it detached shows no task and no movement; the task's record, or failing that the robot state, says how it ended) | nobody: it is Done | none | its late result, once: aloud for a fall, a walk that ended or stopped short and a stop made at the robot; quiet for a routine that just finished |
+ * | [ended] (a heartbeat sent after it detached shows no task and no movement; the task's record says how it ended, and without the record nobody knows) | nobody: it is Done | none | its late result, once: aloud for a fall, a walk that ended or stopped short, a stop made at the robot and an end nobody can explain; quiet for a routine that just finished. Only a result read from the record asks for a next step |
  * | [ended] again, or for a call that is not the Detached holder (stopped, replaced, already told) | unchanged | none | none |
  * | [ended] with nothing to tell (the gateway replaced the task), for a cancelled call, after the user's stop or without its connection | nobody: it is Done | none | none |
  * | [ended] while a later command is on its way | nobody: it is Done | none | the late result waits for that command: accepted, it is dropped; refused or never sent, it is told aloud; lost, the owed stop drops it |
@@ -155,6 +155,8 @@ internal class RobotOwnership<R> {
             internal set
         /** The gateway's id of the task this call started, kept by the caller to read how the task ended. */
         @Volatile var taskId = ""
+        /** The gateway's `stop_epoch` when it accepted that task, or -1: a later one means the robot was stopped there since. */
+        @Volatile var epoch = -1L
     }
 
     /**

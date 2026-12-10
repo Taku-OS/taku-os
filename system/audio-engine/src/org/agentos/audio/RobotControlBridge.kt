@@ -20,9 +20,11 @@ import java.util.concurrent.TimeUnit
  * as exceptions. The pairing token is read through [token], attached in [authorized] only, and never
  * put into a reply, a log line, an exception or [toString].
  *
- * [base] lends its connection settings; three derived clients differ only in their timeouts. Stop
- * has its own dispatcher and connection pool, so it never waits for a long-poll or a heartbeat. One
- * [stop] is one request; the callers repeat it ([RobotStop.retry]) and hold heartbeats back meanwhile.
+ * [base] lends its connection settings; the derived clients differ only in their timeouts: 2 s for a
+ * stop, a heartbeat, a state read and one read of a task's record ([task]), 8 s to start a task, and
+ * the long-poll of [awaitTask]. Stop has its own dispatcher and connection pool, so it never waits for
+ * a long-poll or a heartbeat. One [stop] is one request; the callers repeat it ([RobotStop.retry]) and
+ * hold heartbeats back meanwhile.
  */
 internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private val token: () -> String,
     /** A client made for this bridge alone is shut down with it. */
@@ -58,12 +60,22 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
     override fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply {
         if(!TASK_ID.matches(taskId)) return RobotReply(RobotCodes.REJECTED, error = "unknown_task")
         val deadline = System.nanoTime() + budgetMs * 1_000_000
+        var last: RobotReply? = null
         while(true) {
+            // Looked at before every request: with nothing left to wait for, or nobody waiting, none is sent.
+            // That says nothing about the link, so it is not `ROBOT_UNREACHABLE`.
+            if(cancelled()) return last ?: RobotReply(RobotCodes.REJECTED, error = "cancelled")
             val left = (deadline - System.nanoTime()) / 1_000_000
-            val reply = call(poll, "GET", "/api/robot/tasks/$taskId?wait_ms=${left.coerceIn(0L, WAIT_MS)}", null)
-            if(!reply.ok || reply.body.optJSONObject("task")?.optString("status") == "done" || left <= 0L || cancelled()) return reply
+            if(left <= 0L) return last ?: RobotReply(RobotCodes.REJECTED, error = "no_budget")
+            val reply = call(poll, "GET", "/api/robot/tasks/$taskId?wait_ms=${left.coerceAtMost(WAIT_MS)}", null)
+            if(!reply.ok || reply.body.optJSONObject("task")?.optString("status") == "done") return reply
+            last = reply
         }
     }
+
+    // Not a long-poll: the gateway answers `wait_ms=0` at once, so it gets the short timeouts of a state read.
+    override fun task(taskId: String): RobotReply =
+        if(!TASK_ID.matches(taskId)) RobotReply(RobotCodes.REJECTED, error = "unknown_task") else call(quick, "GET", "/api/robot/tasks/$taskId?wait_ms=0", null)
 
     override fun close() {
         closed = true
@@ -134,7 +146,7 @@ internal class RobotControlBridge(base: OkHttpClient, endpoint: String, private 
 
     companion object {
         const val CONNECT_MS = 1_500L
-        /** Stop, heartbeat, state and health. */
+        /** Stop, heartbeat, state, health and one read of a task's record ([task]). */
         const val QUICK_MS = 2_000L
         /** Starting a task or a gesture: the gateway plans the motion before it answers. */
         const val SUBMIT_MS = 8_000L

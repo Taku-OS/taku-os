@@ -29,8 +29,16 @@ internal interface RobotLink {
     fun playMotion(args: JSONObject, expectedStopEpoch: Long): RobotReply
     /** Like the task routes, refused with `superseded_by_stop` once a stop moved the gateway past [expectedStopEpoch]. */
     fun gesture(args: JSONObject, expectedStopEpoch: Long): RobotReply
-    /** Long-polls [taskId] until it is done, [cancelled] turns true, a call fails or [budgetMs] has passed; returns the last answer. */
+    /**
+     * Long-polls [taskId] until it is done, [cancelled] turns true, a call fails or [budgetMs] has passed; returns the last answer.
+     * With no budget, or cancelled before the first poll, nothing is sent and the answer is `ROBOT_REJECTED` (`no_budget`, `cancelled`).
+     */
     fun awaitTask(taskId: String, budgetMs: Long, cancelled: () -> Boolean): RobotReply
+    /**
+     * Reads the record of [taskId] once, without waiting for the task: a short request like [state], never a long-poll.
+     * The default serves a link that only scripts [awaitTask] (host tests).
+     */
+    fun task(taskId: String): RobotReply = awaitTask(taskId, 0L) { false }
     /** Cancels calls in flight; later calls fail fast. */
     fun close()
 }

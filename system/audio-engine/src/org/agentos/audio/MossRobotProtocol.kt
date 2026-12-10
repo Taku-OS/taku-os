@@ -312,6 +312,8 @@ internal object MossRobotProtocol {
             code == RobotCodes.NOT_READY -> "MOZI is not ready to move${if(error.isNotEmpty()) " ($error)" else ""}. Tell the user; do not claim it moved."
             code == RobotCodes.STOPPED && error == STOPPED_BY_USER -> NEXT_USER_STOPPED
             code == RobotCodes.STOPPED -> NEXT_STOPPED
+            // The gateway no longer has the task (it restarted): not an argument to correct, and how the motion ended is not known.
+            error == "unknown_task" -> "The robot no longer knows this motion, so how it ended is unknown. Tell the user; do not move MOZI again until they ask."
             code == RobotCodes.UNREACHABLE && error == "stop_unconfirmed" -> "A stop was sent but the robot has not confirmed it, so nothing new is started. " +
                 "Tell the user the robot cannot be reached; do not retry until they ask."
             code == RobotCodes.UNREACHABLE -> "The robot cannot be reached from the phone. Tell the user; do not retry until they ask."
@@ -426,41 +428,65 @@ internal object MossRobotProtocol {
     const val NEXT_RUNNING = "MOZI is still executing this command. Call $STOP if it should stop; otherwise wait and watch the camera.$NEXT_LATE"
     const val NEXT_LOOPING = "MOZI keeps repeating this routine until you call $STOP.$NEXT_LATE"
     private const val NEXT_LATE_QUIET = "Nothing to do now; mention it only if the user asks."
-    private const val NEXT_LATE_UNKNOWN = "This motion is no longer running and MOZI is standing still, but how it ended could not be read: do not claim MOZI arrived. " +
-        "Look at the newest camera picture now. If the user's goal is not reached, call $EXECUTE_MOTION for the next segment right now; if it is reached, tell the user in one short sentence."
+    /** The record of the motion could not be read: nobody knows why it ended, so nothing follows from it but telling the user. */
+    const val NEXT_LATE_UNKNOWN = "This motion is no longer running, but how it ended could not be read; it may have been stopped at the robot. " +
+        "Do not claim MOZI arrived or finished, and do not move MOZI again until the user asks."
+    private const val NEXT_LATE_TELL = " Tell the user briefly what you see."
+    private const val NEXT_LATE_SILENT = " Mention it only if the user asks."
+    /** The gateway's `kind` of the task [tool] starts. */
+    fun taskKind(tool: String): String = tool.removePrefix("robot_")
 
     /**
      * How a motion that outlived its call ended. [result] is built like that tool's result and its
      * follow arms the stall guard the same way; [aloud]: the model gets a turn for it (a fall, a walk
-     * that ended or stopped short, a stop made at the robot), otherwise it is silent context only.
+     * that ended or stopped short, a stop made at the robot, an end nobody can explain), otherwise it
+     * is silent context only.
      */
     class Late(val result: Result, val aloud: Boolean)
 
     /**
      * The late result of [tool]'s motion. [task] is the gateway's finished `Task`, read after the
-     * motion ended: the result is then exactly [taskResult]. Without it (the gateway no longer has
-     * the task, or could not be asked) only what the robot [state] itself shows is said, and marked
-     * `outcome_source: robot_state`: the watchdog's stop, motors switched off, MOZI on the floor, or
-     * no more than "no longer running". An arrival is never made up.
+     * motion ended: the result is then exactly [taskResult]. [stopped]: the gateway's stop counter
+     * moved on since it accepted the motion, so the robot was stopped there (its stop button, the
+     * watchdog, another client), during the motion or after it.
+     *
+     * Without the record (the gateway no longer has the task, or could not be asked) why the motion
+     * ended is not known, and the robot's posture does not tell: MOZI lies on the floor after a fall
+     * and after a stop alike. So only what is observed is said, marked `outcome_source: robot_state`,
+     * and nothing asks the model to move: [stopped] or the watchdog's status is a stop
+     * (`ROBOT_STOPPED`), motors off are motors off, and anything else is `outcome: unknown` with the
+     * posture, for the model to tell the user and wait. A fall or an arrival is never made up, and no
+     * such result has a [Follow]. With the record a [stopped] robot is not sent on either: a result
+     * that would ask for a next step is `ROBOT_STOPPED` (`stopped_after_finish`) instead.
      */
-    fun late(tool: String, task: JSONObject?, state: JSONObject?): Late {
-        val known = task ?: when {
-            state?.optString("nav_status") == "watchdog_stopped" -> "watchdog_stopped"
-            state?.optString("mozi_mode") in setOf("ESTOP", "DISARM") -> state!!.optString("mozi_mode").lowercase()
-            fallen(state) -> "fallen"
-            else -> null
-        }?.let { JSONObject().put("outcome", it).put("ok", false).put("state", state) }
-        val result = if(known != null) taskResult(tool, known) else {
-            val walk = tool != PLAY_MOTION
-            val out = JSONObject().put("ok", false).put("tool", tool).put("outcome", "unknown").put("motion_finished", true)
-            state(state)?.let { out.put("state", it) }
-            Result(out.put("next", if(walk) NEXT_LATE_UNKNOWN else NEXT_LATE_QUIET), if(walk) Follow.Move else Follow.None)
+    fun late(tool: String, task: JSONObject?, state: JSONObject?, stopped: Boolean = false): Late {
+        fun aloud(result: Result) = Late(result, true)
+        if(task != null) {
+            val result = taskResult(tool, task)
+            if(stopped && result.follow != Follow.None) {
+                val now = task.optJSONObject("state") ?: state
+                return aloud(failure(tool, RobotCodes.STOPPED, "stopped_after_finish", now).also {
+                    it.output.put("motion_finished", true).put("next", NEXT_STOPPED + if(fallen(now)) NEXT_LYING else "") })
+            }
+            val aloud = result.follow != Follow.None || !result.output.optBoolean("ok")
+            // A silent note asks for nothing, so it must not tell the model to speak.
+            if(!aloud) result.output.put("next", NEXT_LATE_QUIET)
+            return Late(result, aloud)
         }
-        if(task == null) result.output.put("outcome_source", "robot_state")
-        val aloud = result.follow != Follow.None || !result.output.optBoolean("ok") && result.output.optString("outcome") != "unknown"
-        // A silent note asks for nothing, so it must not tell the model to speak.
-        if(!aloud) result.output.put("next", NEXT_LATE_QUIET)
-        return Late(result, aloud)
+        val seen = when {
+            state?.optString("nav_status") == "watchdog_stopped" -> "watchdog_stopped"
+            stopped -> "stopped"
+            state?.optString("mozi_mode") in setOf("ESTOP", "DISARM") -> state!!.optString("mozi_mode").lowercase()
+            else -> null
+        }
+        // Each of these is over for the model ([taskResult]): reported, with MOZI's posture, and never followed by a motion.
+        if(seen != null) return aloud(taskResult(tool, JSONObject().put("outcome", seen).put("ok", false).put("state", state)).also { it.output.put("outcome_source", "robot_state") })
+        val lying = fallen(state)
+        // A routine that is just no longer running, MOZI on its feet: context only. A walk the user waits for, or MOZI on the floor: the user should hear of it.
+        val aloud = lying || tool != PLAY_MOTION
+        val out = JSONObject().put("ok", false).put("tool", tool).put("outcome", "unknown").put("motion_finished", true).put("outcome_source", "robot_state")
+        state(state)?.let { out.put("state", it) }
+        return Late(Result(out.put("next", NEXT_LATE_UNKNOWN + (if(lying) NEXT_LYING else "") + if(aloud) NEXT_LATE_TELL else NEXT_LATE_SILENT)), aloud)
     }
 
     /** The silent context for a late result: the whole result, as trusted data for this and later turns. */
@@ -469,5 +495,5 @@ internal object MossRobotProtocol {
 
     /** The commentary that gives the model its turn for a late result: how the motion ended and what to do now. */
     fun lateCue(result: Result): String = "Robot control note, not said by the user: the ${result.output.optString("tool")} that was still running has ended " +
-        "(${result.output.optString("outcome")}). ${result.output.optString("next")}"
+        "(${result.output.optString("outcome").ifEmpty { result.output.optString("code") }}). ${result.output.optString("next")}"
 }

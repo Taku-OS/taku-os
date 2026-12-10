@@ -34,9 +34,17 @@ internal class RobotMode(val link: RobotLink, val fps: Int, val runner: RobotFas
  * that call quietly and nothing else. This class sends what [own] asks for ([decide]).
  *
  * A motion that outlived its call has no call left to answer when it ends. The heartbeat notices that
- * nothing runs any more, the task's record is read once ([ended]), and what [own] lets through goes
- * to the driver as a [Signal.Late]: trusted context for the model and, when it needs acting on, a
- * turn ([late], [nudge]), after which the stall guard watches as after any result.
+ * nothing runs any more and has the task's record read beside it ([ended], [read]: one short request
+ * at a time on [Runner.record], never on the heartbeat), and what [own] lets through goes to the
+ * driver as a [Signal.Late]: trusted context for the model and a turn when the user should hear of
+ * it ([late], [nudge]). Only a result read from the record can ask for a next step and arm the
+ * stall guard; when the record cannot be had, why the motion ended is not known and nothing follows
+ * from the robot's posture.
+ *
+ * The heartbeat is the robot's life line while a task runs (800 ms against a 2.5 s watchdog), so
+ * nothing waits on it: [Threads] sends every heartbeat on time whether or not the one before it was
+ * answered, a stop that is repeated goes out on a stop thread, and the token and a task's record
+ * are read elsewhere. The answers are taken in the order the heartbeats left ([heartbeat]).
  *
  * A stop is repeated until the gateway acknowledges it ([RobotStop]); from the moment one is issued
  * no heartbeat is sent until then, so a stop that cannot get through ends in the robot's watchdog
@@ -52,8 +60,13 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     interface Runner {
         fun stop(block: () -> Unit)
         fun task(block: () -> Unit)
-        /** Calls [beat] every [intervalMs] until it returns false. */
+        /**
+         * Starts [beat] every [intervalMs] until one returns false. A [beat] blocks for as long as the
+         * gateway takes to answer; the next one must not wait for it.
+         */
         fun heartbeat(intervalMs: Long, beat: () -> Boolean)
+        /** Runs one read of an ended task's record ([read]); never on the heartbeat's thread, where it would hold heartbeats back. */
+        fun record(block: () -> Unit) = Threads.record(block)
         fun pause(ms: Long)
     }
     object Threads : Runner {
@@ -61,14 +74,37 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         // One thread per stop: a stop never queues behind a heartbeat, a long-poll or another stop.
         override fun stop(block: () -> Unit) = daemon("audio-robot-stop", block)
         override fun task(block: () -> Unit) = daemon("audio-robot-task", block)
+        override fun record(block: () -> Unit) = daemon("audio-robot-record", block)
+        /**
+         * The ticker only keeps time: every [intervalMs], measured from the first tick and not from
+         * the last answer, it hands one [beat] to a worker. A heartbeat whose answer is slow or lost
+         * (up to the request's 2 s limit) therefore never delays the next one, which leaves on its
+         * own connection. At most [HEARTBEATS_MAX] wait for an answer at once; beyond that a tick is
+         * skipped, which only happens when the gateway answers none of them.
+         */
         override fun heartbeat(intervalMs: Long, beat: () -> Boolean) = daemon("audio-robot-heartbeat") {
-            while(true) {
-                val began = System.nanoTime()
-                if(!beat()) break
-                try { Thread.sleep((intervalMs - (System.nanoTime() - began) / 1_000_000).coerceAtLeast(1L)) } catch(_: InterruptedException) { break }
-            }
+            val names = java.util.concurrent.atomic.AtomicInteger()
+            val workers = java.util.concurrent.ThreadPoolExecutor(0, HEARTBEATS_MAX, WORKER_IDLE_MS, java.util.concurrent.TimeUnit.MILLISECONDS,
+                java.util.concurrent.SynchronousQueue()) { Thread(it, "audio-robot-beat-${names.incrementAndGet()}").apply { isDaemon = true } }
+            val over = java.util.concurrent.atomic.AtomicBoolean()
+            var due = System.nanoTime()
+            try {
+                while(!over.get()) {
+                    // A heartbeat that fails in a way nobody planned for is one missed heartbeat, not the end of all of them.
+                    try { workers.execute { if(!runCatching(beat).getOrElse { Log.w("AudioLive", "robot heartbeat failed: ${it.javaClass.simpleName}"); true }) over.set(true) } }
+                    catch(_: java.util.concurrent.RejectedExecutionException) { /* every worker still waits for the gateway: this tick is skipped */ }
+                    due += intervalMs * 1_000_000
+                    // Behind by more than a tick (the process was frozen): go on from now instead of sending a burst.
+                    val wait = (due - System.nanoTime()) / 1_000_000
+                    if(wait < -intervalMs) due = System.nanoTime()
+                    try { Thread.sleep(wait.coerceAtLeast(1L)) } catch(_: InterruptedException) { break }
+                }
+            } finally { workers.shutdown() }
         }
         override fun pause(ms: Long) { try { Thread.sleep(ms) } catch(_: InterruptedException) { } }
+        /** Heartbeats that may wait for their answer at the same time: the request's 2 s limit spans three ticks. */
+        const val HEARTBEATS_MAX = 3
+        private const val WORKER_IDLE_MS = 5_000L
     }
 
     sealed interface Signal {
@@ -139,9 +175,14 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     private var prepared = false
     private var unsupervised = false
     private var published: LiveAudioEvent.Robot? = null
-    /** The answered call whose task record could not be read when its motion was seen over, and how often. Heartbeat thread only. */
+    /** Heartbeats sent, and the newest one whose answer was taken in: an answer that arrives after a later one's is dropped. */
+    private var beatsSent = 0L
+    private var beatTaken = 0L
+    /** The answered call whose task record could not be read when its motion was seen over, and how often. */
     private var unread: Call? = null
     private var unreadTries = 0
+    /** A read of a task's record is under way ([read]): one at a time, whatever the heartbeats find meanwhile. */
+    private var reading = false
     /** Worker thread only. */
     private val guard = RobotStallGuard()
 
@@ -162,61 +203,103 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
 
     private fun beating(id: Long) = synchronized(lock) { linked && !closed && id == beat }
 
-    /** One heartbeat; false ends the loop. Also callable by host tests. */
+    /**
+     * One heartbeat; false ends the loop. Also callable by host tests. Several may run at once
+     * ([Threads.heartbeat]): each takes a number when it leaves, and an answer that comes back after
+     * a later heartbeat's was taken in is dropped, so an old state or a request that timed out never
+     * overwrites a newer answer. Nothing here waits for anything but this heartbeat's own answer.
+     */
     fun heartbeat(id: Long = synchronized(lock) { beat }): Boolean {
         if(!beating(id)) return false
-        val (pending, flying) = synchronized(lock) { (stopAcked < stopIssued) to (stopsInFlight > 0) }
-        if(pending) {
-            // A stop is out and unconfirmed: a heartbeat now would keep a robot alive that was told to stop.
-            // Once the stop's own tries are spent, this tick repeats it instead, until the gateway confirms.
-            if(!flying) send("retry", once = true)
-            return beating(id)
+        // A stop is out and unconfirmed: a heartbeat now would keep a robot alive that was told to stop.
+        // Once the stop's own tries are spent, this tick has it repeated, on a stop thread, until the gateway confirms.
+        val (pending, retry) = synchronized(lock) {
+            val pending = stopAcked < stopIssued
+            pending to (pending && stopsInFlight == 0).also { if(it) stopsInFlight++ }
         }
+        if(retry) runner.stop { send("retry", once = true, counted = true) }
+        if(pending) return beating(id)
         val watched = supervised()
         if(synchronized(lock) { (unsupervised != !watched).also { unsupervised = !watched } })
             Log.w("AudioLive", "robot heartbeat ${if(watched) "resumed" else "paused: the Live Talk worker is not running"}")
         if(!watched) return true
         if(!synchronized(lock) { prepared.also { prepared = true } }) runCatching { link.prepare() }
         // Asked before the request leaves: only a report from after that moment says anything about this call's motion.
-        val answered = synchronized(lock) { own.detached() }
+        val (answered, number) = synchronized(lock) { own.detached() to ++beatsSent }
         val reply = link.heartbeat()
         // A reply that lands after the link went down is stale: the stop that followed it decides the state.
         if(!beating(id)) return false
-        absorb(reply)
+        // So is one that a later heartbeat's answer overtook.
+        if(!synchronized(lock) { (number > beatTaken).also { if(it) { beatTaken = number; take(reply, stopped = false) } } }) return true
+        publish()
         // Nobody polls the motion of an answered call (a loop, a task past its wait): this is where its end is learned.
         val state = reply.state
-        if(answered != null && reply.ok && state != null && !moves(state)) return ended(id, answered, state)
-        return true
+        if(answered != null && reply.ok && state != null && !moves(state)) ended(id, answered, state)
+        return beating(id)
     }
 
     /**
-     * The heartbeat found nothing running any more under the answered call [call]: reads how its task
-     * ended and hands that to [own], which decides whether the model still hears of it. The gateway
-     * keeps a finished task (the last 64), so its record is the real outcome; when the record cannot
-     * be had, what the robot [state] shows is all that is said ([MossRobotProtocol.late]). A record
-     * that could not be fetched is asked for again on the next heartbeats before that. Runs on the
-     * heartbeat's thread: one short request, and the motion it is about is over. Returns [heartbeat]'s answer.
+     * A heartbeat found nothing running any more under the answered call [call]: has its task's record
+     * read, on [Runner.record] and never here, because the gateway's watchdog does not wait for a slow
+     * read and a newer command may already be running. One read at a time; while one is under way the
+     * heartbeats that follow change nothing.
      */
-    private fun ended(id: Long, call: Call, state: JSONObject): Boolean {
-        if(!synchronized(lock) { own.detached() === call }) return true
-        val fetched = call.taskId.takeIf { it.isNotEmpty() }?.let { task ->
-            runCatching { link.awaitTask(task, 0L) { true } }.getOrElse { RobotReply(RobotCodes.UNREACHABLE, error = it.javaClass.simpleName) }
+    private fun ended(id: Long, call: Call, state: JSONObject) {
+        if(!synchronized(lock) { (own.detached() === call && !reading).also { if(it) reading = true } }) return
+        var started = false
+        try { runner.record { try { read(id, call, state) } finally { synchronized(lock) { reading = false } } }; started = true }
+        finally { if(!started) synchronized(lock) { reading = false } }
+    }
+
+    /**
+     * Reads how the task of [call] ended and hands that to [own], which decides whether the model
+     * still hears of it. Runs on [Runner.record]. One short request ([RobotLink.task]: the limits of a
+     * state read); a record that could not be fetched is asked for again when the next heartbeat still
+     * finds nothing running, [RECORD_TRIES] times in all, so the whole takes a bounded time and ends by
+     * itself once the call no longer holds the robot.
+     *
+     * The gateway keeps a finished task (the last 64), so its record is the real outcome. It is only
+     * taken for this call's when it is done, of this tool's kind and from a gateway whose stop counter
+     * has not fallen behind the one the motion was accepted under (a restarted gateway numbers its
+     * tasks from one again). Without the record why the motion ended is not known, and the robot
+     * [state] is all that is said ([MossRobotProtocol.late]): nothing then asks the model to move.
+     * A stop counter that moved on since the motion was accepted says the robot was stopped there.
+     *
+     * Everything is checked again with [lock] held when the read is back: the connection and this
+     * session ([beating]), then in [RobotOwnership.ended] that the call still holds the robot, no
+     * stop came since, it was not cancelled, and the user's stop is not in force.
+     */
+    private fun read(id: Long, call: Call, state: JSONObject) {
+        val fetched = if(call.taskId.isEmpty()) RobotReply(RobotCodes.REJECTED, error = "unknown_task") else
+            runCatching { link.task(call.taskId) }.getOrElse { RobotReply(RobotCodes.UNREACHABLE, error = it.javaClass.simpleName) }
+        val seen = (state.opt("stop_epoch") as? Number)?.toLong()
+        val accepted = call.epoch
+        val restarted = accepted >= 0L && seen != null && seen < accepted
+        val task = fetched.takeIf { it.ok && !restarted }?.body?.optJSONObject("task")?.takeIf {
+            it.optString("status") == "done" && it.optString("kind").let { kind -> kind.isEmpty() || kind == MossRobotProtocol.taskKind(call.tool) } }
+        val stopped = synchronized(lock) {
+            // The link went down, a stop was issued or a newer command took the robot while the record was read: nothing of it is told.
+            if(!linked || closed || id != beat || own.detached() !== call) return
+            // Not there yet; a gateway that says it has no such task will not have it later either.
+            if(task == null && fetched.code != RobotCodes.REJECTED) {
+                if(unread !== call) { unread = call; unreadTries = 0 }
+                if(++unreadTries < RECORD_TRIES) return
+            }
+            unread = null
+            // The record carries the robot's state as it is now; it is only the robot's while this call still speaks for it.
+            if(task != null) take(fetched, stopped = false)
+            val now = listOfNotNull(seen, (task?.optJSONObject("state")?.opt("stop_epoch") as? Number)?.toLong()).maxOrNull()
+            accepted >= 0L && now != null && now > accepted
         }
-        // The link went down while the record was read: the stop that followed decides.
-        if(!beating(id)) return false
-        if(fetched != null && !fetched.ok && fetched.code != RobotCodes.REJECTED) {
-            if(unread !== call) { unread = call; unreadTries = 0 }
-            if(++unreadTries < RECORD_TRIES) return true
-        }
-        unread = null
-        val task = fetched?.takeIf { it.ok }?.body?.optJSONObject("task")?.takeIf { it.optString("status") == "done" }
-        // The record carries the robot's state as it is now; it is only the robot's while this call still speaks for it.
-        if(task != null && synchronized(lock) { (own.detached() === call).also { if(it) take(fetched, stopped = false) } }) publish()
+        if(task != null) publish()
         // Replaced at the gateway (by a command whose answer is still on its way here, or by somebody else): nothing of it is the model's to act on.
-        val late = if(task?.optString("outcome") == "preempted") null else MossRobotProtocol.late(call.tool, task, task?.optJSONObject("state") ?: state)
-        Log.i("AudioLive", "robot motion ended tool=${call.tool} outcome=${late?.result?.output?.optString("outcome") ?: "preempted"} record=${task != null} aloud=${late?.aloud == true}")
-        decide(ended = late?.aloud == true) { own.ended(call, late?.let { Answer(it.result, it.aloud) }, quiet = late?.aloud != true, barred = latched || !linked) }
-        return true
+        val late = if(task?.optString("outcome") == "preempted") null else MossRobotProtocol.late(call.tool, task, task?.optJSONObject("state") ?: state, stopped)
+        Log.i("AudioLive", "robot motion ended tool=${call.tool} outcome=${late?.result?.output?.let { it.optString("outcome").ifEmpty { it.optString("code") } } ?: "preempted"} " +
+            "record=${task != null} stoppedAtRobot=$stopped follow=${late?.result?.follow ?: "None"} aloud=${late?.aloud == true}")
+        decide(ended = late?.aloud == true) {
+            if(!linked || closed || id != beat) null
+            else own.ended(call, late?.let { Answer(it.result, it.aloud) }, quiet = late?.aloud != true, barred = latched || !linked)
+        }
     }
 
     /**
@@ -309,9 +392,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         return reply
     }
 
-    /** Sends the stop until it is acknowledged or its tries are spent ([once]: a single try), and takes in the answer. */
-    private fun send(reason: String, once: Boolean = false): RobotReply {
-        synchronized(lock) { stopsInFlight++ }
+    /** Sends the stop until it is acknowledged or its tries are spent ([once]: a single try), and takes in the answer. [counted]: the caller already counted it as in flight. */
+    private fun send(reason: String, once: Boolean = false, counted: Boolean = false): RobotReply {
+        if(!counted) synchronized(lock) { stopsInFlight++ }
         val reply = try { if(once) attempt() else RobotStop.retry(runner::pause, ::attempt) } finally { synchronized(lock) { stopsInFlight-- } }
         Log.i("AudioLive", "robot stop reason=$reason code=${reply.code.ifEmpty { "ok" }}")
         absorb(reply, stopped = true)
@@ -479,6 +562,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         if(taskId.isEmpty()) return end(RobotOwnership.Sent.Lost, Answer(MossRobotProtocol.failure(tool, RobotCodes.UNREACHABLE, "invalid_response")))
         // Kept with the call: should it be answered while the task runs on, this is how its end is read later.
         call.taskId = taskId
+        call.epoch = (started.body.opt("stop_epoch") as? Number)?.toLong() ?: -1L
         // The gateway runs this task now, in place of any earlier one.
         decide { own.submitted(call, RobotOwnership.Sent.Accepted, null) }
         if(tool == MossRobotProtocol.PLAY_MOTION && args.opt("loop") == true) {
@@ -549,8 +633,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
      * The late result [late] is about to be sent on its connection. True when it may still be: no stop
      * of any kind since its motion was accepted, no user's stop in force, and the gateway has accepted
      * no command since. The model then gets its turn for an [RobotFastPath.Signal.Late.aloud] one
-     * through [nudge], as soon as nobody speaks, and the stall guard watches from there; a robot
-     * command the model has issued by itself meanwhile makes the result silent context.
+     * through [nudge], as soon as nobody speaks, and the stall guard watches from there when the result
+     * asks for a next step (only one read from the task's record does); a robot command the model has
+     * issued by itself meanwhile makes the result silent context.
      */
     fun late(late: Signal.Late, now: Long): Boolean {
         val (valid, acting) = synchronized(lock) {
@@ -680,7 +765,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         /** Shorter than the provider's 120 s wait for an async tool, so the call is always answered. */
         const val TASK_BUDGET_MS = 100_000L
         const val SETTLE_MS = 400L
-        /** How many heartbeats in a row may fail to read an ended task's record before the robot state alone is reported. */
+        /** How many reads of an ended task's record may fail, one per heartbeat that still finds nothing running, before the robot state alone is reported. */
         const val RECORD_TRIES = 3
         const val PENDING_MAX = 8
         const val STOP_CALLS_MAX = 64
