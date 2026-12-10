@@ -10,6 +10,20 @@ useDefault = true
 id = "generic-api-key"
 
 [[rules.allowlists]]
+description = "Generated lock file entry: a repository source path mapped to its SHA-256 content digest"
+# The generic detector reads a source file named like a credential (BridgeAuth.kt,
+# AudioOpenAccessProvider.kt) as a key name and its content digest as the key, so each
+# regenerated lock went red until someone added the new digest here. Only a whole line of
+# exactly that shape in the two reviewed source locks is allowed. A source path must
+# start at system/; dotted credential keys and unrelated lock files remain scanned.
+condition = "AND"
+regexTarget = "line"
+paths = ['''^(image/runtime-assets\.lock\.json|system/audio-engine/rom-input-lock\.json)$''']
+regexes = [
+    '''^\s*"system/[A-Za-z0-9_][A-Za-z0-9_./+-]*\.[A-Za-z0-9]{1,8}": "[a-f0-9]{64}",?\s*$''',
+]
+
+[[rules.allowlists]]
 description = "Reviewed digest, public identifier, synthetic fixture, or function-call false positive"
 condition = "AND"
 regexTarget = "secret"
@@ -147,6 +161,16 @@ regexes = [
     # Verified source SHA-256 digests of SecretFieldView.kt and SecretField.tsx.
     '''^1775f09d44951b8875bae7c509bb769763f5e6d7656035f73a973a6d0ef8c485$''',
     '''^f35ce69c73c1f6f55275c439d13277722e4c2f0185116c1b0aaf86d52f101a61$''',
+    # PR #202: verified SHA-256 of the following committed source files, not credentials.
+    # system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/steward/StewardSecretBox.kt
+    '''^2ff999eb35b914084f8ed35a7a2a9591f51d757fc0a11a84b1d661a1541bb738$''',
+    # system/agent-app/modules/taku-home/android/src/test/java/org/agentos/agent/home/ProviderAccessFailClosedTest.kt
+    '''^e8914422c2dc8bf49d1b370e0090ecc8a86a92e5f8e55c4f8ac6dff64a27b8c8$''',
+    # system/agent-app/modules/taku-home/android/src/test/java/org/agentos/agent/home/steward/TestStewardKeyProvider.kt
+    '''^4a244094663a37af0557a2864ad3aa8d38c02d6712f704d791af02b885b60b99$''',
+    # Verified source SHA-256 digests of BridgeAuth.kt and bridgeAuth.mjs (PR #203 / TakuAgent 0.5.24 code 36).
+    '''^96cb6e7f9a36d139515c2ab34ea7daadf837295342080381d0afe698ef6510f8$''',
+    '''^a65e31f8b04ccc6a76c59ce6b5ae6880d97fb3bef67351196ed999501513dd01$''',
 ]
 
 [[rules.allowlists]]
@@ -230,6 +254,8 @@ regexes = [
     '''^f02875f8a2d7a74122617cce82a8f2e5e85114fb8a73e957d88eb3e777674ea9$''',
     # SHA-256 of AudioOpenAccessProvider.kt after Binder socketpair CLI transport migration.
     '''^633a2d4ef93e9a6a7138766adce7bd2a1196516bb5adfedf843aed4338a4fed0$''',
+    # SHA-256 of AudioOpenAccessProvider.kt after merging read-only capabilities probe with Binder socketpair CLI.
+    '''^a8decbac6981f835722460548ff1c1207366276c07ac730b13d3793579fcb9e3$''',
 ]
 
 [[rules.allowlists]]
@@ -248,4 +274,23 @@ regexTarget = "secret"
 paths = ['''^tests/image\-derived\-snapshot\.test\.py$''']
 regexes = [
     '''^taku\-branding\-v1$''',
+]
+
+[[rules.allowlists]]
+description = "Reviewed digest, public identifier, synthetic fixture, or function-call false positive"
+# The widely published example UUID, used as a test request key (commit 30c4d5579).
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/audio\-engine/tests/AudioParametersLiveTest\.kt$''']
+regexes = [
+    '''^0f8fad5b\-d9cb\-469f\-a165\-70867728950e$''',
+]
+
+[[rules.allowlists]]
+description = "Reviewed synthetic card fixture reply ID"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/agent\-app/src/model/(preset|panel|composed)ReplyFixture\.json$''']
+regexes = [
+    '''^reply\-84aabd204ca0fcf1eff94484a118767c$''',
 ]

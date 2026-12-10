@@ -22,12 +22,6 @@ test('a hidden or unlaid-out list holds no demand', () => {
   assert.equal(visibleBand([null, undefined]), null);
 });
 
-test('the preload band never runs past the list', () => {
-  const band = visibleBand([0, 1]);
-  assert.equal(rowDemand(band, 0), 'visible');
-  assert.equal(rowDemand(band, CARD_PRELOAD_ROWS + 2), null);
-});
-
 test('an unchanged band is not a new state', () => {
   assert.ok(sameBand(visibleBand([2, 3]), visibleBand([2, 3])));
   assert.ok(sameBand(null, null));

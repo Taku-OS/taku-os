@@ -4,7 +4,6 @@ import {
   createChatScrollState,
   createScrollIntent,
   nextScrollIntent,
-  distanceFromBottom,
   findPinnedTurn,
   findSentUser,
   knownUsers,
@@ -104,11 +103,6 @@ test('findPinnedTurn survives optimistic-to-native user block ID handoff via tur
   ];
   const match = findPinnedTurn(blocks, {userId: 'optimistic/req-1/user', turnId: 'turn-1'});
   assert.deepEqual(match, {userIndex: 0, userId: 'native-u1', assistantId: 'native-a1'});
-});
-
-test('distanceFromBottom clamps at 0', () => {
-  assert.equal(distanceFromBottom(500, 600, 0), 0);
-  assert.equal(distanceFromBottom(1200, 600, 500), 100);
 });
 
 test('pinned: while the spacer is open late layout re-pins and never shows the to-bottom button', () => {

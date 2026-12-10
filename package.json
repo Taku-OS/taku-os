@@ -11,15 +11,16 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "check": "node scripts/check.mjs",
+    "hooks": "git config core.hooksPath .githooks",
     "report": "node sdk/cli/taku.mjs extension device-report",
     "check:inventory": "python3 scripts/validate_capability_inventory.py",
     "check:structure": "python3 scripts/check_structure.py",
     "check:raw-interfaces": "python3 tests/raw-android-inventory.test.py",
-    "verify": "npm test && npm run check && npm run check:inventory && npm run check:raw-interfaces && npm run check:structure && npm run check:images && npm run check:emulator-runtime && npm run check:surfaces && npm run check:proactivity && npm run check:ota && npm run check:publication && npm run check:island",
+    "verify": "python3 scripts/run-checks.py test check check:inventory check:raw-interfaces check:structure check:images check:emulator-runtime check:surfaces check:proactivity check:ota check:publication check:island",
     "check:surfaces": "bash system/surfaces/test.sh",
     "build:android": "bash scripts/build-android.sh",
     "build:surfaces": "bash system/surfaces/build.sh",
-    "check:images": "python3 -B image/test_mixed_build.py && python3 tests/taku-core.test.py && python3 tests/runtime-assets-fetch.test.py && python3 tests/doctor-network.test.py && python3 tests/carrier-defaults.test.py && python3 tests/google-services.test.py && python3 tests/google-apps.test.py && python3 tests/image-artifacts.test.py && python3 tests/image-kernel-cache-timing.test.py && python3 tests/home-policy.test.py && python3 tests/launcher-entry.test.py && python3 tests/recents-patches.test.py && python3 tests/incremental-image.test.py && python3 tests/ninja-fifo-guard.test.py && python3 tests/image-build-workarounds.test.py && python3 tests/image-builder-config.test.py && python3 tests/image-manifest-init.test.py && python3 tests/image-reference-cache.test.py && python3 tests/image-signatures.test.py && python3 tests/release-signing.test.py && python3 tests/sepolicy-contract.test.py && python3 tests/data-owner-repair.test.py && python3 tests/vendor-exclusions.test.py && python3 tests/system-ai-observer.test.py && python3 tests/taku-netguard.test.py && python3 tests/magpie-gate.test.py && python3 tests/system-uid-cli-patch.test.py && python3 tests/lineage-updater.test.py && python3 tests/image-derived-snapshot.test.py && python3 tests/product-branding.test.py && python3 tests/image-runtime-snapshot.test.py && python3 tests/runtime-proxy-policy.test.py && python3 tests/system-ai-artifacts.test.py && python3 tests/privapp-permissions.test.py && python3 tests/audio-rom.test.py && python3 tests/ai-rom.test.py && python3 tests/source-repair.test.py && python3 tests/agent-ui-rom.test.py",
+    "check:images": "python3 -B image/test_mixed_build.py && python3 tests/taku-core.test.py && python3 tests/runtime-assets-fetch.test.py && python3 tests/doctor-network.test.py && python3 tests/carrier-defaults.test.py && python3 tests/google-services.test.py && python3 tests/google-apps.test.py && python3 tests/image-artifacts.test.py && python3 tests/image-kernel-cache-timing.test.py && python3 tests/home-policy.test.py && python3 tests/launcher-entry.test.py && python3 tests/recents-patches.test.py && python3 tests/incremental-image.test.py && python3 tests/ninja-fifo-guard.test.py && python3 tests/image-build-workarounds.test.py && python3 tests/image-builder-config.test.py && python3 tests/image-manifest-init.test.py && python3 tests/image-reference-cache.test.py && python3 tests/image-signatures.test.py && python3 tests/release-signing.test.py && python3 tests/sepolicy-contract.test.py && python3 tests/exported-components.test.py && python3 tests/data-owner-repair.test.py && python3 tests/vendor-exclusions.test.py && python3 tests/system-ai-observer.test.py && python3 tests/taku-netguard.test.py && python3 tests/magpie-gate.test.py && python3 tests/system-uid-cli-patch.test.py && python3 tests/lineage-updater.test.py && python3 tests/image-derived-snapshot.test.py && python3 tests/product-branding.test.py && python3 tests/image-runtime-snapshot.test.py && python3 tests/runtime-proxy-policy.test.py && python3 tests/system-ai-artifacts.test.py && python3 tests/privapp-permissions.test.py && python3 tests/audio-rom.test.py && python3 tests/ai-rom.test.py && python3 tests/source-repair.test.py && python3 tests/agent-ui-rom.test.py",
     "build:memory": "bash system/memory/build.sh",
     "build:inputmethod": "bash system/inputmethod/build.sh",
     "check:proactivity": "bash system/proactivity/test.sh",
@@ -30,6 +31,8 @@
     "check:emulator-runtime": "python3 -B -m unittest discover -s tooling/emulator-runtime -p 'test_*.py' && python3 -B tests/lineage-emulator.test.py && python3 -B tests/emulator-default-apps.test.py",
     "check:publication": "python3 tests/release-inventory.test.py && python3 tests/license-packaging.test.py && python3 tests/publish-rom-release.test.py && python3 tests/cloud-builder-prune.test.py",
     "check:island": "python3 tests/island-patches.test.py && python3 tests/island-artifacts.test.py && bash system/island/test.sh",
+    "build:shopping-observer": "bash system/shopping-observer/build.sh",
+    "check:live-tryon": "bash system/shopping-observer/test-host.sh && bash system/shopping-observer/pixel-compat/test-host.sh",
     "release:rom": "python3 scripts/publish-rom-release.py"
   },
   "bin": {

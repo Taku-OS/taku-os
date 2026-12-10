@@ -19,7 +19,7 @@ export class AndroidShell {
   close() { this.audio?.close(); }
   async call(method, params = {}) {
     if(AUDIO_METHODS.includes(method)) return this.audioTransport().call(method,params);
-    if (!['system.info', 'displays.status', 'tasks.status'].includes(method)) throw new TakuError('METHOD_NOT_FOUND', 'Unsupported probe');
+    if (!['system.info', 'displays.status', 'tasks.status', 'device.capabilities'].includes(method)) throw new TakuError('METHOD_NOT_FOUND', 'Unsupported probe');
     const script = fileURLToPath(new URL('../core/device-probe.sh', import.meta.url));
     let command, args;
     if (this.transport === 'adb') {

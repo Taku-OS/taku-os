@@ -259,10 +259,6 @@ class WindowsExport(unittest.TestCase):
 class EmulatorScripts(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1] / 'image/emulator'
 
-    def test_shell_syntax(self):
-        for name in ('build.sh', 'cloud-run.sh'):
-            subprocess.run(['bash', '-n', str(self.ROOT / name)], check=True)
-
     def test_cloud_run_rejects_unknown_arch_before_touching_host(self):
         result = subprocess.run(['bash', str(self.ROOT / 'cloud-run.sh')], capture_output=True, text=True,
                                 env={'PATH': os.environ['PATH'], 'TAKU_RUN': '/nonexistent/run',

@@ -12,11 +12,13 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import org.agentos.agent.home.ScreenState
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -32,6 +34,13 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class StewardNotificationsTest {
+  @Before fun installTestKeyProvider() {
+    StewardSecretBox.keyProvider = TestStewardKeyProvider()
+  }
+
+  @After fun restoreKeyProvider() {
+    StewardSecretBox.keyProvider = AndroidKeyStoreProvider
+  }
   // The JVM suite has no application drawables.
   private val context get() = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
     @Suppress("DEPRECATION")

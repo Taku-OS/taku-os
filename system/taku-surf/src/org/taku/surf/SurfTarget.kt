@@ -2,6 +2,8 @@ package org.taku.surf
 
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -36,6 +38,10 @@ internal class SurfTarget(
     private var loadingUrl: String? = null
     val displayUrl: String? get() = if (status == "loading" || status == "failed") loadingUrl ?: url else url
     private var alive = true
+    private val accessibilityManager = host.getSystemService(AccessibilityManager::class.java)
+    private val accessibilityStateListener = AccessibilityManager.AccessibilityStateChangeListener { enabled ->
+        if (enabled && alive) flushWebViewAccessibility()
+    }
 
     init {
         view.settings.apply {
@@ -53,6 +59,18 @@ internal class SurfTarget(
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (alive && status == "ready") browser.pageUpdated(this@SurfTarget, title?.take(512))
             }
+        }
+        accessibilityManager?.addAccessibilityStateChangeListener(accessibilityStateListener)
+    }
+
+    private fun flushWebViewAccessibility() {
+        view.post {
+            if (!alive) return@post
+            if (accessibilityManager?.isEnabled == true) {
+                view.accessibilityNodeProvider?.createAccessibilityNodeInfo(android.view.View.NO_ID)
+            }
+            view.postInvalidateOnAnimation()
+            view.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
         }
     }
 
@@ -96,6 +114,7 @@ internal class SurfTarget(
 
     fun destroy(rendererGone: Boolean = false) {
         alive = false
+        accessibilityManager?.removeAccessibilityStateChangeListener(accessibilityStateListener)
         page.destroy()
         host.detach(this, pause = !rendererGone)
         if (!rendererGone) view.stopLoading()
@@ -182,6 +201,13 @@ internal class SurfTarget(
                 browser.checkAppScope(this@SurfTarget, committed)
             }
             browser.pageUpdated(this@SurfTarget, view.title?.take(512), currentGet)
+            flushWebViewAccessibility()
+        }
+
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (!alive) return
+            flushWebViewAccessibility()
+            view.postDelayed({ if (alive) flushWebViewAccessibility() }, 150L)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {

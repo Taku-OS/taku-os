@@ -22,7 +22,7 @@ export class TakuFacade {
           try { result = await json('../spec/capabilities.json'); }
           catch { throw new TakuError('INVENTORY_UNAVAILABLE', 'Capability inventory has not been generated or is invalid'); }
           break;
-        case 'system.info': case 'displays.status': case 'tasks.status':
+        case 'system.info': case 'displays.status': case 'tasks.status': case 'device.capabilities':
           if (!this.transport) throw new TakuError('DEVICE_REQUIRED', 'Provide Android transport');
           result = await this.transport.call(request.method); break;
         default: throw new TakuError('METHOD_NOT_FOUND', 'Method is not implemented by current core');

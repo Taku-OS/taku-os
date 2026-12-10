@@ -1,10 +1,10 @@
 // My projects phase 1 on the phone: new session, Allow session / Decline with a reason, permission
 // modes, Queue / Steer, drafts, Last-Event-ID resume and dead-stream probing, running steps, the
 // Changes sheet's long lines and the Panel's own height motion.
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {fixtureClient} from './test/bridgeAuth.mjs';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {
   mergeSteps, parseActivity, parseCapabilities, parseCreated, parseDelivery, parseDetail, parseSession, permissionModeKind, permissionModeLabel, stepKind,
 } from './contract.ts';
@@ -12,6 +12,8 @@ import {StewardRuntime, approvalClass, effectiveMode, grantCovers, isBusy, parse
 import {SseParser} from './sse.ts';
 import {departures, withLeaving} from './motionPlan.ts';
 import {deliveryNote, diffColumns, diffLineText, diffWidths, elapsed, liveSteps, permissionChoices, MAX_DIFF_CHARS} from './presentation.ts';
+const code = name => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8').split('\n')
+  .filter(line => !/^\s*(\/\/|\*|\/\*\*|\{\/\*)/.test(line)).join('\n');
 
 /** A scripted bridge: each route is a value or a function of (body, call count). */
 function bridge(routes) {
@@ -409,11 +411,6 @@ test('permissions offer the bridge modes when listed, else the phone\'s Approval
   assert.equal(listed.local, false);
   assert.equal(listed.selected, 'never');
 });
-
-// ---- Surfaces (source) -----------------------------------------------------------------------
-
-const code = name => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8').split('\n')
-  .filter(line => !/^\s*(\/\/|\*|\/\*\*|\{\/\*)/.test(line)).join('\n');
 
 test('surfaces: no LayoutAnimation; compose opens New session; Allow session and Decline everywhere an approval shows', () => {
   const panel = code('MyProjectsPanel.tsx'), cards = code('SessionCards.tsx'), screen = code('SessionScreen.tsx'), sheets = code('SessionSheets.tsx');

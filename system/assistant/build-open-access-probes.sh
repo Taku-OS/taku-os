@@ -25,7 +25,7 @@ for task_variant in control gateway; do
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$task_package" android:versionCode="1" android:versionName="1">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <uses-permission android:name="org.agentos.permission.AGENT_CLIENT"/>
- <queries><package android:name="org.agentos.assistant"/></queries>
+ <queries><package android:name="org.agentos.assistant"/><package android:name="org.taku.actionrecorder"/></queries>
  <application android:label="Taku permission probe" android:allowBackup="false"/>
  <instrumentation android:name="org.agentos.permissionprobe.OpenAccessProbe" android:targetPackage="$task_target" android:functionalTest="true"/>
 </manifest>

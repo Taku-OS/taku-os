@@ -1,14 +1,22 @@
 package org.agentos.lab;
 
+import android.app.ActivityManager.RunningTaskInfo;
+import android.app.TaskInfo;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.*;
 import java.util.regex.*;
 
-/** Android tasks on every display, as `am stack list` prints them. */
+/** Android task state for workspace presentation and task lifecycle operations. */
 interface PhoneTasks {
     /** id: the task number; packageName: the App the task was started for (its root activity). */
     record Task(int id, String packageName, int displayId) {}
 
+    record AppActivity(int displayId, String packageName, String className) {}
+
     List<Task> list() throws Exception;
+
+    List<AppActivity> appActivities() throws Exception;
 
     /**
      * An id Android no longer has is a no-op: removeTask only logs it and `am` still exits 0
@@ -20,6 +28,25 @@ interface PhoneTasks {
             new PhoneTasks() {
                 public List<Task> list() throws Exception {
                     return parse(TaskBroker.command("/system/bin/am", "stack", "list"));
+                }
+
+                public List<AppActivity> appActivities() throws Exception {
+                    Object service = Class.forName("android.app.ActivityTaskManager")
+                            .getMethod("getService").invoke(null);
+                    Method getTasks = Class.forName("android.app.IActivityTaskManager")
+                            .getMethod("getTasks", int.class, boolean.class, boolean.class, int.class);
+                    Field displayId = TaskInfo.class.getField("displayId");
+                    List<?> running = (List<?>) getTasks.invoke(service, Integer.MAX_VALUE, false, false, -1);
+                    List<AppActivity> activities = new ArrayList<>();
+                    for (Object entry : running) {
+                        RunningTaskInfo task = (RunningTaskInfo) entry;
+                        int display = displayId.getInt(task);
+                        if (display > 0 && task.baseActivity != null) {
+                            activities.add(new AppActivity(display, task.baseActivity.getPackageName(),
+                                    task.baseActivity.getClassName()));
+                        }
+                    }
+                    return activities;
                 }
 
                 public void remove(int id) throws Exception {

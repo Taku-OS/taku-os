@@ -2,14 +2,31 @@
 
 Callers must still validate the returned bytes before saving or using them.
 """
+import os
 import time
 import urllib.error
 import urllib.request
+
+MAVEN_CENTRAL = 'https://repo.maven.apache.org/maven2/'
+
+
+def source(url):
+    """Where to fetch a pinned file. TAKU_MAVEN_MIRROR (an https Maven Central mirror, such as
+    Google's https://maven-central.storage-download.googleapis.com/maven2) replaces the Maven
+    Central prefix; CI sets it because Maven Central rate-limits shared runner addresses
+    (HTTP 429). The caller's digest check is unchanged, so the mirror cannot change the bytes."""
+    mirror = os.environ.get('TAKU_MAVEN_MIRROR', '').rstrip('/')
+    if not mirror or not url.startswith(MAVEN_CENTRAL):
+        return url
+    if not mirror.startswith('https://'):
+        raise ValueError('TAKU_MAVEN_MIRROR must be an https URL')
+    return mirror + '/' + url[len(MAVEN_CENTRAL):]
 
 
 def download(url, *, timeout=30, attempts=4):
     if attempts < 1:
         raise ValueError('attempts must be positive')
+    url = source(url)
     for attempt in range(attempts):
         delay = min(2 ** attempt, 30)
         try:
