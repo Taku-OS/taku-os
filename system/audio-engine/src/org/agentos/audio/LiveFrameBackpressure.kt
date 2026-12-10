@@ -26,10 +26,18 @@ package org.agentos.audio
  * half a second on a connection that only just carries the microphone.
  *
  * A connection can slow down after a picture was admitted on what it did before. The audio that then
- * piles up behind that picture is the picture's doing, so it is forgiven, within a bound: up to
- * [extraMax] more bytes while the picture is on its way, and after it has left for as long as the
- * backlog keeps going down ([SLACK] of play), until it is back under [audioMax]. A backlog that grows
- * again, or passes the bound, ends the session: that connection does not carry the microphone.
+ * piles up behind that picture is the picture's doing, so it is forgiven, within a bound in bytes and
+ * in time. While the picture is on its way, up to [extraMax] more bytes may wait. When it has left,
+ * what it left waiting (again at most [extraMax]) stays forgiven on top of the limit for as long as a
+ * connection draining it at [MIN_DRAIN] bytes a second would need, and no longer; after that the limit
+ * is [audioMax] again. A backlog that passes the bound, or is not back under the limit by then, ends
+ * the session: that connection does not carry the microphone.
+ *
+ * The socket counts a message in full until all of it is written. A tool answer that is being written
+ * therefore still counts whole while the audio produced meanwhile is added on top, so during the
+ * forgiven time the bound also holds one control message (the largest queued since the picture, at
+ * most [CONTROL_RESERVE]). Nothing here compares one reading of the queue with the last: a reading
+ * that steps up while a long message is written is not taken for a connection getting worse.
  *
  * The forgiveness and the largest picture belong together ([frameLimit]). On any connection that still
  * carries the microphone, no more audio is produced while a picture is sent than the picture has
@@ -54,8 +62,11 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
     private var timing = false
     /** Bytes that are not the picture's, queued since the picture in flight went in. */
     private var behind = 0L
-    /** After a picture left with more than [audioMax] waiting behind it: the backlog still forgiven, which only goes down; 0 when none is. */
-    private var relief = 0L
+    /** Until when the backlog a picture left behind is forgiven, and how much of it; 0 when none is. */
+    private var reliefUntil = 0L
+    private var reliefBytes = 0L
+    /** The largest message that is not a picture queued since the last picture went in, at most [CONTROL_RESERVE]: it may be the one being written. */
+    private var written = 0L
     /** How fast the last pictures left, bytes a second, newest last. */
     private val rates = ArrayDeque<Long>()
     /** What everything but pictures adds to the queue, bytes a second: measured over [RATE_WINDOW_MS] windows. */
@@ -77,7 +88,12 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
                 val elapsed = (now - timedAt).coerceAtLeast(MIN_SAMPLE_MS)
                 if(bytes > 0L) { rates.addLast(bytes * 1000L / elapsed); if(rates.size > SAMPLES) rates.removeFirst() }
             }
-            if(pictureBytes > 0L) relief = if(queued > audioMax) minOf(queued, audioMax + extraMax) + SLACK else 0L
+            if(pictureBytes > 0L) {
+                // What the picture left waiting is forgiven for the time it takes to drain at the slowest rate that still counts as carrying on.
+                reliefBytes = minOf(queued.coerceAtLeast(0L), extraMax)
+                reliefUntil = if(queued > 0L) now + queued * 1000L / MIN_DRAIN else 0L
+                if(reliefUntil == 0L) written = 0L
+            }
             pictureEnd = 0L; pictureBytes = 0L; behind = 0L
         }
         return left
@@ -88,11 +104,12 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
         val left = picture(queued, now)
         // A picture is on its way: what queued up behind it since is forgiven, up to the bound.
         if(left > 0L) return queued - left <= audioMax + minOf(behind, extraMax)
-        if(queued > audioMax && queued > relief) return false
-        // Still coming down after a picture: allowed while it keeps doing so. The forgiveness ends once the backlog is
-        // clear of the limit by the play it is given, not the moment it touches the limit, or a tool answer would end it there.
-        if(relief > 0L) { relief = minOf(relief, queued + SLACK); if(relief <= audioMax) relief = 0L }
-        return true
+        if(reliefUntil != 0L) {
+            // The backlog a picture left behind: forgiven within the bound until its time is up.
+            if(now <= reliefUntil) return queued <= audioMax + reliefBytes + written
+            reliefUntil = 0L; reliefBytes = 0L; written = 0L
+        }
+        return queued <= audioMax
     }
 
     /**
@@ -116,6 +133,7 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
     /** The socket took a message of [bytes] bytes (UTF-8, as it counts them) with [queued] waiting before it; [picture]: it is a picture. */
     fun sent(bytes: Long, picture: Boolean, queued: Long, now: Long) {
         if(picture) {
+            written = 0L
             timing = true; timedAt = now; timedFrom = enqueued - queued
             enqueued += bytes
             pictureEnd = enqueued; pictureBytes = bytes
@@ -123,6 +141,7 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
         }
         enqueued += bytes
         if(pictureBytes > 0L) behind += bytes
+        if(pictureBytes > 0L || reliefUntil != 0L) written = maxOf(written, minOf(bytes, CONTROL_RESERVE))
         if(windowAt == 0L) windowAt = now
         windowBytes += bytes
         if(now - windowAt >= RATE_WINDOW_MS) {
@@ -133,7 +152,7 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
 
     /** A new connection: nothing is queued and nothing is known about how fast it sends. */
     fun reset() {
-        enqueued = 0L; pictureEnd = 0L; pictureBytes = 0L; timing = false; rates.clear(); behind = 0L; relief = 0L
+        enqueued = 0L; pictureEnd = 0L; pictureBytes = 0L; timing = false; rates.clear(); behind = 0L; reliefUntil = 0L; reliefBytes = 0L; written = 0L
         audioRate = AUDIO_RATE; windowAt = 0L; windowBytes = 0L; dropped = 0
     }
 
@@ -154,8 +173,8 @@ internal class LiveFrameBackpressure(private val audioMax: Long = AUDIO_MAX, pri
         const val HOLD_MAX = 24_000L
         /** The most audio forgiven behind a picture beyond [AUDIO_MAX]: as much again, about a second and a half of microphone. */
         const val EXTRA_MAX = 48_000L
-        /** How far a forgiven backlog may rise again on its way down before it counts as growing. */
-        const val SLACK = 8_000L
+        /** The slowest a connection may drain the backlog a picture left behind and still be forgiven it: bytes a second. */
+        const val MIN_DRAIN = 500L
         /** 16 kHz PCM16 as base64 in JSON, about what the microphone adds a second, until it has been measured. */
         const val AUDIO_RATE = 46_500L
         private const val AUDIO_RATE_MIN = 16_000L

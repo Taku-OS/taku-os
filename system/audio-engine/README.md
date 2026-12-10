@@ -494,8 +494,10 @@ token, the frame rate and the switch, and applies to the next Live Talk session.
   socket's queue is nearly empty, one at a time; one that is over the budget or meets a busy queue
   is dropped, never queued. The bytes of a picture still waiting are not counted against the
   microphone's 48,000-byte backlog allowance. If the connection slows down after a picture was
-  admitted, the audio that piles up behind that picture is forgiven up to another 48,000 bytes while
-  it comes back down; a connection that cannot carry the microphone still ends with `QUEUE_BACKLOG`.
+  admitted, the audio that piles up behind that
+  picture is forgiven: up to another 48,000 bytes, plus one tool answer of at most 16,000 bytes
+  that is being written, and only for as long as a connection draining it at 500 bytes a second
+  would need. A connection that cannot carry the microphone still ends with `QUEUE_BACKLOG`.
   A tool answer queued behind a picture waits for that picture, normally well under a second. When
   no camera picture has left the phone for 3 s while the robot moves, the robot is stopped (`camera_stalled`), as with MOSS-Live. Every Gemini session
   requests `contextWindowCompression.slidingWindow` in its setup, because the provider limits an
