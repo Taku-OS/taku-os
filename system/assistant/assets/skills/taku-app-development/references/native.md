@@ -11,9 +11,10 @@ sh "$kit/install-toolchain.sh" --verify
 ```
 
 Run from the authorized system or development shell. The ARM64 toolchain installs at
-`/data/local/agentos/toolchain/`. Until a release is pinned, use
-`--install --archive /absolute/path/to/toolchain.tar.gz`. The same flag prewarms a demo
-device offline. Verification checks installed files against the ROM's SHA-256 list.
+`/data/local/agentos/toolchain/`. The installer downloads the versioned GitHub Release
+archive named in `$kit/toolchain.device.lock`. Before publication (HTTP 404) or when
+offline, use `--install --archive /absolute/path/to/toolchain.tar.gz`. Both paths check
+the archive size and SHA-256 and verify each extracted file against the ROM's SHA-256 list.
 Set `TOOLCHAIN_DIR` for a unified root, or `APP_KIT_TOOLCHAIN_DIR` and `APP_KIT_NATIVE_DIR`
 for split paths. Devices with only the legacy setup use `/data/local/agentos/light-app-lab/`.
 

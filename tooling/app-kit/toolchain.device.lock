@@ -1,4 +1,4 @@
-129cb76955f411a170be96b634c9a0187ea8e0deca1008d9c20f4cfdf3d38480 44058568 arm64-v8a -
+129cb76955f411a170be96b634c9a0187ea8e0deca1008d9c20f4cfdf3d38480 44058568 arm64-v8a https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz
 552ed28009ad49868a7222304ca2b016146264814fe4c72a03a8c3e4e8e9faaa  android.classes.jar
 d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a  android.jar
 ac8a97543b61adfbc76508e815df35a343cc8e104b99c944adc97ede4473d3d3  apksigner.dex

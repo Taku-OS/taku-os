@@ -13,8 +13,7 @@
     "githubRelease": {
       "repo": "Taku-OS/taku-os",
       "tag": "app-kit-toolchain-v1.0.0",
-      "asset": "taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz",
-      "assetId": null
+      "asset": "taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz"
     }
   },
   "sources": {

@@ -199,20 +199,44 @@ if rc:
                 self.assertFalse(any(self.root.iterdir()))
                 self.assertFalse((self.work / 'escape').exists())
 
-    def test_publication_and_architecture(self):
-        self.assertIn('Release asset pending', self.run_script('--install').stderr)
+    def test_unsupported_architecture(self):
         self.env['TEST_ABI'] = 'x86_64'
         self.assertNotEqual(self.install().returncode, 0)
         self.assertFalse(any(self.root.iterdir()))
-        del self.env['TEST_ABI']
-        self.lock['archive']['githubRelease']['assetId'] = 12345
-        self.pin_archive()
-        self.env['FIXTURE'] = str(self.archive)
-        self.command('curl', '''#!/bin/sh
-while [ "$1" != -o ]; do shift; done
-[ "$3" = https://api.github.com/repos/Taku-OS/taku-os/releases/assets/12345 ] || exit 1
-cp "$FIXTURE" "$2"''')
-        self.assertEqual(self.run_script('--install').returncode, 0)
+
+    def test_unpublished_release_reports_offline_option(self):
+        self.command('curl', '#!/bin/sh\nprintf 404\nexit 22')
+        result = self.run_script('--install')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('HTTP 404', result.stderr)
+        self.assertIn('not be published yet', result.stderr)
+        self.assertIn('--archive FILE', result.stderr)
+        self.assertFalse(any(self.root.iterdir()))
+        self.assertEqual(self.install().returncode, 0)
+
+    def test_release_download_verifies_locked_archive(self):
+        self.command('curl', f'''#!{sys.executable}
+import shutil, sys
+args = sys.argv[1:]
+assert args[-1] == ('https://github.com/Taku-OS/taku-os/releases/download/'
+                    'app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz')
+assert args[0] == '-q' and '--location' in args
+assert args[args.index('--proto') + 1] == args[args.index('--proto-redir') + 1] == '=https'
+assert args[args.index('--write-out') + 1] == '%{{http_code}}'
+shutil.copyfile({str(self.archive)!r}, args[args.index('-o') + 1])
+print(200, end='')
+''')
+        original = self.archive.read_bytes()
+        self.archive.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        result = self.run_script('--install')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Archive SHA-256 mismatch', result.stderr)
+        self.assertFalse(any(self.root.iterdir()))
+        self.archive.write_bytes(original)
+        result = self.run_script('--install')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'APP_KIT_TOOLCHAIN=installed')
+        self.assertEqual(self.run_script('--verify').returncode, 0)
 
     def test_builders_find_default_tools_and_distinguish_signing(self):
         shutil.copytree(KIT / 'menu-app', self.work / 'menu-app')

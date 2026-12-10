@@ -45,16 +45,13 @@ def validate_lock(lock):
     if (release['repo'] != 'Taku-OS/taku-os' or not re.fullmatch(r'app-kit-toolchain-v[0-9.]+', release['tag'])
             or release['asset'] != f"taku-{release['tag']}-arm64-v8a.tar.gz"):
         raise ValueError('Expected a versioned GitHub release asset')
-    if release['assetId'] is not None and (type(release['assetId']) is not int or release['assetId'] <= 0):
-        raise ValueError('Invalid GitHub release asset ID')
 
 
 def device_lock(lock):
-    """Only checksums and the immutable download endpoint are needed on the phone."""
+    """Derive the device inventory and versioned download URL from the same lock."""
     archive = lock['archive']
     release = archive['githubRelease']
-    url = (f"https://api.github.com/repos/{release['repo']}/releases/assets/{release['assetId']}"
-           if release['assetId'] else '-')
+    url = f"https://github.com/{release['repo']}/releases/download/{release['tag']}/{release['asset']}"
     header = f"{archive['sha256']} {archive['bytes']} {lock['abi']} {url}\n"
     return header + ''.join(f"{f['sha256']}  {f['path']}\n" for f in lock['files'])
 

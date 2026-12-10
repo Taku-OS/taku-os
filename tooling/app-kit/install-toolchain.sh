@@ -65,11 +65,13 @@ mkdir -m 700 "$stage"
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 case "$archive" in
-  '') [ "$url" != - ] || fail 'Release asset pending; supply --archive FILE for offline installation'
-      command -v curl >/dev/null || fail 'Install offline with --archive on images without curl'
-      curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
-        --max-time 300 --max-filesize "$archive_size" -H 'Accept: application/octet-stream' \
-        -o "$stage/package" "$url" ;;
+  '') command -v curl >/dev/null || fail 'Install offline with --archive on images without curl'
+      if ! http_status=$(curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+        --max-time 300 --max-filesize "$archive_size" --write-out '%{http_code}' -o "$stage/package" "$url"); then
+        reason='Release download failed'
+        [ "$http_status" != 404 ] || reason='Release asset not found (HTTP 404). The release may not be published yet'
+        fail "$reason. Use --archive FILE for offline provisioning."
+      fi ;;
   -) cat > "$stage/package" ;;
   *) [ -f "$archive" ] || fail "Missing archive: $archive"; cat < "$archive" > "$stage/package" ;;
 esac

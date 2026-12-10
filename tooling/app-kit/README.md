@@ -65,12 +65,14 @@ python3 tooling/app-kit/package-toolchain.py --source /path/to/clean-inputs \
 
 The packager normalizes member order, ownership, permissions and timestamps, then compares the compressed bytes with the lock before replacing the output. CI checks that the compact device lock matches the JSON.
 
-The SDK packages carry the Android SDK agreement and component-specific notices. Confirm redistribution rights for these inputs before publishing. Upload the verified archive under the tag and asset name in `archive.githubRelease`. Read back its size and SHA-256, record the numeric GitHub release asset ID, and regenerate the device lock.
+Generate the device lock before building the ROM. The packager derives the download URL from the repository, tag and asset name in `archive.githubRelease`.
 
 ```sh
 python3 tooling/app-kit/package-toolchain.py --print-device-lock > tooling/app-kit/toolchain.device.lock
 ```
 
-The phone downloads from the GitHub HTTPS release asset endpoint for that ID. Until it is set, online installation reports that publication is pending. Keep the optional asset out of `image/runtime-assets.lock.json` so ROM preparation and its fetch checks stay independent of publication.
+The SDK packages carry the Android SDK agreement and component-specific notices. Confirm redistribution rights for these inputs before publishing. Upload the verified archive under the locked tag and asset name, then check its published size and SHA-256 against the lock.
+
+Once published, [the v1.0.0 archive](https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz) is available to ROMs built with this lock. The installer follows HTTPS redirects without credentials and rejects a replacement whose size or checksums differ. Before publication, or if the download fails, supply the same archive with `--archive FILE`. Keep the optional asset out of `image/runtime-assets.lock.json` so ROM preparation and its fetch checks stay independent of publication.
 
 The dedicated Android 16 / ARM64 emulator on 2026-10-15 verified Agent-generated small native apps, on-device compile/sign/install, same-signature upgrade preserving business data, shared Activity/ContentProvider state, API-to-UI synchronization, and rejection of unauthorized calls. See [native app acceptance](../../docs/archive/agent-system-app-acceptance-2026-10-15.md). The toolchain was deployed separately and is not part of the complete ROM. This experiment does not establish support for arbitrary native projects, physical phones, or full production permission isolation.
