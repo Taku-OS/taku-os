@@ -26,6 +26,7 @@ _taku_core_packages := \
     TakuMemory \
     TakuInputMethod \
     TakuLocalInstaller \
+    taku-appkit-native-tools \
     TakuAssistant \
     TakuAgent \
     TakuClock \
@@ -78,6 +79,7 @@ endif
 # image/devices/emu64a/build.sh records the omitted modules in images.json.
 TAKU_NATIVE_ABI ?= arm64
 TAKU_ARM64_ONLY_PACKAGES := \
+    taku-appkit-native-tools \
     TakuInputMethod \
     TakuAudioEngine \
     taku-magpie-runtime \

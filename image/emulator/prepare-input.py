@@ -79,6 +79,7 @@ def main():
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, target)
+        runpy.run_path(str(source / 'image/app-kit-native.py'))['stage'](source, root)
         for item in assets:
             name = item['path']
             if Path(name).is_absolute() or '..' in Path(name).parts:

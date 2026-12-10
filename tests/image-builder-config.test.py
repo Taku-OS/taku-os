@@ -186,11 +186,13 @@ class BuilderIsolation(unittest.TestCase):
         listing = ('\0'.join(files) + '\0').encode()
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.object(builder.subprocess, 'check_output', return_value=listing), \
-                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock()}) as validator:
+                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock(),
+                                   'stage': mock.Mock(return_value=[])}) as validator:
             snapshot, _ = builder.snapshot()
         self.assertEqual(validator.call_args_list, [
             mock.call(str(self.root / 'image/agent_ui.py')),
             mock.call(str(self.root / 'system/audio-engine/prepare-rom.py')),
+            mock.call(str(self.root / 'image/app-kit-native.py')),
         ])
         records = json.loads((snapshot / 'input-manifest.json').read_text())['files']
         paths = {record['path'] for record in records}
