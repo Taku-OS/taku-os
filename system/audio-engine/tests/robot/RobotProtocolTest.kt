@@ -324,4 +324,59 @@ fun main() {
   println("PASS late result (R6-M1, R7-M1): with the task's record it is the tool result; without it only what is observed is said, no fall or arrival is made up and nothing is followed; " +
     "a stop counter that moved on is a stop at the robot, with or without the record; " +
     "one silent note plus one turn that waits for a quiet moment, then the bounded reminder")
+
+  // --- A stop made at the robot keeps every result from sending the model on: one rule, for a call that waited for its task and for a late result ---
+  val EXEC = MossRobotProtocol.EXECUTE_MOTION
+  // The counter comparison. -1: the gateway's answer carried none, so nothing is claimed. A counter that fell behind is a restarted gateway, not a stop.
+  check(MossRobotProtocol.stoppedAtRobot(3L, 4L) && MossRobotProtocol.stoppedAtRobot(3L, null, 4L) && MossRobotProtocol.stoppedAtRobot(3L, 3L, 5L) && MossRobotProtocol.stoppedAtRobot(0L, 1L)) { "a later counter, in either report, is a stop at the robot" }
+  check(!MossRobotProtocol.stoppedAtRobot(3L, 3L) && !MossRobotProtocol.stoppedAtRobot(3L, 3L, null) && !MossRobotProtocol.stoppedAtRobot(3L) && !MossRobotProtocol.stoppedAtRobot(3L, null, null) &&
+    !MossRobotProtocol.stoppedAtRobot(4L, 3L) && !MossRobotProtocol.stoppedAtRobot(-1L, 9L)) { "the same counter, none, an older one or an unknown acceptance is not" }
+  check(MossRobotProtocol.stopEpoch(standing) == 9L && MossRobotProtocol.stopEpoch(null) == null && MossRobotProtocol.stopEpoch(JSONObject().put("stop_epoch", "9")) == null) { "the counter is read from a state as a number only" }
+  fun plan(kind: String, outcome: String, state: JSONObject, done: Int = 3, total: Int = 3) = JSONObject().put("task_id", "t-7").put("kind", kind).put("status", "done").put("outcome", outcome)
+    .put("ok", outcome in setOf("arrived", "idle", "recovered", "finished")).put("steps_completed", done).put("steps_total", total).put("plan_summary", "turn, drive, turn").put("state", state)
+  val accepted = 9L
+  fun JSONObject.at(epoch: Long) = JSONObject(toString()).put("stop_epoch", epoch)
+  // Arrived, fallen, blocked: each would send the model on. With the counter moved on since the motion was accepted, none does.
+  for((outcome, state, plain) in listOf(Triple("arrived", standing, MossRobotProtocol.NEXT_MOVE), Triple("fallen", lying, MossRobotProtocol.NEXT_RECOVER), Triple("blocked", standing, null))) {
+    val task = plan("execute_motion", outcome, state.at(accepted + 1))
+    val result = MossRobotProtocol.finished(EXEC, task, MossRobotProtocol.stoppedAtRobot(accepted, MossRobotProtocol.stopEpoch(task.getJSONObject("state"))))
+    val out = result.output
+    check(result.follow == none && !out.getBoolean("ok") && out.getString("code") == RobotCodes.STOPPED && out.getString("error") == "stopped_after_finish" && out.getBoolean("motion_finished") &&
+      !out.asksToMove() && out.getString("next") == MossRobotProtocol.NEXT_STOPPED + if(state === lying) MossRobotProtocol.NEXT_LYING else "") { "$outcome, then stopped at the robot: $out" }
+    check(!out.getJSONObject("state").has("stop_epoch") && out.getJSONObject("state").getBoolean("fallen") == (state === lying)) { "$outcome: the state it carries is the robot's, without counters: $out" }
+    // The counter unchanged: the closed loop as it was, field by field.
+    val same = plan("execute_motion", outcome, state.at(accepted))
+    val kept = MossRobotProtocol.finished(EXEC, same, MossRobotProtocol.stoppedAtRobot(accepted, MossRobotProtocol.stopEpoch(same.getJSONObject("state")), accepted))
+    val was = MossRobotProtocol.taskResult(EXEC, same)
+    check(kept.output.toString() == was.output.toString() && kept.follow == was.follow && kept.follow != none && (plain == null || kept.output.getString("next") == plain)) { "$outcome, counter unchanged: unchanged: ${kept.output}" }
+    // The late result of the same record is the same result: one rule, one implementation.
+    for(stopped in listOf(true, false)) check(MossRobotProtocol.late(EXEC, task, null, stopped).result.let { it.output.toString() == MossRobotProtocol.finished(EXEC, task, stopped).output.toString() &&
+      it.follow == MossRobotProtocol.finished(EXEC, task, stopped).follow }) { "$outcome stopped=$stopped: a late result and a call's result are one" }
+  }
+  // A plan of several steps: the whole of it done and nobody stopped MOZI: the steps and the next segment. Stopped at the robot, done or not: a stop.
+  val wholePlan = MossRobotProtocol.finished(EXEC, plan("execute_motion", "arrived", standing), stopped = false)
+  check(wholePlan.follow == MossRobotProtocol.Follow.Move && wholePlan.output.let { it.getInt("steps_completed") == 3 && it.getInt("steps_total") == 3 && it.getString("plan_summary") == "turn, drive, turn" &&
+    it.getString("next") == MossRobotProtocol.NEXT_MOVE }) { "a finished plan: ${wholePlan.output}" }
+  for((outcome, done) in listOf("arrived" to 3, "blocked" to 1)) check(MossRobotProtocol.finished(EXEC, plan("execute_motion", outcome, standing, done), stopped = true).let {
+    it.follow == none && it.output.getString("code") == RobotCodes.STOPPED && it.output.getString("error") == "stopped_after_finish" && !it.output.asksToMove() }) { "a plan that ended $outcome after $done of 3 steps, then stopped at the robot" }
+  // robot_recover. Starting a recovery advances the gateway's counter, and its 202 carries the advanced one: that is the acceptance counter,
+  // so the recovery's own advance is not a stop and "recovered" keeps its next step.
+  val before = 9L; val after = 10L
+  val stoodUp = plan("recover", "recovered", standing.at(after), 1, 1)
+  val recoveredResult = MossRobotProtocol.finished(MossRobotProtocol.RECOVER, stoodUp, MossRobotProtocol.stoppedAtRobot(after, after, MossRobotProtocol.stopEpoch(stoodUp.getJSONObject("state"))))
+  check(recoveredResult.follow == MossRobotProtocol.Follow.Move && recoveredResult.output.let { it.getBoolean("ok") && it.getString("outcome") == "recovered" && it.getString("next") == MossRobotProtocol.NEXT_RECOVERED &&
+    !it.has("code") }) { "a recovery that succeeded: ${recoveredResult.output}" }
+  check(MossRobotProtocol.stoppedAtRobot(before, after)) { "the counter from before the request would take the recovery's own advance for a stop: the acceptance counter has to be the 202's" }
+  // Stopped at the robot after it stood up: one more advance, and that one counts.
+  check(MossRobotProtocol.finished(MossRobotProtocol.RECOVER, plan("recover", "recovered", standing.at(after + 1), 1, 1), MossRobotProtocol.stoppedAtRobot(after, after + 1)).let {
+    it.follow == none && it.output.getString("error") == "stopped_after_finish" && it.output.getString("next") == MossRobotProtocol.NEXT_STOPPED }) { "recovered, then stopped at the robot" }
+  // Results that ask for nothing anyway stay the gateway's own, whatever the counter says.
+  for((tool, outcome, state) in listOf(Triple(EXEC, "stopped", lying), Triple(EXEC, "superseded_by_stop", standing), Triple(EXEC, "watchdog_stopped", lying), Triple(EXEC, "timeout", standing),
+    Triple(EXEC, "failed", lying), Triple(EXEC, "noop", standing), Triple(EXEC, "estop", standing), Triple(MossRobotProtocol.RECOVER, "recover_failed", lying), Triple(MossRobotProtocol.PLAY_MOTION, "finished", standing))) {
+    val task = plan(MossRobotProtocol.taskKind(tool), outcome, state.at(accepted + 1))
+    val result = MossRobotProtocol.finished(tool, task, stopped = true); val was = MossRobotProtocol.taskResult(tool, task)
+    check(result.follow == none && was.follow == none && result.output.toString() == was.output.toString() && result.output.optString("error") != "stopped_after_finish") { "$tool $outcome: told as the gateway recorded it: ${result.output}" }
+  }
+  println("PASS stop at the robot, every result: a stop counter later than the one a motion was accepted under turns arrived, fallen, blocked and recovered into ROBOT_STOPPED with no follow, " +
+    "for a call's own result and a late one alike; the same counter leaves the result untouched; a recovery's own advance is not a stop; results that ask for nothing stay as recorded")
 }

@@ -1517,6 +1517,207 @@ private fun lateResult(only: String? = null) {
     "a lost connection or mute; a refused replacement changes nothing; the turn waits for a quiet moment")
 }
 
+/**
+ * A motion that ends inside its call, and the robot is stopped at the robot as or just after it ends (its stop button or
+ * dashboard, the watchdog, another client): the gateway's stop counter is later than the one the motion was accepted under,
+ * and the phone issued no stop. The call's result then does not send the model on, exactly like a late result
+ * ([MossRobotProtocol.finished]). Through [MossLiveDriver] for the frames and the reminder, and on the fast path's real task
+ * threads ([Bench]) with the stop and a heartbeat racing the long-poll's answer. [only] runs one case by name.
+ */
+private fun stoppedAtRobotInCall(only: String? = null) {
+  val recoverAt = RobotStallGuard.RECOVER_SILENCE_MS + 1; val moveAt = RobotStallGuard.MOVE_SILENCE_MS + 1
+  fun lyingNote(outcome: String) = if(outcome == "fallen") MossRobotProtocol.NEXT_LYING else ""
+  /** The call [id] was answered `ROBOT_STOPPED`: one result, one turn to tell the user, and then nothing: no reminder, nothing started, no stop from the phone. */
+  fun Rig.stopped(id: String, why: String, lying: Boolean) {
+    val out = driver.outputFor(id)!!
+    check(out.getString("code") == RobotCodes.STOPPED && out.getString("error") == "stopped_after_finish" && !out.getBoolean("ok") && out.getBoolean("motion_finished") &&
+      out.getString("next") == MossRobotProtocol.NEXT_STOPPED + if(lying) MossRobotProtocol.NEXT_LYING else "") { "$why: ROBOT_STOPPED, not a next step: $out" }
+    check(!out.getJSONObject("state").has("stop_epoch") && out.getJSONObject("state").getBoolean("fallen") == lying) { "$why: with the robot's state: $out" }
+    check(driver.outputs(id) == 1 && driver.responseCreates(id) == 1) { "$why: one result and one turn to tell the user" }
+    val started = link.started.size; val stops = link.stops
+    beat(); turn(); tick(recoverAt); turn(); tick(moveAt); turn(); beat(); tick(60_000); turn(); turn()
+    check(driver.commentaries().isEmpty() && driver.lateResults().isEmpty() && driver.outputs(id) == 1) { "$why: no reminder and nothing after it: ${driver.commentaries()}" }
+    check(link.started.size == started && link.stops == stops && stops == 0) { "$why: the phone started nothing more and issued no stop of its own" }
+  }
+  /** The silent model is reminded [text] after [delay]: the result armed the stall guard. */
+  fun Rig.reminded(text: String, delay: Long, why: String) {
+    turn(); check(driver.commentaries().isEmpty()) { "$why: no reminder right after the result" }
+    tick(delay); turn()
+    check(driver.commentaries() == listOf(text)) { "$why: the silent model is reminded: ${driver.commentaries()}" }
+  }
+  /** A task record of several plan steps, with the robot's state as it is when the record is fetched. */
+  fun FakeLink.planned(task: String, outcome: String, done: Int) = finished(task, outcome).also {
+    it.body.getJSONObject("task").put("steps_completed", done).put("steps_total", 3).put("plan_summary", "turn, drive, turn") }
+  val cases = linkedMapOf<String, () -> Unit>(
+    // The record is fetched after the stop: its state carries the later counter.
+    "record" to {
+      for(outcome in listOf("arrived", "fallen")) {
+        val rig = driver(); rig.driver.say("往前走")
+        rig.link.poll = { task -> rig.link.poll = null; if(outcome == "fallen") rig.link.mode = "FALLEN"; rig.link.epoch++; rig.link.finished(task, outcome) }
+        rig.complete("n-1", EXECUTE, WALK)
+        rig.stopped("n-1", "$outcome, the record fetched after the stop", lying = outcome == "fallen")
+      }
+    },
+    // The record was fetched before the stop (its state still has the old counter); a heartbeat answered since brought the later one.
+    "heartbeat" to {
+      for(outcome in listOf("arrived", "fallen")) {
+        val rig = driver(); rig.driver.say("往前走")
+        rig.link.poll = { task ->
+          rig.link.poll = null; if(outcome == "fallen") rig.link.mode = "FALLEN"
+          val record = rig.link.finished(task, outcome)
+          rig.link.epoch++; check(rig.driver.fast().heartbeat()) { "fixture: the heartbeat runs" }
+          check(MossRobotProtocol.stopEpoch(record.state) == rig.link.epoch - 1) { "fixture: the record is from before the stop" }
+          record
+        }
+        rig.complete("n-2", EXECUTE, WALK)
+        rig.stopped("n-2", "$outcome, a heartbeat saw the stop", lying = outcome == "fallen")
+      }
+    },
+    // The control: the counter did not move. The closed loop is what it was: the next segment, or robot_recover, and the reminder.
+    "unchanged" to {
+      for(outcome in listOf("arrived", "fallen")) {
+        val rig = driver(); rig.driver.say("往前走"); rig.link.outcome = outcome
+        rig.beat()
+        rig.complete("n-3", EXECUTE, WALK)
+        val fell = outcome == "fallen"; val out = rig.driver.outputFor("n-3")!!
+        check(out.getString("outcome") == outcome && out.getBoolean("ok") == !fell && !out.has("error") && out.getBoolean("motion_finished") && out.optString("code") == (if(fell) RobotCodes.NOT_READY else "") &&
+          out.getString("next") == if(fell) MossRobotProtocol.NEXT_RECOVER else MossRobotProtocol.NEXT_MOVE) { "$outcome with the counter unchanged is the gateway's result: $out" }
+        check(rig.driver.outputs("n-3") == 1 && rig.driver.responseCreates("n-3") == 1 && rig.link.stops == 0) { "$outcome: one result, one turn" }
+        rig.beat()
+        rig.reminded(if(fell) MossRobotProtocol.NUDGE_RECOVER else MossRobotProtocol.NUDGE_MOVE, if(fell) recoverAt else moveAt, "$outcome, counter unchanged")
+      }
+    },
+    // robot_recover advances the gateway's counter by starting, and its 202 carries the advanced one. That is not a stop: recovered keeps its
+    // next step and the reminder, and the walk after it is accepted under the new counter and closes the loop as before.
+    "recover" to {
+      val rig = driver(); rig.driver.say("往前走"); rig.link.recoverBumps = true; rig.link.outcome = "fallen"
+      val first = rig.link.epoch
+      rig.complete("n-4", EXECUTE, WALK)
+      check(rig.driver.outputFor("n-4")!!.getString("next") == MossRobotProtocol.NEXT_RECOVER) { "fixture: the walk fell: ${rig.driver.outputFor("n-4")}" }
+      rig.link.outcome = "arrived"; rig.beat()
+      rig.complete("n-5", RECOVER)
+      val out = rig.driver.outputFor("n-5")!!
+      check(rig.link.epoch == first + 1 && rig.link.started.last().let { it.first == "recover" && it.second.getLong("expected_stop_epoch") == first }) { "fixture: the recovery itself advanced the counter" }
+      check(out.getBoolean("ok") && out.getString("outcome") == "recovered" && !out.has("code") && !out.has("error") && out.getString("next") == MossRobotProtocol.NEXT_RECOVERED) {
+        "a recovery that succeeded is recovered, not a stop at the robot: $out" }
+      rig.beat()
+      rig.complete("n-6", EXECUTE, WALK)
+      check(rig.link.started.last().second.getLong("expected_stop_epoch") == first + 1 && rig.driver.outputFor("n-6")!!.let { it.getBoolean("ok") && it.getString("next") == MossRobotProtocol.NEXT_MOVE }) {
+        "the walk after it runs under the advanced counter and arrives: ${rig.driver.outputFor("n-6")}" }
+      check(rig.link.stops == 0 && rig.driver.commentaries().isEmpty()) { "nothing was stopped" }
+      rig.beat(); rig.reminded(MossRobotProtocol.NUDGE_MOVE, moveAt, "arrived after a recovery")
+      // The reminder after the recovery itself, and a recovery that is stopped at the robot once MOZI stands: one more advance, and that one is a stop.
+      val alone = driver(); alone.driver.say("站起来"); alone.link.recoverBumps = true; alone.link.mode = "FALLEN"
+      alone.complete("n-7", RECOVER)
+      check(alone.driver.outputFor("n-7")!!.getString("next") == MossRobotProtocol.NEXT_RECOVERED) { "recovered: ${alone.driver.outputFor("n-7")}" }
+      alone.beat(); alone.reminded(MossRobotProtocol.NUDGE_MOVE, moveAt, "recovered")
+      val then = driver(); then.driver.say("站起来"); then.link.recoverBumps = true; then.link.mode = "FALLEN"
+      then.link.poll = { task -> then.link.poll = null; then.link.epoch++; then.link.finished(task, "recovered", kind = "recover").also { it.body.getJSONObject("task").put("ok", true) } }
+      then.complete("n-8", RECOVER)
+      then.stopped("n-8", "recovered, then stopped at the robot", lying = false)
+    },
+    // A plan of several steps. All of it done and nobody stopped MOZI: the steps and the next segment. Stopped at the robot, whether the
+    // plan was done or was blocked part of the way: a stop.
+    "plan" to {
+      val whole = driver(); whole.driver.say("绕过去")
+      whole.link.poll = { task -> whole.link.poll = null; whole.link.planned(task, "arrived", 3) }
+      whole.complete("n-9", EXECUTE, """{"intent":"custom","instruction":"先右转30度，往前走50厘米，再左转30度"}""")
+      val out = whole.driver.outputFor("n-9")!!
+      check(out.getBoolean("ok") && out.getInt("steps_completed") == 3 && out.getInt("steps_total") == 3 && out.getString("plan_summary") == "turn, drive, turn" &&
+        out.getString("next") == MossRobotProtocol.NEXT_MOVE) { "a finished plan: $out" }
+      whole.beat(); whole.reminded(MossRobotProtocol.NUDGE_MOVE, moveAt, "a finished plan")
+      for((outcome, done) in listOf("arrived" to 3, "blocked" to 1)) {
+        val rig = driver(); rig.driver.say("绕过去")
+        rig.link.poll = { task -> rig.link.poll = null; rig.link.epoch++; rig.link.planned(task, outcome, done) }
+        rig.complete("n-10", EXECUTE, """{"intent":"custom","instruction":"先右转30度，往前走50厘米，再左转30度"}""")
+        rig.stopped("n-10", "a plan that ended $outcome after $done of 3 steps", lying = false)
+      }
+    },
+    // What asks for nothing anyway stays the gateway's own result, whatever the counter says.
+    "terminal" to {
+      for((tool, args, outcome) in listOf(Triple(EXECUTE, WALK, "superseded_by_stop"), Triple(EXECUTE, WALK, "watchdog_stopped"), Triple(EXECUTE, WALK, "timeout"),
+        Triple(MossRobotProtocol.PLAY_MOTION, """{"motion_name":"hiphop_dance"}""", "finished"))) {
+        val rig = driver(); rig.driver.say("开始吧")
+        rig.link.poll = { task -> rig.link.poll = null; rig.link.epoch++; rig.link.finished(task, outcome).also { it.body.getJSONObject("task").put("ok", outcome == "finished") } }
+        rig.complete("n-11", tool, args)
+        val out = rig.driver.outputFor("n-11")!!
+        check(out.getString("outcome") == outcome && out.optString("error") != "stopped_after_finish" && out.optString("code") == MossRobotProtocol.outcomeCode(outcome) &&
+          out.toString() == MossRobotProtocol.taskResult(tool, rig.link.finished("t-1", outcome).body.getJSONObject("task").put("ok", outcome == "finished")).output.toString()) { "$outcome is told as recorded: $out" }
+        tick(60_000); rig.turn(); rig.turn()
+        check(rig.driver.commentaries().isEmpty()) { "$outcome: and nothing is reminded" }
+      }
+    },
+    // The phone's own stop advances the counter too. That is the stop fence's to answer, with the user's wording when the user made it.
+    "ownStop" to {
+      val rig = driver(); rig.driver.say("往前走")
+      rig.link.poll = { task -> rig.link.poll = null; val record = rig.link.finished(task, "arrived"); rig.driver.live(LiveAudioCommand.RobotStop("gui")); record }
+      rig.complete("n-12", EXECUTE, WALK)
+      val out = rig.driver.outputFor("n-12")!!
+      check(rig.link.stops == 1 && out.getString("code") == RobotCodes.STOPPED && out.getString("error") == MossRobotProtocol.STOPPED_BY_USER && out.getString("next") == MossRobotProtocol.NEXT_USER_STOPPED) {
+        "the user's stop is told as the user's: $out" }
+    },
+    // The fast path on its own task threads. The stop at the robot lands while the long-poll is out; its answer comes back on the task's thread.
+    "threads" to {
+      for(outcome in listOf("arrived", "fallen")) for(evidence in listOf("record", "heartbeat", "none")) {
+        val bench = Bench(); bench.fast.connected()
+        val first = bench.link.epoch
+        bench.fast.toolCall(1L, "w", EXECUTE, WALK); bench.polled("t-1")
+        if(outcome == "fallen") bench.link.mode = "FALLEN"
+        val before = bench.link.finished("t-1", outcome)
+        when(evidence) {
+          "record" -> { bench.link.epoch++; bench.answer("t-1") { bench.link.finished("t-1", outcome) } }
+          // The beat runs on a thread of its own, as in production, and is taken in before the long-poll's answer (from before the stop) is.
+          "heartbeat" -> {
+            bench.link.epoch++
+            Thread { check(bench.fast.heartbeat()) }.apply { isDaemon = true; start(); join(5_000) }
+            bench.answer("t-1") { before }
+          }
+          else -> { Thread { check(bench.fast.heartbeat()) }.apply { isDaemon = true; start(); join(5_000) }; bench.answer("t-1") { before } }
+        }
+        val result = bench.output("w"); val out = result.result.output
+        bench.fast.delivered(result, SystemClock.now)
+        val silence = SystemClock.now + if(outcome == "fallen") recoverAt else moveAt
+        if(evidence == "none") {
+          check(out.getString("outcome") == outcome && !out.has("error") && result.result.follow == (if(outcome == "fallen") MossRobotProtocol.Follow.Recover else MossRobotProtocol.Follow.Move) &&
+            out.getString("next") == if(outcome == "fallen") MossRobotProtocol.NEXT_RECOVER else MossRobotProtocol.NEXT_MOVE) { "threads $outcome, counter unchanged: the closed loop: $out" }
+          check(bench.fast.nudge(silence, speaking = false) == if(outcome == "fallen") MossRobotProtocol.NUDGE_RECOVER else MossRobotProtocol.NUDGE_MOVE) { "threads $outcome, counter unchanged: the reminder is armed" }
+        } else {
+          check(result.reply && result.result.follow == MossRobotProtocol.Follow.None && out.getString("code") == RobotCodes.STOPPED && out.getString("error") == "stopped_after_finish" &&
+            out.getString("next") == MossRobotProtocol.NEXT_STOPPED + lyingNote(outcome)) { "threads $outcome, stop seen in the $evidence: ROBOT_STOPPED with a turn and no follow: $out" }
+          check(bench.fast.nudge(silence, speaking = false) == null && bench.fast.nudge(silence + 60_000, speaking = false) == null) { "threads $outcome ($evidence): no reminder" }
+        }
+        check(bench.link.stops == 0 && bench.link.epoch == first + (if(evidence == "none") 0 else 1) && bench.link.started.size == 1 && bench.outputs.isEmpty()) { "threads $outcome ($evidence): the phone stopped and started nothing" }
+      }
+      // The walk fell and the model's robot_recover was accepted before the walk's own answer came back: the later counter in that
+      // answer is the recovery's. The walk no longer speaks for the robot; its answer is the gateway's, quiet, and not a stop at the robot.
+      val taken = Bench(); taken.fast.connected(); taken.link.recoverBumps = true
+      taken.fast.toolCall(1L, "old", EXECUTE, WALK); taken.polled("t-1")
+      taken.link.mode = "FALLEN"
+      taken.fast.toolCall(1L, "up", RECOVER, "{}"); taken.polled("t-2")
+      taken.answer("t-1") { taken.link.finished("t-1", "fallen", JSONObject().put("mozi_mode", "FALLEN").put("fallen", true).put("is_moving", false).put("stop_epoch", taken.link.epoch)) }
+      val fell = taken.output("old")
+      check(!fell.reply && fell.result.output.let { it.getString("outcome") == "fallen" && it.optString("error") != "stopped_after_finish" }) { "threads: a fall the model already answered with robot_recover: ${fell.result.output}" }
+      taken.answer("t-2") { taken.link.finished("t-2", "recovered").also { it.body.getJSONObject("task").put("ok", true) } }
+      check(taken.output("up").let { it.reply && it.result.follow == MossRobotProtocol.Follow.Move && it.result.output.getString("outcome") == "recovered" } && taken.link.stops == 0) { "threads: and the recovery ends as recovered" }
+      // A recovery on its own thread: its own advance of the counter, then recovered with its follow and the reminder.
+      val bench = Bench(); bench.fast.connected(); bench.link.mode = "FALLEN"; bench.link.recoverBumps = true
+      val first = bench.link.epoch
+      bench.fast.toolCall(1L, "r", RECOVER, "{}"); bench.polled("t-1")
+      Thread { check(bench.fast.heartbeat()) }.apply { isDaemon = true; start(); join(5_000) }
+      bench.answer("t-1") { bench.link.finished("t-1", "recovered").also { it.body.getJSONObject("task").put("ok", true) } }
+      val stood = bench.output("r")
+      check(bench.link.epoch == first + 1 && stood.result.follow == MossRobotProtocol.Follow.Move && stood.result.output.let { it.getBoolean("ok") && it.getString("next") == MossRobotProtocol.NEXT_RECOVERED }) {
+        "threads: a recovery that advanced the counter itself is recovered: ${stood.result.output}" }
+      bench.fast.delivered(stood, SystemClock.now)
+      check(bench.fast.nudge(SystemClock.now + moveAt, speaking = false) == MossRobotProtocol.NUDGE_MOVE && bench.link.stops == 0) { "threads: and its reminder is armed" }
+    })
+  if(only != null) { (cases[only] ?: error("unknown r8m1 case $only"))(); println("PASS r8m1:$only"); return }
+  for(case in cases.values) case()
+  println("PASS stop at the robot inside a call (R8-M1): arrived, fallen, recovered or a plan, then a stop counter later than the one the motion was accepted under (in the task's record or in a heartbeat) " +
+    "is ROBOT_STOPPED with one turn, no follow and no reminder; the same counter leaves the closed loop as it was; a recovery's own advance is not a stop; " +
+    "results that ask for nothing and the phone's own stop are told as before")
+}
+
 fun main(args: Array<String>) {
   if(args.isNotEmpty()) {
     for(name in args) when {
@@ -1526,6 +1727,7 @@ fun main(args: Array<String>) {
       name == "r4m2" -> completionAfterReplacement(); name.startsWith("r4m2:") -> completionAfterReplacement(name.substringAfter(':'))
       name == "r5m1" -> answeredWhileRunning(); name.startsWith("r5m1:") -> answeredWhileRunning(name.substringAfter(':'))
       name == "r6m1" -> lateResult(); name.startsWith("r6m1:") -> lateResult(name.substringAfter(':'))
+      name == "r8m1" -> stoppedAtRobotInCall(); name.startsWith("r8m1:") -> stoppedAtRobotInCall(name.substringAfter(':'))
       else -> error("unknown section $name")
     }
     return
@@ -2035,6 +2237,6 @@ fun main(args: Array<String>) {
   println("PASS small rules: gesture fenced by stops, arguments checked before any request, recover's advanced epoch used, camera rate advertised from the start")
   check(live.none { it is LiveAudioEvent.Tool }) { "no robot call ever became a Tool event" }
   sightLoss(); gestureEpoch(); terminalOutcomes(); submissionOrder(); replacedTaskPoll(); cancelledTask()
-  cancelledBeforeItsAnswer(); completionAfterReplacement(); answeredWhileRunning(); lateResult()
+  cancelledBeforeItsAnswer(); completionAfterReplacement(); answeredWhileRunning(); lateResult(); stoppedAtRobotInCall()
   println("PASS MossLiveRobotTest")
 }

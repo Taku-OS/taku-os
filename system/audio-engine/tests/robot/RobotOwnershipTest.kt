@@ -271,11 +271,11 @@ private class World(val bounds: Bounds) {
                 own.followed(call(name), RobotOwnership.End.Detached, "looping", quiet = false)
             }
             "beat" -> { beat = own.detached(); beatSaw = tasks.getValue(beat!!.id); null }
-            // As in RobotFastPath.heartbeat: a report that lands after the connection went is not taken in. The robot's state
-            // tells a fall from "no longer running" and nothing more.
+            // As in RobotFastPath.heartbeat: a report that lands after the connection went is not taken in. This is the end told without
+            // the task's record: only what the robot's state shows, MOZI lying or standing, and never why the motion ended.
             "beatArrive" -> beat!!.let { asked ->
                 beat = null
-                if(disconnected) null else own.ended(asked, if(beatSaw == "fallen") "state:fallen" else "state:ended", quiet = false, barred = userStopped)
+                if(disconnected) null else own.ended(asked, if(beatSaw == "fallen") "norecord:lying" else "norecord:standing", quiet = false, barred = userStopped)
             }
             "read" -> { read = own.detached(); readSaw = tasks.getValue(read!!.id); null }
             // The record says how the task ended; one the gateway replaced has nothing to tell.
@@ -335,7 +335,7 @@ private class World(val bounds: Bounds) {
         if(accepted.any { index(it) > index(name) }) broken("although the gateway had accepted a newer command")
         if(name !in answers) broken("before its call was answered")
         if(truth == null || truth == "running") broken("while its task still runs")
-        if(how != truth && how != "state:ended" && !(how == "state:fallen" && truth == "fallen")) broken("although its task ended $truth")
+        if(how != truth && how != "norecord:standing" && !(how == "norecord:lying" && truth == "fallen")) broken("although its task ended $truth")
         if(!release.aloud) broken("without a turn")
         late[name] = "aloud:$how"
     }
@@ -500,7 +500,7 @@ private fun reported() {
     // The loop ends by itself (a fall): a heartbeat tells, nothing is stopped, and the model is told once (R6-M1, below).
     val fell = run(*looping, Step("finish", "A", "fallen"), Step("beat"), Step("beatArrive"))
     check(fell.owedStops == 0 && fell.own.detached() == null && fell.answers == mapOf("A" to "aloud:looping") && fell.holder == null &&
-        fell.late == mapOf("A" to "aloud:state:fallen")) { "the loop's own end: ${fell.key()}" }
+        fell.late == mapOf("A" to "aloud:norecord:lying")) { "the loop's own end: ${fell.key()}" }
     // A heartbeat report asked for under the old loop says nothing about the routine started since.
     val stale = run(*looping, Step("finish", "A", "fallen"), Step("beat"), Step("accept", "B", "loop"), Step("take"), Step("launch", "B"), Step("arrive", "B", "accept"),
         Step("respond", "B"), Step("loopAnswer", "B"), Step("beatArrive"))
@@ -514,7 +514,7 @@ private fun reported() {
         val record = run(*walking, Step("finish", "A", how), Step("read"), Step("beat"), Step("readArrive"), Step("beatArrive"))
         check(record.late == mapOf("A" to "aloud:$how") && record.owedStops == 0 && record.own.detached() == null) { "a walk past its wait ends $how, record first: ${record.key()}" }
         val state = run(*walking, Step("finish", "A", how), Step("beat"), Step("read"), Step("beatArrive"), Step("readArrive"))
-        check(state.late == mapOf("A" to if(how == "fallen") "aloud:state:fallen" else "aloud:state:ended") && state.owedStops == 0) { "a walk past its wait ends $how, heartbeat first: ${state.key()}" }
+        check(state.late == mapOf("A" to if(how == "fallen") "aloud:norecord:lying" else "aloud:norecord:standing") && state.owedStops == 0) { "a walk past its wait ends $how, heartbeat first: ${state.key()}" }
     }
     val loopFell = run(*looping, Step("finish", "A", "fallen"), *ending)
     check(loopFell.late == mapOf("A" to "aloud:fallen") && loopFell.answers == mapOf("A" to "aloud:looping")) { "the loop falls: ${loopFell.key()}" }
