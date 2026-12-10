@@ -1,0 +1,881 @@
+[
+  {
+    "schema": "taku.main-reply/1",
+    "lifecycle": {"phase": "completed"},
+    "readableText": "Saturday in Kyoto\nRain after lunch, so the afternoon is indoors.\nChance of rain\n70 %\nHigh\n18 C\nBring\nA folding umbrella.\nIndoor picks\nKyoto National Museum\nOpen 9:30 to 17:00.\ntaku-media://cache/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\nNishiki Market\ntaku-media://app-icon/com.example.market\nLunch\nRamen\nTofu\nYour photo\ntaku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e\nBook lunch",
+    "provenance": {
+      "threadId": "10000000-0000-0000-0000-000000000001",
+      "turnId": "20000000-0000-0000-0000-000000000001",
+      "contractHash": "a5d0abfa72ba0fa48dc0e3638709b735ba60d286ccf64199a594c8f5973b958d",
+      "kind": "primary-assistant-reply",
+      "anchorOrdinal": 0,
+      "anchorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceItemIds": []
+    },
+    "id": "reply-84aabd204ca0fcf1eff94484a118767c",
+    "key": "reply-84aabd204ca0fcf1eff94484a118767c",
+    "card": {
+      "request": {
+        "mode": "card",
+        "summary": "",
+        "blocks": [
+          {
+            "image": "",
+            "kind": "text",
+            "id": "lead",
+            "text": "Rain after lunch, so the afternoon is indoors.",
+            "title": "",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "metric",
+            "id": "rain",
+            "text": "",
+            "title": "Chance of rain",
+            "value": {
+              "unit": "%",
+              "type": "number",
+              "value": 70
+            },
+            "items": [],
+            "config": {
+              "size": "medium_size",
+              "group": "weather"
+            },
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "metric",
+            "id": "high",
+            "text": "",
+            "title": "High",
+            "value": {
+              "unit": "C",
+              "type": "number",
+              "value": 18
+            },
+            "items": [],
+            "config": {"group": "weather"},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "text",
+            "id": "umbrella",
+            "text": "A folding umbrella.",
+            "title": "Bring",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [],
+            "config": {"group": "weather"},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "collection",
+            "id": "indoor",
+            "text": "",
+            "title": "Indoor picks",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [
+              {
+                "image": "taku-media://cache/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "icon": "",
+                "id": "museum",
+                "label": "Kyoto National Museum",
+                "detail": "Open 9:30 to 17:00.",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              },
+              {
+                "image": "taku-media://app-icon/com.example.market",
+                "icon": "",
+                "id": "nishiki",
+                "label": "Nishiki Market",
+                "detail": "",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              }
+            ],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "choices",
+            "id": "pick",
+            "text": "",
+            "title": "Lunch",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [
+              {
+                "image": "",
+                "icon": "",
+                "id": "ramen",
+                "label": "Ramen",
+                "detail": "",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              },
+              {
+                "image": "",
+                "icon": "",
+                "id": "tofu",
+                "label": "Tofu",
+                "detail": "",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              }
+            ],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "taku-media://attachment/0f8fad5b-d9cb-469f-a165-70867728950e",
+            "kind": "media",
+            "id": "photo",
+            "text": "",
+            "title": "Your photo",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [],
+            "config": {"mediaType": "image"},
+            "url": ""
+          }
+        ],
+        "title": "Saturday in Kyoto",
+        "version": 2,
+        "actions": [{
+          "style": "primary",
+          "id": "go",
+          "label": "Book lunch",
+          "reply": "Book the lunch I picked."
+        }],
+        "key": "reply-84aabd204ca0fcf1eff94484a118767c"
+      },
+      "view": {
+        "catalogVersion": "taku-chat-feed-1",
+        "signature": "{\"version\":2,\"mode\":\"card\",\"layout\":\"compose\",\"blocks\":[{\"id\":\"high\",\"kind\":\"metric\",\"type\":\"number\",\"config\":{\"group\":\"weather\"}},{\"id\":\"indoor\",\"kind\":\"collection\",\"type\":\"text\",\"config\":{}},{\"id\":\"lead\",\"kind\":\"text\",\"type\":\"text\",\"config\":{}},{\"id\":\"photo\",\"kind\":\"media\",\"type\":\"text\",\"config\":{\"mediaType\":\"image\"}},{\"id\":\"pick\",\"kind\":\"choices\",\"type\":\"text\",\"config\":{}},{\"id\":\"rain\",\"kind\":\"metric\",\"type\":\"number\",\"config\":{\"group\":\"weather\",\"size\":\"medium_size\"}},{\"id\":\"umbrella\",\"kind\":\"text\",\"type\":\"text\",\"config\":{\"group\":\"weather\"}}],\"actions\":[\"go\"]}",
+        "metrics": {
+          "level": "primary",
+          "ms": 0,
+          "llmUsage": null,
+          "jevSteps": 0,
+          "inputTokens": null,
+          "fallback": ""
+        },
+        "spec": {
+          "root": "root",
+          "elements": {
+            "block-umbrella": {
+              "visible": {
+                "$state": "/data/blocksById/umbrella/id",
+                "eq": "umbrella"
+              },
+              "children": [
+                "block-umbrella-title",
+                "block-umbrella-text"
+              ],
+              "type": "Column",
+              "props": {"gap": 4}
+            },
+            "block-lead-text": {
+              "children": [],
+              "type": "Text",
+              "props": {
+                "selectable": true,
+                "text": {"$state": "/data/blocksById/lead/text"}
+              }
+            },
+            "block-lead-title": {
+              "children": [],
+              "type": "Text",
+              "props": {
+                "variant": "body-lg-medium",
+                "text": {"$state": "/data/blocksById/lead/title"}
+              }
+            },
+            "block-high": {
+              "children": [],
+              "type": "Metric",
+              "props": {
+                "text": {"$state": "/data/blocksById/high/text"},
+                "title": {"$state": "/data/blocksById/high/title"},
+                "value": {"$state": "/data/blocksById/high/value"},
+                "config": {"$state": "/data/blocksById/high/config"},
+                "items": {"$state": "/data/blocksById/high/items"}
+              }
+            },
+            "block-umbrella-title": {
+              "children": [],
+              "type": "Text",
+              "props": {
+                "variant": "body-lg-medium",
+                "text": {"$state": "/data/blocksById/umbrella/title"}
+              }
+            },
+            "block-pick": {
+              "children": [],
+              "type": "ChoiceGroup",
+              "props": {
+                "selection": {"$bindState": "/ui/collections/pick/selectedItemIds"},
+                "options": {"$state": "/data/blocksById/pick/items"},
+                "text": {"$state": "/data/blocksById/pick/text"},
+                "title": {"$state": "/data/blocksById/pick/title"},
+                "value": {"$state": "/data/blocksById/pick/value"},
+                "config": {"$state": "/data/blocksById/pick/config"},
+                "multi": false
+              }
+            },
+            "action-go": {
+              "children": [],
+              "type": "Button",
+              "props": {
+                "variant": {"$state": "/data/actionsById/go/style"},
+                "disabled": {"$state": "/data/actionsById/go/disabled"},
+                "label": {"$state": "/data/actionsById/go/label"}
+              },
+              "on": {"press": {
+                "action": "reply",
+                "params": {
+                  "select": ["/ui/collections/pick/selectedItemIds"],
+                  "actionId": "go",
+                  "text": {"$state": "/data/actionsById/go/reply"}
+                }
+              }}
+            },
+            "block-umbrella-text": {
+              "children": [],
+              "type": "Text",
+              "props": {
+                "selectable": true,
+                "text": {"$state": "/data/blocksById/umbrella/text"}
+              }
+            },
+            "block-lead": {
+              "visible": {
+                "$state": "/data/blocksById/lead/id",
+                "eq": "lead"
+              },
+              "children": [
+                "block-lead-title",
+                "block-lead-text"
+              ],
+              "type": "Column",
+              "props": {"gap": 4}
+            },
+            "root": {
+              "children": [
+                "block-lead",
+                "block-rain",
+                "block-indoor",
+                "block-pick",
+                "block-photo",
+                "actions"
+              ],
+              "type": "Card",
+              "props": {
+                "subtitle": {"$state": "/data/summary"},
+                "title": {"$state": "/data/title"}
+              }
+            },
+            "block-indoor": {
+              "children": [],
+              "type": "Collection",
+              "props": {
+                "role": "collection",
+                "text": {"$state": "/data/blocksById/indoor/text"},
+                "title": {"$state": "/data/blocksById/indoor/title"},
+                "value": {"$state": "/data/blocksById/indoor/value"},
+                "config": {"$state": "/data/blocksById/indoor/config"},
+                "items": {"$state": "/data/blocksById/indoor/items"},
+                "url": {"$state": "/data/blocksById/indoor/url"}
+              }
+            },
+            "block-rain": {
+              "children": [
+                "block-high",
+                "block-umbrella"
+              ],
+              "type": "Metric",
+              "props": {
+                "expanded": {"$bindState": "/ui/views/weather/expanded"},
+                "text": {"$state": "/data/blocksById/rain/text"},
+                "title": {"$state": "/data/blocksById/rain/title"},
+                "value": {"$state": "/data/blocksById/rain/value"},
+                "config": {"$state": "/data/blocksById/rain/config"},
+                "items": {"$state": "/data/blocksById/rain/items"}
+              }
+            },
+            "block-photo": {
+              "children": [],
+              "type": "MediaSurface",
+              "props": {
+                "image": {"$state": "/data/blocksById/photo/image"},
+                "text": {"$state": "/data/blocksById/photo/text"},
+                "title": {"$state": "/data/blocksById/photo/title"},
+                "value": {"$state": "/data/blocksById/photo/value"},
+                "config": {"$state": "/data/blocksById/photo/config"},
+                "url": {"$state": "/data/blocksById/photo/url"}
+              }
+            },
+            "actions": {
+              "children": ["action-go"],
+              "type": "Row",
+              "props": {
+                "gap": 8,
+                "wrap": true
+              }
+            }
+          }
+        }
+      },
+      "assembly": {
+        "fields": {
+          "blocks/lead/items": "absent",
+          "blocks/high/title": "ready",
+          "blocks/high/value": "ready",
+          "blocks/lead/value": "absent",
+          "blocks/lead/title": "absent",
+          "blocks/indoor/items/museum/value": "absent",
+          "blocks/indoor/image": "absent",
+          "blocks/pick/items/ramen/detail": "absent",
+          "blocks/indoor/config": "absent",
+          "body": "ready",
+          "blocks/rain/value": "ready",
+          "blocks/rain/items": "absent",
+          "blocks/rain/text": "absent",
+          "blocks/lead/url": "absent",
+          "blocks/umbrella/text": "ready",
+          "blocks/high/config": "ready",
+          "blocks/indoor/items/nishiki/url": "absent",
+          "blocks/indoor/items/museum/label": "ready",
+          "blocks/umbrella/url": "absent",
+          "blocks/pick/items/tofu/url": "absent",
+          "blocks/pick/image": "absent",
+          "blocks/indoor/items/museum/url": "absent",
+          "blocks/indoor/items/nishiki/detail": "absent",
+          "blocks/indoor/items/nishiki/icon": "absent",
+          "blocks/pick/items/tofu/icon": "absent",
+          "blocks/indoor/title": "ready",
+          "blocks/lead/text": "ready",
+          "blocks/photo/text": "absent",
+          "blocks/indoor/items/nishiki/value": "absent",
+          "blocks/pick/items/ramen/image": "absent",
+          "blocks/pick/items/tofu/detail": "absent",
+          "actions": "ready",
+          "blocks/umbrella/title": "ready",
+          "blocks/pick/items": "ready",
+          "blocks/pick/items/tofu/label": "ready",
+          "blocks/indoor/url": "absent",
+          "blocks/indoor/items/museum/detail": "ready",
+          "blocks/pick/title": "ready",
+          "blocks/pick/value": "absent",
+          "blocks/umbrella/image": "absent",
+          "blocks/indoor/text": "absent",
+          "blocks/pick/items/ramen/icon": "absent",
+          "title": "ready",
+          "blocks/indoor/items/nishiki/label": "ready",
+          "blocks/photo/title": "ready",
+          "blocks/pick/items/tofu/value": "absent",
+          "blocks/photo/url": "absent",
+          "blocks/rain/url": "absent",
+          "blocks/photo/image": "ready",
+          "blocks/high/url": "absent",
+          "blocks/umbrella/config": "ready",
+          "blocks/rain/config": "ready",
+          "blocks/indoor/items/museum/image": "ready",
+          "blocks/indoor/items/museum/icon": "absent",
+          "blocks/indoor/value": "absent",
+          "blocks/photo/value": "absent",
+          "summary": "absent",
+          "blocks/lead/image": "absent",
+          "blocks/lead/config": "absent",
+          "blocks/rain/image": "absent",
+          "blocks/pick/config": "absent",
+          "blocks/high/image": "absent",
+          "blocks/umbrella/value": "absent",
+          "blocks/umbrella/items": "absent",
+          "blocks/pick/items/ramen/value": "absent",
+          "blocks/indoor/items/nishiki/image": "ready",
+          "blocks/pick/items/ramen/label": "ready",
+          "blocks/photo/config": "ready",
+          "blocks/high/text": "absent",
+          "blocks/pick/items/ramen/url": "absent",
+          "blocks/pick/items/tofu/image": "absent",
+          "blocks/high/items": "absent",
+          "blocks/photo/items": "absent",
+          "blocks/pick/url": "absent",
+          "blocks/rain/title": "ready",
+          "blocks/indoor/items": "ready",
+          "blocks/pick/text": "absent"
+        },
+        "version": 1
+      }
+    },
+    "revision": 11
+  },
+  {
+    "schema": "taku.main-reply/1",
+    "lifecycle": {"phase": "completed"},
+    "readableText": "Saturday in Kyoto\nLeave at\n2026-12-12T09:00:00+09:00 [Asia/Tokyo]\nDay\nMuseum\n9:30\nMarket\n14:00\nSources\nJapan Meteorological Agency\nhttps://www.jma.go.jp/\nWalk\ntaku-media://crop/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nKyoto Station\nNishiki Market\nKiyomizu\nBest at dusk.\nasset:feed/presets/sample-hotel.jpg\nBudget used\n40\nPeople\n2\nTrip\n1800000 ms",
+    "provenance": {
+      "threadId": "10000000-0000-0000-0000-000000000001",
+      "turnId": "20000000-0000-0000-0000-000000000001",
+      "contractHash": "a5d0abfa72ba0fa48dc0e3638709b735ba60d286ccf64199a594c8f5973b958d",
+      "kind": "primary-assistant-reply",
+      "anchorOrdinal": 0,
+      "anchorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceItemIds": []
+    },
+    "id": "reply-84aabd204ca0fcf1eff94484a118767c",
+    "key": "reply-84aabd204ca0fcf1eff94484a118767c",
+    "card": {
+      "request": {
+        "mode": "card",
+        "summary": "",
+        "blocks": [
+          {
+            "image": "",
+            "kind": "metric",
+            "id": "leave",
+            "text": "",
+            "title": "Leave at",
+            "value": {
+              "timeZone": "Asia/Tokyo",
+              "type": "instant",
+              "value": "2026-12-12T09:00:00+09:00"
+            },
+            "items": [],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "timeline",
+            "id": "day",
+            "text": "",
+            "title": "Day",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [
+              {
+                "image": "",
+                "icon": "",
+                "id": "am",
+                "label": "Museum",
+                "detail": "9:30",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              },
+              {
+                "image": "",
+                "icon": "",
+                "id": "pm",
+                "label": "Market",
+                "detail": "14:00",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              }
+            ],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "sources",
+            "id": "cited",
+            "text": "",
+            "title": "Sources",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [{
+              "image": "",
+              "icon": "",
+              "id": "jma",
+              "label": "Japan Meteorological Agency",
+              "detail": "",
+              "value": {
+                "type": "text",
+                "value": null
+              },
+              "url": "https://www.jma.go.jp/"
+            }],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "taku-media://crop/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "route",
+            "id": "walk",
+            "text": "",
+            "title": "Walk",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [
+              {
+                "image": "",
+                "icon": "",
+                "id": "from",
+                "label": "Kyoto Station",
+                "detail": "",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              },
+              {
+                "image": "",
+                "icon": "",
+                "id": "to",
+                "label": "Nishiki Market",
+                "detail": "",
+                "value": {
+                  "type": "text",
+                  "value": null
+                },
+                "url": ""
+              }
+            ],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "asset:feed/presets/sample-hotel.jpg",
+            "kind": "overlay",
+            "id": "view",
+            "text": "Best at dusk.",
+            "title": "Kiyomizu",
+            "value": {
+              "type": "text",
+              "value": null
+            },
+            "items": [],
+            "config": {},
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "progress",
+            "id": "budget",
+            "text": "",
+            "title": "Budget used",
+            "value": {
+              "type": "number",
+              "value": 40
+            },
+            "items": [],
+            "config": {
+              "min": 0,
+              "max": 100
+            },
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "input",
+            "id": "people",
+            "text": "",
+            "title": "People",
+            "value": {
+              "type": "number",
+              "value": 2
+            },
+            "items": [],
+            "config": {
+              "editor": "range",
+              "min": 1,
+              "max": 8,
+              "step": 1
+            },
+            "url": ""
+          },
+          {
+            "image": "",
+            "kind": "metric",
+            "id": "took",
+            "text": "",
+            "title": "Trip",
+            "value": {
+              "type": "duration",
+              "value": 1800000
+            },
+            "items": [],
+            "config": {},
+            "url": ""
+          }
+        ],
+        "title": "Saturday in Kyoto",
+        "version": 2,
+        "actions": [],
+        "key": "reply-84aabd204ca0fcf1eff94484a118767c"
+      },
+      "view": {
+        "catalogVersion": "taku-chat-feed-1",
+        "signature": "{\"version\":2,\"mode\":\"card\",\"layout\":\"compose\",\"blocks\":[{\"id\":\"budget\",\"kind\":\"progress\",\"type\":\"number\",\"config\":{}},{\"id\":\"cited\",\"kind\":\"sources\",\"type\":\"text\",\"config\":{}},{\"id\":\"day\",\"kind\":\"timeline\",\"type\":\"text\",\"config\":{}},{\"id\":\"leave\",\"kind\":\"metric\",\"type\":\"instant\",\"config\":{}},{\"id\":\"people\",\"kind\":\"input\",\"type\":\"number\",\"config\":{\"editor\":\"range\"}},{\"id\":\"took\",\"kind\":\"metric\",\"type\":\"duration\",\"config\":{}},{\"id\":\"view\",\"kind\":\"overlay\",\"type\":\"text\",\"config\":{}},{\"id\":\"walk\",\"kind\":\"route\",\"type\":\"text\",\"config\":{}}],\"actions\":[]}",
+        "metrics": {
+          "level": "primary",
+          "ms": 0,
+          "llmUsage": null,
+          "jevSteps": 0,
+          "inputTokens": null,
+          "fallback": ""
+        },
+        "spec": {
+          "root": "root",
+          "elements": {
+            "block-day": {
+              "children": [],
+              "type": "Collection",
+              "props": {
+                "role": "timeline",
+                "text": {"$state": "/data/blocksById/day/text"},
+                "title": {"$state": "/data/blocksById/day/title"},
+                "value": {"$state": "/data/blocksById/day/value"},
+                "config": {"$state": "/data/blocksById/day/config"},
+                "items": {"$state": "/data/blocksById/day/items"},
+                "url": {"$state": "/data/blocksById/day/url"}
+              }
+            },
+            "block-walk": {
+              "children": [],
+              "type": "RouteView",
+              "props": {
+                "image": {"$state": "/data/blocksById/walk/image"},
+                "text": {"$state": "/data/blocksById/walk/text"},
+                "title": {"$state": "/data/blocksById/walk/title"},
+                "value": {"$state": "/data/blocksById/walk/value"},
+                "config": {"$state": "/data/blocksById/walk/config"},
+                "items": {"$state": "/data/blocksById/walk/items"},
+                "url": {"$state": "/data/blocksById/walk/url"}
+              }
+            },
+            "root": {
+              "children": [
+                "block-leave",
+                "block-day",
+                "block-cited",
+                "block-walk",
+                "block-view",
+                "block-budget",
+                "block-people",
+                "block-took"
+              ],
+              "type": "Card",
+              "props": {
+                "subtitle": {"$state": "/data/summary"},
+                "title": {"$state": "/data/title"}
+              }
+            },
+            "block-leave": {
+              "children": [],
+              "type": "TimeDisplay",
+              "props": {
+                "text": {"$state": "/data/blocksById/leave/text"},
+                "title": {"$state": "/data/blocksById/leave/title"},
+                "value": {"$state": "/data/blocksById/leave/value"},
+                "config": {"$state": "/data/blocksById/leave/config"},
+                "items": {"$state": "/data/blocksById/leave/items"}
+              }
+            },
+            "block-budget": {
+              "children": [],
+              "type": "Progress",
+              "props": {
+                "text": {"$state": "/data/blocksById/budget/text"},
+                "title": {"$state": "/data/blocksById/budget/title"},
+                "value": {"$state": "/data/blocksById/budget/value"},
+                "config": {"$state": "/data/blocksById/budget/config"}
+              }
+            },
+            "block-took": {
+              "children": [],
+              "type": "TimeDisplay",
+              "props": {
+                "text": {"$state": "/data/blocksById/took/text"},
+                "title": {"$state": "/data/blocksById/took/title"},
+                "value": {"$state": "/data/blocksById/took/value"},
+                "config": {"$state": "/data/blocksById/took/config"},
+                "items": {"$state": "/data/blocksById/took/items"}
+              }
+            },
+            "block-view": {
+              "children": [],
+              "type": "Overlay",
+              "props": {
+                "image": {"$state": "/data/blocksById/view/image"},
+                "text": {"$state": "/data/blocksById/view/text"},
+                "title": {"$state": "/data/blocksById/view/title"},
+                "value": {"$state": "/data/blocksById/view/value"},
+                "config": {"$state": "/data/blocksById/view/config"}
+              }
+            },
+            "block-people": {
+              "children": [],
+              "type": "Field",
+              "props": {
+                "draft": {"$bindState": "/ui/fields/people/draft"},
+                "text": {"$state": "/data/blocksById/people/text"},
+                "title": {"$state": "/data/blocksById/people/title"},
+                "value": {"$state": "/data/blocksById/people/value"},
+                "config": {"$state": "/data/blocksById/people/config"}
+              }
+            },
+            "block-cited": {
+              "children": [],
+              "type": "Collection",
+              "props": {
+                "role": "sources",
+                "text": {"$state": "/data/blocksById/cited/text"},
+                "title": {"$state": "/data/blocksById/cited/title"},
+                "value": {"$state": "/data/blocksById/cited/value"},
+                "config": {"$state": "/data/blocksById/cited/config"},
+                "items": {"$state": "/data/blocksById/cited/items"},
+                "url": {"$state": "/data/blocksById/cited/url"}
+              }
+            }
+          }
+        }
+      },
+      "assembly": {
+        "fields": {
+          "blocks/day/value": "absent",
+          "blocks/day/title": "ready",
+          "blocks/view/title": "ready",
+          "blocks/day/items": "ready",
+          "blocks/leave/image": "absent",
+          "blocks/view/url": "absent",
+          "blocks/took/image": "absent",
+          "blocks/budget/items": "absent",
+          "body": "ready",
+          "blocks/people/config": "ready",
+          "blocks/budget/value": "ready",
+          "blocks/took/value": "ready",
+          "blocks/walk/items/from/value": "absent",
+          "blocks/took/title": "ready",
+          "blocks/took/url": "absent",
+          "blocks/day/text": "absent",
+          "blocks/walk/items/from/label": "ready",
+          "blocks/cited/items/jma/url": "ready",
+          "blocks/budget/url": "absent",
+          "blocks/day/image": "absent",
+          "blocks/budget/title": "ready",
+          "blocks/day/items/am/image": "absent",
+          "blocks/walk/items/to/url": "absent",
+          "blocks/view/value": "absent",
+          "blocks/walk/items": "ready",
+          "blocks/walk/items/from/icon": "absent",
+          "blocks/walk/title": "ready",
+          "blocks/leave/items": "absent",
+          "blocks/leave/config": "absent",
+          "blocks/day/items/am/detail": "ready",
+          "blocks/cited/items/jma/image": "absent",
+          "blocks/day/items/pm/detail": "ready",
+          "blocks/day/config": "absent",
+          "blocks/budget/image": "absent",
+          "blocks/day/items/am/icon": "absent",
+          "blocks/walk/text": "absent",
+          "blocks/leave/text": "absent",
+          "blocks/leave/value": "ready",
+          "blocks/walk/items/to/image": "absent",
+          "blocks/people/image": "absent",
+          "actions": "absent",
+          "blocks/walk/image": "ready",
+          "blocks/took/config": "absent",
+          "blocks/cited/items/jma/detail": "absent",
+          "blocks/cited/items/jma/value": "absent",
+          "blocks/view/text": "ready",
+          "blocks/day/items/pm/image": "absent",
+          "blocks/cited/title": "ready",
+          "blocks/cited/items": "ready",
+          "blocks/cited/value": "absent",
+          "blocks/cited/items/jma/icon": "absent",
+          "blocks/cited/url": "absent",
+          "blocks/day/items/am/value": "absent",
+          "blocks/walk/items/from/url": "absent",
+          "title": "ready",
+          "blocks/budget/config": "ready",
+          "blocks/took/text": "absent",
+          "blocks/walk/items/from/detail": "absent",
+          "blocks/people/title": "ready",
+          "blocks/day/url": "absent",
+          "blocks/people/items": "absent",
+          "blocks/day/items/am/url": "absent",
+          "blocks/walk/config": "absent",
+          "blocks/day/items/pm/label": "ready",
+          "blocks/walk/items/to/detail": "absent",
+          "blocks/walk/items/from/image": "absent",
+          "blocks/day/items/am/label": "ready",
+          "summary": "absent",
+          "blocks/walk/items/to/label": "ready",
+          "blocks/view/config": "absent",
+          "blocks/people/text": "absent",
+          "blocks/walk/items/to/icon": "absent",
+          "blocks/budget/text": "absent",
+          "blocks/leave/title": "ready",
+          "blocks/leave/url": "absent",
+          "blocks/walk/value": "absent",
+          "blocks/view/image": "ready",
+          "blocks/day/items/pm/value": "absent",
+          "blocks/people/url": "absent",
+          "blocks/people/value": "ready",
+          "blocks/cited/items/jma/label": "ready",
+          "blocks/walk/items/to/value": "absent",
+          "blocks/day/items/pm/url": "absent",
+          "blocks/walk/url": "absent",
+          "blocks/cited/text": "absent",
+          "blocks/cited/config": "absent",
+          "blocks/took/items": "absent",
+          "blocks/day/items/pm/icon": "absent",
+          "blocks/cited/image": "absent",
+          "blocks/view/items": "absent"
+        },
+        "version": 1
+      }
+    },
+    "revision": 11
+  }
+]

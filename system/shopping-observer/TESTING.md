@@ -2,6 +2,8 @@
 
 Run `bash system/shopping-observer/test-host.sh` and `bash system/shopping-observer/build.sh` from the repository root. Scripts produce only ignored build/test artifacts and perform no device installation or model call. The production `main` SDK sources are the compile input; no older generated SDK JAR is used.
 
+The LIVE suite, Pixel compatibility suite, and `bash system/proactivity/test-prompts.sh` are manual checks, not CI jobs.
+
 Runtime checks must name an isolated emulator/device with `adb -s`. Installation, granting notification permission, enabling accessibility, and cloud generation are separate operations. A source build or a host fixture is not proof of a real TikTok/Lucy round trip.
 
 ## Local / emulator checks without a model call
@@ -9,7 +11,7 @@ Runtime checks must name an isolated emulator/device with `adb -s`. Installation
 1. Install the APK on the named isolated emulator. Read `status` while accessibility is disconnected: all three switches and command discovery remain available; no camera service exists.
 2. Use `configure` to change each switch; open the UI and verify the same switch values. Change them back through UI and read the same flat values through `status`. Unknown keys or string booleans must reject the complete mutation.
 3. Enable accessibility only on that isolated emulator. With observation disabled, `tryOn` returns `disabled`; with enabled observation and a non-TikTok foreground app, it returns a fixed `source_…` reason. Neither path produces a screenshot model request, admission, camera or RTC service.
-4. Ordinary unapproved app calls must receive permission denied, while shell/self remain direct. On a platform-signed enforcement host with the App Permission Center, approve/revoke `taku.control` and verify both settings and commands follow that same central state. A development signer cannot substitute a local grant list.
+4. Ordinary app calls must receive permission denied even after explicit `taku.control` and `taku.root` approval. Shell/self/platform-signed callers remain direct. Global LIVE state has no per-UID ownership model.
 5. Invalid `redeem` calls, including from shell, must return only `invalid_admission` without revealing reference/prompt/ticket.
 
 ## Named real LIVE integration (explicit cloud authorization required)

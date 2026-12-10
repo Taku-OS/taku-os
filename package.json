@@ -11,11 +11,12 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "check": "node scripts/check.mjs",
+    "hooks": "git config core.hooksPath .githooks",
     "report": "node sdk/cli/taku.mjs extension device-report",
     "check:inventory": "python3 scripts/validate_capability_inventory.py",
     "check:structure": "python3 scripts/check_structure.py",
     "check:raw-interfaces": "python3 tests/raw-android-inventory.test.py",
-    "verify": "npm test && npm run check && npm run check:inventory && npm run check:raw-interfaces && npm run check:structure && npm run check:images && npm run check:emulator-runtime && npm run check:surfaces && npm run check:proactivity && npm run check:ota && npm run check:publication && npm run check:island",
+    "verify": "python3 scripts/run-checks.py test check check:inventory check:raw-interfaces check:structure check:images check:emulator-runtime check:surfaces check:proactivity check:ota check:publication check:island",
     "check:surfaces": "bash system/surfaces/test.sh",
     "build:android": "bash scripts/build-android.sh",
     "build:surfaces": "bash system/surfaces/build.sh",

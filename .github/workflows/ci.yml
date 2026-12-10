@@ -2,6 +2,17 @@ name: source-check
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  # Maven Central rate-limits GitHub's shared runner addresses (HTTP 429). Pinned Maven
+  # downloads come from Google's Maven Central mirror instead; every file is still checked
+  # against its SHA-256 pin (scripts/download_retry.py source()).
+  TAKU_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2
+# A newer commit on the same branch or pull request makes the older run's result moot, so it
+# is cancelled. Push and pull_request runs keep separate groups; main is never cancelled, so
+# every commit on main keeps a complete result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   core:
     runs-on: ubuntu-latest
@@ -25,23 +36,6 @@ jobs:
       - run: python3 tests/secret-scan.test.py
       - name: Audit Frida build tooling lockfile
         run: npm --prefix examples/godmode/rea-provider/frida audit --package-lock-only
-  live-tryon:
-    # The approved LIVE invitation and observer run on host fixtures here.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - run: npm run check:live-tryon
   app-api:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -53,9 +47,11 @@ jobs:
       - run: npm --prefix tooling/app-kit/api ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix tooling/app-kit/api test
   agent-app:
-    # Dependency security and source checks for the Expo companion. Not an Android build.
+    # The Expo companion's dependency security and source checks. Not an Android build.
+    # After a locked install with install scripts off, the checks run side by side on the
+    # runner's cores (scripts/run-checks.py); prebuild runs last because it writes android/.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: system/agent-app
@@ -68,32 +64,29 @@ jobs:
           node-version: '24.22.2'
           cache: npm
           cache-dependency-path: system/agent-app/package-lock.json
+      # Typecheck (bun check) and the tests (bun test) run on Bun; npm still installs.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       # Fails on npm releases that predate the package.json "allowScripts" policy,
       # before any dependency install script can run.
       - run: npm approve-scripts --allow-scripts-pending
       - run: node scripts/check-dependency-lock.cjs
       # Source checks need no downloaded native grammar sources. Verify packages
       # before executing any dependency code, and skip all install hooks in CI.
-      - run: npm ci --ignore-scripts --no-fund
-      - name: npm audit (all severities, zero findings required)
-        run: node scripts/audit-dependencies.cjs
-      - run: npm audit signatures
-      - run: npm run patch:markdown
-      - run: npm run prepare:feed-assets
-      - run: node scripts/patch-enriched-markdown.cjs --check
-      # Validate against the installed SDK's bundled version map so Expo
-      # releases cannot change the expected versions for a locked install.
-      - run: node node_modules/expo/bin/cli install --check
-        env:
-          EXPO_OFFLINE: '1'
-      - run: npm run doctor
-        env:
-          EXPO_OFFLINE: '1'
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
-      - name: Verify build tooling is absent from the Android bundle
-        run: npm run check:audit-boundary
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm run patch:markdown && npm run prepare:feed-assets
+      # npm audit (all severities, zero findings required) and signatures; the Expo
+      # checks validate against the installed SDK's bundled version map, offline.
+      - name: Audit, Expo checks, typecheck, lint, tests and the Android bundle boundary
+        run: >-
+          python3 ../../scripts/run-checks.py --cwd system/agent-app
+          --cmd 'node scripts/audit-dependencies.cjs'
+          --cmd 'npm audit signatures'
+          --cmd 'node scripts/patch-enriched-markdown.cjs --check'
+          --cmd 'EXPO_OFFLINE=1 node node_modules/expo/bin/cli install --check'
+          --cmd 'EXPO_OFFLINE=1 npm run doctor'
+          typecheck lint test check:audit-boundary
       # Runs the config plugins (Gradle checksum pin, manifest, fonts) against the SDK
       # template. Generates android/ only; no Gradle build or Android SDK needed.
       - run: node node_modules/expo/bin/cli prebuild --platform android --no-install
@@ -138,10 +131,19 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      # Pinned downloads (verified by SHA-256 on every run) come from the cache, so Maven
+      # Central's rate limit on shared runner addresses (HTTP 429) is not hit per run.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: out/ime-replies-host/json-20240303.jar
+          key: pinned-json-20240303-3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
       - name: Pinned dependency download retry tests
         run: python3 tests/download-retry.test.py
       - name: Proactive event bus and first-party sources (host)
         run: bash system/assistant/test-proactive-events-host.sh
+      # Try-on is an application on the OS: only its OS-facing host checks run in CI.
+      - name: Try-on OS boundary (host)
+        run: npm run check:tryon
   android-plugins:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -155,36 +157,17 @@ jobs:
         with:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            out/development-signing/platform.pk8
+            out/development-signing/platform.x509.pem
+          key: pinned-aosp-test-keys-${{ hashFiles('scripts/aosp-test-keys.py') }}
       - run: bash system/plugins/build-android.sh
       - name: Verify packaged DEX and development APK
         run: |
           unzip -l system/plugins/out/taku-godmode-host.jar | grep 'classes.dex'
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify system/plugins/out/TakuGodMode.apk
-  tryon:
-    # Source build and bounded lifecycle fixtures; no install or model session.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: platform-tools
-      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - run: npm run check:tryon
-      - run: python3 system/tryon/app/prepare-native-deps.py --download
-      - run: npm run build:tryon
-      - run: bash system/tryon/test-rtc-cleanup.sh
-      - run: bash -n system/tryon/app/build.sh system/tryon/test-host.sh system/tryon/test-rtc-cleanup.sh
   secret-scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

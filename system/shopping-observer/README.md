@@ -32,7 +32,7 @@ While the actual Native try-on/cosplay preview is present, passive observation w
 
 ## Agent / ADB API
 
-`content://org.agentos.shopping.api` implements `ContentProvider.call`. Root, system, shell, self, and platform-signed callers are direct. Other apps use the central App Permission Center's `taku.control` approval; no module-local allowlist exists. UI and Agent commands use the same Preferences and main-thread runtime handlers.
+`content://org.agentos.shopping.api` implements `ContentProvider.call`. Root, system, shell, self, and platform-signed callers are direct. Other apps are denied even with `taku.control` or `taku.root`: these are the user's global LIVE state and controls, not caller-owned resources. UI and Agent commands use the same Preferences and main-thread runtime handlers.
 
 ```sh
 adb -s <isolated-device> shell content call --uri content://org.agentos.shopping.api --method status
@@ -68,7 +68,7 @@ bash system/shopping-observer/build.sh
 
 Host tests require JDK 17+. Host checks use a SHA-256-pinned Maven JSON test dependency in their own temporary directories. `TAKU_TEST_JSON_JAR` may supply the pinned dependency offline. Build uses `scripts/android-env.sh` (Android SDK 36 by default), compiles the current Proactivity / system AI clients and the shared try-on common/contract directly from source, then produces ignored `out/TakuShoppingObserver.apk`.
 
-The standalone build creates an ignored development keystore, or accepts `TAKU_OBSERVER_KEYSTORE`, `TAKU_OBSERVER_KEY_ALIAS`, `TAKU_OBSERVER_STORE_PASS`, `TAKU_OBSERVER_KEY_PASS`. No signing material belongs in Git. Soong module `TakuShoppingObserver` uses the platform certificate with its own ordinary UID, allowing it to enforce central permissions on behalf of ordinary callers. Development-signed builds fail closed if the central permission service does not trust that enforcement host.
+The standalone build creates an ignored development keystore, or accepts `TAKU_OBSERVER_KEYSTORE`, `TAKU_OBSERVER_KEY_ALIAS`, `TAKU_OBSERVER_STORE_PASS`, `TAKU_OBSERVER_KEY_PASS`. No signing material belongs in Git. Soong module `TakuShoppingObserver` uses the platform certificate with its own ordinary UID, so trusted system integrations can call its global controls. Ordinary callers are never promoted by an App Permission Center grant.
 
 Host coverage includes LIVE structural parsing, room/window continuity, deadlines, bounded capture, local frame quality and ROI transforms, manual selection, 700 ms read throttling and exact-root layout snapshots, durable cost/history limits, shared UI/Agent settings validation, and target-bound admission replay/TTL/concurrency. Host tests do not emulate a camera or call cloud AI. APK compilation is separate from a full Soong/ROM build.
 

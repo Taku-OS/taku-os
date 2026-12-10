@@ -35,6 +35,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup");
     private static final Set<String> TURN_CONTROL = Set.of("interrupt", "cancelQueued");
     private static final int INLINE_BYTES = 256 * 1024, MAX_RESULT_BYTES = 8 * 1024 * 1024, TOTAL_BYTES = 16 * 1024 * 1024;
+    private static final int INLINE_INSPECTION_BYTES = 24 * 1024;
     private final LinkedHashMap<String, Payload> payloads = new LinkedHashMap<>();
     private final ScheduledExecutorService expiry = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "open-access-result-expiry"); thread.setDaemon(true); return thread;
@@ -67,7 +68,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         }
         android.content.Context ctx = getContext();
         if (ctx == null) {
-            out.putString("result", error("SOURCE_UNAVAILABLE").toString());
+            out.putString("result", error(WorkspaceCommands.INSPECT_UI.equals(method)
+                    ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
         boolean diningPoll = method.startsWith("dining/poll/");
@@ -76,6 +78,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
+        if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
+        if (ShortcutCommands.isShortcutMethod(method)) return callShortcut(out, ctx, caller, method, arg);
         if (method.equals("workspaces/list") || method.equals("workspaces/configure") || method.equals("workspaces/release")) {
             if (caller != 0 && caller != android.os.Process.SYSTEM_UID && caller != android.os.Process.SHELL_UID) {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
@@ -83,6 +87,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
         } else {
             String denied = AgentOpenAccessPolicy.denial(method,
+                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
                     scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
             if (denied != null) {
                 out.putString("result", error(denied).toString());
@@ -312,6 +317,62 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             return out;
         } finally { Binder.restoreCallingIdentity(identity); }
     }
+    private Bundle callShortcut(Bundle out, Context context, int caller, String method, String arg) {
+        if (!ShortcutCommands.isTrustedCaller(context, caller)) {
+            out.putString("result", error("PERMISSION_DENIED").toString());
+            return out;
+        }
+        String userError = ComposerState.userError(context, caller);
+        if (userError != null) {
+            out.putString("result", error(userError).toString());
+            return out;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            JSONObject result = ShortcutCommands.call(context, method, arg, caller);
+            return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
+        } catch (NativeClient.Failure failure) {
+            JSONObject env = error(failure.getCode());
+            if (failure.getCandidates() != null) {
+                try { env.put("candidates", failure.getCandidates()); } catch (Exception ignored) { }
+            }
+            if (failure.getReason() != null) {
+                try { env.put("reason", failure.getReason()).put("message", failure.getMessage()); } catch (Exception ignored) { }
+            }
+            out.putString("result", env.toString());
+            return out;
+        } catch (Exception failure) {
+            String code = failure.getMessage();
+            if (code == null || !code.matches("[A-Z][A-Z0-9_]{2,80}")) code = "SOURCE_UNAVAILABLE";
+            out.putString("result", error(code).toString());
+            return out;
+        } finally { Binder.restoreCallingIdentity(identity); }
+    }
+    private Bundle inspectUi(Bundle out, Context context, int caller, String arg) {
+        if (!AppPermissionCatalog.isTrustedSubject(context, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
+            out.putString("result", error("PERMISSION_DENIED").toString());
+            return out;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            JSONObject result = WorkspaceCommands.call(context, WorkspaceCommands.INSPECT_UI,
+                    WorkspaceCommands.inspectionInput(arg), caller);
+            String json = new JSONObject().put("ok", true).put("result", result).toString();
+            if (json.getBytes(StandardCharsets.UTF_8).length > INLINE_INSPECTION_BYTES)
+                throw new IOException("UI_INSPECT_UNAVAILABLE");
+            String userError = ComposerState.userError(context, caller);
+            if (userError != null) throw new IOException(userError);
+            out.putString("result", json);
+        } catch (NativeClient.Failure failure) {
+            out.putString("result", error(failure.getCode()).toString());
+        } catch (Exception failure) {
+            String code = failure.getMessage();
+            if (!("INVALID_ARGUMENT".equals(code) || "USER_LOCKED".equals(code) || "USER_UNAVAILABLE".equals(code)))
+                code = "UI_INSPECT_UNAVAILABLE";
+            out.putString("result", error(code).toString());
+        } finally { Binder.restoreCallingIdentity(identity); }
+        return out;
+    }
     private static JSONObject error(String code) { return error(code, null); }
     private static JSONObject error(String code, String revision) {
         try {
@@ -341,6 +402,37 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         payloads.values().removeIf(payload -> now >= payload.expires);
     }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if ("r".equals(mode) && uri.getPathSegments().size() == 2
+                && ("recording-frame".equals(uri.getPathSegments().get(0)) || "run-frame".equals(uri.getPathSegments().get(0)))) {
+            boolean isRun = "run-frame".equals(uri.getPathSegments().get(0));
+            Context ctx = getContext();
+            int caller = Binder.getCallingUid();
+            if (ctx == null) throw new FileNotFoundException("SOURCE_UNAVAILABLE");
+            long identity = Binder.clearCallingIdentity();
+            byte[] jpeg;
+            try {
+                jpeg = isRun
+                        ? ShortcutCommands.fetchRunFrame(ctx, uri.getLastPathSegment(), caller)
+                        : ShortcutCommands.fetchRecordingFrame(ctx, uri.getLastPathSegment(), caller);
+            } catch (Exception failure) {
+                throw new FileNotFoundException(failure.getMessage() != null ? failure.getMessage() : "FRAME_UNAVAILABLE");
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+            try {
+                ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
+                Thread writer = new Thread(() -> {
+                    try (ParcelFileDescriptor.AutoCloseOutputStream output = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                        output.write(jpeg);
+                    } catch (IOException ignored) { }
+                }, isRun ? "open-access-run-frame" : "open-access-recording-frame");
+                writer.setDaemon(true);
+                writer.start();
+                return pipe[0];
+            } catch (IOException failure) {
+                throw new FileNotFoundException("FRAME_UNAVAILABLE");
+            }
+        }
         if (!"r".equals(mode) || uri.getPathSegments().size() != 2 || !"result".equals(uri.getPathSegments().get(0))) throw new FileNotFoundException("RESULT_EXPIRED");
         Payload payload;
         synchronized (payloads) {

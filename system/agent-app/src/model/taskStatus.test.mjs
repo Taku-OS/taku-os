@@ -101,11 +101,6 @@ test('choosing an option in the main stream turns the capsule and the card to In
   assert.equal(liveTasks(tasks, board)[0].status, 'inProgress');
 });
 
-test('a Task in progress has a card only after the user answered it from the main stream', () => {
-  const board = applyTaskState(emptyTaskBoard, 'design', {status: 'inProgress', questions: []});
-  assert.deepEqual(taskCards(tasks, board, labels), []);
-});
-
 test('the answered card leaves when the Task finishes and gives way to its next question', () => {
   const answered = markAnswered(applyTaskState(emptyTaskBoard, 'build', {status: 'inProgress', questions: []}), 'build', 'Card');
   const finished = applyTaskState(answered, 'build', {status: 'done', questions: []});

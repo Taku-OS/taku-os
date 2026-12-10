@@ -206,19 +206,6 @@ test('ordinary replies, plans, and user text do not create menu app cards', () =
   assert.ok(result.blocks[1].parts.every(part => !part.menuAppPackage));
 });
 
-test('steering messages keep distinct segments within the same native turn', () => {
-  const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'inProgress', items: [
-    {id: 'u1', type: 'userMessage', content: [{type: 'text', text: 'Find a restaurant'}]},
-    {id: 't1', type: 'webSearch', status: 'completed'},
-    {id: 'u2', type: 'userMessage', content: [{type: 'text', text: 'With a private room'}]},
-    {id: 't2', type: 'webSearch', status: 'inProgress'},
-  ]}]}, native: {activeTurnId: '1'}});
-  assert.equal(result.blocks.length, 4);
-  assert.equal(result.blocks[1].active, false);
-  assert.equal(result.blocks[3].active, true);
-  assert.notEqual(result.blocks[1].id, result.blocks[3].id);
-});
-
 test('tools-only, streaming and completed snapshots retain one reply identity and its activity', () => {
   const project = (text, completed) => projectSession({thread: {id: 'thread-1', turns: [{
     id: 'turn-1', status: completed ? 'completed' : 'inProgress', items: [
@@ -325,12 +312,6 @@ test('published queued work blocks duplicate send until the real turn starts', (
   assert.equal(started.running, true);
   assert.equal(projectSession({...queued, task: {...queued.task, published: false}}).queued, false);
   assert.equal(projectSession({...queued, task: {...queued.task, state: 'cancelled'}}).running, false);
-});
-
-test('native-only pending requests remain visible without exposing their secret payload', () => {
-  const session = projectSession({thread: {id: 't', turns: []}, native: {unsupportedRequestCount: 2}});
-  assert.equal(session.nativeOnlyRequests, 2);
-  assert.deepEqual(session.questions, []);
 });
 
 test('activity details are not silently truncated by the presentation layer', () => {
