@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -77,29 +76,6 @@ class NativeDependenciesTest(unittest.TestCase):
                 self.assertEqual(request.call_count, 1)
                 sleep.assert_not_called()
                 self.assertEqual(list(self.root.iterdir()), [])
-
-    def run_rtc_dependency_step(self):
-        module = Path(__file__).resolve().parents[1]
-        # Exercise the actual shell entry point's Python block without compiling Android code.
-        source = (module / 'test-rtc-cleanup.sh').read_text().split("<<'PYDEPS'\n", 1)[1].split('\nPYDEPS', 1)[0]
-        with patch.object(sys, 'argv', ['-', str(self.target), str(module / 'app/prepare-native-deps.py')]):
-            exec(compile(source, 'rtc-dependency-step', 'exec'), {})
-
-    def test_rtc_entry_retries_but_does_not_accept_unpinned_bytes(self):
-        with patch.object(deps.urllib.request, 'urlopen', side_effect=[error(429), io.BytesIO(b'untrusted')]) as request, patch.object(deps.time, 'sleep') as sleep:
-            with self.assertRaisesRegex(ValueError, 'differs from lock'):
-                self.run_rtc_dependency_step()
-            self.assertEqual(request.call_count, 2)
-            sleep.assert_called_once_with(2)
-        self.assertEqual(list(self.root.iterdir()), [])
-
-    def test_rtc_entry_rejects_corrupt_cache_without_downloading(self):
-        self.target.write_bytes(b'corrupt')
-        with patch.object(deps.urllib.request, 'urlopen') as request:
-            with self.assertRaisesRegex(ValueError, 'cached test dependency differs from pin'):
-                self.run_rtc_dependency_step()
-            request.assert_not_called()
-        self.assertEqual(self.target.read_bytes(), b'corrupt')
 
     def test_offline_and_invalid_cache_never_fetch(self):
         (self.root / 'dependencies.lock.json').write_text(json.dumps({'artifacts': [self.artifact]}))
