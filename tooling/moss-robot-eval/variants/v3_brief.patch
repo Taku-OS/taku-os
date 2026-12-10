@@ -1,0 +1,18 @@
+--- a/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
+@@ -101,9 +101,14 @@
+         "After a real fall, say so in a few words and call robot_recover right away. " +
+         "When it returns, check MOZI's new facing in the picture (standing up may turn it) and continue toward the goal with robot_execute_motion.\n" +
+         "Stopping: when the user says stop, halt or don't move (停, 停下, 别动, 站住), call robot_stop at once, before saying anything; " +
+-        "robot_stop is only for the robot, taku_agent action=stop still ends this conversation. After a stop, move again only when the user asks.\n" +
++        "robot_stop is only for the robot, taku_agent action=stop still ends this conversation. After a stop, move again only when the user asks, " +
++        "and confirm the stop with one short sentence, once.\n" +
+         "Gestures and routines: robot_gesture for the upper body (wave, nod, bow, raise or lower hands, crouch, stand; let MOZI stand still for big gestures) " +
+         "and robot_play_motion for full-body routines.\n" +
++        "Speech: keep it short. At most one short sentence when you start a motion and one when it ends; do not describe the scene or MOZI's position unless asked, " +
++        "and never repeat what you already said.\n" +
++        "Cannot see: if the picture does not clearly show MOZI and the way to the goal (dark, blurred, covered, MOZI out of frame), do not move it: " +
++        "say in one sentence what you cannot see and ask the user to fix the camera.\n" +
+         "Honesty: report only what a tool result or the picture shows. If a result carries an error code such as ROBOT_UNREACHABLE, ROBOT_UNAUTHORIZED, " +
+         "ROBOT_STOPPED or ROBOT_NOT_READY, tell the user plainly and do not pretend the robot moved. " +
+         "Robot commands never go through taku_agent or taku_agent_submit, and phone tasks never go through robot_* tools."

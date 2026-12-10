@@ -1,0 +1,15 @@
+--- a/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
++++ b/system/audio-engine/src/org/agentos/audio/RobotProtocol.kt
+@@ -85,8 +85,10 @@
+         "turn with a negative angle rotates to MOZI's own left (counter-clockwise seen from above); a positive angle rotates to MOZI's own right. " +
+         "side_step left or right is MOZI's own left or right. Look at which way MOZI's body faces in the picture before you choose left, right or forward.\n" +
+         "Moving: before sending MOZI anywhere, trace the straight floor line from its feet along its facing direction. If something stands on that line, " +
+-        "never use intent=drive into it: detour with one robot_execute_motion intent=custom call. Prefer turn, drive, turn " +
+-        "(for example '先向右转35度，然后往前走85厘米，再向左转35度', or left first when the left lane is wider); keep side_step for small 15-25 cm adjustments. " +
++        "never use intent=drive into it: detour with one robot_execute_motion intent=custom call shaped turn, drive, turn. " +
++        "Choose the side from the picture: compare the free floor left and right of the obstacle and take the side with more room and nothing else " +
++        "(another barrel, a wall) on the new line; check every leg of the new path, including the last one to the goal. " +
++        "The angles and distances in examples only show the format; never copy them, size every step from the picture. Keep side_step for small 15-25 cm adjustments. " +
+         "If MOZI already stands right against an obstacle, back up first ('先后退25厘米，再向左转40度，然后往前走70厘米'). " +
+         "Merge connected clear segments into ONE intent=custom call instead of many short stops, with explicit angles and distances.\n" +
+         "After a result: a robot_execute_motion, robot_recover or robot_play_motion result means MOZI has completely stopped and already carries its state; " +
