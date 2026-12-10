@@ -121,4 +121,27 @@
  <string name="bscreen_access_released">App access released</string>
  <string name="bscreen_access_retained">You still control this screen</string>
  <string name="bscreen_access_superseded">Workspace changed</string>
+ <string name="bscreen_launch_action">Launch</string>
+ <string name="bscreen_launch_cta">Launch app on BScreen</string>
+ <string name="bscreen_launch_title">Launch on BScreen</string>
+ <string name="bscreen_launch_hint">Open an allowed app on an independent background screen.</string>
+ <string name="bscreen_launch_started">%1$s launched on a BScreen.</string>
+ <string name="bscreen_launch_disabled">Background work is off. Enable it to launch a BScreen.</string>
+ <string name="bscreen_search_apps">Search apps…</string>
+ <string name="bscreen_filter_all">All</string>
+ <string name="bscreen_filter_allowed">Allowed</string>
+ <string name="bscreen_filter_blocked">Blocked</string>
+ <string name="bscreen_blocked_summary">%1$d blocked</string>
+ <string name="bscreen_all_allowed">All allowed</string>
+ <string name="bscreen_status_active">Active</string>
+ <string name="bscreen_status_ready">Ready</string>
+ <string name="bscreen_status_off">Paused</string>
+ <string name="bscreen_metric_screens">Active screens</string>
+ <string name="bscreen_metric_tasks">Tasks</string>
+ <string name="bscreen_metric_blocked">Blocked apps</string>
+ <string name="bscreen_display_badge">Display #%1$d</string>
+ <string name="bscreen_display_pending">Pending</string>
+ <string name="bscreen_details_label">Details</string>
+ <string name="bscreen_save_changes">Save changes (%1$d)</string>
+ <string name="bscreen_no_matching_apps">No matching apps</string>
 </resources>
