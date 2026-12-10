@@ -545,7 +545,8 @@ service access. Wake changes from the Taku Audio page, an Agent and the notifica
 one at a time; a refused enable restores only the wake settings it replaced, never a change saved after
 it. The notification's Stop only turns listening off and keeps the wake mode and keywords saved when it
 runs. The page's switch, wake mode and keyword controls likewise change only their own field and keep the
-others as saved when the change is applied, and the page reads the settings again when it regains focus, so
+others as saved when the change is applied, and the page reads the settings again when it regains focus
+(once more after a read or save still in progress at that moment, whose answer may be older), so
 a change an Agent saved while the page was open is neither shown stale nor written back. A saved preference is not proof of an active listener:
 `result.live.standby.alwaysOnState` shows the current engine state (`off`, `listening`, `paused`,
 `call`, `media`, `battery`, `locked`, `audio_busy`, or an unavailable reason).

@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 class AudioHomeActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private var snapshot: AudioSettingsSnapshot? = null
-    private var busy = false
+    private val busy get() = requests.busy
     private var rendering = false
     private var failure: AudioSettingsFailure? = null
     private var notice = ""
@@ -195,7 +195,7 @@ class AudioHomeActivity : Activity() {
     // so re-read when it regains focus; an Agent or the notification may have changed settings meanwhile.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !busy && failure == null && snapshot != null) request(AudioSettingsCommand.Read)
+        if (hasFocus && failure == null && snapshot != null) requests.refreshOnFocus()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -227,35 +227,30 @@ class AudioHomeActivity : Activity() {
         startActivity(destination)
     }
 
-    private fun request(command: AudioSettingsCommand) {
-        if (busy || isFinishing || isDestroyed) return
-        busy = true
-        failure = null
-        notice = ui.s(if (command === AudioSettingsCommand.Read) "audio_home_loading" else "audio_home_saving")
-        render()
-        io.execute {
-            try {
-                val next = AudioSettings.execute(applicationContext, command)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    busy = false
-                    snapshot = next
-                    notice = ui.s(if (command === AudioSettingsCommand.Read) "audio_home_refreshed" else "audio_home_saved")
-                    render()
-                    if (command === AudioSettingsCommand.Read) rearmIfPending()
-                }
-            } catch (error: AudioSettingsFailure) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    busy = false
-                    snapshot = null
-                    failure = error
-                    notice = ui.s("audio_home_retry_notice")
-                    render()
-                }
-            }
-        }
-    }
+    private val requests: AudioHomeRequests = AudioHomeRequests(
+        execute = { AudioSettings.execute(applicationContext, it) },
+        background = { io.execute(it) },
+        main = { runOnUiThread(it) },
+        gone = { isFinishing || isDestroyed },
+        started = { command ->
+            failure = null
+            notice = ui.s(if (command === AudioSettingsCommand.Read) "audio_home_loading" else "audio_home_saving")
+            render()
+        },
+        finished = { command, next, error ->
+            snapshot = next
+            failure = error
+            notice = ui.s(when {
+                error != null -> "audio_home_retry_notice"
+                command === AudioSettingsCommand.Read -> "audio_home_refreshed"
+                else -> "audio_home_saved"
+            })
+            render()
+            // A read that is about to be repeated may predate a Stop; re-arm from the fresh one instead.
+            if (error == null && command === AudioSettingsCommand.Read && !requests.refreshDue) rearmIfPending()
+        },
+    )
+    private fun request(command: AudioSettingsCommand) = requests.request(command)
 
     private fun render() {
         val current = snapshot
@@ -423,6 +418,7 @@ class AudioHomeActivity : Activity() {
     override fun onPause() {
         AlwaysOnWake.settingsForeground=false
         wakeStatusHandler.removeCallbacks(wakeStatusTick)
+        requests.left()
         super.onPause()
     }
 
