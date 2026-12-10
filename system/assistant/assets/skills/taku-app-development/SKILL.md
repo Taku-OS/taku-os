@@ -28,7 +28,10 @@ template when the requested experience needs a standalone APK or the native Chat
 If no lightweight shell is available, use the native menu template when the user has not
 ruled out a native app and on-device compilation and signing are ready. If either condition
 fails, show the menu in Chat and update the total as the user chooses dishes.
-Start source lookup once the branch and dishes are confirmed and prepare dish details in parallel.
+Check `capabilities.nativeCompilerPrepared` and run the template's preflight in the build
+shell before native source lookup or input preparation. The worker uses verified compiler jars and executes native tools from the ROM. Use the available shell or Chat route when native setup is unavailable.
+After preflight succeeds, start source lookup once the branch and dishes are confirmed
+and prepare dish details in parallel.
 
 For other native Android components and platform APIs, read [native.md](references/native.md).
 Its first-use installer provisions the compiler. The system installer signs with the device key and presents an approval card.

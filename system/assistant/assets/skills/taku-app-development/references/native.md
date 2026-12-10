@@ -3,11 +3,14 @@
 Choose this path for native Android capabilities or a standalone APK. For lightweight
 tools, including menus, use an available Web or Mini-App shell.
 
+Check `capabilities.nativeCompilerPrepared` before preparing inputs. Native executables run from the ROM under enforcing SELinux. Use an available lightweight
+shell when this capability is false, or report the missing native capability if the
+request specifically requires an APK. For an explicitly requested development setup,
+run preflight in the shell that will build the app:
+
 ```sh
 kit=/system_ext/etc/taku/app-kit
-sh "$kit/install-toolchain.sh" --check
-sh "$kit/install-toolchain.sh" --install
-sh "$kit/install-toolchain.sh" --verify
+sh "$kit/build-native.sh" --check-env
 ```
 
 Run from the authorized system or development shell. The ARM64 toolchain installs at

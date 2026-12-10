@@ -40,7 +40,7 @@ sh "$kit/install-toolchain.sh" --verify
 sh "$kit/install-toolchain.sh" --install --archive /data/local/tmp/toolchain.tar.gz
 ```
 
-Both read-only checks return 0 for a verified installation and 69 for missing or invalid files. Installation checks the ABI, compressed size and SHA-256, rejects unexpected paths and member types, and verifies each extracted file in a private staging directory. It switches the `/data/local/agentos/toolchain` link atomically. Concurrent installers share a lock. A verified installation skips transfer and extraction.
+The read-only installer checks (`--check` and `--verify`) verify compiler integrity. Both take a shared lock and return 69 for a missing or invalid installation. Installation takes an exclusive lock, removes abandoned slots and staging files, and skips transfer when the active slot verifies. Before reading an archive or contacting the release server, it copies the ROM's Toybox binary into staging and runs its `true` command there. Local files must be regular files of the pinned size. The installer reads at most one extra byte from a file or stdin to detect oversized input. It verifies the archive hash, paths, member types and extracted inventory, runs the staged `aapt2 version`, then atomically publishes the slot.
 
 To prewarm a development device, select a serial whose adb shell can write the install directory. Supply a local archive for offline use, or omit it to use the pinned release.
 

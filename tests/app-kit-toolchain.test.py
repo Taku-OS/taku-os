@@ -3,16 +3,19 @@
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -26,14 +29,20 @@ class ToolchainTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.work = Path(temp.name)
+        self.work = Path(temp.name).resolve()
         self.root = self.work / 'device data'
         self.source = self.work / 'inputs'
         self.bin = self.work / 'bin'
         for directory in (self.root, self.source, self.bin):
             directory.mkdir()
         self.script = self.work / 'install-toolchain.sh'
-        shutil.copy(KIT / self.script.name, self.script)
+        for name in ('install-toolchain.sh', 'toolchain.sh', 'build-native.sh', 'build-environment.sh', 'native-project.sh'):
+            source = (KIT / name).read_text().replace('root=/data/local/agentos', 'root="$TAKU_AGENTOS_ROOT"')
+            source = source.replace('export PATH=/apex/com.android.art/bin:/system/bin:/system_ext/bin', '')
+            source = source.replace('/system_ext/bin/taku-app-kit', '"$TAKU_AGENTOS_ROOT/../inputs/native"')
+            source = source.replace('/system_ext/lib64/taku-app-kit', '"$TAKU_AGENTOS_ROOT/../inputs/native/lib"')
+            (self.work / name).write_text(source)
+        shutil.copytree(KIT / 'menu-app', self.work / 'menu-app')
         self.archive = self.work / 'release.tar.gz'
         self.lock = copy.deepcopy(LOCK)
         self.lock['files'] = []
@@ -44,8 +53,18 @@ class ToolchainTests(unittest.TestCase):
             if name in pack['JAVA']:
                 with zipfile.ZipFile(path, 'w') as jar:
                     jar.writestr('classes.dex', name.encode())
+            elif name == 'native/aapt2':
+                path.write_text('''#!/bin/sh
+case "$1" in
+  version) exit "${TEST_COMPILER_EXIT:-0}" ;;
+  link) echo "$0" > "$TEST_BUILD_GATE"; read -r resume; exit 42 ;;
+  *) exit 1 ;;
+esac
+''')
             else:
                 path.write_text(name)
+            if name in pack['NATIVE']:
+                path.chmod(0o755)
             self.lock['files'].append({'path': name, 'bytes': path.stat().st_size,
                                        'sha256': pack['digest'](path), 'sources': ['aapt']})
         pack['write_archive'](self.source, self.archive, self.lock['files'])
@@ -54,8 +73,25 @@ class ToolchainTests(unittest.TestCase):
         self.command('app_process', '#!/bin/sh\n[ "$3" = --check ]')
         self.command('getprop', '#!/bin/sh\nprintf "%s\\n" "${TEST_ABI:-arm64-v8a}"')
         # Map the Android flock and Toybox rename/exchange commands to host syscalls.
-        if not shutil.which('flock'):
-            self.command('flock', f'#!{sys.executable}\nimport fcntl\nfcntl.flock(9, fcntl.LOCK_EX)')
+        self.command('flock', f'''#!{sys.executable}
+import fcntl, os, sys
+fd = int(sys.argv[-1])
+mode = fcntl.LOCK_SH if '-s' in sys.argv else fcntl.LOCK_EX
+try:
+    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+except BlockingIOError:
+    if '-n' in sys.argv:
+        sys.exit(1)
+    if 'TEST_LOCK_WAIT' in os.environ:
+        open(os.environ['TEST_LOCK_WAIT'], 'w').close()
+    fcntl.flock(fd, mode)
+''')
+        if sys.platform == 'darwin':
+            self.command('stat', f'''#!{sys.executable}
+import os, sys
+fields = {{'%s': 'st_size', '%u': 'st_uid', '%h': 'st_nlink'}}
+print(getattr(os.stat(sys.argv[3]), fields[sys.argv[2]]))
+''')
         self.command('mv', f'''#!{sys.executable}
 import ctypes, os, sys
 if sys.argv[1] != '-xT':
@@ -301,6 +337,39 @@ if rc:
                 self.assertFalse(any(self.root.iterdir()))
                 self.assertFalse((self.work / 'escape').exists())
 
+    def test_offline_archive_stops_at_the_pinned_size(self):
+        data = self.archive.read_bytes()
+        self.command('head', '#!/bin/sh\necho unexpected-copy >&2\nexit 1')
+        for contents in (data[:-1], data + b'x'):
+            self.archive.write_bytes(contents)
+            result = self.install()
+            self.assertIn('Archive size mismatch', result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(any(self.root.iterdir()))
+        (self.bin / 'head').unlink()
+        self.archive.write_bytes(data)
+        for candidate in (self.work / 'link', self.work / 'fifo'):
+            if candidate.name == 'link':
+                candidate.symlink_to(self.archive)
+            else:
+                os.mkfifo(candidate)
+            result = self.run_script('--install', '--archive', candidate)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Expected a regular archive', result.stderr)
+            self.assertFalse(any(self.root.iterdir()))
+
+        # Keep stdin open: an unbounded copy waits for EOF instead of rejecting the extra byte.
+        with subprocess.Popen(['sh', self.script, '--install', '--archive', '-'], env=self.env,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            proc.stdin.write(data + b'x')
+            proc.stdin.flush()
+            try:
+                self.assertNotEqual(proc.wait(timeout=5), 0)
+            finally:
+                proc.kill()
+            self.assertIn(b'Archive size mismatch', proc.stderr.read())
+        self.assertFalse(any(self.root.iterdir()))
+
     def test_unsupported_architecture(self):
         self.env['TEST_ABI'] = 'x86_64'
         self.assertNotEqual(self.install().returncode, 0)
@@ -340,26 +409,152 @@ print(200, end='')
         self.assertEqual(result.stdout.strip(), 'APP_KIT_TOOLCHAIN=installed')
         self.assertEqual(self.run_script('--verify').returncode, 0)
 
-    def test_builders_use_the_unified_compiler_without_a_signing_file(self):
-        shutil.copytree(KIT / 'menu-app', self.work / 'menu-app')
-        for name in ('build-native.sh', 'build-environment.sh'):
-            shutil.copy(KIT / name, self.work / name)
+    def build(self, script, arg, **env):
+        return subprocess.run(['sh', self.work / script, arg], env=dict(self.env, **env),
+                              text=True, capture_output=True, timeout=10)
 
-        def build(script, arg, env):
-            return subprocess.run(['sh', self.work / script, arg], env=env, text=True, capture_output=True)
-        env = dict(self.env, APP_KIT_NATIVE_DIR=str(self.root / 'toolchain/native'))
-        # The unified install path wins even when an incomplete legacy tree exists.
-        (self.root / 'light-app-lab/toolchain').mkdir(parents=True)
-        for script, arg in [('menu-app/build.sh', '--check-env'), ('build-native.sh', 'project')]:
-            result = build(script, arg, env)
-            self.assertEqual(result.returncode, 69)
-            self.assertIn('install-toolchain.sh --install', result.stderr)
+    def test_builders_require_verified_tools_and_rom_execution(self):
+        entries = [('menu-app/build.sh', '--check-env'), ('build-native.sh', '--check-env')]
+        for entry in entries:
+            self.assertEqual(self.build(*entry).returncode, 69)
         self.assertEqual(self.install().returncode, 0)
-        self.assertEqual(build('menu-app/build.sh', '--check-env', env).returncode, 0)
-        override = dict(env, TOOLCHAIN_DIR=str(self.work / 'unavailable'))
-        self.assertEqual(build('menu-app/build.sh', '--check-env', override).returncode, 69)
-        (self.root / 'toolchain/native/lib/libtest.so').unlink()
-        self.assertEqual(build('menu-app/build.sh', '--check-env', env).returncode, 69)
+        for entry in entries:
+            ready = self.build(*entry)
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertEqual(ready.stdout.splitlines(), ['APP_KIT_TOOLCHAIN_SOURCE=verified',
+                             f'APP_KIT_TOOLCHAIN_DIR={(self.root / "toolchain").resolve()}', 'APP_KIT_STATUS=ready'])
+            denied = self.build(*entry, TEST_COMPILER_EXIT='126')
+            self.assertEqual(denied.returncode, 77, denied)
+            self.assertIn('APP_KIT_STATUS=native_exec_denied', denied.stderr)
+
+        for name in ('ecj.jar', 'd8.dex'):
+            jar = self.root / 'toolchain' / name
+            original = jar.read_bytes()
+            jar.write_bytes(b'changed')
+            for entry in entries:
+                self.assertEqual(self.build(*entry).returncode, 69)
+            jar.write_bytes(original)
+        self.command('app_process', '#!/bin/sh\nexit 1')
+        for entry in entries:
+            self.assertEqual(self.build(*entry).returncode, 78)
+        self.command('app_process', '#!/bin/sh\n[ "$3" = --check ]')
+        (self.root / 'toolchain' / 'native/lib/libtest.so').write_text('changed')
+        for entry in entries:
+            invalid = self.build(*entry)
+            self.assertEqual(invalid.returncode, 69)
+            self.assertIn('invalid_toolchain', invalid.stderr)
+
+    def test_install_checks_native_execution_before_transfer(self):
+        self.command('curl', '#!/bin/sh\ntouch "$TAKU_AGENTOS_ROOT/downloaded"\nexit 1')
+        self.env['TEST_COMPILER_EXIT'] = '126'
+        result = self.run_script('--install')
+        self.assertEqual(result.returncode, 77, result.stderr)
+        self.assertIn('APP_KIT_STATUS=native_exec_denied', result.stderr)
+        self.assertFalse(any(self.root.iterdir()))
+        self.env['TEST_COMPILER_EXIT'] = '1'
+        result = self.install()
+        self.assertEqual(result.returncode, 70)
+        self.assertIn('native_exec_failed', result.stderr)
+        self.assertFalse(any(self.root.iterdir()))
+
+    def test_verify_and_build_share_a_slot_until_both_readers_finish(self):
+        self.assertEqual(self.install().returncode, 0)
+        active = self.root / 'toolchain'
+        old = active.resolve()
+        # Two ROM revisions read the same data partition across an upgrade.
+        new_kit = self.work / 'new-kit'
+        new_kit.mkdir()
+        for name in ('toolchain.sh', 'install-toolchain.sh'):
+            shutil.copy(self.work / name, new_kit / name)
+        revision = self.source / 'native/lib/libtest.so'
+        revision.write_text('next version')
+        entry = next(f for f in self.lock['files'] if f['path'] == 'native/lib/libtest.so')
+        entry.update(bytes=revision.stat().st_size, sha256=pack['digest'](revision))
+        pack['write_archive'](self.source, self.archive, self.lock['files'])
+        self.lock['archive'].update(bytes=self.archive.stat().st_size, sha256=pack['digest'](self.archive))
+        (new_kit / 'toolchain.device.lock').write_text(pack['device_lock'](self.lock))
+
+        # Stop verification during hashing and stop the build at its first link command.
+        hash_gate = self.work / 'hash-started'
+        hash_resume = self.work / 'hash-resume'
+        os.mkfifo(hash_resume)
+        self.command('sha256sum', f'''#!/bin/sh
+if [ -n "${{TEST_HASH_GATE:-}}" ]; then
+  touch "$TEST_HASH_GATE"
+  read -r resume < "$TEST_HASH_RESUME"
+fi
+exec "{shutil.which('sha256sum')}" "$@"
+''')
+        native = self.work / 'native-project.sh'
+        native.write_text(native.read_text().replace('/apex/com.android.art/bin:/system/bin:/system_ext/bin', '$PATH'))
+        build_gate = self.work / 'build-started'
+        lock_wait = self.work / 'writer-blocked'
+        project = self.work / 'project'
+        project.mkdir()
+
+        def start(args, **env):
+            proc = subprocess.Popen(['sh', *args], env=dict(self.env, **env), stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            def stop():
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate(timeout=5)
+            self.addCleanup(stop)
+            return proc
+
+        def await_file(path, proc):
+            deadline = time.monotonic() + 5
+            while not path.exists():
+                if proc.poll() is not None:
+                    self.fail(f'{path.name}: {proc.communicate()}')
+                self.assertLess(time.monotonic(), deadline, path.name)
+                time.sleep(0.01)
+
+        def assert_reader_holds_lock():
+            fd = os.open(self.root, os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+
+        verify = start([self.script, '--verify'], TEST_HASH_GATE=str(hash_gate), TEST_HASH_RESUME=str(hash_resume))
+        await_file(hash_gate, verify)
+        assert_reader_holds_lock()
+        build = start([self.work / 'build-native.sh', '--install-only', project], TEST_BUILD_GATE=str(build_gate))
+        await_file(build_gate, build)
+        self.assertEqual(str(Path(build_gate.read_text().strip()).resolve()), str(self.source / 'native/aapt2'))
+        with hash_resume.open('w') as pipe:
+            pipe.write('resume\n')
+        self.assertEqual(verify.wait(timeout=5), 0)
+        assert_reader_holds_lock()
+        writer = start([new_kit / self.script.name, '--install', '--archive', self.archive], TEST_LOCK_WAIT=str(lock_wait))
+        await_file(lock_wait, writer)
+        self.assertEqual(active.resolve(), old)
+        build.stdin.write('resume\n')
+        build.stdin.flush()
+        self.assertEqual(build.wait(timeout=5), 42)
+        self.assertEqual(writer.wait(timeout=5), 0)
+        self.assertNotEqual(active.resolve(), old)
+        self.assertFalse(old.exists())
+
+    def test_idempotent_install_reclaims_interrupted_slots_and_stage(self):
+        self.assertEqual(self.install().returncode, 0)
+        active = (self.root / 'toolchain').resolve()
+        orphan = self.root / '.toolchain-b'
+        shutil.copytree(active, orphan)
+        stage = self.root / '.toolchain-stage'
+        stage.mkdir()
+        (stage / 'link').symlink_to(orphan)
+        self.archive.unlink()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('APP_KIT_TOOLCHAIN=ready', result.stdout)
+        self.assertEqual((self.root / 'toolchain').resolve(), active)
+        self.assertFalse(stage.exists())
+        self.assertFalse(orphan.exists())
 
     def test_host_prewarm_streams_to_the_selected_serial(self):
         self.env['INSTALLER'] = str(self.script)
@@ -376,19 +571,25 @@ exec sh "$INSTALLER" "$@"''')
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn('APP_KIT_TOOLCHAIN=ready', second.stdout)
 
-    def test_legacy_split_layout(self):
+    def test_legacy_tree_and_directory_overrides_cannot_supply_tools_or_keys(self):
         lab = self.root / 'light-app-lab'
-        tools = lab / 'toolchain'
-        tools.mkdir(parents=True)
-        shutil.copytree(self.source / 'native', lab / 'native')
-        for name in pack['JAVA']:
-            (tools / name).touch()
-        for name in pack['NATIVE']:
-            (lab / name).chmod(0o755)
-        result = subprocess.run(['sh', KIT / 'menu-app/build.sh', '--check-env'],
-                                env=dict(self.env, APP_KIT_NATIVE_DIR=str(lab / 'native')), text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
+        old_tools = lab / 'toolchain'
+        shutil.copytree(self.source, old_tools)
+        shutil.copytree(old_tools / 'native', lab / 'native')
+        for name in ('debug.pk8', 'debug.x509.pem'):
+            (old_tools / name).write_text('legacy fixture')
+        for script in ('build-native.sh', 'menu-app/build.sh'):
+            self.assertEqual(self.build(script, '--check-env').returncode, 69)
+        self.assertEqual(self.build('menu-app/build.sh', '--check-env').returncode, 69)
+        self.assertEqual(self.install().returncode, 0)
+        for var in ('TOOLCHAIN_DIR', 'APP_KIT_TOOLCHAIN_DIR', 'APP_KIT_NATIVE_DIR', 'APP_KIT_SIGNING_DIR'):
+            with self.subTest(var=var):
+                result = self.build('menu-app/build.sh', '--check-env', **{var: str(old_tools)})
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('unsupported_directory', result.stderr)
+        (self.root / 'toolchain').unlink()
+        (self.root / 'toolchain').symlink_to(old_tools)
+        self.assertEqual(self.build('build-native.sh', '--check-env').returncode, 69)
 
 if __name__ == '__main__':
     unittest.main()

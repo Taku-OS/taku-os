@@ -16,8 +16,8 @@ NAME="${3:-Generated App}"
 rom=/system_ext/etc/taku/app-kit
 . "$rom/build-environment.sh"
 check_build_environment "$rom"
-export LD_LIBRARY_PATH="$APP_KIT_LIB_DIR"
-export PATH="$APP_KIT_NATIVE_DIR:/apex/com.android.art/bin:/system/bin:/system_ext/bin"
+export LD_LIBRARY_PATH="$native_lib"
+export PATH="$native_dir:/apex/com.android.art/bin:/system/bin:/system_ext/bin"
 PROJECT="$KIT/apps/$APP"
 cd "$PROJECT"
 START=$(stamp_ms)
@@ -31,7 +31,7 @@ cat > apk/AndroidManifest.xml <<EOF
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$PKG" android:versionCode="1" android:versionName="1.0"><uses-sdk android:minSdkVersion="30" android:targetSdkVersion="$(getprop ro.build.version.sdk)"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:networkSecurityConfig="@xml/network_security_config"><activity android:name="org.agentos.generated.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>
 EOF
 aapt2 compile --dir apk/res -o apk/res.zip
-aapt2 link -I "$APP_KIT_TOOLCHAIN_DIR/android.jar" --manifest apk/AndroidManifest.xml -A apk/assets apk/res.zip -o apk/unsigned.apk
+aapt2 link -I "$toolchain_dir/android.jar" --manifest apk/AndroidManifest.xml -A apk/assets apk/res.zip -o apk/unsigned.apk
 cp "$KIT/apk-shell/out/dex/classes.dex" apk/classes.dex
 cd apk
 aapt add -f unsigned.apk classes.dex
