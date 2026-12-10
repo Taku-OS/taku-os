@@ -31,7 +31,8 @@ import org.json.JSONObject;
  * short-lived access token from the assistant's token socket; the gateway takes the user from it.
  * What is stored here ({@code state.json}, owner-only) is the authorization page of a connection
  * the user started but has not finished, and the permissions the user chose for an app's tools.
- * It belongs to one Taku account: another account signing in starts from nothing.
+ * It belongs to one Taku account: another account signing in starts from nothing. Beside it,
+ * {@code threads.json} lists the conversations that ran a connected app's tool ({@link #recordUse}).
  *
  * Gateway contract (Taku Workers, Composio gateway v1):
  * <ul>
@@ -136,10 +137,10 @@ final class Connectors {
     private static final class Checked {
         final String account;
         final long at;
-        final Map<String, String> connections;
+        final Map<String, String> connections, labels;
 
-        Checked(String account, long at, Map<String, String> connections) {
-            this.account = account; this.at = at; this.connections = connections;
+        Checked(String account, long at, Map<String, String> connections, Map<String, String> labels) {
+            this.account = account; this.at = at; this.connections = connections; this.labels = labels;
         }
     }
 
@@ -182,7 +183,7 @@ final class Connectors {
 
     /**
      * {@code list [refresh]}, {@code connect id}, {@code disconnect id}, {@code tools id [query] [limit]},
-     * {@code execute id tool arguments [confirmed]}. Failures are {@link Failure} with a code.
+     * {@code execute id tool arguments [confirmed] [target]}. Failures are {@link Failure} with a code.
      */
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
@@ -196,7 +197,7 @@ final class Connectors {
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
                 return execute(find(input), text(input, "tool", 160), arguments == null ? new JSONObject() : arguments,
-                        input.optBoolean("confirmed"));
+                        input.optBoolean("confirmed"), input.optString("target"));
             }
             default: throw new Failure("UNSUPPORTED_CONNECTOR_ACTION", "Unknown connectors action");
         }
@@ -277,7 +278,7 @@ final class Connectors {
             else if (status.equals("needs_attention")) attention.putIfAbsent(toolkit, item);
         }
         JSONArray apps = new JSONArray();
-        Map<String, String> connections = new java.util.HashMap<>();
+        Map<String, String> connections = new java.util.HashMap<>(), labels = new java.util.HashMap<>();
         synchronized (stateLock) {
         // Signed out, nothing stored is shown: it may be another account's.
         JSONObject state = readState(projection == null ? null : account);
@@ -296,7 +297,10 @@ final class Connectors {
                 entry.put("state", "connected");
                 connections.put(app.id, connected.get(app.toolkit).optString("connectionRef"));
                 String label = connected.get(app.toolkit).optString("accountLabel");
-                if (!label.isEmpty()) entry.put("accountLabel", label);
+                if (!label.isEmpty()) {
+                    entry.put("accountLabel", label);
+                    labels.put(app.id, label);
+                }
             } else if (started != null) {
                 entry.put("state", "authorizing");
             } else if (attention.containsKey(app.toolkit)) {
@@ -309,7 +313,7 @@ final class Connectors {
         }
         if (changed) writeState(state);
         }
-        checked = projection == null || account == null || failed != null ? null : new Checked(account, clock.now(), connections);
+        checked = projection == null || account == null || failed != null ? null : new Checked(account, clock.now(), connections, labels);
         JSONObject result = new JSONObject().put("signedIn", signInCode == null).put("apps", apps);
         if (signInCode != null) result.put("code", signInCode);
         if (failed != null) {
@@ -512,13 +516,19 @@ final class Connectors {
      * {@code high_risk}) runs only when {@code confirmed}: the caller showed the user the action
      * and they agreed. Unconfirmed, the answer is {@code CONFIRMATION_REQUIRED}. The gateway asks
      * the same of {@code high_risk} tools; the device asks it of every change.
+     *
+     * {@code target} is the {@link Target#pin} the user's confirmation was given for; a run for
+     * another Taku account or another connection of the app is refused ({@code CONNECTION_CHANGED}).
      */
-    private JSONObject execute(App app, String slug, JSONObject arguments, boolean confirmed) throws Exception {
+    private JSONObject execute(App app, String slug, JSONObject arguments, boolean confirmed, String target) throws Exception {
         if (!slug.matches("[A-Za-z0-9_]{2,160}")) throw new Failure("INVALID_ARGUMENT", "Invalid tool");
         String connection = requireConnected(app);
         JSONObject tool = tool(app, slug);
         String risk = risk(tool);
-        String policy = policy(app, risk, requireAccount());
+        String account = requireAccount();
+        if (!target.isEmpty() && !target.equals(pin(account, connection)))
+            throw new Failure("CONNECTION_CHANGED", "The Taku account or the " + app.name + " connection changed after the user was asked. Nothing was run; ask again");
+        String policy = policy(app, risk, account);
         if (policy.equals("block")) throw blocked(app, risk);
         if (policy.equals("ask") && !confirmed) throw new Failure("CONFIRMATION_REQUIRED", "The user must confirm this " + app.name + " action first");
         JSONObject body = new JSONObject().put("toolkit", app.toolkit).put("toolSlug", tool.getString("slug"))
@@ -560,6 +570,78 @@ final class Connectors {
         String risk = risk(tool(app, slug));
         if (policy(app, risk, requireAccount()).equals("block")) throw blocked(app, risk);
         return risk;
+    }
+
+    /** What a confirmation card is shown for. */
+    static final class Target {
+        /** The outside account the app is signed in to, as the gateway names it; empty when it gave none. */
+        final String label;
+        /** Stands for the Taku account and the app's connection, without naming either. */
+        final String pin;
+
+        Target(String label, String pin) {
+            this.label = label; this.pin = pin;
+        }
+    }
+
+    /** The account and connection a tool of this app would run with now. */
+    Target target(String appId) throws Exception {
+        App app = find(appId);
+        if (app == null) throw new Failure("UNKNOWN_CONNECTOR", "This app is not in the connector list");
+        String account = requireAccount(), connection = requireConnected(app);
+        Checked recent = checked;
+        String label = recent == null || !recent.account.equals(account) ? "" : recent.labels.getOrDefault(app.id, "");
+        return new Target(label, pin(account, connection));
+    }
+
+    private static String pin(String account, String connection) {
+        return sha256(account + "\n" + connection);
+    }
+
+    /** At most this many conversations are remembered as having used a connected app; the oldest is forgotten first. */
+    private static final int MAX_USED_THREADS = 512;
+    /** Guarded by {@code stateLock}; null until first read from {@code threads.json}. */
+    private java.util.LinkedHashSet<String> used;
+
+    /**
+     * Remembers that this conversation ran a connected app's tool, so it may hold the user's mail,
+     * files or calendar from then on. Kept across restarts, as the conversation is.
+     */
+    void recordUse(String thread) {
+        if (thread.isEmpty()) return;
+        synchronized (stateLock) {
+            java.util.LinkedHashSet<String> threads = usedLocked();
+            if (!threads.add(thread)) return;
+            while (threads.size() > MAX_USED_THREADS) threads.remove(threads.iterator().next());
+            try {
+                write("threads.json", new JSONArray(threads).toString());
+            } catch (IOException unwritable) {
+                // Still remembered until the broker restarts.
+            }
+        }
+    }
+
+    /** Whether {@link #recordUse} was called for this conversation. */
+    boolean usedIn(String thread) {
+        synchronized (stateLock) {
+            return usedLocked().contains(thread);
+        }
+    }
+
+    private java.util.LinkedHashSet<String> usedLocked() {
+        if (used == null) {
+            used = new java.util.LinkedHashSet<>();
+            try {
+                File file = new File(directory, "threads.json");
+                if (file.isFile()) {
+                    JSONArray saved = new JSONArray(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+                    for (int index = 0; index < saved.length(); index++) if (!saved.optString(index).isEmpty()) used.add(saved.optString(index));
+                }
+            } catch (Exception unreadable) {
+                // A damaged file starts the record again.
+            }
+        }
+        return used;
     }
 
     /** Whether the user is asked before the app's tools of this kind run. */
@@ -667,9 +749,13 @@ final class Connectors {
         } catch (Exception notJwt) {
             // Falls through to the token itself.
         }
+        return "token:" + sha256(token);
+    }
+
+    private static String sha256(String text) {
         try {
-            StringBuilder hex = new StringBuilder("token:");
-            for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)))
+            StringBuilder hex = new StringBuilder();
+            for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)))
                 hex.append(Character.forDigit((value >>> 4) & 15, 16)).append(Character.forDigit(value & 15, 16));
             return hex.toString();
         } catch (java.security.NoSuchAlgorithmException impossible) {
@@ -813,6 +899,11 @@ final class Connectors {
     }
 
     private void writeState(JSONObject state) throws IOException {
+        write("state.json", state.toString());
+    }
+
+    /** Replaces an owner-only file of the connectors directory in one step. */
+    private void write(String name, String text) throws IOException {
         Path root = directory.toPath();
         Files.createDirectories(root);
         try {
@@ -820,15 +911,15 @@ final class Connectors {
         } catch (UnsupportedOperationException ignored) {
             // Non-POSIX test file systems.
         }
-        Path temp = Files.createTempFile(root, ".state-", ".tmp");
+        Path temp = Files.createTempFile(root, ".write-", ".tmp");
         try {
             try {
                 Files.setPosixFilePermissions(temp, PosixFilePermissions.fromString("rw-------"));
             } catch (UnsupportedOperationException ignored) {
                 // Non-POSIX test file systems.
             }
-            Files.write(temp, state.toString().getBytes(StandardCharsets.UTF_8));
-            Files.move(temp, root.resolve("state.json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Files.write(temp, text.getBytes(StandardCharsets.UTF_8));
+            Files.move(temp, root.resolve(name), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally {
             Files.deleteIfExists(temp);
         }

@@ -120,14 +120,15 @@ final class ConnectorTools {
 
     /**
      * The confirmation card ({@code PhoneConfirmation} shape) for a tool that changes something:
-     * the app and action as the title, then every argument the tool will run with, in full.
+     * the app and action as the title, the outside account it will run in ({@code account}, when
+     * the gateway names it), then every argument the tool will run with, in full.
      *
      * The user confirms what the card shows, so nothing is cut: a long value continues in the next
      * field, and arguments beyond the fields the card has are shown together as JSON. An action
      * that still does not fit is refused ({@code TOO_LARGE_TO_CONFIRM}) rather than shown in part.
      * Only arguments with no value (null or empty text) are left out.
      */
-    static JSONObject card(Connectors.App app, String tool, String risk, JSONObject arguments) throws Exception {
+    static JSONObject card(Connectors.App app, String tool, String risk, JSONObject arguments, String account) throws Exception {
         String action = action(app, tool);
         boolean highRisk = risk.equals("high_risk");
         // A high-risk action keeps one field for its warning.
@@ -163,7 +164,7 @@ final class ConnectorTools {
         for (JSONObject row : rows) fields.put(row);
         if (highRisk) fields.put(new JSONObject().put("label", "Note").put("value", "This sends, publishes or deletes something and may not be reversible").put("style", "notice"));
         return new JSONObject().put("title", cap(clean(app.name + ": " + action), 120))
-                .put("summary", cap(clean("Taku will do this in your " + app.name + " account."), 300))
+                .put("summary", cap(clean("Taku will do this in your " + app.name + " account" + (clean(account).isEmpty() ? "." : " (" + cap(clean(account), 120) + ").")), 300))
                 .put("fields", fields).put("confirmLabel", "Confirm");
     }
 

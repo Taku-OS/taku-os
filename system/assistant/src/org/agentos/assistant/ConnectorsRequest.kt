@@ -10,7 +10,11 @@ import org.json.JSONObject
 internal object ConnectorsRequest {
     /** What the Connector page does: the list, connecting, and one app's sheet with its tool permissions. */
     @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit")
-    /** What an Agent can also do: find a connected app's tools and run one. */
+    /**
+     * What an Agent can also do: find a connected app's tools and run one. A caller cannot say the
+     * user confirmed: a tool whose permission is `ask` runs only from a conversation, where the
+     * broker shows the confirmation card itself.
+     */
     @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS + setOf("tools", "execute")
     private val ID = Regex("[a-z][a-z0-9-]{1,39}")
     private val TOOL = Regex("[A-Za-z0-9_]{2,160}")
@@ -20,14 +24,14 @@ internal object ConnectorsRequest {
     /** The request for the broker, or the code of what is wrong with [input]. */
     @JvmStatic
     @Throws(IOException::class)
-    fun request(operation: String, input: JSONObject, mayConfirm: Boolean): JSONObject {
+    fun request(operation: String, input: JSONObject): JSONObject {
         if (operation !in OPERATIONS) throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
         val allowed = when (operation) {
             "list" -> emptySet()
             "connect", "disconnect", "detail" -> setOf("id")
             "permit" -> setOf("id", "risk", "policy")
             "tools" -> setOf("id", "query", "limit")
-            else -> setOf("id", "tool", "arguments", "confirmed")
+            else -> setOf("id", "tool", "arguments")
         }
         for (key in input.keys()) if (key !in allowed) throw IOException("UNSUPPORTED_PARAMETER")
         val request = JSONObject().put("op", "connectors").put("action", operation)
@@ -62,12 +66,6 @@ internal object ConnectorsRequest {
                 val arguments = input.opt("arguments") as? JSONObject ?: throw IOException("INVALID_ARGUMENT")
                 if (arguments.toString().length > 64_000) throw IOException("INVALID_ARGUMENT")
                 request.put("arguments", arguments)
-            }
-            if (input.has("confirmed")) {
-                val confirmed = input.opt("confirmed") as? Boolean ?: throw IOException("INVALID_ARGUMENT")
-                // Only the device's own Agent may vouch that the user confirmed a change.
-                if (confirmed && !mayConfirm) throw IOException("CONFIRMATION_REQUIRED")
-                request.put("confirmed", confirmed)
             }
         }
         return request

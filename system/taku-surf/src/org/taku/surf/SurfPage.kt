@@ -39,6 +39,17 @@ internal fun takuReturnLink(url: String): Boolean {
         uri.rawUserInfo == null && uri.port == -1
 }
 
+/**
+ * Whether [url] is a page of Taku's own services (`https`, `taku.ai` or a subdomain of it). A
+ * return link is accepted only as the next step after one: the account service and the connector
+ * gateway end their sign-ins there, and no other site can send the browser into Taku.
+ */
+internal fun takuServicePage(url: String?): Boolean {
+    val uri = try { URI(url ?: return false) } catch (_: Exception) { return false }
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    return uri.scheme == "https" && uri.rawUserInfo == null && (host == "taku.ai" || host.endsWith(".taku.ai"))
+}
+
 internal class SurfPage(private val view: WebView) {
     private class Document(val id: String, val origin: String) {
         var endpoint: Endpoint? = null

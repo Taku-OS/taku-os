@@ -52,9 +52,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             // Signing in or out moves the device's Taku Credits spending to another account.
             "taku_account/login_password", "taku_account_login_password",
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
-            "taku_account/logout", "taku_account_logout",
-            // Connecting or disconnecting changes which outside accounts the Agent can act in.
-            "connectors/connect", "connectors/disconnect", "connectors/permit"));
+            "taku_account/logout", "taku_account_logout"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
         Context context = getContext();
@@ -171,8 +169,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
-            // The Connector page's source of truth; only the device's own Agent may confirm a change for the user.
-            else if (method.startsWith("connectors/")) result = ConnectorsBridge.execute(context, method.substring(11), input, agent);
+            // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
+            else if (method.startsWith("connectors/")) result = ConnectorsBridge.execute(context, method.substring(11), input);
             else if (method.equals("matter/read")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).read(input.getString("matterId"));

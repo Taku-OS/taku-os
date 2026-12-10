@@ -12,8 +12,8 @@ import org.json.JSONObject
 internal object ConnectorsBridge {
     @JvmStatic
     @Throws(IOException::class)
-    fun execute(context: Context, operation: String, input: JSONObject, mayConfirm: Boolean): JSONObject {
-        val request = ConnectorsRequest.request(operation, input, mayConfirm)
+    fun execute(context: Context, operation: String, input: JSONObject): JSONObject {
+        val request = ConnectorsRequest.request(operation, input)
         // The broker asks this socket for the account's access token.
         TakuAccountTokenServer.ensureStarted(context)
         try {

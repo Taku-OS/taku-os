@@ -365,7 +365,7 @@ public final class ConnectorsTest {
             Connectors.App gmail = Connectors.find("gmail");
             check(ConnectorTools.action(gmail, "GMAIL_SEND_EMAIL").equals("Send email") && ConnectorTools.action(Connectors.find("google-calendar"), "GOOGLECALENDAR_CREATE_EVENT").equals("Create event"), "action in plain words");
             JSONObject card = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write",
-                    new JSONObject().put("recipient_email", "bob@example.com").put("subject", "Lunch").put("body", "Noon?\nSee you").put("empty", "")));
+                    new JSONObject().put("recipient_email", "bob@example.com").put("subject", "Lunch").put("body", "Noon?\nSee you").put("empty", ""), ""));
             check(card.getString("title").equals("Gmail: Send email") && card.getString("confirmLabel").equals("Confirm"), "card title");
             check(card.getJSONArray("fields").length() == 3, "one fact per argument with a value");
             boolean recipient = false;
@@ -378,7 +378,7 @@ public final class ConnectorsTest {
             // Everything the tool will run with is on the card: arguments beyond its fields share fields as JSON.
             JSONObject many = new JSONObject();
             for (int index = 0; index < 12; index++) many.put("field" + index, "value " + index);
-            JSONObject crowded = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_DELETE_MESSAGE", "high_risk", many));
+            JSONObject crowded = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_DELETE_MESSAGE", "high_risk", many, ""));
             JSONArray crowdedFields = crowded.getJSONArray("fields");
             check(crowdedFields.length() <= 8 && crowded.getString("confirmLabel").equals("Confirm"), "a crowded high-risk card still fits");
             StringBuilder crowdedText = new StringBuilder();
@@ -388,21 +388,21 @@ public final class ConnectorsTest {
             check(crowdedFields.getJSONObject(crowdedFields.length() - 1).getString("style").equals("notice"), "and it warns");
             // A long value continues in the next field, never splitting a character, and loses nothing.
             String longBody = "x".repeat(498) + "\uD83D\uDE00" + "y".repeat(700) + " the hidden end";
-            JSONObject longCard = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", longBody)));
+            JSONObject longCard = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", longBody), ""));
             StringBuilder joined = new StringBuilder();
             for (int index = 0; index < longCard.getJSONArray("fields").length(); index++) joined.append(longCard.getJSONArray("fields").getJSONObject(index).getString("value"));
             check(longCard.getJSONArray("fields").length() == 3 && joined.toString().equals(longBody), "a long value is shown whole across fields");
             check(longCard.getJSONArray("fields").getJSONObject(1).getString("label").equals("Body (2)"), "continued fields are numbered");
             // What cannot be shown in full is not offered for confirmation at all.
-            check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("to", "bob@example.com").put("body", "z".repeat(5000)))).equals("TOO_LARGE_TO_CONFIRM"), "an action too long to show is refused");
+            check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("to", "bob@example.com").put("body", "z".repeat(5000)), "")).equals("TOO_LARGE_TO_CONFIRM"), "an action too long to show is refused");
             JSONObject wide = new JSONObject();
             for (int index = 0; index < 30; index++) wide.put("key" + index, "w".repeat(130));
-            check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", wide)).equals("TOO_LARGE_TO_CONFIRM"), "so are too many arguments");
-            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "a\u202Eb"))).getJSONArray("fields").getJSONObject(0).getString("value").equals("a b"), "direction overrides are removed");
+            check(code(() -> ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", wide, "")).equals("TOO_LARGE_TO_CONFIRM"), "so are too many arguments");
+            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "a\u202Eb"), "")).getJSONArray("fields").getJSONObject(0).getString("value").equals("a b"), "direction overrides are removed");
             // A read-only conversation reads from connected apps and changes nothing in them.
             check(ConnectorTools.refusal("readOnly", "write", gmail) != null && ConnectorTools.refusal("readOnly", "high_risk", gmail) != null, "read-only blocks changes");
             check(ConnectorTools.refusal("readOnly", "read", gmail) == null && ConnectorTools.refusal("full", "write", gmail) == null && ConnectorTools.refusal("ask", "write", gmail) == null, "and nothing else");
-            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_CREATE_LABEL", "write", new JSONObject())).getJSONArray("fields").length() == 1, "a card without arguments names the action");
+            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_CREATE_LABEL", "write", new JSONObject(), "")).getJSONArray("fields").length() == 1, "a card without arguments names the action");
             check(connectors.riskOf("gmail", "GMAIL_SEND_EMAIL").equals("high_risk"), "risk before a card");
             check(code(() -> connectors.riskOf("discord", "DISCORD_SEND")).equals("NOT_CONNECTED"), "no card for an app that is not connected");
             check(code(() -> connectors.riskOf("google-ads", "GOOGLEADS_CREATE_CAMPAIGN")).equals("ACTION_BLOCKED"), "no card for a change to a read-only app");
@@ -468,12 +468,12 @@ public final class ConnectorsTest {
 
             // A value of characters outside the basic plane is measured as the card's validator measures it.
             for (int count : new int[] {250, 251, 500, 501}) {
-                JSONObject emoji = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "\uD83D\uDE00".repeat(count))));
+                JSONObject emoji = PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("body", "\uD83D\uDE00".repeat(count)), ""));
                 StringBuilder whole = new StringBuilder();
                 for (int index = 0; index < emoji.getJSONArray("fields").length(); index++) whole.append(emoji.getJSONArray("fields").getJSONObject(index).getString("value"));
                 check(whole.toString().equals("\uD83D\uDE00".repeat(count)), count + " emoji fit a card whole");
             }
-            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("\uD83D\uDE00".repeat(60), "x"))).getJSONArray("fields").length() == 1, "a long emoji label fits too");
+            check(PhoneConfirmation.validate(ConnectorTools.card(gmail, "GMAIL_SEND_EMAIL", "write", new JSONObject().put("\uD83D\uDE00".repeat(60), "x"), "")).getJSONArray("fields").length() == 1, "a long emoji label fits too");
             check(ConnectorTools.handedOver("The user declined", null).equals("The user declined")
                     && ConnectorTools.handedOver("The user declined", new JSONObject().put("returnTo", "chat")).contains("handedOver: {\"returnTo\":\"chat\"}"), "a hand-over note goes back with the answer");
 

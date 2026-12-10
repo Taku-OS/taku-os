@@ -2,15 +2,15 @@ package org.agentos.assistant;
 
 import org.json.JSONObject;
 
-/** Connector requests: the page's and an Agent's operations, their fields, and who may confirm a change. */
+/** Connector requests: the page's and an Agent's operations, their fields, and who may call them. */
 public final class ConnectorsRequestTest {
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static String code(String operation, String input, boolean mayConfirm) throws Exception {
+    private static String code(String operation, String input) throws Exception {
         try {
-            ConnectorsRequest.request(operation, new JSONObject(input), mayConfirm);
+            ConnectorsRequest.request(operation, new JSONObject(input));
         } catch (java.io.IOException failure) {
             return failure.getMessage();
         }
@@ -18,36 +18,34 @@ public final class ConnectorsRequestTest {
     }
 
     public static void main(String[] args) throws Exception {
-        JSONObject list = ConnectorsRequest.request("list", new JSONObject(), false);
+        JSONObject list = ConnectorsRequest.request("list", new JSONObject());
         check(list.getString("op").equals("connectors") && list.getString("action").equals("list") && list.length() == 2, "list");
-        JSONObject connect = ConnectorsRequest.request("connect", new JSONObject("{\"id\":\"google-docs\"}"), false);
+        JSONObject connect = ConnectorsRequest.request("connect", new JSONObject("{\"id\":\"google-docs\"}"));
         check(connect.getString("action").equals("connect") && connect.getString("id").equals("google-docs"), "connect");
-        check(code("list", "{\"id\":\"gmail\"}", true).equals("UNSUPPORTED_PARAMETER"), "list takes nothing");
-        check(code("connect", "{}", true).equals("INVALID_ARGUMENT"), "connect needs an id");
-        check(code("connect", "{\"id\":\"../gmail\"}", true).equals("INVALID_ARGUMENT"), "id shape");
-        check(code("connect", "{\"id\":\"gmail\",\"op\":\"byok\"}", true).equals("UNSUPPORTED_PARAMETER"), "the broker operation cannot be replaced");
-        check(code("link", "{}", true).equals("UNSUPPORTED_CONNECTOR_ACTION"), "unknown operation");
+        check(code("list", "{\"id\":\"gmail\"}").equals("UNSUPPORTED_PARAMETER"), "list takes nothing");
+        check(code("connect", "{}").equals("INVALID_ARGUMENT"), "connect needs an id");
+        check(code("connect", "{\"id\":\"../gmail\"}").equals("INVALID_ARGUMENT"), "id shape");
+        check(code("connect", "{\"id\":\"gmail\",\"op\":\"byok\"}").equals("UNSUPPORTED_PARAMETER"), "the broker operation cannot be replaced");
+        check(code("link", "{}").equals("UNSUPPORTED_CONNECTOR_ACTION"), "unknown operation");
 
-        JSONObject permit = ConnectorsRequest.request("permit", new JSONObject("{\"id\":\"gmail\",\"risk\":\"write\",\"policy\":\"allow\"}"), false);
+        JSONObject permit = ConnectorsRequest.request("permit", new JSONObject("{\"id\":\"gmail\",\"risk\":\"write\",\"policy\":\"allow\"}"));
         check(permit.getString("action").equals("permit") && permit.getString("risk").equals("write") && permit.getString("policy").equals("allow"), "permit");
-        check(code("permit", "{\"id\":\"gmail\",\"risk\":\"admin\",\"policy\":\"allow\"}", true).equals("INVALID_ARGUMENT"), "permit risk");
-        check(code("permit", "{\"id\":\"gmail\",\"risk\":\"write\",\"policy\":\"always\"}", true).equals("INVALID_ARGUMENT"), "permit policy");
-        check(code("permit", "{\"id\":\"gmail\",\"risk\":\"write\"}", true).equals("INVALID_ARGUMENT"), "permit needs a policy");
-        check(ConnectorsRequest.request("detail", new JSONObject("{\"id\":\"gmail\"}"), false).getString("action").equals("detail"), "detail");
-        check(code("detail", "{\"id\":\"gmail\",\"risk\":\"read\"}", true).equals("UNSUPPORTED_PARAMETER"), "detail takes an id only");
+        check(code("permit", "{\"id\":\"gmail\",\"risk\":\"admin\",\"policy\":\"allow\"}").equals("INVALID_ARGUMENT"), "permit risk");
+        check(code("permit", "{\"id\":\"gmail\",\"risk\":\"write\",\"policy\":\"always\"}").equals("INVALID_ARGUMENT"), "permit policy");
+        check(code("permit", "{\"id\":\"gmail\",\"risk\":\"write\"}").equals("INVALID_ARGUMENT"), "permit needs a policy");
+        check(ConnectorsRequest.request("detail", new JSONObject("{\"id\":\"gmail\"}")).getString("action").equals("detail"), "detail");
+        check(code("detail", "{\"id\":\"gmail\",\"risk\":\"read\"}").equals("UNSUPPORTED_PARAMETER"), "detail takes an id only");
 
-        JSONObject tools = ConnectorsRequest.request("tools", new JSONObject("{\"id\":\"gmail\",\"query\":\"send\",\"limit\":5}"), false);
+        JSONObject tools = ConnectorsRequest.request("tools", new JSONObject("{\"id\":\"gmail\",\"query\":\"send\",\"limit\":5}"));
         check(tools.getString("query").equals("send") && tools.getInt("limit") == 5, "tools");
-        check(code("tools", "{\"id\":\"gmail\",\"limit\":500}", true).equals("INVALID_ARGUMENT"), "tools limit");
+        check(code("tools", "{\"id\":\"gmail\",\"limit\":500}").equals("INVALID_ARGUMENT"), "tools limit");
 
-        JSONObject read = ConnectorsRequest.request("execute", new JSONObject("{\"id\":\"gmail\",\"tool\":\"GMAIL_FETCH_EMAILS\",\"arguments\":{\"max\":3}}"), false);
+        JSONObject read = ConnectorsRequest.request("execute", new JSONObject("{\"id\":\"gmail\",\"tool\":\"GMAIL_FETCH_EMAILS\",\"arguments\":{\"max\":3}}"));
         check(read.getString("tool").equals("GMAIL_FETCH_EMAILS") && read.getJSONObject("arguments").getInt("max") == 3 && !read.has("confirmed"), "execute");
-        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"a/b\"}", true).equals("INVALID_ARGUMENT"), "tool shape");
-        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"GMAIL_SEND_EMAIL\",\"arguments\":[]}", true).equals("INVALID_ARGUMENT"), "arguments are an object");
-        // Only the device's own Agent may say the user confirmed a change.
-        check(ConnectorsRequest.request("execute", new JSONObject("{\"id\":\"gmail\",\"tool\":\"GMAIL_SEND_EMAIL\",\"confirmed\":true}"), true).getBoolean("confirmed"), "the Agent confirms");
-        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"GMAIL_SEND_EMAIL\",\"confirmed\":true}", false).equals("CONFIRMATION_REQUIRED"), "an app cannot confirm for the user");
-        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"GMAIL_SEND_EMAIL\",\"confirmed\":\"yes\"}", true).equals("INVALID_ARGUMENT"), "confirmed is a boolean");
+        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"a/b\"}").equals("INVALID_ARGUMENT"), "tool shape");
+        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"GMAIL_SEND_EMAIL\",\"arguments\":[]}").equals("INVALID_ARGUMENT"), "arguments are an object");
+        // No caller can say the user confirmed a change: only the broker's own card does.
+        check(code("execute", "{\"id\":\"gmail\",\"tool\":\"GMAIL_SEND_EMAIL\",\"confirmed\":true}").equals("UNSUPPORTED_PARAMETER"), "a caller cannot confirm for the user");
 
         // The page's gateway action offers the list, connecting and an app's sheet; never tools.
         check(AgentGatewayProtocol.request("connectors", "{\"operation\":\"permit\",\"id\":\"gmail\",\"risk\":\"read\",\"policy\":\"ask\"}").getString("policy").equals("ask"), "gateway permit");
@@ -60,10 +58,11 @@ public final class ConnectorsRequestTest {
             check(failure.equals("UNSUPPORTED_CONNECTOR_ACTION"), "the page cannot run tools");
         }
 
-        // Scopes: the list is a control read; changing connections or running tools needs the root scope.
-        check(AgentOpenAccessPolicy.requiredScope("connectors/list").equals("taku.control"), "list scope");
-        for (String method : new String[] {"connectors/connect", "connectors/disconnect", "connectors/detail", "connectors/permit", "connectors/tools", "connectors/execute"})
-            check(AgentOpenAccessPolicy.requiredScope(method).equals("taku.root"), method + " scope");
+        // Trusted callers only: an app's grant, whichever scope, never reaches the user's outside accounts.
+        for (String method : new String[] {"connectors/list", "connectors/connect", "connectors/disconnect", "connectors/detail", "connectors/permit", "connectors/tools", "connectors/execute"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> true)), method + " refuses an app");
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> true) == null, method + " serves a trusted caller");
+        }
         System.out.println("ConnectorsRequestTest passed");
     }
 }

@@ -23,7 +23,7 @@ cmd role get-role-holders --user 0 android.app.role.BROWSER
 
 ## Links that leave the web
 
-A page can only navigate to `http` and `https`. The one exception is Taku's own return links, `taku-account://auth/callback` and `taku-account://composio/callback`: when a sign-in that began in Taku (the Taku account's, or an outside app's on the Connector page) redirects the main frame to one, Surf hands it to `org.agentos.assistant` and to no other app. Every other non-web link is ignored.
+A page can only navigate to `http` and `https`. The one exception is Taku's own return links, `taku-account://auth/callback` and `taku-account://composio/callback`: when a sign-in that began in Taku (the Taku account's, or an outside app's on the Connector page) redirects the main frame to one, Surf hands it to `org.agentos.assistant` and to no other app. It does so only when the link comes straight from one of Taku's own services (`https` on `taku.ai` or a subdomain: the page shown, or the redirect just before the link), so no other site can send the browser into Taku. Every other non-web link is ignored.
 
 ## Agent access & permissions
 

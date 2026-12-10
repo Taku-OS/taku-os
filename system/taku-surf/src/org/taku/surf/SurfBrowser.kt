@@ -258,11 +258,12 @@ internal class SurfBrowser private constructor(private val context: Context) {
     /**
      * A page navigated to something that is not a web page. Taku's own return links are handed to
      * the assistant app, and to it alone, so a sign-in that began in Taku ends back in Taku; the
-     * link carries no authority of its own (the receiver checks what it claims). Every other link
-     * stays ignored, as before.
+     * link carries no authority of its own (the receiver checks what it claims). It is taken only
+     * from [from], the page or redirect that led to it, when that is one of Taku's own services:
+     * any other site's link stays ignored, like every other non-web link.
      */
-    fun returnToTaku(url: String) {
-        if (!takuReturnLink(url)) return
+    fun returnToTaku(url: String, from: String?) {
+        if (!takuReturnLink(url) || !takuServicePage(from)) return
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(TAKU_ASSISTANT)
                 .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

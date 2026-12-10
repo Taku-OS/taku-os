@@ -364,7 +364,7 @@ class AgentGatewayProvider : ContentProvider() {
                 val operation = input.getString("operation")
                 val params = JSONObject()
                 for (key in arrayOf("id", "risk", "policy")) if (input.has(key)) params.put(key, input.get(key))
-                return ConnectorsBridge.execute(context!!, operation, params, false)
+                return ConnectorsBridge.execute(context!!, operation, params)
             }
             "decide" -> {
                 // The same `jev` scene binding the Jev settings page writes (the old `jevModel` pref is migrated away).
