@@ -29,6 +29,17 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
   @Volatile var stateDelayMs = 0L
   /** Answers `state` with a body that is not the gateway's. */
   @Volatile var garbage = false
+  /** Holds the answer to a read of this task's record back this long (the request has arrived and is counted); [recordDelayReads] reads, then none. */
+  @Volatile var recordDelayTask = ""
+  @Volatile var recordDelayMs = 0L
+  val recordDelayReads = java.util.concurrent.atomic.AtomicInteger(Int.MAX_VALUE)
+  /** Reads of task records that arrived, by task id. */
+  val recordReads = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+  /** When each heartbeat arrived (`System.nanoTime`), and how long the answers to the next ones are held back (one entry each, then none). */
+  val heartbeatAt = java.util.Collections.synchronizedList(ArrayList<Long>())
+  val heartbeatDelays = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+  /** The next task commands are refused with this status (e.g. 409 `robot_not_ready`); 0 accepts them. */
+  @Volatile var refuseTasks = 0
   /** A gesture request that has arrived waits here before it is looked at, like one still on its way while a stop is served. */
   @Volatile var gestureGate: java.util.concurrent.CountDownLatch? = null
   /** Counted down when a gesture request arrived (before [gestureGate]). */
@@ -86,7 +97,11 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
         if(stateDelayMs > 0) Thread.sleep(stateDelayMs)
         if(garbage) reply(exchange, 200, JSONObject().put("hello", "world")) else reply(exchange, 200, JSONObject().put("ok", true).put("state", state()))
       }
-      path == "/api/robot/heartbeat" -> { synchronized(lock) { heartbeats++ }; reply(exchange, 200, JSONObject().put("ok", true).put("state", state())) }
+      path == "/api/robot/heartbeat" -> {
+        heartbeatAt.add(System.nanoTime()); synchronized(lock) { heartbeats++ }
+        heartbeatDelays.poll()?.let { Thread.sleep(it) }
+        reply(exchange, 200, JSONObject().put("ok", true).put("state", state()))
+      }
       path == "/api/robot/gesture" -> {
         gestureArrived?.countDown()
         gestureGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
@@ -110,6 +125,7 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
         synchronized(lock) {
           if(expected.toLong() != epoch) return error(exchange, 409, "superseded_by_stop", JSONObject().put("stop_epoch", epoch))
           if(kind != "recover" && mode in setOf("DISARM", "ESTOP", "FALLEN", "RECOVER", "NEUTRAL")) return error(exchange, 409, "robot_not_ready:${mode.lowercase()}")
+          if(refuseTasks != 0) return error(exchange, refuseTasks, "robot_not_ready:busy")
           if(kind == "execute_motion" && request.optString("intent", "custom") == "custom" && request.optString("instruction").isEmpty())
             return error(exchange, 400, "invalid_argument:instruction")
           tasks.values.filter { !done(it) }.forEach { it.outcome = "preempted" }
@@ -123,6 +139,9 @@ internal class FakeRobotGateway(val token: String) : AutoCloseable {
       }
       path.startsWith("/api/robot/tasks/") -> {
         val wait = Regex("wait_ms=(\\d+)").find(exchange.requestURI.query.orEmpty())?.groupValues?.get(1)?.toLong() ?: 0L
+        val id = path.substringAfterLast('/')
+        recordReads.computeIfAbsent(id) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+        if(id == recordDelayTask && recordDelayMs > 0 && recordDelayReads.getAndDecrement() > 0) Thread.sleep(recordDelayMs)
         val until = System.currentTimeMillis() + wait.coerceAtMost(15_000L)
         val task = synchronized(lock) {
           val found = tasks[path.substringAfterLast('/')] ?: return error(exchange, 404, "unknown_task")

@@ -119,14 +119,18 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # Robot remote control: the gateway client against a local gateway over the real OkHttp, the address and token rules,
 # the MOSS-Live robot tools and prompt (robot mode off leaves session.update untouched), stop words and the stall guard.
 ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
-"$KOTLINC" system/audio-engine/tests/robot/*.kt system/audio-engine/contract/org/agentos/audio/AudioContract.kt \
+"$KOTLINC" system/audio-engine/tests/robot/*.kt system/audio-engine/tests/robot/fakes/*.kt system/audio-engine/contract/org/agentos/audio/AudioContract.kt \
   system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
   system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt \
   system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
-  system/audio-engine/src/org/agentos/audio/RobotOwnership.kt \
+  system/audio-engine/src/org/agentos/audio/RobotOwnership.kt system/audio-engine/src/org/agentos/audio/RobotFastPath.kt \
   -classpath "$ROBOT_CP" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/robot.jar
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotProtocolTestKt
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotControlBridgeTestKt
+# The production threads on the real clock: RobotFastPath with its real heartbeat ticker and record thread over the real
+# gateway client against the local gateway. A task record that hangs for 10 s, heartbeats that are never answered: a newly
+# accepted motion is still fed well inside the gateway's 2.5 s watchdog (about 11 s of wall clock).
+"$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotHeartbeatTestKt
 # Robot ownership: every ordering of submit outcomes, poll results, calls answered while their motion runs on (a loop,
 # a wait that ran out), the heartbeat and the task record that report such a motion over (told to the model once), cancels,
 # and stops (also travelling, lost and sent again) over two and three task calls against a small gateway, each bounded

@@ -178,6 +178,34 @@ private fun run() {
   began = System.nanoTime()
   val abandoned = bridge.awaitTask(second.body.getString("task_id"), 400L) { false }.kept()
   check(abandoned.ok && abandoned.body.getJSONObject("task").getString("status") == "running" && (System.nanoTime() - began) / 1_000_000 < 2_000) { "budget: $abandoned" }
+  // CON579-R7-M2: with no budget, or nobody waiting any more, nothing is sent at all, however slow the gateway is with this task.
+  val running = second.body.getString("task_id")
+  gateway.recordDelayTask = running; gateway.recordDelayMs = 3_300L
+  var requests = gateway.seen.size
+  began = System.nanoTime()
+  val noBudget = bridge.awaitTask(running, 0L) { false }.kept()
+  val gaveUp = bridge.awaitTask(running, 20_000L) { true }.kept()
+  val unsentMs = (System.nanoTime() - began) / 1_000_000
+  check(noBudget.code == RobotCodes.REJECTED && noBudget.error == "no_budget" && gaveUp.code == RobotCodes.REJECTED && gaveUp.error == "cancelled") { "nothing to wait for: $noBudget $gaveUp" }
+  check(unsentMs < 200 && gateway.seen.size == requests) { "a zero budget and a cancelled wait return at once and send nothing: $unsentMs ms, ${gateway.seen.size - requests} requests" }
+  // One read of a task's record is a short request, not a long-poll: it gives up with the 2 s limit of a state read ...
+  began = System.nanoTime()
+  val slowRecord = bridge.task(running).kept()
+  val recordMs = (System.nanoTime() - began) / 1_000_000
+  check(slowRecord.code == RobotCodes.UNREACHABLE && recordMs in 1_500..2_900) { "a slow record read ends with the short timeout, took $recordMs ms: $slowRecord" }
+  check(gateway.seen.last().path == "/api/robot/tasks/$running?wait_ms=0") { "and never asks the gateway to wait: ${gateway.seen.last().path}" }
+  // ... and answers at once otherwise, with the task as it is.
+  gateway.recordDelayMs = 0L
+  began = System.nanoTime()
+  val record = bridge.task(running).kept()
+  check(record.ok && record.body.getJSONObject("task").getString("status") == "running" && (System.nanoTime() - began) / 1_000_000 < 1_000) { "the record of a running task: $record" }
+  check(bridge.task("t-999999").kept().let { it.code == RobotCodes.REJECTED && it.error == "unknown_task" } && bridge.task("../state").kept().code == RobotCodes.REJECTED) { "unknown and malformed ids" }
+  // A wait that is cancelled while a poll is open ends with that poll's answer, without another request.
+  requests = gateway.seen.size
+  val waits = AtomicInteger()
+  val cut = bridge.awaitTask(running, 300L) { waits.incrementAndGet() > 1 }.kept()
+  check(gateway.seen.size == requests + 1 && cut.ok && cut.body.getJSONObject("task").getString("status") == "running") { "one poll, then cancelled: ${gateway.seen.size - requests} requests, $cut" }
+  println("PASS RobotControlBridge record read (R7-M2): no budget or a cancelled wait sends nothing ($unsentMs ms); one read of a task's record has the short timeout ($recordMs ms against a 3.3 s answer)")
   val closing = Thread { polled.set(bridge.awaitTask(second.body.getString("task_id"), 20_000L) { false }) }.apply { start() }
   Thread.sleep(300); bridge.close(); closing.join(3_000)
   check(!closing.isAlive && polled.get().kept().code == RobotCodes.UNREACHABLE) { "close ends the poll: ${polled.get()}" }
