@@ -131,7 +131,7 @@ final class AudioConfigBridge {
  }
  /** First voice per language in the engine's VoiceCatalog, which the settings page shows when none is saved. */
  private static final Map<String,String> DEFAULT_VOICES=Map.of("zh-CN","zh-CN-local-3","en-US","en-US-local-0");
- private static JSONObject readingProfile(String language,Object voice,Object speed)throws AudioConfigFailure {
+ private static JSONObject readingProfile(String language,Object voice,Object speed)throws Exception {
   double value=speed instanceof Number?((Number)speed).doubleValue():Double.NaN;
   if(!(voice instanceof String)||!((String)voice).matches(java.util.regex.Pattern.quote(language)+"-local-[0-9]{1,3}")||!Double.isFinite(value)||value<.5||value>2)
    throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available reading language, voice, and speed");

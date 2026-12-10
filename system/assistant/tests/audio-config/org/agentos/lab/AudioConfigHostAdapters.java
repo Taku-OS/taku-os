@@ -5,7 +5,10 @@ import java.io.File;
 import java.nio.file.Files;
 import org.json.JSONObject;
 
-/** Minimal host doubles for AudioConfigBridge subscription tests. */
+/**
+ * Minimal host doubles for AudioConfigBridge host tests. They also compile against android.jar alone,
+ * where org.json exceptions are checked, so the script can type-check the bridge as the ROM build does.
+ */
 final class SystemAi {
   static final File ROOT;
   static { try { ROOT = Files.createTempDirectory("audio-config-host-").toFile(); }
@@ -13,7 +16,7 @@ final class SystemAi {
   static int configReads;
   /** Settings.Global as an external `settings put` leaves it. */
   static boolean audioEnabled = true;
-  static JSONObject config() { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", audioEnabled)
+  static JSONObject config() throws Exception { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", audioEnabled)
     .put("revision", 1).put("apps", new JSONObject()); }
   static void save(File file, JSONObject value) throws Exception { Files.writeString(file.toPath(), value.toString()); }
   static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }
@@ -22,8 +25,8 @@ final class TaskBroker { static String read(File file) throws Exception { return
 final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
 final class ByokProviders {
   static boolean falConfigured;
-  JSONObject falSettings() { return new JSONObject().put("configured", falConfigured); }
-  JSONObject geminiSettings() { return falSettings(); }
+  JSONObject falSettings() throws Exception { return new JSONObject().put("configured", falConfigured); }
+  JSONObject geminiSettings() throws Exception { return falSettings(); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   JSONObject falCredential() { throw new AssertionError("credential read"); }
