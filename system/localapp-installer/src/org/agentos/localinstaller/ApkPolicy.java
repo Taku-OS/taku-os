@@ -1,7 +1,11 @@
 package org.agentos.localinstaller;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PathPermission;
+import android.content.pm.ProviderInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
@@ -53,8 +57,11 @@ final class ApkPolicy {
 
     static PackageInfo inspect(Context context, File apk) throws Exception {
         PackageManager pm = context.getPackageManager();
-        PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_PERMISSIONS);
+        PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
+                | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS | PackageManager.GET_PERMISSIONS
+                | PackageManager.GET_INSTRUMENTATION | PackageManager.MATCH_DISABLED_COMPONENTS);
         require(info != null && info.applicationInfo != null, "Invalid base APK");
+        checkParsedComponents(info);
         checkName(info.packageName);
         checkSdk(info.applicationInfo.targetSdkVersion, Build.VERSION.SDK_INT);
         require(info.sharedUserId == null, "Shared UIDs are forbidden");
@@ -85,6 +92,28 @@ final class ApkPolicy {
             }
         }
         return info;
+    }
+
+    static void checkParsedComponents(PackageInfo info) {
+        if (info.applicationInfo != null) checkOptionalPermission(info.applicationInfo.permission);
+        require(info.permissions == null || info.permissions.length == 0, "Custom permissions are forbidden");
+        require(info.instrumentation == null || info.instrumentation.length == 0, "Instrumentation is forbidden");
+        require(info.splitNames == null || info.splitNames.length == 0, "Split APKs are forbidden");
+        if (info.activities != null) for (ActivityInfo activity : info.activities) checkOptionalPermission(activity.permission);
+        if (info.receivers != null) for (ActivityInfo receiver : info.receivers) checkOptionalPermission(receiver.permission);
+        if (info.services != null) for (ServiceInfo service : info.services) checkOptionalPermission(service.permission);
+        if (info.providers != null) for (ProviderInfo provider : info.providers) {
+            checkOptionalPermission(provider.readPermission);
+            checkOptionalPermission(provider.writePermission);
+            if (provider.pathPermissions != null) for (PathPermission path : provider.pathPermissions) {
+                checkOptionalPermission(path.getReadPermission());
+                checkOptionalPermission(path.getWritePermission());
+            }
+        }
+    }
+
+    private static void checkOptionalPermission(String permission) {
+        if (permission != null) checkPermission(permission);
     }
 
     static void checkUnsigned(File apk) throws Exception {
@@ -126,14 +155,20 @@ final class ApkPolicy {
                 "APK signature does not match this device");
     }
 
-    static void checkInstalled(PackageManager pm, String name, X509Certificate expected) throws Exception {
+    static PackageInfo checkInstalled(PackageManager pm, PackageInfo candidate, X509Certificate expected) throws Exception {
         PackageInfo info;
         try {
-            info = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.MATCH_UNINSTALLED_PACKAGES);
-        } catch (PackageManager.NameNotFoundException absent) { return; }
+            info = pm.getPackageInfo(candidate.packageName, PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.MATCH_UNINSTALLED_PACKAGES);
+        } catch (PackageManager.NameNotFoundException absent) { return null; }
         Signature[] signers = info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
         checkReplacement(info.applicationInfo == null ? ApplicationInfo.FLAG_SYSTEM : info.applicationInfo.flags,
                 signers != null && signers.length == 1 ? signers[0].toByteArray() : null, expected.getEncoded());
+        checkUpdateVersion(info.getLongVersionCode(), candidate.getLongVersionCode());
+        return info;
+    }
+
+    static void checkUpdateVersion(long installed, long candidate) {
+        require(candidate > installed, "Update requires a higher versionCode");
     }
 
     static void checkReplacement(int flags, byte[] installedSigner, byte[] expected) {

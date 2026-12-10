@@ -25,6 +25,13 @@ the ARM64 system image. The system Agent invokes the builder with the actual bac
 TAKU_APP_DISPLAY=<backgroundDisplayId> sh /system_ext/etc/taku/app-kit/build-native.sh <project>
 ```
 
+Local app installation under `org.agentos.localapp.*` is reserved for the system Agent
+(`UID 1000`). Signing and updating these apps preserves private app data and requires
+approval for the exact APK. Root (UID 0) and ADB shell (UID 2000) cannot submit installs.
+`LocalAppCli` exits 1 with `INSTALL_STATUS=failed java.lang.SecurityException: Untrusted installer caller`.
+The framework rejects `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`.
+
 Write `AndroidManifest.xml` and `src/` for a standalone Java app. Use a lowercase package
 under `org.agentos.localapp.` and set the target SDK to the current device API or higher.
 Only INTERNET and ACCESS_NETWORK_STATE are allowed. The builder compiles with ECJ and D8 and
@@ -34,7 +41,10 @@ links and aligns the APK. The system installer creates and reuses its own device
 review the Taku card displaying the exact package, version, permissions and SHA-256. Wait for
 `INSTALL_STATUS=installed` before launching or reporting success. Cancellation returns exit 4.
 A failed submission reports the reason and exits nonzero. Fix that specific error before retrying.
-For updates keep the same package name, increase the version and submit the new build for approval.
+For updates keep the same package name and strictly increase `versionCode`. The card names the
+existing app, shows the version change and warns before replacing an app from another session.
+The CLI passes the Agent shell's `CODEX_THREAD_ID` as the owner. Older callers default to `legacy`.
+Builder preflight reports `APP_KIT_STATUS=installer_unavailable` and exits 78 if the installer rejects the caller.
 Verify the installed app opens on the chosen display and preserves its data.
 
 For an Agent-callable business interface, keep UI and API on the same business implementation. Android ContentProvider is one tested option; expose it under an explicit permission appropriate to the caller. Validate parameters and real state, because the `content` CLI can print an application exception while returning exit code zero.

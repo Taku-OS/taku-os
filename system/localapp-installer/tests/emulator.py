@@ -6,8 +6,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
-import xml.etree.ElementTree as ET
 
 PACKAGE = 'org.agentos.localapp.installtest'
 REMOTE = '/data/local/agentos/localapp-install-test'
@@ -97,19 +95,6 @@ def main():
             refuse(shell('pm', 'path', 'org.agentos.surfaces').removeprefix('package:'), 'Expected an unsigned build')
             print('Rejected shell, foreign namespace, older SDK, 11 prohibited permissions and pre-signed input.', flush=True)
 
-            def decide(label):
-                deadline = time.monotonic() + 45
-                while time.monotonic() < deadline:
-                    shell('uiautomator', 'dump', '--windows', '/data/local/tmp/localapp-approval.xml')
-                    root = ET.fromstring(call('exec-out', 'cat', '/data/local/tmp/localapp-approval.xml'))
-                    nodes = {n.get('text'): n for n in root.iter('node') if n.get('package') == 'org.agentos.surfaces'}
-                    if PACKAGE in nodes and 'Install this local app?' in nodes and label in nodes:
-                        x, y, right, bottom = map(int, re.findall(r'\d+', nodes[label].get('bounds')))
-                        shell('input', 'tap', str((x + right) // 2), str((y + bottom) // 2))
-                        return
-                    time.sleep(.25)
-                raise AssertionError('Approval card did not appear')
-
             def build(version, label, replace=False):
                 manifest(version)
                 cmd = [*adb, 'shell', 'su', '1000', 'sh', '/system_ext/etc/taku/app-kit/build-native.sh', '--install-only', REMOTE]
@@ -130,8 +115,8 @@ def main():
                             assert not shell('pm', 'path', PACKAGE, check=False)
                         if replace:
                             shell('su', '1000', 'truncate', '-s', '0', REMOTE + '/build/aligned.apk')
-                        decide(label)
-                        output = p.communicate(timeout=60)[0]
+                        print(f"On the disposable emulator, review {PACKAGE} version {version} and tap {label}.", flush=True)
+                        output = p.communicate(timeout=180)[0]
                         assert p.returncode == (4 if label == 'Cancel' else 0), output
                     finally:
                         if p.poll() is None:
@@ -171,7 +156,7 @@ def main():
             first = launch(1)
             print('Approved snapshot survived source replacement and launched.', flush=True)
             shell('am', 'force-stop', 'org.agentos.localinstaller')
-            build(2, 'Install')
+            build(2, 'Update')
             assert launch(2) == first
             if args.save_installed_apk:
                 shutil.copyfile(work / 'installed.apk', args.save_installed_apk)

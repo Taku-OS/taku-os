@@ -10,6 +10,7 @@ import android.os.*;
 import org.agentos.surfaces.SurfaceSpec;
 import org.agentos.surfaces.client.SurfaceClient;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
@@ -25,14 +26,14 @@ public final class InstallProvider extends ContentProvider {
 
     private static final class Job {
         final String id = UUID.randomUUID().toString();
-        final int owner;
+        final int callerUid;
         final CompletableFuture<Boolean> approval = new CompletableFuture<>();
         volatile String state = "uploading";
         volatile String error = "";
         volatile String packageName = "";
         final long created = SystemClock.elapsedRealtime();
         int received;
-        Job(int owner) { this.owner = owner; }
+        Job(int callerUid) { this.callerUid = callerUid; }
     }
 
     @Override public boolean onCreate() {
@@ -61,12 +62,19 @@ public final class InstallProvider extends ContentProvider {
         if ("begin".equals(method)) {
             if (latest != null && SystemClock.elapsedRealtime() - latest.created > 60000) expireUpload(latest);
             ApkPolicy.require(latest == null || Set.of("installed", "failed", "cancelled").contains(latest.state), "Installer is busy");
+            String owner = extras == null ? "legacy" : extras.getString("owner", "legacy");
+            ApkPolicy.require(owner != null && owner.matches("[a-zA-Z0-9_.:/-]{1,256}"), "Invalid install owner");
             Job job = new Job(uid);
             try {
                 Files.createDirectories(staging().toPath(), PosixFilePermissions.asFileAttribute(
                         PosixFilePermissions.fromString("rwx------")));
+                createPrivateFile(ownerFile(job));
+                Files.write(ownerFile(job).toPath(), owner.getBytes(StandardCharsets.UTF_8));
                 createPrivateFile(unsigned(job));
-            } catch (IOException failure) { throw new IllegalStateException("Cannot stage installation", failure); }
+            } catch (IOException failure) {
+                ownerFile(job).delete();
+                throw new IllegalStateException("Cannot stage installation", failure);
+            }
             requests.put(job.id, job);
             latest = job;
             main.postDelayed(() -> expireUpload(job), 60000);
@@ -75,7 +83,7 @@ public final class InstallProvider extends ContentProvider {
             return result;
         }
         Job job = requests.get(arg);
-        ApkPolicy.require(job != null && job.owner == uid, "Unknown install request");
+        ApkPolicy.require(job != null && job.callerUid == uid, "Unknown install request");
         if ("status".equals(method)) {
             Bundle result = new Bundle();
             result.putString("state", job.state);
@@ -105,6 +113,8 @@ public final class InstallProvider extends ContentProvider {
         return Bundle.EMPTY;
     }
 
+    private File ownerFile(Job job) { return new File(staging(), job.id + ".owner"); }
+
     private File unsigned(Job job) { return new File(staging(), job.id + ".unsigned.apk"); }
 
     private synchronized void expireUpload(Job job) {
@@ -116,6 +126,7 @@ public final class InstallProvider extends ContentProvider {
     }
 
     private void retire(Job job) {
+        ownerFile(job).delete();
         main.postDelayed(() -> {
             synchronized (this) { requests.remove(job.id); }
         }, 60000);
@@ -133,7 +144,8 @@ public final class InstallProvider extends ContentProvider {
             ApkPolicy.checkUnsigned(raw);
             PackageInfo build = ApkPolicy.inspect(context, raw);
             DeviceIdentity identity = DeviceIdentity.load();
-            ApkPolicy.checkInstalled(context.getPackageManager(), build.packageName, identity.certificate());
+            PackageManager pm = context.getPackageManager();
+            PackageInfo previous = ApkPolicy.checkInstalled(pm, build, identity.certificate());
             createPrivateFile(signed);
             ApkPolicy.sign(raw, signed, identity);
             ApkPolicy.verify(signed, identity.certificate(), Build.VERSION.SDK_INT);
@@ -142,14 +154,31 @@ public final class InstallProvider extends ContentProvider {
                     "Package changed during signing");
             job.packageName = info.packageName;
             String digest = digest(signed);
+            String owner = new String(Files.readAllBytes(ownerFile(job).toPath()), StandardCharsets.UTF_8);
+            SharedPreferences owners = context.getSharedPreferences("local-app-owners", Context.MODE_PRIVATE);
+            String previousDigest = previous == null ? "" : digest(new File(previous.applicationInfo.sourceDir));
+            String previousOwner = owners.getString(info.packageName + "/" + previousDigest, null);
+            SurfaceSpec card = InstallApproval.card(pm, job.id, info, digest, previous, owner, previousOwner);
             job.state = "waiting_for_user";
-            main.post(() -> showApproval(job, info, digest));
+            main.post(() -> showApproval(job, card));
             if (!job.approval.get(3, TimeUnit.MINUTES)) {
                 job.state = "cancelled";
                 return;
             }
             job.state = "installing";
-            ApkPolicy.checkInstalled(context.getPackageManager(), info.packageName, identity.certificate());
+            PackageInfo current = ApkPolicy.checkInstalled(pm, info, identity.certificate());
+            ApkPolicy.require(previous == null ? current == null : current != null
+                    && previous.firstInstallTime == current.firstInstallTime
+                    && previousDigest.equals(digest(new File(current.applicationInfo.sourceDir))),
+                    "Installed app changed after approval");
+            // Bind the owner to the exact candidate bytes before commit. A failed install still
+            // resolves the previous digest, and process death after commit retains the new owner.
+            String prefix = info.packageName + "/";
+            SharedPreferences.Editor records = owners.edit();
+            for (String key : owners.getAll().keySet()) {
+                if (key.startsWith(prefix) && !key.equals(prefix + previousDigest)) records.remove(key);
+            }
+            ApkPolicy.require(records.putString(prefix + digest, owner).commit(), "Cannot record install owner");
             install(context, signed, info, digest);
             PackageInfo installed = context.getPackageManager().getPackageInfo(info.packageName, 0);
             ApkPolicy.require(installed.getLongVersionCode() == info.getLongVersionCode()
@@ -176,19 +205,13 @@ public final class InstallProvider extends ContentProvider {
         return HexFormat.of().formatHex(hash.digest());
     }
 
-    private void showApproval(Job job, PackageInfo info, String digest) {
+    private void showApproval(Job job, SurfaceSpec spec) {
         class Card implements SurfaceClient.Listener {
             final SurfaceClient client = new SurfaceClient(getContext(), this);
             @Override public void onConnected() {
                 if (job.approval.isDone()) return;
                 try {
-                    var card = SurfaceSpec.choice(job.id, 1, "Install this local app?", info.packageName,
-                            List.of(new SurfaceSpec.Action("install", "Install", true), new SurfaceSpec.Action("cancel", "Cancel", false)))
-                            .withBlocks(List.of(new SurfaceSpec.Block("field", "Version", Long.toString(info.getLongVersionCode())),
-                                    new SurfaceSpec.Block("field", "APK SHA-256", digest),
-                                    new SurfaceSpec.Block("field", "Permissions", info.requestedPermissions == null ? "None" : String.join(", ", info.requestedPermissions))))
-                            .withInitialState("expanded").withTtlMs(180000);
-                    client.publish(card);
+                    client.publish(spec);
                 } catch (Exception unavailable) { job.approval.completeExceptionally(unavailable); }
             }
             @Override public void onEvent(String type, String id, long revision, String value) {
@@ -260,7 +283,17 @@ public final class InstallProvider extends ContentProvider {
         }
     }
 
-    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { throw new UnsupportedOperationException(); }
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
+        if (!uri.equals(Uri.parse("content://org.agentos.localinstaller/signer"))) throw new UnsupportedOperationException();
+        getContext().enforceCallingOrSelfPermission("org.agentos.permission.READ_LOCAL_APP_SIGNER", "Signature permission required");
+        try {
+            var cursor = new android.database.MatrixCursor(new String[]{"certificate"});
+            cursor.addRow(new Object[]{DeviceIdentity.publicCertificate()});
+            return cursor;
+        } catch (java.security.GeneralSecurityException | IOException unavailable) {
+            throw new IllegalStateException("Signing identity unavailable", unavailable);
+        }
+    }
     @Override public String getType(Uri u) { return null; }
     @Override public Uri insert(Uri u, ContentValues v) { throw new UnsupportedOperationException(); }
     @Override public int update(Uri u, ContentValues v, String s, String[] a) { throw new UnsupportedOperationException(); }

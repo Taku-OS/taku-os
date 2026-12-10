@@ -45,6 +45,9 @@ public final class LocalAppCli {
 
     private static int submit(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("Pass one aligned, unsigned APK");
+        if (android.os.Process.myUid() != android.os.Process.SYSTEM_UID) {
+            throw new SecurityException("Untrusted installer caller");
+        }
         Looper.prepareMainLooper();
         Object thread = Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Context context = (Context) thread.getClass().getMethod("getSystemContext").invoke(thread);
@@ -68,7 +71,10 @@ public final class LocalAppCli {
         try (FileInputStream apk = new FileInputStream(file)) {
             long size = apk.getChannel().size();
             if (size <= 0 || size > 64 * 1024 * 1024) throw new IOException("APK exceeds the size limit");
-            String id = client.call("begin", null, null).getString("id");
+            Bundle request = new Bundle();
+            String thread = System.getenv("CODEX_THREAD_ID");
+            if (thread != null && !thread.isBlank()) request.putString("owner", thread);
+            String id = client.call("begin", null, request).getString("id");
             byte[] buffer = new byte[131072];
             int offset = 0, count;
             while ((count = apk.read(buffer)) != -1) {

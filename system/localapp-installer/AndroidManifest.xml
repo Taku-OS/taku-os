@@ -1,11 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.localinstaller">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
     <permission android:name="org.agentos.permission.INSTALL_LOCAL_APP" android:protectionLevel="signature"/>
+    <permission android:name="org.agentos.permission.READ_LOCAL_APP_SIGNER" android:protectionLevel="signature"/>
     <uses-permission android:name="android.permission.INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
     <uses-permission android:name="org.agentos.permission.PUBLISH_SURFACES"/>
     <application android:label="Taku Local Apps" android:allowBackup="false" android:usesCleartextTraffic="false">
         <provider android:name=".InstallProvider" android:authorities="org.agentos.localinstaller"
+            android:readPermission="org.agentos.permission.READ_LOCAL_APP_SIGNER"
             android:permission="org.agentos.permission.INSTALL_LOCAL_APP" android:exported="true"/>
     </application>
 </manifest>

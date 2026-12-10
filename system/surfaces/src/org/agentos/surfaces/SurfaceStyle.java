@@ -30,7 +30,10 @@ final class SurfaceStyle {
         text.setEllipsize(TextUtils.TruncateAt.END); text.setTextDirection(TextView.TEXT_DIRECTION_FIRST_STRONG); return text;
     }
     Button action(String label,boolean primary) {
-        Button button=new Button(context); button.setText(label); button.setContentDescription(label); button.setAllCaps(false);
+        return styleAction(new Button(context),label,primary);
+    }
+    private Button styleAction(Button button,String label,boolean primary) {
+        button.setText(label); button.setContentDescription(label); button.setAllCaps(false);
         button.setTextSize(13); button.setTypeface(Typeface.create("sans-serif-medium",0));
         button.setTextColor(primary?0xff141710:TEXT); button.setMaxLines(2); button.setEllipsize(TextUtils.TruncateAt.END);
         button.setIncludeFontPadding(false); button.setLineHeight(dp(18)); button.setGravity(Gravity.CENTER); button.setPadding(dp(12),dp(4),dp(12),dp(4));
@@ -39,8 +42,8 @@ final class SurfaceStyle {
         int fill=primary?0xfff0f1eb:0xff2d302b;
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22777777),shape(fill,22,0),null)); return button;
     }
-    Button cardAction(String label,boolean primary,boolean structured) {
-        Button button=action(label,primary);
+    Button cardAction(String label,boolean primary,boolean structured,boolean approval) {
+        Button button=styleAction(approval?new InstallApprovalButton(context):new Button(context),label,primary);
         // A confirmation must remain readable at large font sizes and on narrow displays.
         button.setMaxLines(Integer.MAX_VALUE); button.setEllipsize(null);
         button.setTextSize(structured?15:13); button.setLineSpacing(dp(3),1);

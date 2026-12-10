@@ -29,7 +29,12 @@ public final class ApkPolicyTest {
         Path dir = Path.of(args[0]);
         ApkPolicy.checkCaller(android.os.Process.SYSTEM_UID);
         for (int uid : List.of(0, 2000, 10000, 10001, 101000)) {
-            rejected(() -> ApkPolicy.checkCaller(uid));
+            try {
+                ApkPolicy.checkCaller(uid);
+                throw new AssertionError("Accepted UID " + uid);
+            } catch (SecurityException expected) {
+                if (!"Untrusted installer caller".equals(expected.getMessage())) throw expected;
+            }
         }
         ApkPolicy.checkName("org.agentos.localapp.meal_1.order");
         for (String name : List.of("", "android", "com.example.todo", "org.agentos.localapp",
@@ -47,6 +52,9 @@ public final class ApkPolicyTest {
         ApkPolicy.checkPermission("android.permission.INTERNET");
         ApkPolicy.checkSdk(36, 36);
         rejected(() -> ApkPolicy.checkSdk(35, 36));
+        ApkPolicy.checkUpdateVersion(57, 58);
+        rejected(() -> ApkPolicy.checkUpdateVersion(58, 58));
+        rejected(() -> ApkPolicy.checkUpdateVersion(59, 58));
         DeviceIdentity a = identity(dir.resolve("a")), b = identity(dir.resolve("b"));
         if (a.certificate().equals(b.certificate())) throw new AssertionError("Identical independent identities");
         byte[] local = a.certificate().getEncoded();

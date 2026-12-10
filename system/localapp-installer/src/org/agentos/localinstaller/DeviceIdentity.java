@@ -14,6 +14,14 @@ import javax.security.auth.x500.X500Principal;
 record DeviceIdentity(X509Certificate certificate, PrivateKey key) {
     private static final String ALIAS = "local-app-signing-v1";
 
+    static synchronized byte[] publicCertificate() throws java.security.GeneralSecurityException, java.io.IOException {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        var certificate = store.getCertificate(ALIAS);
+        if (certificate == null) throw new SecurityException("Signing identity unavailable");
+        return certificate.getEncoded();
+    }
+
     static synchronized DeviceIdentity load() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);

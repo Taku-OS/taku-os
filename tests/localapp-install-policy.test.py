@@ -49,6 +49,16 @@ class LocalAppInstallPolicyTest(unittest.TestCase):
     def contents(self):
         return {name: (self.root / name).read_bytes() for name in SOURCES}
 
+    def test_install_boundary_is_documented_at_each_entry_point(self):
+        for path in ('AGENTS.md', 'tooling/app-kit/README.md',
+                     'system/assistant/assets/skills/taku-open-access/SKILL.md',
+                     'system/assistant/assets/skills/taku-app-development/references/native.md'):
+            with self.subTest(path=path):
+                contract = (ROOT / path).read_text()
+                for term in ('UID 1000', 'UID 0', 'UID 2000', 'Untrusted installer caller', 'exits 1',
+                             'INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer'):
+                    self.assertIn(term, contract)
+
     def test_image_integration_includes_policy(self):
         self.assertIn('apply-localapp-install-policy.py',
                       runpy.run_path(str(ROOT / 'image/core/integrate.py'))['PATCHES'])

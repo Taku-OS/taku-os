@@ -60,6 +60,13 @@ The worker runs these ELF files from the read-only system partition with its exi
 
 ### Sign and install a local app
 
+Local app installation under `org.agentos.localapp.*` is reserved for the system Agent
+(`UID 1000`). Signing and updating these apps preserves private app data and requires
+approval for the exact APK. Root (UID 0) and ADB shell (UID 2000) cannot submit installs.
+`LocalAppCli` exits 1 with `INSTALL_STATUS=failed java.lang.SecurityException: Untrusted installer caller`.
+The framework rejects `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`.
+
 Use a lowercase package under `org.agentos.localapp.` and target at least the current device SDK.
 The installer accepts standalone APKs with no permissions or with only INTERNET and ACCESS_NETWORK_STATE.
 It rejects shared UIDs, instrumentation, overlays, custom permission declarations and privileged component permissions.
@@ -72,7 +79,7 @@ CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin 
 The platform-signed installer has a dedicated UID. It stages bounded Binder chunks in its
 private no-backup directory. Android Keystore generates a non-exportable RSA key on first use.
 The installer verifies the v2/v3 signature and checks the installed signer before replacement.
-The Taku approval card shows the package, version, permissions and exact APK digest. Both first
+The Taku approval card shows the application label, package, version, permissions and exact APK digest. Both first
 installs and updates require a fresh selection. Cancellation, dismissal and expiry discard the
 request. The installer hashes the bytes written to its PackageInstaller session and checks the
 approved digest before committing. A same-device update preserves app data. Clearing the signing
@@ -81,9 +88,17 @@ at APK session validation for the dedicated installer UID.
 
 #### Approval input review
 
-The installer accepts the action callback from the existing Taku card host. The callback binds the action
-to one pending request. This UI does not distinguish a physical tap from a system Agent operating the screen.
-Input isolation needs separate review before relying on physical user presence as a security boundary.
+The approval window hides non-system overlays. Actions require a new, unobscured touch
+starting at least 500 ms after the buttons appear. Accessibility clicks cannot confirm.
+The Agent CLI supplies `CODEX_THREAD_ID` at `begin`. Missing owner IDs default to `legacy`.
+Updates require a strictly increasing versionCode and show the existing label, versions and
+installation time. A different or unknown owner requires an explicit replacement confirmation.
+The owner is caller-supplied provenance. Same-UID system input injection requires separate
+platform isolation. Approval works on development devices without lock-screen credentials.
+
+Run `bash system/localapp-installer/tests/host.sh` for signature, caller, and version policy tests.
+With Android SDK 36 and Gradle 9.4.1, run `gradle -p tests/localapp-host --project-cache-dir "$PWD/out/localapp-gradle" testDebugUnitTest`
+for the approval view, parsed components and replacement warnings.
 
 ### Reproduce and publish a release
 
