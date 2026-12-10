@@ -16,7 +16,8 @@ These are the engineering docs for this repository. For user-facing installation
 
 ## Reference & contracts
 
-- [Protocol](protocol.md): the 12-method developer SDK protocol and parameter schemas
+- [Protocol](protocol.md): the 13-method developer SDK protocol and parameter schemas
+- [Device capabilities](device-capabilities.md): structured `device.capabilities` probe and degraded-mode contract
 - [Versioning](versioning.md): version numbers and release rules
 - [Raw Android interfaces](raw-android-interfaces.en.md) ([pointer](raw-android-interfaces.md)): standard Android commands and system interfaces on device
 - [Android API guide](android-api-guide.md): capability catalog and Android interface guide
@@ -56,7 +57,11 @@ These are the engineering docs for this repository. For user-facing installation
 - [Release manifests](releases/README.md): Pixel 9 (`tokay`) manifests and cloud builder release pipeline
 - [Agent app releases](agent-app-releases.md): `agent-ui` release channels and historical stable registry
 - [Pixel 9 test updates](pixel9-test-updates.md): device testing and OTA verification workflow
+- [Build machines](build-machines.md): per-host CPU, memory, and Ninja/Soong machine profiles
+- [Release variants](release-variants.md): `TAKU_BUILD_VARIANT` and `TAKU_RELEASE_HARDENED` switches and leak gates
+- [L2 module sync](l2-module-sync.md): single-module platform rebuild and differential `adb sync`
 - [L3 APK push](l3-apk-push.md): fast incremental APK iteration on device/emulator
+- [Dev fastpath E2E record (2026-12-02)](dev-fastpath-e2e-2026-12-02.md): end-to-end L2/L3 verification record
 - [Google services](google-services.md): optional GMS and Play Store integration notes
 - [Acceptance](acceptance.md) & [scenario acceptance](scenario-acceptance.md): system acceptance definitions and scenario baselines
 - [OpenTable reconnect verification](dining-booking-reconnect-verification.md)
@@ -70,3 +75,15 @@ These are the engineering docs for this repository. For user-facing installation
 - [Archived notes & pre-launch records](archive/README.md): dated milestone investigations and pre-launch checklists
 - [OS versioning research](research/os-versioning-2026-10-25.md): historical research notes on ROM versioning strategy
 - [Review & acceptance logs](reviews/HISTORICAL-LANGUAGE.md): historical verification records
+
+- [PR #185 merged-main verification](reviews/gui-polish-pr185-2026-12-09/README.md): card access boundaries, isolated emulator evidence and APK pin
+
+- [PR #192 merged-main verification](reviews/shortcut-engine-pr192-2026-12-09/README.md): Shortcut boundaries, component builds and isolated emulator checks
+
+- [PR #193 merged-main verification](reviews/efficient-ci-pr193-2026-12-09/README.md): CI security review, restored negative tests, Feed regression and published APK pin
+
+- [PR #139 merged-main review](reviews/live-tryon-pr139-2026-12-10/README.md): CR resolution, LIVE access boundaries, manual tests and isolated emulator evidence
+
+- [PR #140 merged-main verification](reviews/character-tryon-pr140-2026-12-10/README.md): Character CR fixes, Home session ownership, device probes and APK pin
+
+- [PR #165 merged-main review](reviews/higgsfield-pr165-2026-12-10/README.md): media delivery ownership, manual checks and isolated emulator receipts

@@ -16,6 +16,8 @@
   <queries>
     <package android:name="com.whatsapp" />
     <package android:name="org.lineageos.aperture" />
+    <package android:name="org.taku.tryon" />
+    <provider android:authorities="org.taku.tryon.api" />
     <!-- Discover the native ROM island host; the app never draws an island card. -->
     <provider android:authorities="com.android.systemui.island" />
     <provider android:authorities="org.agentos.assistant.permissions" />

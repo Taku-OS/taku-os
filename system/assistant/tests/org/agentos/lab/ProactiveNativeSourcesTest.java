@@ -15,7 +15,7 @@ public final class ProactiveNativeSourcesTest {
     private static int checks;
     static final String A = ProactiveEventBusTest.A, B = ProactiveEventBusTest.B;
     static final String ASSISTANT = ProactiveEventSources.ASSISTANT_APP, MEMORY = ProactiveEventSources.MEMORY_APP;
-    static final String[] DEVICE_SOURCES = {"album_photo", "screenshot", "file_download", "sms", "device_context", "missed_call"};
+    static final String[] DEVICE_SOURCES = {"screenshot", "file_download", "sms", "device_context", "missed_call"};
 
     static void check(boolean value, String reason) { checks++; if (!value) throw new AssertionError(reason); }
 
@@ -63,7 +63,6 @@ public final class ProactiveNativeSourcesTest {
         try {
             registryAndBoundary(new File(root, "boundary"));
             screenshot(new File(root, "screenshot"));
-            albumPhoto(new File(root, "album"));
             fileDownload(new File(root, "download"));
             oneTimeCodeFilter();
             sms(new File(root, "sms"));

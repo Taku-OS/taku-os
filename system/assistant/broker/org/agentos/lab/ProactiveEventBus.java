@@ -72,7 +72,16 @@ final class ProactiveEventBus {
     /** Producer rate windows are kept in memory only: a restart never needs to replay them. */
     private final Map<String, List<Long>> sourceWindows = new HashMap<>();
 
+    /** The serialized-state size above which settled history is shed and new events are refused. */
+    private final int storeChars;
+
     ProactiveEventBus(Persistence persistence, LongSupplier clock, ZoneId defaultZone) throws Exception {
+        this(persistence, clock, defaultZone, SOFT_STORE_CHARS);
+    }
+
+    /** [storeChars] other than SOFT_STORE_CHARS is for tests that fill the store. */
+    ProactiveEventBus(Persistence persistence, LongSupplier clock, ZoneId defaultZone, int storeChars) throws Exception {
+        this.storeChars = storeChars;
         this.persistence = persistence;
         this.clock = clock;
         this.defaultZone = defaultZone;
@@ -172,7 +181,7 @@ final class ProactiveEventBus {
     private <T> T change(Change<T> operation) throws Exception {
         JSONObject next = new JSONObject(state.toString());
         T result = operation.apply(next);
-        if (next.toString().length() > SOFT_STORE_CHARS) compact(next);
+        if (next.toString().length() > storeChars) compact(next);
         persistence.save(next);
         state = next;
         return result;
@@ -392,9 +401,9 @@ final class ProactiveEventBus {
                 next.getJSONObject("emits").put(producer.threadId(), kept.put(now));
             }
             JSONObject routed = route(next, producer, source, key, dedupe, payload, null, now);
-            if (next.toString().length() > SOFT_STORE_CHARS) {
+            if (next.toString().length() > storeChars) {
                 compact(next);
-                if (next.toString().length() > SOFT_STORE_CHARS) throw new IllegalStateException("EVENT_STORE_FULL");
+                if (next.toString().length() > storeChars) throw new IllegalStateException("EVENT_STORE_FULL");
             }
             return routed;
         });

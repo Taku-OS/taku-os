@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Action Recorder</string>
+    <string name="new_shortcut">New shortcut</string>
+    <string name="stop_recording">Stop recording</string>
+    <string name="capture_output">Capture output</string>
+    <string name="pick_control">Pick control</string>
+    <string name="add_page_check">Add page check</string>
+    <string name="stop_if_visible">Stop if visible</string>
+    <string name="undo_step">Undo step</string>
+    <string name="review_steps">Review</string>
+    <string name="mode_record">Record</string>
+    <string name="mode_explore">Explore</string>
+    <string name="open_main_display">Open app on main display</string>
+    <string name="test_run">Test run</string>
+    <string name="save_shortcut">Save</string>
+    <string name="run_shortcut">Run</string>
+    <string name="cancel_run">Cancel</string>
+    <string name="repair_shortcut">Repair</string>
+    <string name="reselect_control">Reselect control</string>
+    <string name="use_in_conversations">Use in conversations</string>
+    <string name="use_in_conversations_disclosure">When enabled, models can discover and run this Shortcut on their authorized BScreen, and its outputs may enter the conversation history.</string>
+    <string name="app_input_warning">This Shortcut sends real input actions to the target app. Review the steps below before continuing.</string>
+    <string name="explore_notice">Explore gestures interact with the app directly and are never saved as steps. Your draft will be marked untested.</string>
+    <string name="undo_notice">Step removed from draft. App state on the preview follows actions already taken.</string>
+    <string name="protected_surface_notice">This window is protected or exposes only pixels without accessible controls, so Action Recorder cannot create a semantic step here.</string>
+    <string name="uncertain_outcome_notice">Android accepted or started the action, but acknowledgement was lost. Check the refreshed preview and reconcile your draft before continuing.</string>
+</resources>

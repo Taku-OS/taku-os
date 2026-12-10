@@ -1,0 +1,10 @@
+{
+  "releaseUrl": "https://github.com/Taku-OS/taku-os/releases/tag/agent-ui-0.5.28-code40-1e47e3309",
+  "tag": "agent-ui-0.5.28-code40-1e47e3309",
+  "immutable": false,
+  "asset": "TakuAgent-0.5.28-code40-arm64.apk",
+  "bytes": 66356610,
+  "sha256": "20976802d42c345e4a7cc7e077bcd0d0b2e07ed4937339ee0cf5920fa924066c",
+  "downloadVerified": true,
+  "sourceCommit": "1e47e33090929434b8ef1a743972e994e07e6cad"
+}

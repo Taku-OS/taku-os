@@ -54,12 +54,13 @@ class SurfProvider : ContentProvider() {
                                     lease = SurfLease.parse(args.objectArg("lease")), live = live, reply = reply)
                             }
                             "agent/revoke" -> {
-                                args.fields("allocationId", "controlRevision", "turnId")
+                                args.fields("allocationId", "controlRevision", "turnId", "displayId")
                                 if (args.has("controlRevision") && args.has("turnId")) {
                                     surfInvalid("Revoke a control revision or one turn")
                                 }
+                                val displayId = args.takeIf { it.has("displayId") }?.natural("displayId")?.toInt()
                                 browser.revoke(args.string("allocationId"), args.takeIf { it.has("controlRevision") }
-                                    ?.natural("controlRevision"), args.takeIf { it.has("turnId") }?.string("turnId"))
+                                    ?.natural("controlRevision"), args.takeIf { it.has("turnId") }?.string("turnId"), displayId)
                                 reply.ok(JSONObject().put("status", "revoked"))
                             }
                             else -> browser.call(method, args, live = live, reply = reply)

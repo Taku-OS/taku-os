@@ -43,13 +43,15 @@ public final class MediaDeliveryProvider extends ContentProvider {
             JSONObject result = switch (method) {
                 case "save", "submit" -> submit(context, uid, arg, false);
                 case "submit_native" -> {
-                    if (!AppPermissionCatalog.isSystemOrShellUid(uid)) throw new SecurityException();
+                    if (!AppPermissionCatalog.isSystemOrShellUid(uid)
+                            && !AppPermissionCatalog.isPlatformSignedUid(context, uid)) throw new SecurityException();
                     yield submit(context, uid, arg, true);
                 }
                 case "status" -> status(uid, arg);
                 case "cancel" -> new JSONObject().put("cancelled", jobs.cancel(uid, jobId(arg)));
                 case "cancel_native" -> {
-                    if (!AppPermissionCatalog.isSystemOrShellUid(uid)) throw new SecurityException();
+                    if (!AppPermissionCatalog.isSystemOrShellUid(uid)
+                            && !AppPermissionCatalog.isPlatformSignedUid(context, uid)) throw new SecurityException();
                     yield new JSONObject().put("cancelled", jobs.cancel(uid, jobId(arg), true));
                 }
                 default -> throw new MediaDownload.Rejected("INVALID_ARGUMENT");

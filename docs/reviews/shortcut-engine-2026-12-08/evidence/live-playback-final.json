@@ -1,0 +1,35 @@
+{
+  "runId": "63ce80bd-a094-483a-b10d-72f2514da300",
+  "requestId": "cd6723ed-95ce-43f6-b818-020b5e014b63",
+  "kind": "test",
+  "title": "Taku Wallet Fixture",
+  "appId": "org.taku.walletfixture/org.taku.walletfixture.MainActivity",
+  "effect": "appInput",
+  "status": "succeeded",
+  "createdAtMs": 1796723530047,
+  "startedAtMs": 1796723530052,
+  "finishedAtMs": 1796723534052,
+  "lastCompletedStepId": "click_1",
+  "failedStepId": null,
+  "errorCode": null,
+  "interactionStatus": "acknowledged",
+  "cleanupState": "released",
+  "outputState": "none",
+  "draftId": "8ad054e6-38b6-41c4-afc4-437ff1c2e015",
+  "draftRevision": 3,
+  "trace": [
+    {
+      "stepId": "open",
+      "op": "launch",
+      "status": "ok",
+      "durationMs": 719,
+      "detail": "org.taku.walletfixture"
+    },
+    {
+      "stepId": "click_1",
+      "op": "click",
+      "status": "ok",
+      "durationMs": 1797
+    }
+  ]
+}
