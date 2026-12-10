@@ -9,7 +9,7 @@ package org.agentos.audio
  * for until nobody speaks ([announce]). One thread only (the driver's worker).
  */
 internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
-    private var follow = MossRobotProtocol.Follow.None
+    private var follow = RobotProtocol.Follow.None
     /** The stop generation the guard was armed in; a stop since then cancels it. */
     private var generation = 0L
     /** When silence since the result counts as a stall, or 0. */
@@ -20,8 +20,8 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
         private set
     /** The turn of a late result that is still to be given ([announce]), and what that result asks for. */
     private var cue: String? = null
-    private var cueFollow = MossRobotProtocol.Follow.None
-    val armed: Boolean get() = follow != MossRobotProtocol.Follow.None
+    private var cueFollow = RobotProtocol.Follow.None
+    val armed: Boolean get() = follow != RobotProtocol.Follow.None
     /** A late result waits for a quiet moment to be told. */
     val waiting: Boolean get() = cue != null
 
@@ -31,17 +31,17 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
      * once, and from then on the result is watched like any other that asks for [next]. It is not a
      * reminder and does not count as one.
      */
-    fun announce(text: String, next: MossRobotProtocol.Follow, stopGeneration: Long) {
+    fun announce(text: String, next: RobotProtocol.Follow, stopGeneration: Long) {
         disarm()
         cue = text; cueFollow = next; generation = stopGeneration
     }
 
     /** A result asking for [next] reached the model (generation [stopGeneration]). */
-    fun arm(next: MossRobotProtocol.Follow, stopGeneration: Long, now: Long) {
+    fun arm(next: RobotProtocol.Follow, stopGeneration: Long, now: Long) {
         follow = next; generation = stopGeneration; nudgeAt = 0L
-        silentAt = if(next == MossRobotProtocol.Follow.None || nudges >= maxNudges) 0L
-            else now + if(next == MossRobotProtocol.Follow.Recover) RECOVER_SILENCE_MS else MOVE_SILENCE_MS
-        if(nudges >= maxNudges) follow = MossRobotProtocol.Follow.None
+        silentAt = if(next == RobotProtocol.Follow.None || nudges >= maxNudges) 0L
+            else now + if(next == RobotProtocol.Follow.Recover) RECOVER_SILENCE_MS else MOVE_SILENCE_MS
+        if(nudges >= maxNudges) follow = RobotProtocol.Follow.None
     }
 
     /** The model called a robot tool; `robot_stop` also ends the episode. */
@@ -51,7 +51,7 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
     fun userInput() = disarm(resetEpisode = true)
 
     fun disarm(resetEpisode: Boolean = false) {
-        follow = MossRobotProtocol.Follow.None; silentAt = 0L; nudgeAt = 0L; cue = null
+        follow = RobotProtocol.Follow.None; silentAt = 0L; nudgeAt = 0L; cue = null
         if(resetEpisode) nudges = 0
     }
 
@@ -62,8 +62,8 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
     fun replyEnded(text: String, now: Long) {
         if(!armed) return
         silentAt = 0L
-        val recover = follow == MossRobotProtocol.Follow.Recover
-        val talked = if(recover) MossRobotProtocol.unexecutedRecovery(text) else MossRobotProtocol.unexecutedMotion(text)
+        val recover = follow == RobotProtocol.Follow.Recover
+        val talked = if(recover) RobotProtocol.unexecutedRecovery(text) else RobotProtocol.unexecutedMotion(text)
         // After a fall anything but the tool call is a stall; otherwise a plain arrival report ends the watch.
         if(talked != null || recover) nudgeAt = now + if(talked != null) TALK_DELAY_MS else RECOVER_REPLY_MS
         else disarm()
@@ -85,13 +85,13 @@ internal class RobotStallGuard(private val maxNudges: Int = MAX_NUDGES) {
         if(stopGeneration != generation) { disarm(); return null }
         val at = if(nudgeAt != 0L) nudgeAt else silentAt
         if(at == 0L || now < at || speaking || moving) return null
-        val recover = follow == MossRobotProtocol.Follow.Recover
+        val recover = follow == RobotProtocol.Follow.Recover
         if(recover != fallen) { disarm(); return null }
         nudges++
         nudgeAt = 0L
         if(nudges >= maxNudges) disarm()
         else silentAt = now + if(recover) RECOVER_SILENCE_MS else MOVE_SILENCE_MS
-        return if(recover) MossRobotProtocol.NUDGE_RECOVER else MossRobotProtocol.NUDGE_MOVE
+        return if(recover) RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE
     }
 
     companion object {

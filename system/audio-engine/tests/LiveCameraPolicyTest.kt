@@ -117,5 +117,9 @@ fun main() {
     due = LiveCameraPolicy.pace(due, 8_250_000_000L, 4)
     check(due == 8_500_000_000L && LiveCameraPolicy.pace(due, 8_283_333_333L, 4) == -1L)
     check(runCatching { LiveCameraPolicy.pace(0L, 0L, 0) }.exceptionOrNull() is IllegalArgumentException)
-    println("PASS LiveCameraPolicyTest: rotation, texture transform, snapping, sizes, framing and pacing")
+    // JPEG pictures: a reader may pad its rows; the picture is the first `width` pixels of each.
+    check(LiveCameraPolicy.rowPixels(1440, 4, 360) == 360 && LiveCameraPolicy.rowPixels(1472, 4, 360) == 368)
+    for(bad in listOf(Triple(1440, 3, 360), Triple(1442, 4, 360), Triple(1436, 4, 360), Triple(0, 4, 1)))
+        check(runCatching { LiveCameraPolicy.rowPixels(bad.first, bad.second, bad.third) }.exceptionOrNull() is IllegalArgumentException) { "a plane that is not RGBA rows of at least the width is refused: $bad" }
+    println("PASS LiveCameraPolicyTest: rotation, texture transform, snapping, sizes, framing, pacing and padded picture rows")
 }

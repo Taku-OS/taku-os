@@ -77,7 +77,7 @@ internal object RobotStatus {
         linkCode == RobotCodes.UNAUTHORIZED -> "unauthorized" to RobotCodes.UNAUTHORIZED
         linkCode == RobotCodes.UNREACHABLE -> "unreachable" to RobotCodes.UNREACHABLE
         state == null -> "connecting" to ""
-        MossRobotProtocol.fallen(state) -> "fallen" to RobotCodes.NOT_READY
+        RobotProtocol.fallen(state) -> "fallen" to RobotCodes.NOT_READY
         held -> "stopped" to RobotCodes.STOPPED
         state.optString("mozi_mode") in setOf("DISARM", "ESTOP", "NEUTRAL") -> "stopped" to RobotCodes.NOT_READY
         task || state.optBoolean("is_moving") || state.optJSONObject("active_task") != null || state.optString("mozi_mode") == "RECOVER" -> "moving" to ""

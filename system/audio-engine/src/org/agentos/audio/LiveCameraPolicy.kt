@@ -119,4 +119,14 @@ internal object LiveCameraPolicy {
         if(nowNs + PACE_SLACK_NS < dueNs) return -1L
         return if(nowNs - dueNs > interval) nowNs + interval else dueNs + interval
     }
+
+    /**
+     * How many pixels one row of an RGBA reader plane holds, padding included: [rowStride] bytes at
+     * [pixelStride] bytes each. A reader may pad its rows past the picture's [width]; the picture is
+     * the first [width] pixels of every row.
+     */
+    fun rowPixels(rowStride: Int, pixelStride: Int, width: Int): Int {
+        require(pixelStride == 4 && rowStride % pixelStride == 0 && rowStride / pixelStride >= width) { "unexpected RGBA plane rowStride=$rowStride pixelStride=$pixelStride width=$width" }
+        return rowStride / pixelStride
+    }
 }

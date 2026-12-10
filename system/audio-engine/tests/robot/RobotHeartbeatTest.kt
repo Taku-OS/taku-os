@@ -47,7 +47,7 @@ private fun Live.loopThatEnds(id: String, ms: Long) {
   gateway.taskMs = ms
   fast.connected()
   until(3_000, "the first heartbeat") { gateway.heartbeats > 0 }
-  fast.toolCall(1L, id, MossRobotProtocol.PLAY_MOTION, DANCE)
+  fast.toolCall(1L, id, RobotProtocol.PLAY_MOTION, DANCE)
   check(output(id).optBoolean("looping")) { "fixture: the loop is answered while it runs" }
 }
 
@@ -64,7 +64,7 @@ private fun slowRecordBesideANewTask() {
     // B: a long motion the gateway accepts while A's record read hangs.
     gateway.taskMs = 60_000L
     val since = System.nanoTime(); val beats = gateway.heartbeats
-    live.fast.toolCall(1L, "B", MossRobotProtocol.PLAY_MOTION, DANCE)
+    live.fast.toolCall(1L, "B", RobotProtocol.PLAY_MOTION, DANCE)
     val answer = live.output("B")
     check(answer.optBoolean("looping") && gateway.seen.count { it.path == "/api/robot/play_motion" } == 2) { "fixture: B was accepted while A's record is read: $answer" }
     // Longer than the watchdog, than the old 3.1 s of silence and than the 2 s after which A's read gives up: B must be fed all the while.
@@ -88,11 +88,11 @@ private fun slowRecordThenTold() {
     live.until(4_000, "A's record is being read") { gateway.recordReads["t-000001"]?.get() == 1 }
     gateway.refuseTasks = 409
     val since = System.nanoTime()
-    live.fast.toolCall(1L, "B", MossRobotProtocol.PLAY_MOTION, DANCE)
+    live.fast.toolCall(1L, "B", RobotProtocol.PLAY_MOTION, DANCE)
     check(live.output("B").optString("code") == RobotCodes.NOT_READY) { "fixture: B was refused" }
     val late = live.lates.poll(6, TimeUnit.SECONDS) ?: error("A's late result never came")
     val waited = (System.nanoTime() - since) / 1_000_000
-    check(late.result.output.getString("outcome") == "finished" && !late.result.output.has("outcome_source") && late.result.follow == MossRobotProtocol.Follow.None) { "A's end, from its record: ${late.result.output}" }
+    check(late.result.output.getString("outcome") == "finished" && !late.result.output.has("outcome_source") && late.result.follow == RobotProtocol.Follow.None) { "A's end, from its record: ${late.result.output}" }
     check(gateway.recordReads["t-000001"]!!.get() == 2 && waited in 1_000..4_500) { "the hung read gave up at its 2 s limit and the next one answered: ${gateway.recordReads}, $waited ms" }
     Thread.sleep(1_800)
     check(live.lates.isEmpty() && gateway.recordReads["t-000001"]!!.get() == 2) { "told once, and the record is not asked for again" }
@@ -130,7 +130,7 @@ private fun slowHeartbeatAnswer() {
     gateway.taskMs = 60_000L
     live.fast.connected()
     live.until(3_000, "the first heartbeat") { gateway.heartbeats > 0 }
-    live.fast.toolCall(1L, "B", MossRobotProtocol.PLAY_MOTION, DANCE)
+    live.fast.toolCall(1L, "B", RobotProtocol.PLAY_MOTION, DANCE)
     check(live.output("B").optBoolean("looping")) { "fixture: a motion runs" }
     val since = System.nanoTime(); val beats = gateway.heartbeats
     // The answer to the next heartbeat never comes within the request's 2 s limit, and the one after it takes 1.9 s.
@@ -157,7 +157,7 @@ private fun stoppedAtTheRobot() {
     gateway.taskMs = 60_000L
     live.fast.connected()
     live.until(3_000, "the first heartbeat") { gateway.heartbeats > 0 }
-    live.fast.toolCall(1L, "A", MossRobotProtocol.PLAY_MOTION, DANCE)
+    live.fast.toolCall(1L, "A", RobotProtocol.PLAY_MOTION, DANCE)
     check(live.output("A").optBoolean("looping")) { "fixture: a motion runs" }
     Thread.sleep(1_000)
     check(live.lates.isEmpty() && live.fast.moving() && !live.fast.stoppedByUser) { "fixture: it runs on and nothing is told" }
@@ -165,17 +165,17 @@ private fun stoppedAtTheRobot() {
     gateway.stopAtRobot()
     val late = live.lates.poll(3, TimeUnit.SECONDS) ?: error("the stop at the robot was never told")
     val took = (System.nanoTime() - since) / 1_000_000
-    check(late.halt && late.aloud && late.result.follow == MossRobotProtocol.Follow.None && late.result.output.let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == MossRobotProtocol.STOPPED_AT_ROBOT }) {
+    check(late.halt && late.aloud && late.result.follow == RobotProtocol.Follow.None && late.result.output.let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == RobotProtocol.STOPPED_AT_ROBOT }) {
       "told as a stop made at the robot: ${late.result.output}" }
     check(live.fast.late(late, 0L) && live.fast.stoppedByUser && !live.fast.moving()) { "it may be told, and robot commands wait for the user" }
-    live.fast.toolCall(1L, "B", MossRobotProtocol.PLAY_MOTION, DANCE)
-    check(live.output("B").let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == MossRobotProtocol.STOPPED_AT_ROBOT }) { "the model's next command is refused" }
+    live.fast.toolCall(1L, "B", RobotProtocol.PLAY_MOTION, DANCE)
+    check(live.output("B").let { it.getString("code") == RobotCodes.STOPPED && it.getString("error") == RobotProtocol.STOPPED_AT_ROBOT }) { "the model's next command is refused" }
     Thread.sleep(2_600)
     check(gateway.stops == 0 && gateway.epoch == before + 1 && gateway.seen.count { it.path == "/api/robot/play_motion" } == 1) { "the phone sent no stop of its own and started nothing: ${gateway.stops} stops" }
     check(live.maxGap(since) < GAP_MAX_MS && live.lates.isEmpty() && "stopped" in live.states) { "heartbeats go on (${live.maxGap(since)} ms apart at most), nothing more is told, and the link shows stopped: ${live.states}" }
     // The user's next instruction opens the latch; the next command is planned under the counter the stop left.
     live.fast.heard("再跳一次", 0L, final = true)
-    live.fast.toolCall(1L, "C", MossRobotProtocol.PLAY_MOTION, DANCE)
+    live.fast.toolCall(1L, "C", RobotProtocol.PLAY_MOTION, DANCE)
     check(live.output("C").optBoolean("looping") && JSONObject(gateway.seen.last { it.path == "/api/robot/play_motion" }.body).getLong("expected_stop_epoch") == before + 1) { "after the user's new words a command runs under the new counter" }
     Thread.sleep(1_800)
     check(gateway.stops == 0 && live.fast.moving() && !live.fast.stoppedByUser && live.lates.isEmpty()) { "and runs on: the counter it was accepted under is not taken for another stop" }

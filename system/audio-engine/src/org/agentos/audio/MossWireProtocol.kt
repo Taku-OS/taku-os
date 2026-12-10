@@ -194,7 +194,7 @@ internal object MossWireProtocol {
      * Registers instructions and the Taku Agent client tool. MOSS-Live has no history message, so a
      * fresh session (one the provider could not resume) receives the confirmed conversation as context
      * inside the instructions. Robot mode adds [robotTools] and [robotInstructions] (see
-     * [MossRobotProtocol]); without them the message is exactly what it was before robot mode existed.
+     * [RobotProtocol]); without them the message is exactly what it was before robot mode existed.
      */
     fun sessionUpdate(history: List<LiveHistoryTurn>, robotTools: List<JSONObject> = emptyList(), robotInstructions: String = ""): String {
         val properties = JSONObject()

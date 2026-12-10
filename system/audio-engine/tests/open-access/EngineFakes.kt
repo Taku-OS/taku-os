@@ -27,6 +27,7 @@ class EngineConfig {
                     coldTimeoutSec = if (request.has("coldTimeoutSec")) request.getInt("coldTimeoutSec") else standby.coldTimeoutSec,
                     lockScreenWakeEnabled = if (request.has("lockScreenWakeEnabled")) request.getBoolean("lockScreenWakeEnabled") else standby.lockScreenWakeEnabled)
             }
+            if (request.optString("action") == "selectLiveProvider") profile = request.getString("profileId")
             if (request.optString("action") == "configureWake") {
                 check(WAKE.any(request::has)) { "the broker refuses a patch without a field" }
                 standby = standby.copy(alwaysOnWake = if (request.has("alwaysOnWake")) request.getBoolean("alwaysOnWake") else standby.alwaysOnWake,
@@ -37,10 +38,12 @@ class EngineConfig {
                 .put("reading", JSONObject()).put("dictation", JSONObject())
                 .put("fal", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("model", "m")
                     .put("models", JSONArray()).put("realtimeAvailable", false).put("error", JSONObject.NULL))
-                .put("live", JSONObject().put("profileId", AudioProfiles.LIVE_MOSS).put("configured", true)
+                .put("live", JSONObject().put("profileId", profile).put("configured", true)
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
                     .put("standby", standby.toJson()).put("robot", RobotFakes.robot.toJson()))
         }
+        /** The Live provider the broker has saved; `selectLiveProvider` changes it and nothing else. */
+        var profile = AudioProfiles.LIVE_MOSS
         val STANDBY = listOf("enabled", "hotTimeoutSec", "coldTimeoutSec", "lockScreenWakeEnabled")
         val WAKE = listOf("alwaysOnWake", "wakeMode", "keywords")
     }

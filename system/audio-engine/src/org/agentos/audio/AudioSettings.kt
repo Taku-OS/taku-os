@@ -55,7 +55,8 @@ internal data class AudioSettingsSnapshot(
                 .put("moss", JSONObject().put("configured", live.moss.configured)
                     .put("masked", live.moss.masked ?: JSONObject.NULL).put("error", live.moss.error?.name ?: JSONObject.NULL))
                 .put("standby", live.standby.toJson().put("alwaysOnState", AlwaysOnWake.effectiveState(live.standby.alwaysOnWake)))
-                .put("robot", live.robot.toJson()))
+                .put("robot", live.robot.toJson())
+                .put("providers", AudioSettings.liveProviders()))
     }
 }
 
@@ -126,6 +127,18 @@ internal sealed class AudioSettingsCommand {
 internal class AudioSettingsFailure(val code: String, message: String) : Exception(message)
 
 internal object AudioSettings {
+    /**
+     * `live.providers`: what each Live provider's driver supports, keyed by profile id, as the settings read
+     * and `audio.capabilities` report it. It is [AudioProfiles.liveProviders] and nothing else, so the GUI,
+     * an Agent and Live Talk read the same table the engine decides by.
+     */
+    fun liveProviders(): JSONObject = JSONObject().apply {
+        for(provider in AudioProfiles.liveProviders.values) put(provider.profileId, JSONObject()
+            .put("camera", provider.supportsCamera).put("screen", provider.supportsScreen).put("robot", provider.supportsRobot)
+            .put("videoTransport", provider.videoTransport.wire).put("maxCameraFps", provider.maxCameraFps)
+            .put("standby", provider.supportsStandby).put("engineReconnect", provider.engineReconnect).put("silentContext", provider.silentContext))
+    }
+
     fun decode(arg: String?): AudioSettingsCommand {
         try {
             if (arg == null) invalid()

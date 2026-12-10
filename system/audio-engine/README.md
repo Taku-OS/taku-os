@@ -172,11 +172,37 @@ FAL credential. Supply synthetic test audio only. It reports the real transcript
 
 ## Live Talk robot mode
 
-With MOSS-Live selected, `live.robot.enabled` on, a robot address and a saved robot token, Live Talk
+With a Live provider whose `robot` capability is true selected (`moss-live` or `gemini-live`),
+`live.robot.enabled` on, a robot address and a saved robot token, Live Talk
 declares five extra tools (`robot_execute_motion`, `robot_recover`, `robot_play_motion`,
 `robot_gesture`, `robot_stop`) and runs them inside this process against the robot gateway
 (`taku-robot/1`, HTTP/JSON). They never become `Tool` events and never reach Taku Agent. With robot
 mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP call, no `Robot` event.
+
+What a Live provider supports is one table, `AudioProfiles.liveProviders` in
+`contract/org/agentos/audio/AudioContract.kt`. The engine, the settings read, `audio.capabilities` and
+Live Talk all decide by it, and nothing else compares profile ids to find out what a provider can do.
+The settings read returns it as `live.providers`, keyed by profile id, and `audio.capabilities`
+carries the same object under `live.providers`; its `live.video.providers` lists the providers
+with a video source (`["gemini-live","moss-live"]`). The table is read-only: it has no setting, no
+action and no permission of its own.
+
+| Profile | `camera` | `screen` | `robot` | `videoTransport` | `maxCameraFps` | `standby` | `engineReconnect` | `silentContext` |
+|---|---|---|---|---|---|---|---|---|
+| `fal-grok` | false | false | false | `none` | 5 | false | false | false |
+| `gemini-live` | true | true | true | `jpeg_frames` | 1 | false | false | false |
+| `moss-live` | true | true | true | `encoded_stream` | 5 | true | true | true |
+
+`videoTransport` is how the picture leaves the phone: `encoded_stream` is an H.264 or VP8 stream,
+`jpeg_frames` is single JPEG pictures. `maxCameraFps` is the most camera pictures per second the
+provider takes in; `live.robot.fps` stays within it. `standby` covers hot and cold standby and the
+always-on wake word. `engineReconnect` means the driver replaces a lost connection by itself.
+`silentContext` means the driver can give the model a context note during the conversation without
+a turn.
+
+`live.robot` (`endpoint`, `token`, `fps`, `enabled`) belongs to the phone, not to a provider.
+Switching between `moss-live` and `gemini-live` with `selectLiveProvider` keeps the address, the
+token, the frame rate and the switch, and applies to the next Live Talk session.
 
 - Settings (`content://org.agentos.audio.open-access`, method `settings`):
   `{"action":"configureLiveRobot","enabled":true,"endpoint":"http://192.168.1.20:8785","fps":4}`,
@@ -196,11 +222,14 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   may send `configureLiveRobot` without `endpoint`, or with the saved address, to change `enabled`
   and `fps`. Changes
   apply to the next Live Talk session. A running session stops the robot and ends its robot mode
-  when robot control is turned off, another Live provider is chosen, or the address or token changes.
+  when robot control is turned off, a Live provider without the `robot` capability is chosen, or the
+  address or token changes.
 - Method `robot` on the same provider: `status` returns `{state, reason, endpoint, enabled}` (`state`
   is `off` when robot control is off or incomplete, else the link state below); `stop` sends
   `/api/robot/stop` now (up to three tries, 250 ms apart) and returns the gateway's answer or
-  `ROBOT_UNREACHABLE`, `ROBOT_UNAUTHORIZED`, `ROBOT_DISABLED`, `ROBOT_NOT_CONFIGURED`. With a robot
+  `ROBOT_UNREACHABLE`, `ROBOT_UNAUTHORIZED`, `ROBOT_DISABLED`, `ROBOT_NOT_CONFIGURED`.
+  `ROBOT_DISABLED` means `live.robot.enabled` is false or the selected Live provider's `robot`
+  capability is false (`fal-grok`). With a robot
   session running the stop leaves before any settings or token read. Trusted callers pass; other apps
   need `taku.control`.
 - IPC `audio.live.robot` `{sessionId, action:"stop", reason}` is the GUI/Agent emergency stop. Live
@@ -441,6 +470,57 @@ mode off none of this exists: no tools, no prompt text, no heartbeat, no HTTP ca
   `invalid_argument:<field>` plus `detail`); `speed` and `duration_s` are brought into range, a
   distance, angle or direction is never altered. After a reconnect that cut off a robot command the
   model gets one silent note that the link dropped and the robot was stopped.
+- Prompt: both providers get the same robot instruction block. It tells the model to call
+  `robot_recover` only when a tool result says `fallen: true` or the picture clearly shows MOZI lying
+  flat on the floor. A camera looking down from above foreshortens a standing MOZI and hides its
+  legs, and the block says that this is not a fall.
+- Gemini Live video: `gemini-live` accepts `SetVideo` `camera`, `screen` and `none`. Capture, upright
+  rotation, the viewfinder, lock masking and the `FLAG_SECURE` screen mask are the code MOSS-Live
+  uses. Only the last step differs: each picture is one JPEG (long side at most 640 px, quality 75)
+  sent as `realtimeInput.video` `{mimeType:"image/jpeg", data:<base64>}` on the
+  `BidiGenerateContent` socket; the deprecated `mediaChunks` is not used. Camera pictures leave at
+  most once per second, the provider's limit, and a changing screen at most once per second. A
+  plain Gemini conversation opens without video, robot mode opens with the back camera, and a source
+  chosen earlier in the conversation is restored. `RequestKeyframe` is accepted and does nothing,
+  because every picture is complete. A congested connection drops pictures only: a picture is never
+  queued behind another, is sent only when the socket's queue is nearly empty, and is not counted
+  against the microphone's 48,000-byte backlog allowance, so video cannot end the session with
+  `QUEUE_BACKLOG` or delay a tool answer. When no camera picture has left the phone for 3 s while
+  the robot moves, the robot is stopped (`camera_stalled`), as with MOSS-Live. Every Gemini session
+  requests `contextWindowCompression.slidingWindow` in its setup, because the provider limits an
+  audio and video session without it to about 2 minutes. Standby stays unsupported
+  (`UNSUPPORTED_PROFILE`), and the delegated-task screen snapshot (`attachScreen`) stays with
+  MOSS-Live.
+- Gemini Live robot tools: in robot mode the Gemini session declares the same five tools as
+  `functionDeclarations` with upper-case schema types (`robot_execute_motion`, `robot_recover` and
+  `robot_play_motion` as `NON_BLOCKING`, `robot_gesture` and `robot_stop` as `BLOCKING`) and appends
+  the same instruction block. Results return as `toolResponse.functionResponses`: `scheduling`
+  is `"WHEN_IDLE"` for a motion result the model should act on and `"SILENT"` for one that asks for
+  nothing, and the two blocking tools carry none. Everything in the Safety, Heartbeat timing, Order,
+  Ownership, Results, Sight and Arguments items above is shared code and applies unchanged,
+  including the stop latch, `expected_stop_epoch`, the local voice stop from the first partial
+  transcript and `robot_stop` acting on the socket thread before the worker. When the provider
+  retires a connection (`goAway`) or it is lost, the robot is stopped first, before the old
+  connection is let go, and the model on the new connection is told the command was cut off.
+- Gemini Live differences: Gemini has no silent-context channel during an open conversation
+  (`silentContext` false), so three things differ from MOSS-Live. A late result that needs the
+  model's attention, and the bounded stall reminder, are each sent as one complete client turn
+  (`clientContent`, `turnComplete:true`), and only while nobody is speaking, because a client turn
+  cuts off a reply. A silent robot note (for example "the user stopped MOZI") travels with the
+  opening context of a new connection, or else rides the next robot tool answer as `robot_notes`,
+  and is dropped once the user says something new. Reconnects are started by the provider
+  (`goAway`) and replay the history; there is no engine-side resume as with MOSS-Live.
+- Model id: the Gemini Live model is the constant `GeminiLiveDriver.MODEL`
+  (`models/gemini-3.8-live`), also a constructor parameter, so another Gemini Live model is a
+  one-line change.
+
+Structure: `RobotProtocol.kt` holds the tool specifications, instructions, stop words and results
+for every provider. `RobotWire.kt` holds `MossRobotWire` and `GeminiRobotWire`, the only
+provider-specific robot code. `LiveRobotBridge.kt` is the driver-side robot glue both drivers
+use. `LiveVideoShare.kt` runs a share and hands its frames to `LiveVideoIo.Output` (`H264`, `VP8`
+or `JPEG`), and `LiveFrameBackpressure.kt` decides when a picture may be sent. A third Live
+provider with robot mode and video is one driver, one `RobotWire` object and one row in
+`AudioProfiles.liveProviders`.
 
 Cleartext: the manifest sets `usesCleartextTraffic="true"` for the whole process, because a network
 security config cannot list private address ranges. The only plain-`http` destination is the robot
@@ -451,7 +531,8 @@ scheme outside `RobotSettings.kt`, appears in `src/`, `client/` or `contract/`.
 
 Host tests: `tests/robot/` (gateway client against a local gateway, rules, prompt, stall guard,
 ownership, and the heartbeat and record threads on the real clock),
-`tests/live-driver/MossLiveRobotTest.kt`, `tests/open-access/RobotOpenAccessTest.kt` and
+`tests/live-driver/MossLiveRobotTest.kt`, `tests/live-driver-basic/GeminiLiveRobotTest.kt` (Gemini
+video and robot tools against a scripted gateway), `tests/open-access/RobotOpenAccessTest.kt` and
 `tests/open-access/AudioSettingsEditsTest.kt` (what each control of the Taku Audio page sends, when
 the page reads again after a push, and how its subscription is kept across visits), all
 run by `test.sh`. The page's views, dialogs and its subscription socket are not run on the host. `tests/robot/RobotContractProbe.kt` runs the same client against a real gateway:
@@ -462,5 +543,19 @@ CP=system/audio-engine/out/tests/robot.jar:system/audio-engine/out/network/okhtt
 ROBOT_API_TOKEN=<token> java -cp "$CP" org.agentos.audio.RobotContractProbeKt http://127.0.0.1:8785
 ```
 
+`tests/robot-contract/GeminiRobotContractProbe.kt` does the same for Gemini Live robot mode, one layer
+up: the real `GeminiLiveDriver` with its robot bridge, fast path (production threads and heartbeat) and
+gateway client against a running gateway. Gemini's frames are fed in as the provider sends them and the
+driver's `toolResponse` answers are read back; only the provider and Android are stand-ins. It walks the
+robot through the five tools, a spoken stop with the stop latch, and a session closed mid-walk:
+
+```sh
+bash system/audio-engine/test.sh                          # fetches the JSON and OkHttp jars
+bash system/audio-engine/tests/robot-contract/build.sh    # builds the probe and prints its java command
+```
+
 How the real MOSS-Live provider reacts to the robot prompt, to results that arrive through an async
 call, and to the stall reminders (sent as `session.commentary.append`) is not covered by host tests.
+The MOSS-Live path was run on a Pixel 9. Gemini Live video and robot control are covered by host
+tests against fakes and a scripted gateway only: they have not been run on a real phone or against
+the real Gemini provider.

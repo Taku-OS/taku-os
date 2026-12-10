@@ -206,8 +206,10 @@ fun main() {
     check(session.revoked == 1) { "a changed address ends the running session's robot mode" }
     RobotRemote.settingsChanged(current.copy(tokenMasked = "••••9999"), AudioProfiles.LIVE_MOSS)
     RobotRemote.settingsChanged(current.copy(enabled = false), AudioProfiles.LIVE_MOSS)
+    RobotRemote.settingsChanged(current, AudioProfiles.LIVE_GROK)
+    check(session.revoked == 4) { "a changed token, robot control off and a Live provider without robot mode do too: ${session.revoked}" }
     RobotRemote.settingsChanged(current, AudioProfiles.LIVE_GEMINI)
-    check(session.revoked == 4) { "a changed token, robot control off and another Live provider do too: ${session.revoked}" }
+    check(session.revoked == 4) { "choosing another provider that supports robot mode for the next session leaves the running one alone" }
     check(settings(2000, JSONObject().put("action", "saveRobotToken").put("key", TOKEN)).getBoolean("ok") && session.revoked == 5) { "saving a token (even one with the same tail) ends it at once" }
     check(settings(2000, configure(true, "http://127.0.0.1:8785", 3)).getBoolean("ok") && session.revoked == 5) { "other robot settings do not" }
     RobotRemote.session = null

@@ -53,14 +53,15 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/src/org/agentos/audio/LiveConnectHttp.kt -classpath "$LIVE_HTTP_CP" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-http.jar
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/live-http.jar:$LIVE_HTTP_CP" org.agentos.audio.LiveConnectHttpTestKt
 # MossLiveDriver control flow against Android/socket/media fakes (CON-373 R1 regressions).
-"$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt system/audio-engine/tests/live-driver/MossLiveConnectTest.kt \
+"$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/robot/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt system/audio-engine/tests/live-driver/MossLiveConnectTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
   system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/live-driver/MossLiveReconnectTest.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/live-driver/MossLiveCueTest.kt \
-  system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotSettings.kt \
+  system/audio-engine/src/org/agentos/audio/RobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotSettings.kt \
+  system/audio-engine/src/org/agentos/audio/RobotWire.kt system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt \
   system/audio-engine/src/org/agentos/audio/RobotLink.kt system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt \
   system/audio-engine/src/org/agentos/audio/RobotOwnership.kt \
   system/audio-engine/src/org/agentos/audio/RobotFastPath.kt system/audio-engine/tests/live-driver/MossLiveRobotTest.kt \
@@ -77,12 +78,23 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # an answer that says the motion goes on ("looping", "still executing") is ROBOT_STOPPED when a stop came before the model had it.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveRobotTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
-"$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
-  system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
+"$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/robot/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
+  system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt system/audio-engine/tests/live-driver-basic/GeminiLiveRobotTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt \
+  system/audio-engine/src/org/agentos/audio/LiveVideoShare.kt system/audio-engine/src/org/agentos/audio/LiveFrameBackpressure.kt \
+  system/audio-engine/src/org/agentos/audio/RobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotSettings.kt \
+  system/audio-engine/src/org/agentos/audio/RobotWire.kt system/audio-engine/src/org/agentos/audio/LiveRobotBridge.kt \
+  system/audio-engine/src/org/agentos/audio/RobotLink.kt system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt \
+  system/audio-engine/src/org/agentos/audio/RobotOwnership.kt system/audio-engine/src/org/agentos/audio/RobotFastPath.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/basic-driver.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/basic-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.BasicLiveContextTestKt
+# Gemini Live with video and robot mode against the scripted gateway MOSS-Live's robot test uses: the setup with and without
+# robot mode (tools, schema types, rules, model id), pictures as realtimeInput.video, backpressure that drops pictures only
+# and never the microphone or a tool answer, the five robot tools through the shared fast path, robot_stop on the socket
+# thread, the voice, typed and emergency stop with the stop latch, the lost picture, the lock, the stall reminder as a client
+# turn only while nobody speaks, and a goAway replacement, a pause and a close that stop the robot first.
+"$JDK/bin/java" -cp system/audio-engine/out/tests/basic-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.GeminiLiveRobotTestKt
 # Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/LiveConnectCuePolicyTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/connect-cue.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/connect-cue.jar org.agentos.audio.LiveConnectCuePolicyTestKt
@@ -90,6 +102,10 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt \
   system/audio-engine/tests/LiveCaptureClockTest.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-capture-clock.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-capture-clock.jar org.agentos.audio.LiveCaptureClockTestKt
+# Picture backpressure for a provider that takes video as JPEG pictures on the microphone's socket (Gemini Live):
+# pictures are dropped, never queued, and never counted against the microphone's backlog allowance.
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveFrameBackpressure.kt system/audio-engine/tests/LiveFrameBackpressureTest.kt -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-frame-backpressure.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-frame-backpressure.jar org.agentos.audio.LiveFrameBackpressureTestKt
 # Live camera: upright rotation for every sensor and grip, orientation snapping, sizes, framing, pacing (pure policy).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveCameraPolicy.kt system/audio-engine/tests/LiveCameraPolicyTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/live-camera.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-camera.jar org.agentos.audio.LiveCameraPolicyTestKt
@@ -105,9 +121,12 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioSettingsEdits.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt system/audio-engine/src/org/agentos/audio/Ear.kt \
   system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
-  system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt \
+  system/audio-engine/src/org/agentos/audio/RobotProtocol.kt system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/open-access.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioOpenAccessProviderTestKt
+# The Live provider capability table: each provider's row, live.providers in the settings read, robot mode following the
+# selected provider's capability, and selectLiveProvider between moss-live, gemini-live and fal-grok keeping live.robot.
+"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LiveProviderCapabilitiesTestKt
 # Robot settings (configureLiveRobot, saveRobotToken, removeRobotToken) and the `robot` method through the same provider gate.
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.RobotOpenAccessTestKt
 # The Taku Audio page left open while settings change elsewhere: one field per robot, standby and wake control,
@@ -122,11 +141,15 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 ROBOT_CP="$LIVE_HTTP_CP:system/audio-engine/out/tests/json-20240303.jar"
 "$KOTLINC" system/audio-engine/tests/robot/*.kt system/audio-engine/tests/robot/fakes/*.kt system/audio-engine/contract/org/agentos/audio/AudioContract.kt \
   system/audio-engine/src/org/agentos/audio/RobotSettings.kt system/audio-engine/src/org/agentos/audio/RobotLink.kt \
-  system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt system/audio-engine/src/org/agentos/audio/MossRobotProtocol.kt \
+  system/audio-engine/src/org/agentos/audio/RobotControlBridge.kt system/audio-engine/src/org/agentos/audio/RobotProtocol.kt \
+  system/audio-engine/src/org/agentos/audio/RobotWire.kt \
   system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/RobotOwnership.kt system/audio-engine/src/org/agentos/audio/RobotFastPath.kt \
   -classpath "$ROBOT_CP" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/robot.jar
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotProtocolTestKt
+# One robot protocol, two wire formats: MOSS-Live and Gemini Live declare the same five tools, parameters and descriptions in
+# their own shape, find the robot calls of their own frames, and Gemini's answers and turns have the documented form.
+"$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotWireTestKt
 "$JDK/bin/java" -cp "system/audio-engine/out/tests/robot.jar:$ROBOT_CP" org.agentos.audio.RobotControlBridgeTestKt
 # The production threads on the real clock: RobotFastPath with its real heartbeat ticker and record thread over the real
 # gateway client against the local gateway. A task record that hangs for 10 s, heartbeats that are never answered: a newly

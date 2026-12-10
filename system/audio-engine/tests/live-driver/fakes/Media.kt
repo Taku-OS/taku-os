@@ -60,8 +60,12 @@ internal class LiveVideoIo(context: Context, val listener: Listener) {
   val captures = mutableListOf<Long>()
   var fps = 0
   init { last = this }
-  fun start(source: String, codec: String, capture: Long, fps: Int = 0) { captures.add(capture); this.fps = fps; listener.started(capture, source) }
-  fun requestKeyframe() {}; fun stop() {}; fun release() {}
+  enum class Output { H264, VP8, JPEG; companion object { fun encoded(codecName: String) = if(codecName == "vp8") VP8 else H264 } }
+  var output: Output? = null
+  var source = "none"
+  var stops = 0
+  fun start(source: String, output: Output, capture: Long, fps: Int = 0) { captures.add(capture); this.fps = fps; this.output = output; this.source = source; listener.started(capture, source) }
+  fun requestKeyframe() {}; fun stop() { stops++; source = "none" }; fun release() {}
   companion object { const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"; var hash: Long? = 0L; fun screenHash(context: Context): Long? = hash
     var last: LiveVideoIo? = null }
 }
