@@ -65,6 +65,15 @@ Captured on `ced3ff7b`; the local test page remained in Surf.
 - Socket confirmation stripping and third-party callers with an explicit permission grant were not independently re-tested on this emulator.
 - No fresh end-to-end mail draft/send or full permissions/disconnect matrix was run for this security revision. No email was sent during these checks.
 - The temporary probe app, local callback server and ADB reverse were removed. The final UI test's pending Slack sign-in was cleared and its active test tab closed; existing Gmail, Calendar and Docs connections were retained.
-- The development image used verified inputs; this branch has not published an updated production Agent APK pin. Rebuild and re-pin the final Agent sources before freezing production ROM inputs.
+- The original development image used verified inputs. The final main integration APK and pin are recorded below.
 - Backend event queues/webhooks and the other Phase 2 integrations remain outside this client PR. Yelp, Maps and Higgsfield are not in its 19-app Composio catalog.
 - The cloud builder was stopped after artifact collection and idle verification.
+
+## Final main integration — 2026-12-11
+
+- Synced main through PRs 211, 165, 177, 157 and 170 (main `18c39c48103821809fe37f5fa706a9efc126b7dc`), preserving the calendar approval card and shared UI access implementation. The last merge conflict was only the review-document index; both entries remain.
+- Removed new Connector tests from automatic CI: the model suite is explicitly manual, the added routing assertions were removed, and the new gateway test class/execution was removed. Existing checks retain the production compile dependencies they require. The Connector host suite remains available for manual use.
+- Final Assistant/Broker build passed, including zero missing Android API references. Final frontend lint and all 349-file type checks passed. Manual Connector host (140 checks), model (10 checks) and existing gateway checks passed during integration.
+- On a separate isolated emulator, installed the final Assistant and verified `connectors/list` returns the 19-app catalog and `SIGN_IN_REQUIRED`. This is a fresh signed-out smoke check, not another real OAuth test. The existing signed-in emulator and its accounts were untouched.
+- The isolated emulator uses the previously built ROM; this pass does not claim a fresh complete ROM image, new SELinux policy acceptance or physical-device acceptance.
+- Final Agent APK: 0.5.47/code 60, source `8373de9bab14a0f6f5b2ca933e5910ba04f56911`, SHA-256 `5224e8e48366dff51ca57d3cad84cc8a9db0c3722558f32ae120f8283704b4be`, 66,491,778 bytes. Release: `agent-ui-0.5.47-code60-8373de9b`. Built locally with the matching development certificate; installed successfully on the isolated emulator. The actual Connector page showed the same catalog and signed-out state as the native interface.
