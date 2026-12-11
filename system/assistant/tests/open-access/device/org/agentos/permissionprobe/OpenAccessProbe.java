@@ -49,7 +49,7 @@ public final class OpenAccessProbe extends Instrumentation {
             if (mode.equals("workspace") || mode.equals("workspace-trusted")) {
                 boolean trusted = mode.equals("workspace-trusted");
                 int checks = 0;
-                for (String method : new String[]{"workspaces/list",
+                for (String method : new String[]{"workspaces/list", "workspaces/inspectUi",
                         "workspaces/configure", "workspaces/release"}) {
                     // No valid lease or mutation input is sent, even if the access guard regresses.
                     JSONObject result = call(open, method, "{");
