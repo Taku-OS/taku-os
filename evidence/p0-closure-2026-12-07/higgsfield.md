@@ -4,7 +4,7 @@ Implementation is ready for main-framework review. **The persistent Pixel broker
 
 ## Scope and base
 
-- Worktree: `/Users/ldx/.t3/worktrees/taku-os/t3-157c010e-53a833bdf5338f62`
+- Worktree: `<worktree>`
 - Branch: `feat/higgsfield-p0-closure`; started with `git checkout -B feat/higgsfield-p0-closure origin/main` from a clean worktree.
 - Base: `f04b3452e`. The initial five commits included Higgsfield `98f722a2d` (#149). Event-source history on the same main includes `6be35526f` (#155) and `0f804f2d9` (#143).
 - No other worktree was accessed; no push, remount, OTA, reboot, or app-data reset was performed.
@@ -38,7 +38,7 @@ The fresh worktree needed the repository-supported Kotlin 2.3.20 toolchain and e
 
 ## Pixel 9 verification
 
-Device `46080DLAQ002CU`, model Pixel 9, build `TakuOS1.4.2-20261206103920`.
+Device `<device-serial>`, model Pixel 9, build `TakuOS1.4.2-20261206103920`.
 
 | Area | Observed evidence | Status |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ Device `46080DLAQ002CU`, model Pixel 9, build `TakuOS1.4.2-20261206103920`.
 | Rerun dedupe | Identical stable ID returned the same URI 1283 with `reused:true`, same path and bytes, without another gallery row. | Pass |
 | Notification | `dumpsys notification` showed one Assistant notification tagged by the stable media filename on `codex_tasks`, `ONLY_ALERT_ONCE|AUTO_CANCEL`; the real notification shade showed “Video saved to gallery”. | Pass |
 | Input validation | On-device HTTP URL rejected as `MEDIA_HTTPS_URL_REQUIRED`; oversized limit rejected as `MEDIA_SIZE_LIMIT_INVALID`. The isolated native test also checks a malformed string limit is rejected. Transient HTTP/network/truncation retry branches are covered by host tests, not induced against the paid service. | Pass, with stated test scope |
-| New native dispatcher/bridge | `TAKU_SERIAL=46080DLAQ002CU bash system/assistant/test-media-delivery-device.sh /tmp/higgsfield-delivery-args.json` stages the compiled production broker plus a small Java acceptance entry point into `/data/local/tmp`, runs isolated ART, calls actual `PhoneNativeTools.execute` twice, and verifies tool/source registration plus gallery dedupe. It does not start or replace TaskBroker. Receipt URI 1284 (the earlier test output had deliberately been deleted), same 99,703 bytes; repeat reused it. | Pass in isolated ART; persistent registration blocked |
+| New native dispatcher/bridge | `TAKU_SERIAL=<device-serial> bash system/assistant/test-media-delivery-device.sh /tmp/higgsfield-delivery-args.json` stages the compiled production broker plus a small Java acceptance entry point into `/data/local/tmp`, runs isolated ART, calls actual `PhoneNativeTools.execute` twice, and verifies tool/source registration plus gallery dedupe. It does not start or replace TaskBroker. Receipt URI 1284 (the earlier test output had deliberately been deleted), same 99,703 bytes; repeat reused it. | Pass in isolated ART; persistent registration blocked |
 | Photo observer | Initialized the installed JobScheduler source, added a temporary PNG under `DCIM/Camera`, scanned it into MediaStore as image 1281, `is_pending=0`. The updated APK emitted the real `album_photo` native operation. Logcat: `album_photo event not published: Unsupported native operation`. | APK source pass; installed broker rejects operation |
 | Pending watermark on final APK | Created two real MediaStore images (1285 and 1286), kept the earlier one pending while the later one was complete: zero publication attempts. After completing the earlier row: exactly two publication attempts, each rejected only by the old broker. Both rows and files were subsequently removed. | Pass for pending/watermark behavior |
 | Photo → Proposal → confirmation | Host tests prove private grants, producer identity, dedupe/filtering/clipping, a Proposal without `ready`, the visible estimated-credit label, and confirmation creating `ready` in ask mode. Pixel `events/status` cannot reach the old broker (`SOURCE_UNAVAILABLE`); no test binding was created and no device Proposal/spend occurred. | Device blocked |
@@ -64,7 +64,7 @@ Device `46080DLAQ002CU`, model Pixel 9, build `TakuOS1.4.2-20261206103920`.
 
 `/system_ext/framework/agentos-task-broker.jar` is on `/dev/block/dm-21`, mounted `ro`. ADB is UID 2000, `ro.debuggable=0`, and `su` is absent. The resident `taku_broker` remained running. Its unchanged SHA-256 is `b88343baad360cf4bb79577c53f1d536593667f94a98d9f349e0d7632b0354d2`. Read-only inspection, version/capability probes and the actual photo publication rejection establish the blocker. Installing the rebuilt persistent broker needs an authorized system-image/OTA workflow; no remount/root/signing bypass was attempted.
 
-Deployment used `python3 scripts/push-l3-apk.py assistant --serial 46080DLAQ002CU --backup-dir ...`, including full installed APK signature comparison, backup, `adb install -r`, and installed APK byte-for-byte readback. The signing certificate SHA-256 remained `c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8`. ADB's incremental installation was unavailable; its streamed fallback succeeded. Original version-90 APK/data-preserving rollback material is in ignored `out/higgsfield-device-backup/`.
+Deployment used `python3 scripts/push-l3-apk.py assistant --serial <device-serial> --backup-dir ...`, including full installed APK signature comparison, backup, `adb install -r`, and installed APK byte-for-byte readback. The signing certificate SHA-256 remained `c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8`. ADB's incremental installation was unavailable; its streamed fallback succeeded. Original version-90 APK/data-preserving rollback material is in ignored `out/higgsfield-device-backup/`.
 
 Cleanup verification is recorded after the final acceptance run below. The intentionally generated remote Higgsfield result remains in the authorized account; local test files are removed. Signed URLs, upload URLs, authorization tokens, raw account catalogs and device screenshots are not committed.
 

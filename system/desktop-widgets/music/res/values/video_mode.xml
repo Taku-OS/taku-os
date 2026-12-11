@@ -1,0 +1,4 @@
+<resources>
+    <string name="video_mode_label">Taku Music video mode</string>
+    <string name="video_mode_description">After you tap a music widget, open the player and choose its available video mode in Spotify or YouTube Music. The request expires after 12 seconds.</string>
+</resources>
