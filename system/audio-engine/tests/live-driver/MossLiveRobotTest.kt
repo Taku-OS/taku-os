@@ -184,7 +184,7 @@ private fun terminalOutcomes() {
     down.driver.say("站起来")
     down.complete("tf-1", "robot_recover")
     val out = down.driver.outputFor("tf-1")!!
-    check(!out.getBoolean("ok") && out.getString("outcome") == outcome && out.optString("code") == code && out.getJSONObject("state").getBoolean("fallen")) { "$outcome is reported as it is: $out" }
+    check(!out.getBoolean("ok") && out.getString("outcome") == shownWalk(outcome) && out.optString("code") == code && out.getJSONObject("state").getBoolean("fallen")) { "$outcome is reported as it is: $out" }
     check(out.getString("next") != RobotProtocol.NEXT_RECOVER && "right now" !in out.getString("next") && "user asks" in out.getString("next")) { "$outcome: no immediate retry: $out" }
     down.runner.beat!!(); down.driver.drain()
     tick(RobotStallGuard.RECOVER_SILENCE_MS + 100); down.turn()
@@ -345,7 +345,7 @@ private fun replacedTaskPoll() {
   check(late.fast.moving() && late.fast.status() == shown && late.states.none { it.state == "unreachable" }) { "the link state is still the new task's: ${late.states}" }
   late.answer("t-2") { late.link.finished("t-2", "arrived") }
   val done = late.output("new")
-  check(done.result.output.getBoolean("ok") && done.result.output.getString("outcome") == "arrived" && done.reply && late.link.stops == 0) { "the new task ends normally and is reported: ${done.result.output}" }
+  check(done.result.output.getBoolean("ok") && done.result.output.getString("outcome") == RobotProtocol.MOTION_DONE && done.reply && late.link.stops == 0) { "the new task ends normally and is reported: ${done.result.output}" }
 
   // The task that owns the robot loses its poll: that still stops the robot.
   val own = Bench(); own.replaced()
@@ -966,7 +966,7 @@ private fun answeredWhileRunning(only: String? = null) {
       check(!bench.fast.moving() && bench.fast.status().state == "ready" && bench.link.stops == 0 && bench.outputs.isEmpty()) { "over once the heartbeat says so: ${bench.fast.status()}" }
       check(!bench.fast.busy(SystemClock.now + RobotFastPath.GRACE_MS + 1)) { "and standby is free again" }
       val arrived = bench.lates.poll() ?: error("the walk's arrival is told to the model")
-      check(arrived.aloud && arrived.result.follow == RobotProtocol.Follow.Move && arrived.result.output.getString("outcome") == "arrived" &&
+      check(arrived.aloud && arrived.result.follow == RobotProtocol.Follow.Move && arrived.result.output.getString("outcome") == RobotProtocol.MOTION_DONE &&
         arrived.result.output.getString("next") == RobotProtocol.NEXT_MOVE) { "with the real outcome and the same hint as a tool result: ${arrived.result.output}" }
       check(bench.fast.heartbeat() && bench.fast.heartbeat() && bench.lates.isEmpty()) { "once, however many heartbeats follow" }
       val fell = Bench(); fell.looping()
@@ -1079,8 +1079,8 @@ private fun lateResult(only: String? = null) {
   /** The late result of [id] reached the model once: context, then one turn; no tool answer and no response.create beyond the call's own. */
   fun Rig.told(id: String, outcome: String, next: String): JSONObject {
     val results = driver.lateResults()
-    check(results.size == 1 && results[0].getString("outcome") == outcome && results[0].getString("next") == next && results[0].getBoolean("motion_finished")) { "the model gets the real outcome once: $results" }
-    check(driver.lateCues().size == 1 && driver.lateCues()[0].let { "($outcome)" in it && it.endsWith(next) && it.startsWith("Robot control note, not said by the user") }) {
+    check(results.size == 1 && results[0].getString("outcome") == shownWalk(outcome) && results[0].getString("next") == next && results[0].getBoolean("motion_finished")) { "the model gets the real outcome once: $results" }
+    check(driver.lateCues().size == 1 && driver.lateCues()[0].let { "(${shownWalk(outcome)})" in it && it.endsWith(next) && it.startsWith("Robot control note, not said by the user") }) {
       "and one turn that says what to do: ${driver.commentaries()}" }
     check(driver.outputs(id) == 1 && driver.responseCreates(id) == 1) { "the call itself is not answered again" }
     val frames = driver.sent().map { it.optString("action") }
@@ -1103,7 +1103,7 @@ private fun lateResult(only: String? = null) {
         val rig = driver(); rig.driver.say("往前走"); rig.link.outcome = outcome
         rig.complete("o-1", RobotProtocol.EXECUTE_MOTION, WALK)
         val fell = outcome == "fallen"
-        check(rig.driver.outputFor("o-1")!!.let { it.getString("outcome") == outcome && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE } &&
+        check(rig.driver.outputFor("o-1")!!.let { it.getString("outcome") == shownWalk(outcome) && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE } &&
           rig.driver.responseCreates("o-1") == (if(fell) 0 else 1)) { "$outcome: the tool result carries it: ${rig.driver.outputFor("o-1")}" }
         // A fall's turn is a robot control note, not the reply bound to its output (see MossLiveDriver.robotReply).
         check(rig.driver.commentaries() == if(fell) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) { "$outcome: the turn it gets: ${rig.driver.commentaries()}" }
@@ -1322,7 +1322,7 @@ private fun lateResult(only: String? = null) {
           "queued=$queued: the replaced motion's end is not told, and the new task runs: ${rig.driver.lateResults()}" }
         release.countDown(); thread!!.join(5_000); check(!thread!!.isAlive) { "the newer task's thread ended" }
         rig.driver.drain(); rig.driver.event(MossWireProtocol.Event.ItemCreated("p-2")); rig.driver.drain()
-        check(rig.driver.outputFor("p-2")!!.getString("outcome") == "arrived" && rig.driver.responseCreates("p-2") == 1) { "queued=$queued: the new task's own result is the one the model acts on" }
+        check(rig.driver.outputFor("p-2")!!.getString("outcome") == RobotProtocol.MOTION_DONE && rig.driver.responseCreates("p-2") == 1) { "queued=$queued: the new task's own result is the one the model acts on" }
         rig.link.poll = null; rig.beat(); rig.beat()
         check(rig.driver.lateResults().isEmpty() && rig.driver.lateCues().isEmpty()) { "queued=$queued: and nothing about the old one follows" }
       }
@@ -1496,7 +1496,7 @@ private fun stoppedAtRobotInCall(only: String? = null) {
         rig.beat()
         rig.complete("n-3", EXECUTE, WALK)
         val fell = outcome == "fallen"; val out = rig.driver.outputFor("n-3")!!
-        check(out.getString("outcome") == outcome && out.getBoolean("ok") == !fell && !out.has("error") && out.getBoolean("motion_finished") && out.optString("code") == (if(fell) RobotCodes.NOT_READY else "") &&
+        check(out.getString("outcome") == shownWalk(outcome) && out.getBoolean("ok") == !fell && !out.has("error") && out.getBoolean("motion_finished") && out.optString("code") == (if(fell) RobotCodes.NOT_READY else "") &&
           out.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE) { "$outcome with the counter unchanged is the gateway's result: $out" }
         check(rig.driver.outputs("n-3") == 1 && rig.driver.responseCreates("n-3") == (if(fell) 0 else 1) &&
           rig.driver.commentaries() == (if(fell) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) && rig.link.stops == 0) { "$outcome: one result, one turn" }
@@ -1559,7 +1559,7 @@ private fun stoppedAtRobotInCall(only: String? = null) {
         rig.link.poll = { task -> rig.link.poll = null; rig.link.epoch++; rig.link.finished(task, outcome).also { it.body.getJSONObject("task").put("ok", outcome == "finished") } }
         rig.complete("n-11", tool, args)
         val out = rig.driver.outputFor("n-11")!!
-        check(out.getString("outcome") == outcome && !out.has("error") && out.optString("code") == RobotProtocol.outcomeCode(outcome) &&
+        check(out.getString("outcome") == shownWalk(outcome) && !out.has("error") && out.optString("code") == RobotProtocol.outcomeCode(outcome) &&
           out.toString() == RobotProtocol.taskResult(tool, rig.link.finished("t-1", outcome).body.getJSONObject("task").put("ok", outcome == "finished")).output.toString()) { "$outcome is told as recorded: $out" }
         tick(60_000); rig.turn(); rig.turn()
         check(rig.driver.commentaries().isEmpty()) { "$outcome: and nothing is reminded" }
@@ -1599,7 +1599,7 @@ private fun stoppedAtRobotInCall(only: String? = null) {
         bench.fast.delivered(result, SystemClock.now)
         val silence = SystemClock.now + if(outcome == "fallen") recoverAt else moveAt
         if(evidence == "none") {
-          check(out.getString("outcome") == outcome && !out.has("error") && result.result.follow == (if(outcome == "fallen") RobotProtocol.Follow.Recover else RobotProtocol.Follow.Move) &&
+          check(out.getString("outcome") == shownWalk(outcome) && !out.has("error") && result.result.follow == (if(outcome == "fallen") RobotProtocol.Follow.Recover else RobotProtocol.Follow.Move) &&
             out.getString("next") == if(outcome == "fallen") RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE) { "threads $outcome, counter unchanged: the closed loop: $out" }
           check(bench.fast.nudge(silence, speaking = false) == if(outcome == "fallen") RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE) { "threads $outcome, counter unchanged: the reminder is armed" }
         } else {
@@ -1707,7 +1707,7 @@ private fun stoppedAtRobotSeen(only: String? = null) {
         // Until the answer has left the phone it is the truth about the stop. One that had left already was true when it left; the note corrects it.
         if(timing in setOf("poll", "settle", "queued")) check(stoppedAnswer(out, fell) && out.getBoolean("motion_finished") && out.getJSONObject("state").getBoolean("fallen") == fell && !out.has("outcome")) {
           "$why: the call is answered ROBOT_STOPPED, not with a next step: $out" }
-        else check(out.getString("outcome") == outcome && out.getString("next") == (if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE)) { "$why: fixture: the answer had left before the stop was seen: $out" }
+        else check(out.getString("outcome") == shownWalk(outcome) && out.getString("next") == (if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE)) { "$why: fixture: the answer had left before the stop was seen: $out" }
         check(rig.driver.commentaries() == (if(ownTurn) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) && rig.driver.lateResults().isEmpty()) { "$why: nothing else was said: ${rig.driver.commentaries()}" }
         rig.quiet(why, fell)
       }
@@ -1737,7 +1737,7 @@ private fun stoppedAtRobotSeen(only: String? = null) {
           else -> {
             rig.driver.event(MossWireProtocol.Event.AudioStarted("run-talk", "t"))
             rig.over(outcome); rig.beat(); rig.turn()
-            check(rig.driver.lateResults().single().getString("outcome") == outcome && rig.driver.lateCues().isEmpty()) { "$why: fixture: the result is in the model's context and its turn waits" }
+            check(rig.driver.lateResults().single().getString("outcome") == shownWalk(outcome) && rig.driver.lateCues().isEmpty()) { "$why: fixture: the result is in the model's context and its turn waits" }
             rig.seen(); rig.driver.drain()
             rig.driver.event(MossWireProtocol.Event.OutputTranscript("run-talk", "t", "它走得挺稳。", true)); rig.driver.event(MossWireProtocol.Event.ResponseEnded("run-talk", "t", "completed")); rig.driver.io().outputs.clear()
             rig.turn(); rig.turn()
@@ -1756,14 +1756,14 @@ private fun stoppedAtRobotSeen(only: String? = null) {
         rig.runner.onPause = { check(rig.driver.fast().heartbeat()) }
         rig.driver.call("c-1", EXECUTE, WALK); rig.runner.run(); check(rig.driver.fast().heartbeat()); rig.driver.drain()
         rig.beat(); rig.driver.event(MossWireProtocol.Event.ItemCreated("c-1")); rig.driver.drain(); rig.beat()
-        check(rig.driver.outputFor("c-1")!!.let { it.getString("outcome") == outcome && !it.has("error") && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE }) { "$outcome, no stop: the gateway's result: ${rig.driver.outputFor("c-1")}" }
+        check(rig.driver.outputFor("c-1")!!.let { it.getString("outcome") == shownWalk(outcome) && !it.has("error") && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE }) { "$outcome, no stop: the gateway's result: ${rig.driver.outputFor("c-1")}" }
         check(rig.driver.robotStopNotes().isEmpty() && !rig.driver.latched() && rig.link.stops == 0) { "$outcome, no stop: nothing says stopped" }
         tick(if(fell) recoverAt else moveAt); rig.turn()
         // A fall: its own recover turn, then the reminder.
         check(rig.driver.commentaries() == (if(fell) listOf(RobotProtocol.NUDGE_RECOVER, RobotProtocol.NUDGE_RECOVER) else listOf(RobotProtocol.NUDGE_MOVE))) { "$outcome, no stop: the reminder is what it was: ${rig.driver.commentaries()}" }
         val late = driver(); late.answeredRunning("c-2", loop = false)
         late.over(outcome); late.beat(); late.beat(); late.beat()
-        check(late.driver.lateResults().single().let { it.getString("outcome") == outcome && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE } &&
+        check(late.driver.lateResults().single().let { it.getString("outcome") == shownWalk(outcome) && it.getString("next") == if(fell) RobotProtocol.NEXT_RECOVER else RobotProtocol.NEXT_MOVE } &&
           late.driver.lateCues().size == 1 && late.driver.robotStopNotes().isEmpty() && !late.driver.latched()) { "$outcome, no stop: the late result and its turn: ${late.driver.lateResults()}" }
         tick(if(fell) recoverAt else moveAt); late.turn()
         check(late.driver.commentaries().last() == if(fell) RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE) { "$outcome, no stop: and its reminder" }
@@ -2137,7 +2137,7 @@ private fun stoppedBeforeRunningAnswer(only: String? = null) {
       walk.link.activeTask = true; walk.link.moving = true; walk.beat()
       check(walk.driver.fast().moving() && walk.driver.lateResults().isEmpty() && !walk.driver.latched()) { "no stop: the walk holds the robot" }
       walk.over("arrived"); walk.beat(); walk.beat(); walk.beat()
-      check(walk.driver.lateResults().single().let { it.getString("outcome") == "arrived" && it.getString("next") == RobotProtocol.NEXT_MOVE } && walk.driver.lateCues().size == 1 && walk.driver.outputs("u-2") == 1) {
+      check(walk.driver.lateResults().single().let { it.getString("outcome") == RobotProtocol.MOTION_DONE && it.getString("next") == RobotProtocol.NEXT_MOVE } && walk.driver.lateCues().size == 1 && walk.driver.outputs("u-2") == 1) {
         "no stop: the walk's own end is told once, as a late result: ${walk.driver.lateResults()}" }
       // Held back for a newer command that the gateway then refuses: released as it was made, because nothing stopped the motion.
       val held = driver(); held.driver.say("往前走"); held.beat()
@@ -2160,6 +2160,9 @@ private fun stoppedBeforeRunningAnswer(only: String? = null) {
     "no late result, no reminder, no new motion; a still executing that arrives after a newer command took the robot ends its call quietly as replaced; " +
     "with no stop both answers and the later late result are unchanged")
 }
+
+/** What the model reads for a walk that ended with the gateway's [outcome] (CON-635: `arrived` is told as motion_done). */
+private fun shownWalk(outcome: String) = RobotProtocol.shownOutcome(RobotProtocol.EXECUTE_MOTION, outcome)
 
 fun main(args: Array<String>) {
   if(args.isNotEmpty()) {
@@ -2261,7 +2264,7 @@ fun main(args: Array<String>) {
   check(kind == "execute_motion" && body.keySet() == setOf("intent", "distance_cm", "speed", "expected_stop_epoch") && body.getLong("expected_stop_epoch") == 3L) { "gateway body: $body" }
   check(motion.link.states == 1) { "a fresh stop epoch was read before the command" }
   val arrived = motion.driver.outputFor("m-1")!!
-  check(arrived.getBoolean("ok") && arrived.getString("outcome") == "arrived" && arrived.getBoolean("motion_finished") &&
+  check(arrived.getBoolean("ok") && arrived.getString("outcome") == RobotProtocol.MOTION_DONE && arrived.getBoolean("motion_finished") &&
     arrived.getJSONObject("state").getString("mozi_mode") == "STAND" && arrived.getString("next") == RobotProtocol.NEXT_MOVE) { "result: $arrived" }
   check(motion.driver.responseCreates("m-1") == 0) { "response.create waits for the provider's confirmation" }
   motion.driver.event(MossWireProtocol.Event.ItemCreated("m-1"))

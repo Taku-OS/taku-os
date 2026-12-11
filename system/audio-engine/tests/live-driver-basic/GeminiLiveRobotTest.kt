@@ -231,7 +231,7 @@ fun main() {
     check(robot.link.started.single().let { it.first == "execute_motion" && it.second.getString("intent") == "drive" && it.second.getLong("expected_stop_epoch") == 3L }) { "the walk reaches the gateway fenced by its stop epoch: ${robot.link.started}" }
     val walk = robot.driver.response("w-1")!!
     check(walk.getString("name") == RobotProtocol.EXECUTE_MOTION && walk.getJSONObject("response").getString("scheduling") == "WHEN_IDLE" &&
-      robot.driver.result("w-1")!!.let { it.getBoolean("ok") && it.getString("outcome") == "arrived" && it.getString("next") == RobotProtocol.NEXT_MOVE }) { "the result returns as a toolResponse the model acts on when idle: $walk" }
+      robot.driver.result("w-1")!!.let { it.getBoolean("ok") && it.getString("outcome") == RobotProtocol.MOTION_DONE && it.getString("next") == RobotProtocol.NEXT_MOVE }) { "the result returns as a toolResponse the model acts on when idle: $walk" }
     robot.complete("r-1", RobotProtocol.RECOVER)
     check(robot.link.started.last().first == "recover" && robot.driver.result("r-1")!!.getString("outcome") == "recovered") { "robot_recover" }
     robot.complete("p-1", RobotProtocol.PLAY_MOTION, """{"motion_name":"tiktok"}""")

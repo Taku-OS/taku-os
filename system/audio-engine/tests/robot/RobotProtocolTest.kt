@@ -151,8 +151,20 @@ fun main() {
     JSONObject().put("task_id", "t-000001").put("kind", "execute_motion").put("status", "done").put("outcome", outcome).put("ok", ok)
       .put("steps_completed", 3).put("steps_total", 3).put("plan_summary", "turn, drive, turn").put("state", state)
   val arrived = RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task("arrived", true))
-  check(arrived.follow == RobotProtocol.Follow.Move && arrived.output.getBoolean("ok") && arrived.output.getString("outcome") == "arrived" &&
+  check(arrived.follow == RobotProtocol.Follow.Move && arrived.output.getBoolean("ok") && arrived.output.getString("outcome") == RobotProtocol.MOTION_DONE &&
     !arrived.output.has("code") && arrived.output.getString("next") == RobotProtocol.NEXT_MOVE && arrived.output.getInt("steps_total") == 3) { "arrived: ${arrived.output}" }
+  // CON-635: the gateway's `arrived` only says the planned steps ran (a held-back MOZI included). The model never reads that word for a walk,
+  // and whether MOZI is at the goal is the picture's call, with a short step or an honest "not quite" when the picture cannot tell.
+  check("arrived" !in arrived.output.toString().replace("Do not claim MOZI arrived", "")) { "no 'arrived' in a walk's result: ${arrived.output}" }
+  check(RobotProtocol.NEXT_MOVE.let { "does not mean the goal is reached" in it && "picture" in it && "15-30 cm" in it && "cannot see clearly" in it }) { "next: ${RobotProtocol.NEXT_MOVE}" }
+  check(RobotProtocol.INSTRUCTIONS.let { "Arrival is judged from the picture alone" in it && "outcome motion_done only means the commanded steps were executed" in it &&
+    "never that the goal is reached" in it && "A blocked or timeout result is described the same way" in it }) { "the rules say arrival is the picture's" }
+  check(RobotProtocol.taskResult(RobotProtocol.RECOVER, task("recovered", true)).output.getString("outcome") == "recovered" &&
+    RobotProtocol.taskResult(RobotProtocol.PLAY_MOTION, task("finished", true)).output.getString("outcome") == "finished" &&
+    RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task("blocked", false)).output.getString("outcome") == "blocked") { "only a walk's arrived is renamed" }
+  for(outcome in listOf("blocked", "timeout", "failed")) RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task(outcome, false)).output.let { out ->
+    check(out.getString("next").let { "picture" in it && ("never means MOZI arrived" in it || "did not get as far as commanded" in it) }) { "$outcome is told from the picture, not as an arrival: $out" }
+  }
   check(arrived.output.getJSONObject("state").keySet() == setOf("mozi_mode", "is_moving", "fallen")) { "only useful state reaches the model: ${arrived.output}" }
   val fell = RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task("fallen", false, JSONObject().put("mozi_mode", "FALLEN").put("fallen", true)))
   check(fell.follow == RobotProtocol.Follow.Recover && !fell.output.getBoolean("ok") && fell.output.getString("code") == RobotCodes.NOT_READY &&

@@ -92,7 +92,11 @@ internal object RobotProtocol {
         "After a result: a robot_execute_motion, robot_recover or robot_play_motion result means MOZI has completely stopped and already carries its state; " +
         "never ask for status again. Look at the newest camera picture at once. If the user's goal is not reached, call robot_execute_motion for the next segment " +
         "immediately. Never only say that you will continue, move or adjust: a sentence moves nothing, only the tool call does. " +
-        "Announce arrival only when the picture clearly shows MOZI at the goal. Follow the result's next field.\n" +
+        "Arrival is judged from the picture alone. A robot_execute_motion result with outcome motion_done only means the commanded steps were executed, " +
+        "never that the goal is reached: a wall or an obstacle can hold MOZI back while the robot still counts the steps as done. Say MOZI arrived only when " +
+        "the newest picture shows the target (the wall, the object) directly in front of MOZI and close, within about one MOZI body length. When the picture " +
+        "cannot confirm that, send one more short segment (15-30 cm) and look again, or tell the user plainly that MOZI is still a little short or that you " +
+        "cannot see clearly. A blocked or timeout result is described the same way, from what the picture shows. Follow the result's next field.\n" +
         "Still running: the one exception is a result that says status running or looping true. MOZI is then still moving and that call is over; do not ask for status. " +
         "When that motion ends by itself, a robot control note (trusted, not said by the user) gives you its final result: treat it exactly like a tool result, " +
         "look at the newest camera picture and follow its next field (robot_recover after a fall, the next robot_execute_motion segment if the goal is not reached).\n" +
@@ -238,6 +242,14 @@ internal object RobotProtocol {
     private val STOP_OUTCOMES = setOf("stopped", "superseded_by_stop", "watchdog_stopped")
     /** The task ran and did not make it; trying again is the user's call. */
     private val FAILED_OUTCOMES = setOf("recover_failed", "failed", "timeout")
+    /**
+     * What the model is told in place of the gateway's `arrived` for a walk. The gateway says `arrived` when the planned steps ran (its
+     * odometry counts them, a held-back MOZI included); it does not know where MOZI stands. Only the picture tells whether the goal is reached.
+     */
+    const val MOTION_DONE = "motion_done"
+
+    /** The `outcome` the model reads for the gateway's [outcome] of [tool]: the gateway's own word, except a walk's `arrived` ([MOTION_DONE]). */
+    fun shownOutcome(tool: String, outcome: String): String = if(tool == EXECUTE_MOTION && outcome == "arrived") MOTION_DONE else outcome
     private val MOTORS_OFF_OUTCOMES = setOf("estop", "disarm")
 
     /** The state fields the model can use; counters and anything not listed stay on the phone. */
@@ -254,8 +266,13 @@ internal object RobotProtocol {
 
     private const val LOOK = "MOZI has completely stopped and is standing still. Do not ask for status. Look at the newest camera picture now: where MOZI stands and which way " +
         "it faces relative to obstacles and the goal (turn negative = MOZI's own left, positive = its own right, drive positive = its forward). "
-    const val NEXT_MOVE = LOOK + "If the user's goal is not reached, call $EXECUTE_MOTION for the next segment right now; do not just say you will continue. " +
-        "If it is reached, tell the user in one short sentence."
+    const val NEXT_MOVE = LOOK + "The commanded steps were executed; that does not mean the goal is reached, MOZI may have been held back. Judge from the picture only: " +
+        "if it clearly shows the target directly in front of MOZI and close, tell the user in one short sentence that MOZI is there. Otherwise call " +
+        "$EXECUTE_MOTION for the next segment right now (a short 15-30 cm one when MOZI looks close); do not just say you will continue. " +
+        "If the picture does not let you tell, take that short step and look again, or tell the user MOZI is still a little short or you cannot see clearly."
+    /** A walk, a fall recovery or a routine that ended short ([FAILED_OUTCOMES], or an outcome no rule knows): told from the picture, never as an arrival. */
+    fun nextIncomplete(outcome: String): String = "The motion did not complete ($outcome). Look at the newest camera picture and tell the user what happened and where " +
+        "MOZI is as the picture shows it; this result never means MOZI arrived."
     const val NEXT_RECOVER = "MOZI fell over. Do not ask for status: call $RECOVER right now to stand it back up."
     const val NEXT_RECOVERED = "MOZI is standing again; standing up may have changed its facing. Look at the newest camera picture and, if the user's goal is not reached, " +
         "call $EXECUTE_MOTION right now."
@@ -295,7 +312,7 @@ internal object RobotProtocol {
         val over = stopped || outcome in FAILED_OUTCOMES || outcome in MOTORS_OFF_OUTCOMES
         val fell = !over && (outcome == "fallen" || down)
         val ok = task.optBoolean("ok") && outcome in OK_OUTCOMES && !fell
-        val out = JSONObject().put("ok", ok).put("tool", tool).put("outcome", outcome).put("motion_finished", true)
+        val out = JSONObject().put("ok", ok).put("tool", tool).put("outcome", shownOutcome(tool, outcome)).put("motion_finished", true)
         for(key in listOf("steps_completed", "steps_total", "plan_summary")) if(task.has(key) && !task.isNull(key)) out.put(key, task.get(key))
         state(state)?.let { out.put("state", it) }
         val code = if(fell) RobotCodes.NOT_READY else outcomeCode(outcome)
@@ -305,14 +322,15 @@ internal object RobotProtocol {
             stopped -> (NEXT_STOPPED + lying) to Follow.None
             outcome == "recover_failed" -> NEXT_RECOVER_FAILED to Follow.None
             outcome in MOTORS_OFF_OUTCOMES -> "MOZI's motors are switched off ($outcome). Tell the user it has to be re-enabled at the robot." to Follow.None
-            over -> ("The motion did not complete ($outcome). Tell the user what happened; do not claim MOZI arrived." + lying) to Follow.None
+            over -> (nextIncomplete(outcome) + lying) to Follow.None
             fell -> NEXT_RECOVER to Follow.Recover
             outcome == "recovered" -> NEXT_RECOVERED to Follow.Move
             ok && tool == EXECUTE_MOTION -> NEXT_MOVE to Follow.Move
             ok -> "Done. Tell the user in one short sentence." to Follow.None
-            outcome == "blocked" -> (LOOK + "The path was blocked: plan a detour and call $EXECUTE_MOTION with intent=custom, or tell the user if there is no way round.") to Follow.Move
+            outcome == "blocked" -> (LOOK + "The path was blocked, so MOZI did not get as far as commanded. If the picture shows MOZI already right at the user's target, " +
+                "say so; otherwise plan a detour and call $EXECUTE_MOTION with intent=custom, or tell the user what the picture shows if there is no way round.") to Follow.Move
             outcome == "noop" -> "Nothing was executed. If the user's goal still needs movement, call $EXECUTE_MOTION with explicit angles and distances." to Follow.None
-            else -> "The motion did not complete ($outcome). Tell the user what happened; do not claim MOZI arrived." to Follow.None
+            else -> nextIncomplete(outcome) to Follow.None
         }
         return Result(out.put("next", next), follow)
     }
