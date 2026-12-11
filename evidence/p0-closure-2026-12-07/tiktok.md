@@ -6,11 +6,11 @@
 
 This audit uses an already logged-in account. No credentials, account name, private history contents, contact names, challenge identifiers, tokens or raw device screenshots are included here. Region was not independently identified: Shop is available and displays dollar prices, but that does not prove account country. No login/2FA gate was encountered in the completed routes.
 
-Repository baseline: `origin/main` at `f04b3452e` (`fix(assistant): remove duplicate constants in ComposerInput (#163)`). Fresh branch `feat/tiktok-p0-closure` in `/Users/ldx/.t3/worktrees/taku-os/t3-cc6055bc-a48ee842d53cfe9f`; no additional worktree, no push. Recent baseline commits also include `431ff241e`, `f323669e4`, `98f722a2d`, `adceffb26`.
+Repository baseline: `origin/main` at `f04b3452e` (`fix(assistant): remove duplicate constants in ComposerInput (#163)`). Fresh branch `feat/tiktok-p0-closure` in `<worktree>`; no additional worktree, no push. Recent baseline commits also include `431ff241e`, `f323669e4`, `98f722a2d`, `adceffb26`.
 
 ### Runtime distinction
 
-- Real device: Pixel 9, serial `46080DLAQ002CU`, `TakuOS1.4.2-20261206103920`; TikTok `com.zhiliaoapp.musically`, version 48.0.4.
+- Real device: Pixel 9, serial `<device-serial>`, `TakuOS1.4.2-20261206103920`; TikTok `com.zhiliaoapp.musically`, version 48.0.4.
 - Installed Assistant: active versionCode 92, system base 83. No APK was deployed, no version bump, no broker replacement. New skill installation/discovery is verified by host tests, **not claimed installed on this Pixel**.
 - Shell is UID 2000; no root/remount/OTA/signature bypass was attempted. Installed read-only broker SHA-256: `b88343baad360cf4bb79577c53f1d536593667f94a98d9f349e0d7632b0354d2`.
 - Initially the default display was off/locked. After the owner normally unlocked it, `cmd statusbar lockscreen state` reported `keyguardShowing:false`, `authenticated:true`, `dozing:false`. Owner-provided stay-awake settings were preserved.
@@ -94,12 +94,12 @@ Host tests load the actual skill asset and cover fresh native-turn installation/
 
 ## Build and tests
 
-All final commands below passed with exit 0. Warnings were existing Kotlin/Java deprecation/Unsafe warnings, not failures. Node: `/Users/ldx/.nvm/versions/node/v22.21.1/bin`; Kotlin 2.3.20 toolchain in this worktree's ignored `out/toolchains`.
+All final commands below passed with exit 0. Warnings were existing Kotlin/Java deprecation/Unsafe warnings, not failures. Node: `<worktree>`; Kotlin 2.3.20 toolchain in this worktree's ignored `out/toolchains`.
 
 | Exact command from repository root | Final result |
 |---|---|
 | `bash system/assistant/build-audio-client.sh` | PASS, required audio client built |
-| `PATH=/Users/ldx/.nvm/versions/node/v22.21.1/bin:$PATH bash system/assistant/build.sh` | PASS, APK and broker built; Android API check: 0 missing references |
+| `PATH=<worktree> bash system/assistant/build.sh` | PASS, APK and broker built; Android API check: 0 missing references |
 | `bash system/assistant/test-ime-replies-host.sh` | PASS: ImeReplyJson 23, ImeReplyError 12, ImeReplyReuse 37, ImeDraftStore 35 = 107 checks |
 | `bash system/assistant/test-native-turn-skills-host.sh` | PASS, 152 checks; real native/context/skill implementation with device/RPC fixtures |
 | `bash system/assistant/test-builtin-skill-host.sh` | PASS, 73 checks |
@@ -108,7 +108,7 @@ All final commands below passed with exit 0. Warnings were existing Kotlin/Java 
 | `bash system/assistant/test-confirmation-host.sh` | PASS: PhoneConfirmation 83, UiCardRequest 40, BackgroundQuestion 50 = 173 checks/assertions; prerequisite fixture build |
 | `bash system/notebook/test-host.sh` | PASS: Recall, VideoSource, VideoProjection and BridgeUser suites (no aggregate assertion count printed) |
 | `bash system/assistant/test-system-ai-host.sh` | PASS: ImeReplyJson 23, ImeReplyError 12, ImeReplyReuse 37, ImeDraftStore 35, SystemAi 28, UiSseStream 138; settings/Magpie/Agy/AppPermission/InvokeScope/ActionPolicy/NotebookSourceReview (incl. TikTok oEmbed)/AI-error suites also passed |
-| `python3 /Users/ldx/.codex/skills/.system/skill-creator/scripts/quick_validate.py system/assistant/assets/skills/taku-tiktok` | PASS, Skill is valid |
+| `python3 <worktree> system/assistant/assets/skills/taku-tiktok` | PASS, Skill is valid |
 | `git diff --check` | PASS |
 
 Fresh checkout needed `npm ci --ignore-scripts` in `system/agent-app` (Node 22) after first build reported missing `zod`; final build passed. Two initial test-fixture setup errors (neighbor directory creation and receipt-root selection) were fixed before the final passing runs. Skill suites and full build were rerun after the final documentation changes. No APK push was necessary for this asset-only closure; an APK alone would not update the read-only resident broker.
@@ -118,21 +118,21 @@ Fresh checkout needed `npm ci --ignore-scripts` in `system/agent-app` (Node 22) 
 These are the actual interfaces used; use the currently observed frame geometry, source identity and exact newly-created IDs. No fixed coordinates are a reusable API.
 
 ```sh
-adb -s 46080DLAQ002CU shell cmd statusbar lockscreen state
-adb -s 46080DLAQ002CU shell phone-display status
-adb -s 46080DLAQ002CU shell content call --uri content://org.agentos.assistant.open-access --method workspaces/list
-adb -s 46080DLAQ002CU shell 'content call --uri content://org.agentos.assistant.open-access --method workspaces/launch --arg '\''{"appId":"com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity"}'\'''
+adb -s <device-serial> shell cmd statusbar lockscreen state
+adb -s <device-serial> shell phone-display status
+adb -s <device-serial> shell content call --uri content://org.agentos.assistant.open-access --method workspaces/list
+adb -s <device-serial> shell 'content call --uri content://org.agentos.assistant.open-access --method workspaces/launch --arg '\''{"appId":"com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity"}'\'''
 # Above launch returns SOURCE_UNAVAILABLE on the installed build.
-adb -s 46080DLAQ002CU shell am start --display 2 -n com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity
-adb -s 46080DLAQ002CU shell input -d 2 text 'Eiffel%stower'
+adb -s <device-serial> shell am start --display 2 -n com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity
+adb -s <device-serial> shell input -d 2 text 'Eiffel%stower'
 # tap/swipe coordinates were chosen from inspected current frames.
-adb -s 46080DLAQ002CU forward tcp:62895 localabstract:taku-mirror
+adb -s <device-serial> forward tcp:62895 localabstract:taku-mirror
 # Mirror protocol: send status\n / frame\n; read 4-byte big-endian length then bytes.
 # Validate returned displayId, generation and frameSequence before using JPEG.
-adb -s 46080DLAQ002CU shell content call --uri content://org.agentos.notebook --method status
-adb -s 46080DLAQ002CU shell content call --uri content://org.agentos.notebook --method save
-adb -s 46080DLAQ002CU shell content call --uri content://org.agentos.notebook --method lists
-adb -s 46080DLAQ002CU shell content call --uri content://org.agentos.assistant.open-access --method events/status
+adb -s <device-serial> shell content call --uri content://org.agentos.notebook --method status
+adb -s <device-serial> shell content call --uri content://org.agentos.notebook --method save
+adb -s <device-serial> shell content call --uri content://org.agentos.notebook --method lists
+adb -s <device-serial> shell content call --uri content://org.agentos.assistant.open-access --method events/status
 ```
 
 Notebook `editEntry` used `{id:<created ID>,title:<temporary audit title>,appendDescription:<attributed caption evidence>,listId:"watch-later"}`. `queryEntries` used that title/list and limit 5; `recall` used that title/limit. Cleanup used `batchEntries` with only the created ID and `operation:"delete"`, then `get` required `ENTRY_NOT_FOUND`. Screenshot image bytes were read from the exact returned URI and hash-verified. No arbitrary existing entries were modified or deleted.

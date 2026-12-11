@@ -457,16 +457,4 @@ final class VideoUnderstandClient {
         }
     }
 
-    /** Host CLI entry point for verifying live video links without printing secrets. */
-    public static void main(String[] args) throws Exception {
-        if (args.length < 3) {
-            System.err.println("Usage: VideoUnderstandClient <mode:auto|extract|transcript> <url> <question> [supadataKeyFile]");
-            System.exit(2);
-        }
-        String mode = args[0], url = args[1], question = args[2];
-        String supadataKey = args.length >= 4 ? readUtf8(new File(args[3])).trim() : "";
-        Config config = supadataKey.isEmpty() ? loadConfig() : new Config(supadataKey, "", DEFAULT_GEMINI_MODEL);
-        JSONObject result = new VideoUnderstandClient().understand(url, question, mode, config);
-        System.out.println(result.toString(2));
-    }
 }
