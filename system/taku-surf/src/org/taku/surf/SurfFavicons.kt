@@ -33,7 +33,7 @@ internal class SurfFavicons private constructor(context: Context) {
     private val storeLock = Any()
     private var generation = 0
     private val negative = ConcurrentHashMap.newKeySet<String>()
-    private val inflight = mutableMapOf<String, MutableList<(Bitmap?) -> Unit>>()
+    private val inflight = mutableMapOf<Pair<String, Int>, MutableList<(Bitmap?) -> Unit>>()
     private val worker = Executors.newFixedThreadPool(4)
 
     fun getCached(urlOrHost: String?): Bitmap? {
@@ -73,31 +73,35 @@ internal class SurfFavicons private constructor(context: Context) {
             callback(null)
             return
         }
+        // Requests after a clear must not join a download from the previous generation.
+        val key = synchronized(storeLock) { host to generation }
+        val started = key.second
         val shouldFetch: Boolean
         synchronized(inflight) {
-            val listeners = inflight[host]
+            val listeners = inflight[key]
             if (listeners != null) {
                 listeners.add(callback)
                 shouldFetch = false
             } else {
-                inflight[host] = mutableListOf(callback)
+                inflight[key] = mutableListOf(callback)
                 shouldFetch = true
             }
         }
         if (!shouldFetch) return
 
-        val started = synchronized(storeLock) { generation }
         worker.execute {
-            val stored = loadFromDisk(host)
-            val bitmap = stored ?: fetchForHost(host)
+            val stored = loadFromDisk(host, started)
+            val current = synchronized(storeLock) { started == generation }
+            val bitmap = if (current) stored ?: fetchForHost(host) else null
             if (bitmap != null) {
                 keep(started, host, bitmap, cache = true, save = stored == null)
             } else {
-                negative.add(host)
+                synchronized(storeLock) { if (started == generation) negative.add(host) }
             }
-            val callbacks = synchronized(inflight) { inflight.remove(host).orEmpty() }
+            val callbacks = synchronized(inflight) { inflight.remove(key).orEmpty() }
             main.post {
-                callbacks.forEach { it(bitmap) }
+                val result = synchronized(storeLock) { if (started == generation) bitmap else null }
+                callbacks.forEach { it(result) }
             }
         }
     }
@@ -107,9 +111,13 @@ internal class SurfFavicons private constructor(context: Context) {
         synchronized(storeLock) {
             generation++
             memory.evictAll()
+            negative.clear()
+            // Delete the bounded disk cache before exposing the new generation to readers.
+            // Deferring this to the download pool lets a new load revive a pre-clear file.
+            cacheDir.listFiles()?.forEach {
+                if (!it.delete() && it.exists()) throw IOException("Could not clear site icons")
+            }
         }
-        negative.clear()
-        worker.execute { synchronized(storeLock) { cacheDir.listFiles()?.forEach { it.delete() } } }
     }
 
     /** Stores an icon obtained while [started] was the generation, unless a clear ran since. */
@@ -126,10 +134,11 @@ internal class SurfFavicons private constructor(context: Context) {
         }
     }
 
-    private fun loadFromDisk(host: String): Bitmap? {
+    private fun loadFromDisk(host: String, started: Int): Bitmap? = synchronized(storeLock) {
+        if (started != generation) return null
         val file = diskFile(host)
         if (!file.exists()) return null
-        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
     }
 
     private fun saveToDisk(host: String, bitmap: Bitmap) {
