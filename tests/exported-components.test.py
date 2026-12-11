@@ -34,6 +34,10 @@ FAIL_OPEN_PROVIDER_PATTERNS = (
 # Exact reviewed inventory of android:exported="true" components without android:permission.
 # Adding any new permissionless exported component requires an explicit security audit entry here.
 AUDITED_PERMISSIONLESS_EXPORTS = {
+    ('system/localapp-installer/AndroidManifest.xml', 'provider', '.InstallProvider'): {
+        'kind': 'provider',
+        'source': 'system/localapp-installer/src/org/agentos/localinstaller/InstallProvider.java',
+    },
     ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.menuscan.MenuCaptureProvider'): {
         'kind': 'taku_home_provider',
         'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/menuscan/MenuCaptureProvider.kt',
@@ -273,7 +277,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 31)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 32)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):

@@ -2,7 +2,7 @@
 
 The development ROM installs the manifest, Java sources, web template and build
 scripts under `/system_ext/etc/taku/app-kit`. Run the menu builder from an
-Android shell with permission to read the input and install for the active user.
+owner-user system Agent with access to the input.
 
 For a lightweight ordering experience, prefer an available Web or Mini-App shell.
 The fixed native template serves requests for a separately installed APK or
@@ -13,16 +13,16 @@ kit=/system_ext/etc/taku/app-kit
 sh "$kit/menu-app/build.sh" --check-env && sh "$kit/menu-app/build.sh" /path/to/menu.json
 ```
 
-Preflight checks the ROM template, device signing files and complete toolchain inventory,
-then runs the verified `aapt2 version` in the caller's execution context. Exit 0 prints
+Preflight checks the ROM template, the system installer and complete toolchain inventory,
+then runs the ROM `aapt2 version` in the caller's execution context. Exit 0 prints
 `APP_KIT_STATUS=ready` and the verified slot. Exit 69 indicates missing or invalid build
-files, 78 missing signing files, 77 denied execution, 70 a native tool failure and 75 a
+files, 78 an unavailable installer, 77 denied execution, 70 a native tool failure and 75 a
 lock conflict. Exit 2 indicates invalid arguments or an unsupported path override.
 See the [native toolchain instructions](../README.md#install-the-compiler-on-demand)
 for development provisioning. Execution requires Android API 36+.
 
 On a successful build, stdout contains one line of the form
-`taku-menu-app:org.agentos.generated.menu.m` followed by 32 lowercase hexadecimal
+`taku-menu-app:org.agentos.localapp.menu.m` followed by 32 lowercase hexadecimal
 digits. The script checks that the package is installed and exposes the Chat
 launch action before emitting this receipt. The app stays closed. Validation
 and build failures exit nonzero and send diagnostics to stderr.

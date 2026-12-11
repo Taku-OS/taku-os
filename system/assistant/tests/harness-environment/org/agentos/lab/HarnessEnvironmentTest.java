@@ -24,7 +24,7 @@ public final class HarnessEnvironmentTest {
         Files.write(enforce.toPath(), "1".getBytes(StandardCharsets.US_ASCII));
         JSONObject ok = HarnessEnvironment.collect(new JSONObject().put("omitAppCatalog", true));
         check(ok.getJSONObject("capabilities").getString("globalSelinux").equals("Enforcing"), "1 is Enforcing");
-        check(!ok.getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"), "Broker cannot promise worker execution on enforcing images");
+        check(ok.getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"), "Enforcing images probe the ROM tools");
         check(ok.getJSONObject("os").getString("distribution").equals("LineageOS"), "Lineage version is read");
         check(!TaskBroker.commands.contains("/system/bin/getenforce"), "Enforcement is read in process, not by forking getenforce");
 

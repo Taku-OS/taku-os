@@ -98,7 +98,7 @@ test('completed empty native output cannot leave a spinner', () => {
 });
 
 test('an installed menu app card settles a reply even when there is no visible answer text', () => {
-  const packageName = `org.agentos.generated.menu.m${'01'.repeat(16)}`;
+  const packageName = `org.agentos.localapp.menu.m${'01'.repeat(16)}`;
   const receipt = {...reply(`taku-menu-app:${packageName}`), phase: 'final_answer'};
   const view = session([turn([user(), receipt], 'completed')]);
   const submission = reconcileOptimisticSubmission(begin(), view, 200);

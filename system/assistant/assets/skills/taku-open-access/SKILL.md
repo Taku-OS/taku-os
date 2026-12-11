@@ -27,6 +27,17 @@ taku_call() {
 
 Check the JSON in `Bundle.result` for `ok` before using `result`. Error shape varies by provider (`code,message` or `error`). If a mutation's reply is lost, read back state or the receipt before retrying. Root, system and ADB shell (UID 0/1000/2000) and trusted platform-signed components pass the ordinary app permission check. Operation-specific user, state and caller requirements still apply. Where App Permission Center policy applies, ordinary third-party apps use `$Q` (default `deny`). App callers may need the provider authorities in manifest `<queries>`. See [Taku system AI settings](../taku-system-ai-settings/SKILL.md) for permissions, model routing, usage and Jev settings, and [Taku Island](../taku-island/SKILL.md) for the SystemUI interface.
 
+Local app installation under `org.agentos.localapp.*` uses the same installer for root
+(UID 0), the system Agent (UID 1000), ADB shell (UID 2000), and platform-signed components.
+Each request still requires approval for the exact APK. Ordinary apps are denied with
+`SecurityException: Untrusted installer caller`; `LocalAppCli` exits 1 on rejection.
+Check access with `content call --uri content://org.agentos.localinstaller --method check`.
+Submit an aligned unsigned APK with
+`CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli /data/local/tmp/app.apk`.
+The framework rejects direct `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
+use the shared installer above to preserve signing, policy validation, and approval.
+
 ### Open-access permission boundary
 
 On `$D`, third-party callers need an explicit `taku.root` grant for `manageAssistant`
