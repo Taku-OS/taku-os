@@ -1,3 +1,7 @@
+# Draft follow-up: staged IME drafts
+
+This draft restores only the staged-draft feature split from PR #177 at the maintainer request. Do not merge until the existing ROM signing key has signed the new IME APK, rom-input-lock.json has been refreshed, and the real IME preview/copy/insert/clear flow has passed isolated-device validation. The current lock intentionally remains unchanged and is not source-matched to the new patch.
+
 # Split update — 2026-12-11
 
 At maintainer request, staged IME drafts have been removed from PR #177 and preserved for a separate draft PR. The original signing and IME device-acceptance blockers below apply to that follow-up only. This PR retains TikTok public metadata lookup, cloud video understanding, and the workflow skill; its preinstalled instructions now describe manual composer handoff without the unshipped draft tools. The production debug main entry point was removed and the original device evidence was redacted. No production IME source or APK pin changes remain.
