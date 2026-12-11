@@ -151,9 +151,52 @@ fun main() {
     JSONObject().put("task_id", "t-000001").put("kind", "execute_motion").put("status", "done").put("outcome", outcome).put("ok", ok)
       .put("steps_completed", 3).put("steps_total", 3).put("plan_summary", "turn, drive, turn").put("state", state)
   val arrived = RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task("arrived", true))
-  check(arrived.follow == RobotProtocol.Follow.Move && arrived.output.getBoolean("ok") && arrived.output.getString("outcome") == "arrived" &&
+  check(arrived.follow == RobotProtocol.Follow.Move && arrived.output.getBoolean("ok") && arrived.output.getString("outcome") == RobotProtocol.MOTION_DONE &&
     !arrived.output.has("code") && arrived.output.getString("next") == RobotProtocol.NEXT_MOVE && arrived.output.getInt("steps_total") == 3) { "arrived: ${arrived.output}" }
+  // CON-635: the gateway's `arrived` only says the planned steps ran (a held-back MOZI included). The model never reads that word for a walk,
+  // and whether MOZI is at the goal is the picture's call, with a short step or an honest "not quite" when the picture cannot tell.
+  check("arrived" !in arrived.output.toString().replace("Do not claim MOZI arrived", "")) { "no 'arrived' in a walk's result: ${arrived.output}" }
+  check(RobotProtocol.NEXT_MOVE.let { "does not mean the goal is reached" in it && "picture" in it && "15-30 cm" in it && "cannot see clearly" in it }) { "next: ${RobotProtocol.NEXT_MOVE}" }
+  check(RobotProtocol.INSTRUCTIONS.let { "Arrival is judged from the picture alone" in it && "outcome motion_done only means the commanded steps were executed" in it &&
+    "never that the goal is reached" in it && "A blocked or timeout result is described the same way" in it }) { "the rules say arrival is the picture's" }
+  check(RobotProtocol.taskResult(RobotProtocol.RECOVER, task("recovered", true)).output.getString("outcome") == "recovered" &&
+    RobotProtocol.taskResult(RobotProtocol.PLAY_MOTION, task("finished", true)).output.getString("outcome") == "finished" &&
+    RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task("blocked", false)).output.getString("outcome") == "blocked") { "only a walk's arrived is renamed" }
+  for(outcome in listOf("blocked", "timeout", "failed")) RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task(outcome, false)).output.let { out ->
+    check(out.getString("next").let { "picture" in it && ("never means MOZI arrived" in it || "did not get as far as commanded" in it) }) { "$outcome is told from the picture, not as an arrival: $out" }
+  }
   check(arrived.output.getJSONObject("state").keySet() == setOf("mozi_mode", "is_moving", "fallen")) { "only useful state reaches the model: ${arrived.output}" }
+  // CON635-M1: the real gateway also leaves `nav_status: arrived` in its state after a walk (18 of 18 walk results in the evaluation), and every
+  // later state says so until the next motion. The model-facing copy says motion_done on every path; the gateway's own state is not touched.
+  run {
+    val gatewayState = { JSONObject().put("mozi_mode", "STAND").put("is_moving", false).put("fallen", false).put("vision_only", true).put("nav_status", "arrived").put("stop_epoch", 9) }
+    val raw = gatewayState()
+    val walk = task("arrived", true, raw)
+    val sync = RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, walk)
+    val late = RobotProtocol.late(RobotProtocol.EXECUTE_MOTION, walk, raw).result
+    val seen = linkedMapOf(
+      "walk result" to sync.output,
+      "late walk result" to late.output,
+      "late, no task record" to RobotProtocol.late(RobotProtocol.EXECUTE_MOTION, null, raw).result.output,
+      "late routine, no task record" to RobotProtocol.late(RobotProtocol.PLAY_MOTION, null, raw).result.output,
+      "gesture" to RobotProtocol.done(RobotProtocol.GESTURE, raw).output,
+      "stop" to RobotProtocol.done(RobotProtocol.STOP, raw).output,
+      "failure" to RobotProtocol.failure(RobotProtocol.EXECUTE_MOTION, RobotCodes.REJECTED, "busy", raw).output,
+      "stopped at robot" to RobotProtocol.stoppedAtRobot(RobotProtocol.EXECUTE_MOTION, raw, ended = true).output,
+      "stopped while running" to RobotProtocol.stoppedWhileRunning(RobotProtocol.EXECUTE_MOTION, RobotProtocol.STOPPED_BY_USER, raw).output)
+    for(outcome in listOf("blocked", "timeout", "failed", "fallen", "recovered", "finished", "superseded_by_stop"))
+      seen["$outcome result"] = RobotProtocol.taskResult(if(outcome == "recovered") RobotProtocol.RECOVER else if(outcome == "finished") RobotProtocol.PLAY_MOTION else RobotProtocol.EXECUTE_MOTION,
+        task(outcome, outcome in setOf("recovered", "finished"), gatewayState())).output
+    for((name, out) in seen) check(out.getJSONObject("state").getString("nav_status") == RobotProtocol.MOTION_DONE && "\"nav_status\":\"arrived\"" !in out.toString()) { "$name: the model reads motion_done: $out" }
+    val wire = listOf(MossWireProtocol.toolOutput("c-1", sync.output), GeminiRobotWire.response("c-1", RobotProtocol.EXECUTE_MOTION, sync.output, true).toString(),
+      RobotProtocol.lateNote(late), RobotProtocol.lateCue(late), GeminiRobotWire.turn(RobotProtocol.lateCue(late), listOf(RobotProtocol.lateNote(late))).toString())
+    for(frame in wire) check(!Regex("""nav_status\\*"\s*:\s*\\*"arrived""").containsMatchIn(frame) && "motion_done" in frame) { "on the wire too: $frame" }
+    check(raw.toString() == gatewayState().toString()) { "the gateway's own state is unchanged: $raw" }
+    check(sync.follow == RobotProtocol.Follow.Move && sync.output.getString("next") == RobotProtocol.NEXT_MOVE) { "the decision still reads the gateway's state" }
+    // Other nav values pass through as they are; the watchdog's is still recognised from the raw state.
+    for(nav in listOf("idle", "moving", "blocked", "watchdog_stopped")) check(RobotProtocol.state(gatewayState().put("nav_status", nav))!!.getString("nav_status") == nav) { "$nav passes" }
+    check(RobotProtocol.late(RobotProtocol.EXECUTE_MOTION, null, gatewayState().put("nav_status", "watchdog_stopped")).result.output.getString("outcome") == "watchdog_stopped") { "watchdog still read" }
+  }
   val fell = RobotProtocol.taskResult(RobotProtocol.EXECUTE_MOTION, task("fallen", false, JSONObject().put("mozi_mode", "FALLEN").put("fallen", true)))
   check(fell.follow == RobotProtocol.Follow.Recover && !fell.output.getBoolean("ok") && fell.output.getString("code") == RobotCodes.NOT_READY &&
     "robot_recover" in fell.output.getString("next")) { "fallen: ${fell.output}" }
