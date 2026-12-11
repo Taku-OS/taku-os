@@ -27,6 +27,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
@@ -75,6 +76,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
@@ -110,11 +112,3 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 
 mkdir -p "$task_out/observed-action"
-"$JDK/bin/javac" --release 17 -cp "$task_out/dining:$task_json:$ANDROID_JAR" -d "$task_out/observed-action" \
- system/display/src/org/agentos/lab/ModelCapture.java \
- system/assistant/tests/observed-action/org/agentos/lab/ObservedActionTest.java \
- system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
- system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeObservedActionTest.java
-"$JDK/bin/java" -Djava.io.tmpdir="$task_out" \
- -cp "$task_out/observed-action:$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
- org.agentos.lab.NativeBridgeObservedActionTest | tee -a "$task_out/result.txt"

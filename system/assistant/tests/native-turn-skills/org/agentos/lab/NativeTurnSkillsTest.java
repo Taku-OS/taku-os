@@ -20,7 +20,7 @@ public final class NativeTurnSkillsTest {
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS);
+            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -42,7 +42,7 @@ public final class NativeTurnSkillsTest {
         unsafe.putObject(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), home);
     }
     private static String document(String name) throws IOException {
-        if (name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)) {
+        if (name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS) || name.equals("taku-calendar")) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";

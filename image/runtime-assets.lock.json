@@ -90,17 +90,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66389378,
-      "sha256": "b3764bda5a1f74e5ca5bbecc81399ad15c0d56cbef31d61272e6dc6519422636",
+      "sha256": "475395bc43a340bdc62f3211c0489f47c3e7da8bc3fc4154ee5d14f058acbcf3",
       "package": "org.agentos.agent",
-      "versionCode": 58,
-      "versionName": "0.5.45",
+      "versionCode": 59,
+      "versionName": "0.5.46",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "af5a8773ee719c7d60bfea50f6a4d919d08bf6c4",
+      "sourceCommit": "ce9ad0bd2cdcb3b853ed91709b1164886388cf76",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "f7fd2237a9ff598cb63a1ecd7d9cc71fbcc312eef9d5cc703313e984f25afb86",
+        "system/agent-app/app.json": "a4b4344d9775876dbc4f6ebd64d435ad62be58904ed57bf6a95a11f7cbb40605",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
         "system/agent-app/metro.config.js": "52d8cdc543a4f606a479c1b684f0060c45d8adb8ed69ea58cfd10e03207b67c3",
@@ -625,7 +625,7 @@
         "system/agent-app/src/chat/useMotionAllowed.ts": "d7aabd30393955de69d55f19bac3da69703707a39d1d21227cf5fd721ba22aca",
         "system/agent-app/src/chat/useVoiceChatFocus.ts": "f411488eb7d24bf25d9009345c7a0f0ce9fcb5673cf302f4acb21ca4b754ec5f",
         "system/agent-app/src/chat/workStatus.ts": "ba8aed58ba3de8135d2225c6d1e7df39b6072b338dc6742cd4178052e85a2398",
-        "system/agent-app/src/components/AgentChatScreen.tsx": "52957287670c60b58f116795bcc5b500d6af7cc672a512decb6d2409cf7ccb40",
+        "system/agent-app/src/components/AgentChatScreen.tsx": "fe4ba4e1b2eaac8903bbc375d08f966bbb08b94f4658e4d06a22c63644477a23",
         "system/agent-app/src/components/AppPermissionsScreen.tsx": "ba5da0df7b75e556128960483969fff4dfb0568cc0e6201719a7b99a8cf30277",
         "system/agent-app/src/components/AssistantSuggestionScreen.tsx": "3d5a37021426d8d976e8f371cec8b74840dc769acc437f34bedcbfe9d95dbdb9",
         "system/agent-app/src/components/DictationBar.tsx": "9d871c9eda9747ee023d9cf892f1a2b8009780d565849cfbcc743fb1d269a7f1",
@@ -735,7 +735,7 @@
         "system/agent-app/src/model/singleChat.ts": "d70bb29bd8fd4f210c591250d8b46c3a685269aaea24e2ee17d2759e3a2d87cb",
         "system/agent-app/src/model/sourceNotice.ts": "82d71f90674fa31ab3c83189504a902cef0aa2488df489eba9db8883f3ffb8b8",
         "system/agent-app/src/model/taskMessage.ts": "961b89c1395900929955830c3465c3ed1364754483fe8a72ce34449092cb4af1",
-        "system/agent-app/src/model/taskStatus.ts": "c0f5e391e9789c7576ce560cb16ae611675d2f7741d787b9dd09c0ad2ada7d75",
+        "system/agent-app/src/model/taskStatus.ts": "4fab0de1738911d8180219caa704187dd7a4bce4b34eb8163590b9b418207bcc",
         "system/agent-app/src/model/turnError.ts": "e0abb73225451a2a7721b0b1ed6eb46d7be3714ef3d36e335e47c690c8fe056b",
         "system/agent-app/src/model/workspaces.ts": "4407bfe75e29e23299ef057be12f67380940dd8e6637b9ef1528310c991684ba",
         "system/agent-app/src/native/EdgeBlur.tsx": "f054a7b4d6e6cc3404eb4856fef999b5b993a6b8852d87682dd2603d5633fced",
@@ -854,11 +854,11 @@
         "system/tryon/contract/org/taku/cosplay/api/CosplayContract.java": "6f8912c0e55bfb80ed6a72b267603af0efc1b0d57fc743b3415aabace139fb62",
         "system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java": "ce6299508700e912710583da1a32aa67e1b6e748adbe15a1237a3458996550d4"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.45-code58-af5a8773/TakuAgent-0.5.45-code58-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.46-code59-ce9ad0bd/TakuAgent-0.5.46-code59-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.45-code58-af5a8773",
-        "asset": "TakuAgent-0.5.45-code58-arm64.apk"
+        "tag": "agent-ui-0.5.46-code59-ce9ad0bd",
+        "asset": "TakuAgent-0.5.46-code59-arm64.apk"
       }
     }
   ],
