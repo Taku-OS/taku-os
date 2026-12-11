@@ -422,8 +422,12 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     private void prepareExecution(String method, JSONObject params) throws Exception {
-        if (method.equals("mcpServer/tool/call") && params != null)
-            NativeBridge.requireDirectMcpPermission(params);
+        if (method.equals("mcpServer/tool/call") && params != null) {
+            try (CleanupWork.Held held = NativeBridge.lock()) {
+                BuiltinMcpConfig.requireDirectCallPermission(params.optString("server"),
+                        NativeBridge.phonePermissions.get(params.optString("threadId")));
+            }
+        }
         if (WorkspaceAdmissions.execution(method) && params != null
                 && SessionRemovalRuntime.pending(params.optString("threadId"))) throw new IOException("SCREEN_SESSION_REMOVING");
         if (method.equals("turn/start") || method.equals("turn/steer") || method.equals("thread/realtime/start")) {

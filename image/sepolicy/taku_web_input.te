@@ -9,6 +9,7 @@ binder_call(system_server, taku_web_input)
 # Android's accessibility node client hands the app a result callback. Keep this
 # one-way rule on the helper and grant no app access to its inherited pipes.
 allow untrusted_app_all taku_web_input:binder call;
+allow taku_web_input taku_broker:fd use;
 allow taku_web_input taku_broker:fifo_file { getattr read write };
 allow taku_broker taku_web_input:process { signal sigkill };
 allow taku_web_input {
@@ -37,5 +38,5 @@ allow taku_web_input proc_meminfo:file r_file_perms;
 allow taku_web_input tmpfs:file rw_file_perms;
 dontaudit taku_web_input tmpfs:file execute;
 
-neverallow taku_web_input taku_secret_file:{ dir file lnk_file sock_file fifo_file } *;
+neverallow taku_web_input { taku_secret_file taku_data_file }:{ dir file lnk_file sock_file fifo_file } *;
 neverallow taku_web_input { taku_broker taku_system_app }:unix_stream_socket connectto;

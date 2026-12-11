@@ -115,7 +115,7 @@ class SepolicyContractTests(unittest.TestCase):
         isolated = self.read_te('taku_web_input.te')
         self.assertIn('domain_auto_trans(taku_broker, taku_web_input_exec, taku_web_input)', isolated)
         self.assertIn('allow untrusted_app_all taku_web_input:binder call;', isolated)
-        self.assertIn('neverallow taku_web_input taku_secret_file:', isolated)
+        self.assertIn('neverallow taku_web_input { taku_secret_file taku_data_file }:', isolated)
         self.assertIn('neverallow taku_web_input { taku_broker taku_system_app }:unix_stream_socket connectto;', isolated)
         self.assertNotIn('net_domain(taku_web_input)', isolated)
         self.assertIn('taku-web-input', (ROOT / 'image/core/taku-core.mk').read_text())

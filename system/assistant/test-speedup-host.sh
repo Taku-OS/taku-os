@@ -14,7 +14,7 @@ for test in ScreenScreenshotWindowTest BuiltinMcpConfigTest; do
  "$JDK/bin/java" -cp "$output/classes:$output/json.jar" "org.agentos.lab.$test"
 done
 python3 - <<'PY'
-import json, pathlib
+import json, pathlib, subprocess
 root=pathlib.Path('system/assistant')
 skill=(root/'assets/skills/taku-higgsfield/SKILL.md').read_text()
 assert 'notLoggedIn' in skill and 'codex mcp login higgsfield' in skill
@@ -31,5 +31,15 @@ assert "--proto '=https'" in photo and '--max-redirs 0' in photo
 assert 'https://upload.higgsfield.ai/*' in photo and '/data/local/agentos/work/candidate-' not in skill
 assert photo.index('rm -- "$staged"') < photo.index('content read ')
 assert 'photo.sh preview' in skill and 'photo.sh upload' in skill
-print('Speedup instruction contracts: passed')
+helper = root/'assets/skills/taku-higgsfield/photo.sh'
+for url in (
+    'http://upload.higgsfield.ai/object',
+    'https://upload.higgsfield.ai.invalid/object',
+    'https://upload.higgsfield.ai@untrusted.invalid/object',
+    'https://upload.higgsfield.ai:8443/object',
+):
+    outcome = subprocess.run(['bash', helper, 'upload', '0', '1', '5', 'image/png'],
+                             input=url+'\n', text=True, capture_output=True, timeout=5)
+    assert outcome.returncode != 0 and outcome.stderr.strip() == 'HIGGSFIELD_UPLOAD_HOST_UNRECOGNIZED'
+print('Speedup instruction and upload destination contracts: passed')
 PY
