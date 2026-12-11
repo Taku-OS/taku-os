@@ -11,6 +11,9 @@ trap 'rm -rf "$task_out"' EXIT
 # Only the native transport, unrelated phone endpoints, and host filesystem are adapters.
 # NativeBridge, all three field filters, and PhoneSubAgents are production sources.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
+ system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
+ system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
+ system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
