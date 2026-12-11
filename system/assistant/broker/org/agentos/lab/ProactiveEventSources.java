@@ -29,28 +29,29 @@ final class ProactiveEventSources {
     static final String NOTIFICATION = "notification", LOCATION_ARRIVAL = "location_arrival", CALENDAR = "calendar",
             SUBAGENT = "subagent", MEMORY_NUDGE = "memory_nudge";
     /** Android device sources, observed by the Assistant app (system UID) and published in process order. */
-    static final String SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
+    static final String ALBUM_PHOTO = "album_photo", SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
             MISSED_CALL = "missed_call";
     /** Every first-party source, in the order `events/status` lists them. */
     static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL};
+            ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
             ASSISTANT_APP = "org.agentos.assistant", PROACTIVITY_APP = "org.agentos.proactivity";
 
     /** Source -> the only producer identities allowed to publish it. Identity comes from the integration layer. */
-    static final Map<String, Set<String>> PRODUCERS = Map.of(
-            NOTIFICATION, Set.of(MEMORY_APP),
-            LOCATION_ARRIVAL, Set.of(ARRIVAL_APP),
-            CALENDAR, Set.of(ASSISTANT_APP),
-            SUBAGENT, Set.of(BROKER),
-            MEMORY_NUDGE, Set.of(MEMORY_APP, PROACTIVITY_APP),
-            SCREENSHOT, Set.of(ASSISTANT_APP),
-            FILE_DOWNLOAD, Set.of(ASSISTANT_APP),
-            SMS, Set.of(ASSISTANT_APP),
-            DEVICE_CONTEXT, Set.of(ASSISTANT_APP),
-            MISSED_CALL, Set.of(ASSISTANT_APP));
+    static final Map<String, Set<String>> PRODUCERS = Map.ofEntries(
+            Map.entry(NOTIFICATION, Set.of(MEMORY_APP)),
+            Map.entry(LOCATION_ARRIVAL, Set.of(ARRIVAL_APP)),
+            Map.entry(CALENDAR, Set.of(ASSISTANT_APP)),
+            Map.entry(SUBAGENT, Set.of(BROKER)),
+            Map.entry(MEMORY_NUDGE, Set.of(MEMORY_APP, PROACTIVITY_APP)),
+            Map.entry(ALBUM_PHOTO, Set.of(ASSISTANT_APP)),
+            Map.entry(SCREENSHOT, Set.of(ASSISTANT_APP)),
+            Map.entry(FILE_DOWNLOAD, Set.of(ASSISTANT_APP)),
+            Map.entry(SMS, Set.of(ASSISTANT_APP)),
+            Map.entry(DEVICE_CONTEXT, Set.of(ASSISTANT_APP)),
+            Map.entry(MISSED_CALL, Set.of(ASSISTANT_APP)));
 
     /**
      * Sources that carry other apps' messages or the user's whereabouts, schedule and memory. Only the
@@ -58,7 +59,7 @@ final class ProactiveEventSources {
      * user's notifications. `subagent` reports the assistant's own tasks and stays open to agents.
      */
     static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL);
+            ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL);
 
     /**
      * Sources whose bindings may carry sender selectors ({@code allowSenders}, {@code allowPatterns},
@@ -150,6 +151,7 @@ final class ProactiveEventSources {
             case CALENDAR: event = calendar(in, now); break;
             case MEMORY_NUDGE: event = nudge(producer, in); break;
             case SCREENSHOT: event = screenshot(in); break;
+            case ALBUM_PHOTO: event = albumPhoto(in); break;
             case FILE_DOWNLOAD: event = download(in); break;
             case SMS: event = sms(in); break;
             case MISSED_CALL: event = missedCall(in); break;
@@ -315,6 +317,24 @@ final class ProactiveEventSources {
         String appLabel = clip(in.optString("appLabel"), MAX_NAME, false);
         if (!appLabel.isEmpty()) payload.put("appLabel", appLabel);
         return new Normalized(appKnown ? app : "unknown_app", "shot:" + mediaId, payload, null, null);
+    }
+
+    /** New finished non-screenshot images, metadata only. User-granted, private and loop guarded. */
+    static Normalized albumPhoto(JSONObject in) throws Exception {
+        long id = in.optLong("mediaId", -1);
+        if (id <= 0) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        if (in.optBoolean("pending")) return Normalized.skip("pending");
+        String path = in.optString("relativePath"), owner = in.optString("ownerPackage");
+        if (path.toLowerCase(Locale.ROOT).contains("screenshots")) return Normalized.skip("screenshot");
+        if (takuPackage(owner)) return Normalized.skip("taku_self");
+        if (SensitiveAppPolicy.isSensitivePackage(owner)) return Normalized.skip("sensitive_app");
+        JSONObject payload = new JSONObject().put("mediaId", id).put("uri", "content://media/external/images/media/" + id)
+                .put("displayName", clip(in.optString("displayName"), MAX_NAME, false)).put("relativePath", clip(path, MAX_NAME, false))
+                .put("takenAt", in.optLong("takenAt")).put("width", Math.max(0, in.optInt("width")))
+                .put("height", Math.max(0, in.optInt("height"))).put("sizeBytes", Math.max(0, in.optLong("sizeBytes")))
+                .put("ownerPackage", clip(owner, MAX_NAME, false));
+        return new Normalized(path.toLowerCase(Locale.ROOT).startsWith("dcim/camera/") ? "camera" : "album",
+                "photo:" + id, payload, null, null);
     }
 
     // ---------------------------------------------------------------- file download

@@ -87,3 +87,5 @@ These are the engineering docs for this repository. For user-facing installation
 - [PR #140 merged-main verification](reviews/character-tryon-pr140-2026-12-10/README.md): Character CR fixes, Home session ownership, device probes and APK pin
 
 - [PR #170 merged-main review](reviews/calendar-pr170-2026-12-10/README.md): calendar account boundary, isolated emulator checks and APK pin
+- [PR #165 merged-main review](reviews/higgsfield-pr165-2026-12-10/README.md): media delivery ownership, manual checks and isolated emulator receipts
+- [Boot animation emulator acceptance](reviews/boot-animation-2026-12-10/README.md): cloud build, real cold-boot screenshots and remaining setup-wizard issue.

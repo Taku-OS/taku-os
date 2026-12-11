@@ -4,10 +4,10 @@
 
 Universal CalendarContract provider and broker tool implemented on `origin/main` baseline
 `f04b3452e` (`feat/calendar-p0-closure`). Worktree:
-`/Users/ldx/.t3/worktrees/taku-os/t3-a3145396-85be4f03787d7c33`.
+`<worktree>`.
 No other worktree modified; no push performed. Commit SHA is recorded in the final handoff.
 
-Device: Pixel 9 `46080DLAQ002CU`, `TakuOS1.4.2-20261206103920`, production/non-root ADB.
+Device: Pixel 9 `<device-serial>`, `TakuOS1.4.2-20261206103920`, production/non-root ADB.
 Assistant versionCode 92 deployed with the existing development signature, preserved app data,
 backup and installed-APK readback. The system broker was not replaced or remounted.
 
@@ -60,7 +60,7 @@ Commands run from the worktree root unless stated otherwise:
 
 | Command | Final result |
 | --- | --- |
-| `PATH=/Users/ldx/.nvm/versions/node/v22.21.1/bin:$PATH bash system/assistant/build.sh` | PASS APK + broker; Android API check: 0 missing references |
+| `PATH=<worktree>:$PATH bash system/assistant/build.sh` | PASS APK + broker; Android API check: 0 missing references |
 | `bash system/assistant/test-proactive-events-host.sh` | PASS 592 checks: bus 121, events 67, sources 123, native sources 189, window 92 |
 | `bash system/assistant/test-native-turn-skills-host.sh` | PASS 144 checks, including real bundled calendar skill installation/loading |
 | `bash system/assistant/test-builtin-skill-host.sh` | PASS 73 checks, including calendar content upgrade/local-edit protection |
@@ -79,8 +79,8 @@ all three writes are blocked in read-only mode and require approval in ask mode;
 Deployment command (final backup path):
 
 ```sh
-PATH=/Users/ldx/.nvm/versions/node/v22.21.1/bin:$PATH \
-  python3 scripts/push-l3-apk.py assistant --serial 46080DLAQ002CU \
+PATH=<worktree>:$PATH \
+  python3 scripts/push-l3-apk.py assistant --serial <device-serial> \
   --backup-dir "$PWD/out/calendar-pixel-backup-final"
 ```
 
@@ -90,7 +90,7 @@ app data preserved, pulls the installed APK, and confirms versionCode 92 and its
 Earlier backups from the debugging deployments remain only in ignored `out/`.
 
 ```sh
-bash system/assistant/test-calendar-device.sh 46080DLAQ002CU --allow-synthetic-calendar-writes
+bash system/assistant/test-calendar-device.sh <device-serial> --allow-synthetic-calendar-writes
 ```
 
 This compiles a tiny acceptance runner, stages the compiled production broker and runner under a
