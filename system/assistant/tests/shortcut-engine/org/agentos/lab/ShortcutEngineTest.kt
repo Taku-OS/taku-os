@@ -47,6 +47,7 @@ object ShortcutEngineTest {
         testCompileGoalReportsAiFailure()
         testVaultPlaceholdersOnlyFromTemplate()
         testVaultScrubberAndDisplayParsing()
+        testHttpDestinationAddresses()
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -2346,6 +2347,33 @@ object ShortcutEngineTest {
             check(PhoneVault.topPackageIn(dump, 1) == "com.target.app", "Display 1 must not match display 10")
             check(PhoneVault.topPackageIn(dump, 10) == "com.other.app", "Display 10 resolves its own app")
             check(PhoneVault.topPackageIn(dump, 12) == null, "An absent display has no app")
+        }
+
+    private fun testHttpDestinationAddresses() =
+        runTest("Shortcut HTTP checks every resolved address, including mapped IPv4 and loopback for Vault") {
+            fun ip(text: String) = java.net.InetAddress.getByName(text)
+            for (blocked in listOf(
+                "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "0.0.0.0",
+                "198.18.0.1", "203.0.113.5", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fd00::1",
+                "::ffff:10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "ff02::1",
+            )) {
+                check(!ShortcutNetGuard.isPublic(ip(blocked)), "$blocked must not count as public")
+            }
+            for (public in listOf("93.184.216.34", "8.8.8.8", "2606:4700::1111", "64:ff9b::808:808")) {
+                check(ShortcutNetGuard.isPublic(ip(public)), "$public is public")
+            }
+            // One private answer among public ones is enough to refuse (DNS rebinding).
+            expectCode("ADDRESS_NOT_ALLOWED") {
+                ShortcutNetGuard.check("https://rebind.example/x", allowLoopback = true) { listOf(ip("93.184.216.34"), ip("10.0.0.5")) }
+            }
+            expectCode("ADDRESS_NOT_ALLOWED") {
+                ShortcutNetGuard.check("https://[::ffff:192.168.0.1]/", allowLoopback = true) { listOf(ip(it)) }
+            }
+            ShortcutNetGuard.check("https://api.example.com/x", allowLoopback = false) { listOf(ip("93.184.216.34")) }
+            ShortcutNetGuard.check("http://127.0.0.1:8080/a", allowLoopback = true) { throw AssertionError("loopback name is not resolved") }
+            expectCode("ADDRESS_NOT_ALLOWED") {
+                ShortcutNetGuard.check("http://localhost/a", allowLoopback = false) { listOf(ip("127.0.0.1")) }
+            }
         }
 
     private fun flow(title: String, vararg steps: JSONObject): JSONObject = JSONObject()

@@ -463,6 +463,8 @@ internal object ShortcutEngineOnDevice {
             var conn: java.net.HttpURLConnection
             while (true) {
                 if (!ShortcutFlow.isAllowedHttpUrl(currentUrl)) throw IOException("INVALID_ARGUMENT")
+                // Resolve and check every address before each hop; Vault requests never go to loopback.
+                ShortcutNetGuard.check(currentUrl, allowLoopback = allowedRedirectHosts == null)
                 if (allowedRedirectHosts != null) {
                     val hopHost = try { java.net.URI(currentUrl.trim()).host?.lowercase(java.util.Locale.US) } catch (_: Exception) { null }
                     if (hopHost == null || hopHost !in allowedRedirectHosts) throw IOException("HOST_NOT_ALLOWED")
@@ -494,7 +496,7 @@ internal object ShortcutEngineOnDevice {
                     currentUrl = java.net.URI(currentUrl.trim()).resolve(location.trim()).toString()
                 } catch (e: IOException) {
                     conn.disconnect()
-                    throw if (e.message == "INVALID_ARGUMENT" || e.message == "HOST_NOT_ALLOWED" || e.message == "HTTPS_REQUIRED") e else IOException("HTTP_FAILED", e)
+                    throw if (e.message == "INVALID_ARGUMENT" || e.message == "HOST_NOT_ALLOWED" || e.message == "HTTPS_REQUIRED" || e.message == "ADDRESS_NOT_ALLOWED") e else IOException("HTTP_FAILED", e)
                 } catch (e: Exception) {
                     conn.disconnect()
                     throw IOException("HTTP_FAILED", e)

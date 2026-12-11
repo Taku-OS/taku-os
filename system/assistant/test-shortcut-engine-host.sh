@@ -29,6 +29,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt \
   system/assistant/broker/org/agentos/lab/ShortcutStore.kt \
   system/assistant/broker/org/agentos/lab/ShortcutEngine.kt \
+  system/assistant/broker/org/agentos/lab/ShortcutNetGuard.kt \
   system/assistant/broker/org/agentos/lab/PhoneVault.kt \
   system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
   system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \

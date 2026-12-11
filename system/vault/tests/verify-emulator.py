@@ -107,6 +107,47 @@ def await_confirmation(confirmation_id, as_root=False):
     return content_call('confirmations/await', {'confirmationId': confirmation_id, 'waitMs': 8000}, as_root=as_root)
 
 
+# Random identifiers and times can contain a short secret's digits by chance (a 3-digit CVV
+# inside an eventId), so they are not searched; field names and other keys are not values.
+NON_SECRET_KEYS = {
+    'eventId', 'vaultId', 'confirmationId', 'grantNonce', 'documentId', 'targetId', 'sessionId',
+    'timestampMs', 'createdAtMs', 'updatedAtMs', 'lastUsedAtMs', 'approvedAtMs', 'expiresAtMs',
+}
+
+
+def string_values(node, key=None):
+    """Every string value in a decoded JSON response, skipping identifier and time fields."""
+    if key in NON_SECRET_KEYS:
+        return
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from string_values(v, k)
+    elif isinstance(node, list):
+        for v in node:
+            yield from string_values(v, key)
+    elif isinstance(node, str):
+        yield node
+
+
+def assert_no_secrets(response, secrets, where):
+    """No secret value appears in any string value. Short secrets (a CVV) must match as a whole
+    token, so they are not found inside unrelated longer numbers or words."""
+    for value in string_values(response):
+        for name, secret in secrets.items():
+            if len(secret) >= 6:
+                leaked = secret in value
+            else:
+                leaked = re.search(r'(?<![0-9A-Za-z])' + re.escape(secret) + r'(?![0-9A-Za-z])', value) is not None
+            assert not leaked, f"SECRET LEAKED ({name}) in {where}: {value!r}"
+
+
+def assert_no_password_value(item, where):
+    """A generated login exposes the field name `password` (in `fields`), never a value."""
+    assert 'password' not in item and 'password' not in item.get('publicFields', {}), f"password value in {where}: {item}"
+    specs = {f['name']: f.get('sensitivity') for f in item.get('fields', [])}
+    assert specs.get('password', 'secret') == 'secret', f"password must stay a secret field in {where}: {item}"
+
+
 def rfc6238_totp(secret_b32, t=None, digits=6, period=30):
     if t is None:
         t = int(time.time())
@@ -132,11 +173,12 @@ def main():
     print(f"=== Verifying Taku Agent Vault on {SERIAL} ===")
     original_root = adbd_uid() == '0'
     use_identity(True)  # fails fast on images without adb root
+    original_settings = content_call('settings/read', as_root=True)['result']
     created = []
     try:
         ids = root_phase(created)
-        st0 = shell_phase(ids, created)
-        otp_phase(st0)
+        shell_phase(ids, created)
+        otp_phase()
     finally:
         # Test items are removed through the root-only provisioning method.
         for vid in created:
@@ -144,8 +186,26 @@ def main():
                 content_call('internal/deleteItem', {'vaultId': vid}, as_root=True)
             except Exception as error:
                 print(f"[WARN] could not delete test item {vid}: {error}")
+        restore_settings(original_settings)
         use_identity(original_root)
     print("=== ALL TAKU AGENT VAULT EMULATOR CHECKS PASSED ===")
+
+
+def restore_settings(original):
+    """Put back every setting the run changes, even after a failure. Restoring a looser value
+    is itself a loosening, so it may need the on-screen confirmation."""
+    keys = ('captureSmsOtp', 'maskFilledFieldsInScreenshots')
+    try:
+        current = content_call('settings/read', as_root=True)['result']
+        patch = {k: original[k] for k in keys if current.get(k) != original.get(k)}
+        if not patch:
+            return
+        res = content_call('settings/set', patch, as_root=True)
+        if res['ok'] and res['result'].get('status') == 'pending_user_confirmation':
+            res = await_confirmation(answer_in_vault(res), as_root=True)
+        assert res['ok'] is True, res
+    except Exception as error:
+        print(f"[WARN] could not restore Vault settings {keys} to {original}: {error}")
 
 
 def root_phase(created):
@@ -213,9 +273,9 @@ def root_phase(created):
         'origins': ['https://signup.example.test'],
     }, as_root=True)
     assert gen['ok'] is True, gen
-    assert 'password' not in gen['result'].get('publicFields', {}) and 'password' not in gen['result'], gen
     ids['gen'] = gen['result']['vaultId']
     created.append(ids['gen'])
+    assert_no_password_value(gen['result'], 'items/generate (root)')
     login_id, card_id, totp_id, api_id, gen_id = ids['login'], ids['card'], ids['totp'], ids['api'], ids['gen']
     print("[PASS] Root provisioning via internal/upsertItem & blind items/generate")
 
@@ -333,9 +393,7 @@ def root_phase(created):
 
     audit = content_call('audit/list', {'limit': 30}, as_root=True)
     assert audit['ok'] is True and audit['result']['count'] >= 5, audit
-    audit_str = json.dumps(audit)
-    for k, s in secrets.items():
-        assert s not in audit_str, f"SECRET LEAKED ({k}) in audit log!"
+    assert_no_secrets(audit, secrets, 'audit/list (root)')
     print("[PASS] Audit log zero-leakage (root)")
     return ids
 
@@ -355,7 +413,6 @@ def shell_phase(ids, created):
     print(f"[PASS] capabilities: backend={res['keystoreBackend']}, biometric={res['biometricEnrolled']}")
 
     # Turning SMS capture on loosens protection: the shell's request waits for the user in Vault.
-    st0 = content_call('settings/read')['result']
     content_call('settings/set', {'captureSmsOtp': False})
     pending = content_call('settings/set', {'captureSmsOtp': True, 'maskFilledFieldsInScreenshots': True})
     assert content_call('settings/read')['result']['captureSmsOtp'] is False, "Relaxation applied before approval"
@@ -369,10 +426,9 @@ def shell_phase(ids, created):
     # Shell discovery must NEVER see secrets or hidden items
     listed = content_call('items/list', {})
     assert listed['ok'] is True, listed
+    assert_no_secrets(listed, secrets, 'items/list')
     listed_str = json.dumps(listed)
-    for k, s in secrets.items():
-        assert s not in listed_str, f"SECRET LEAKED ({k}) in items/list!"
-    assert hidden_id not in listed_str, "never_agent item leaked in items/list!"
+    assert hidden_id not in [i['vaultId'] for i in listed['result']['items']], "never_agent item leaked in items/list!"
     assert '4242' in listed_str and 'alice@example.com' in listed_str
     hidden_get = content_call('items/get', {'vaultId': hidden_id})
     assert hidden_get['ok'] is False and hidden_get['code'] == 'VAULT_ITEM_NOT_FOUND', hidden_get
@@ -389,8 +445,9 @@ def shell_phase(ids, created):
     shell_gen = content_call('items/generate', {
         'label': 'Shell Signup', 'username': 'shell@example.com', 'origins': ['https://shell.example.test'],
     })
-    assert shell_gen['ok'] is True and 'password' not in json.dumps(shell_gen), shell_gen
-    created.append(shell_gen['result']['vaultId'])
+    assert shell_gen['ok'] is True, shell_gen
+    created.append(shell_gen['result']['vaultId'])  # before any other assertion, so cleanup finds it
+    assert_no_password_value(shell_gen['result'], 'items/generate (shell)')
     print("[PASS] Zero-disclosure discovery, never_agent isolation, internal/* denied, blind items/generate")
 
     # Loosening an item's bindings waits for the user; denial leaves it unchanged.
@@ -411,7 +468,7 @@ def shell_phase(ids, created):
     health = content_call('health/summary', {})
     assert health['ok'] is True, health
     hres = health['result']
-    assert 'password123' not in json.dumps(hres) and secrets['pw'] not in json.dumps(hres), "Secret leaked in health/summary!"
+    assert_no_secrets(hres, dict(secrets, weak_pw='password123'), 'health/summary')
     assert hidden_id not in json.dumps(hres), "never_agent item leaked in health/summary!"
     assert hres['weakCount'] >= 1 and hres['unboundLoginsCount'] >= 1 and hres['score'] < 100, hres
     del_req = content_call('items/delete', {'vaultId': ids['weak'], 'userConfirmed': True})
@@ -428,9 +485,7 @@ def shell_phase(ids, created):
 
     audit = content_call('audit/list', {'limit': 30})
     assert audit['ok'] is True and audit['result']['count'] >= 5, audit
-    audit_str = json.dumps(audit)
-    for k, s in secrets.items():
-        assert s not in audit_str, f"SECRET LEAKED ({k}) in audit log!"
+    assert_no_secrets(audit, secrets, 'audit/list (shell)')
 
     adb('shell', 'am', 'start', '-n', 'org.taku.vault/.VaultActivity')
     time.sleep(2.0)
@@ -441,10 +496,9 @@ def shell_phase(ids, created):
     assert 'SECURE' in section, "FLAG_SECURE (SECURE) missing on VaultActivity!"
     print("[PASS] Audit log zero-leakage & VaultActivity FLAG_SECURE active")
 
-    return st0
 
 
-def otp_phase(st0):
+def otp_phase():
     """Back as UID 0: SMS OTP capture, now that the user turned it on in the shell phase."""
     print("--- root phase (adb root, UID 0): SMS OTP ---")
     otp_cap = content_call('internal/captureSmsOtp', {
@@ -454,7 +508,8 @@ def otp_phase(st0):
     assert otp_cap['ok'] is True and otp_cap['result']['captured'] is True, otp_cap
     otp_id = otp_cap['result']['vaultId']
     otp_list = content_call('items/list', {'kind': 'ephemeral_otp'}, as_root=True)
-    assert '849201' not in json.dumps(otp_list) and 'Stripe' in json.dumps(otp_list), otp_list
+    assert_no_secrets(otp_list, {'sms_code': '849201'}, 'items/list (ephemeral_otp)')
+    assert 'Stripe' in json.dumps(otp_list), otp_list
     otp_auth = content_call('internal/authorizeFill', {
         'vaultId': otp_id, 'targetType': 'web', 'targetKey': 'doc_otp',
         'originOrPkg': 'https://checkout.stripe.com', 'threadId': 't2', 'turnId': 'u2',
@@ -469,9 +524,6 @@ def otp_phase(st0):
     otp_after = content_call('items/list', {'kind': 'ephemeral_otp'}, as_root=True)
     assert otp_after['result']['count'] == 0, otp_after
     print("[PASS] Single-use RAM-only ephemeral SMS OTP")
-    # Restore SMS capture as found; turning it off is a tightening and applies at once.
-    restore = content_call('settings/set', {'captureSmsOtp': st0['captureSmsOtp']}, as_root=True)
-    assert restore['ok'] is True and restore['result'].get('status') != 'pending_user_confirmation', restore
 
 
 def provider_call(uri, method, arg_obj=None, as_root=True):
@@ -642,9 +694,8 @@ def verify_surf_blind_checkout(card_id, secrets):
             break
         assert fill_res and fill_res.get('ok') is True, fill_res
         res = fill_res['result']
-        res_str = json.dumps(res)
         # Zero plaintext secret in Surf fill receipt!
-        assert secrets['pan'] not in res_str and secrets['cvv'] not in res_str, f"Secret leaked in Surf fill response: {res_str}"
+        assert_no_secrets(res, secrets, 'Surf vault/fill receipt')
         assert set(res['filledFields']) == set(fields), res
         assert res['submitted'] is True and res['taintedDocument'] is True, res
         assert len(res['redactedRects']) >= 2, f"Expected redaction rects for plaintext card+cvv inputs: {res}"
@@ -673,7 +724,7 @@ def verify_surf_blind_checkout(card_id, secrets):
         assert eval_res.get('ok') is True, eval_res
         cdp_err = eval_res['result'].get('error', {})
         assert cdp_err.get('data', {}).get('code') == 'DOCUMENT_SECRET_TAINTED', eval_res
-        assert secrets['pan'] not in json.dumps(eval_res), "PAN leaked via Runtime.evaluate!"
+        assert_no_secrets(eval_res, secrets, 'Runtime.evaluate on a tainted document')
         print(f"[PASS] Live Taku Surf blind card checkout: 4 fields filled & submitted, {len(res['redactedRects'])} redacted rects, Runtime.evaluate blocked (DOCUMENT_SECRET_TAINTED)")
     finally:
         if ws and 'screenKey' in ws:

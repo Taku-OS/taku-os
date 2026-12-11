@@ -328,14 +328,20 @@ internal fun surfVaultFillScript(
       const redactedRects = [];
       let lastForm = null;
       const dpr = window.devicePixelRatio || 1;
-      // A form declared GET puts its fields in the next URL, where the agent can read them.
-      // (Forms without a method are usually submitted by the page's own script.)
-      const getForm = el => {
-        const form = el.form;
-        if (!form) return false;
-        if ((form.getAttribute('method') || '').toLowerCase() === 'get') return true;
-        return Array.from(form.elements).some(c => (c.getAttribute('formmethod') || '').toLowerCase() === 'get');
-      };
+      // A GET submission puts the fields in the next URL, where the agent can read them. Judge
+      // the method the browser will actually use: a submit button's formmethod overrides the
+      // form's, and a form without a method submits GET (form.method is the normalized value).
+      const declaredGet = node => (node.getAttribute('method') || node.getAttribute('formmethod') || '').toLowerCase() === 'get';
+      const effectiveMethod = (form, submitter) => String(
+        submitter && submitter.hasAttribute && submitter.hasAttribute('formmethod') ? submitter.formMethod : form.method,
+      ).toLowerCase() || 'get';
+      const submitters = form => Array.from(form.elements).filter(c => {
+        const tag = (c.tagName || '').toUpperCase();
+        const type = (c.getAttribute('type') || '').toLowerCase();
+        return (tag === 'BUTTON' && (type === '' || type === 'submit')) || (tag === 'INPUT' && (type === 'submit' || type === 'image'));
+      });
+      const canGuard = typeof navigation !== 'undefined' && navigation && typeof navigation.addEventListener === 'function';
+      const guarded = new Map(); // form -> secret elements
       const targets = [];
       for (const entry of (payload.entries || [])) {
         const el = findElement(entry.field, entry.selector || null);
@@ -344,8 +350,43 @@ internal fun surfVaultFillScript(
           continue;
         }
         used.add(el);
-        if (entry.isSecret && getForm(el)) return {status:'unsafe_form'};
+        const form = el.form;
+        if (entry.isSecret && form) {
+          // Declared GET, on the form or any of its submit buttons: never safe.
+          if (declaredGet(form) || submitters(form).some(declaredGet)) return {status:'unsafe_form'};
+          const methods = [effectiveMethod(form, null), ...submitters(form).map(b => effectiveMethod(form, b))];
+          if (methods.includes('get')) {
+            // GET only by default: most such forms are submitted by the page's own script, but a
+            // native submission must be stopped. Without the Navigation API that cannot be
+            // guaranteed (form.submit() fires no submit event), so refuse.
+            if (!canGuard) return {status:'unsafe_form'};
+            if (!guarded.has(form)) guarded.set(form, []);
+            guarded.get(form).push(el);
+          }
+        }
         targets.push([entry, el]);
+      }
+      if (guarded.size > 0) {
+        const secretEls = Array.from(guarded.values()).flat();
+        const leaks = raw => {
+          let url;
+          try { url = new URL(raw, location.href); } catch (_) { return false; }
+          const values = secretEls.map(el => String(el.value || '')).filter(v => v.length > 0);
+          const query = Array.from(url.searchParams.values());
+          return values.some(v => query.includes(v) || (v.length >= 4 && (url.search + url.hash).includes(encodeURIComponent(v))));
+        };
+        // Bubbling on window runs after the page's own form handlers, so a page that handles
+        // the submit itself (preventDefault) is left alone; a native GET submission is stopped.
+        window.addEventListener('submit', e => {
+          const form = e.target;
+          if (!guarded.has(form) || e.defaultPrevented) return;
+          if (effectiveMethod(form, e.submitter || null) === 'get') e.preventDefault();
+        });
+        // form.submit() and script navigations fire no submit event; stop any navigation whose
+        // URL would carry a filled secret.
+        navigation.addEventListener('navigate', e => {
+          if (e.cancelable && e.destination && leaks(e.destination.url)) e.preventDefault();
+        });
       }
       for (const [entry, el] of targets) {
         setNativeValue(el, String(entry.value ?? ''));
