@@ -1,0 +1,71 @@
+{
+  "device": "emulator-5594",
+  "checks": [
+    {
+      "name": "provider status has no keys",
+      "passed": true
+    },
+    {
+      "name": "stage returns unsent",
+      "passed": true
+    },
+    {
+      "name": "owner can list",
+      "passed": true
+    },
+    {
+      "name": "other session cannot list",
+      "passed": true
+    },
+    {
+      "name": "other session cannot discard",
+      "passed": true
+    },
+    {
+      "name": "IME reads same draft",
+      "passed": true
+    },
+    {
+      "name": "wrong package sees nothing",
+      "passed": true
+    },
+    {
+      "name": "consume exactly once",
+      "passed": true
+    },
+    {
+      "name": "reject control 'first\\nsecond'",
+      "passed": true
+    },
+    {
+      "name": "reject control 'first\\rsecond'",
+      "passed": true
+    },
+    {
+      "name": "reject control 'first\\tsecond'",
+      "passed": true
+    },
+    {
+      "name": "reject control 'first\\u2028second'",
+      "passed": true
+    },
+    {
+      "name": "URL draft is copy only",
+      "passed": true
+    },
+    {
+      "name": "trusted admin reads same store",
+      "passed": true
+    },
+    {
+      "name": "trusted admin discard",
+      "passed": true
+    },
+    {
+      "name": "cleared marker",
+      "passed": true
+    }
+  ],
+  "realModelCalled": false,
+  "imeUiVerified": false
+}
