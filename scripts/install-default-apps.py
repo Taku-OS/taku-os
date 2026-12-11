@@ -129,7 +129,7 @@ def main():
                     'versionCode': record['manifest']['versionCode'], 'signers': record['signers']}
         subprocess.run([sys.executable, 'system/audio-engine/install.py', '--serial', args.serial, '--adb', str(adb)],
                        cwd=ROOT, env=env, check=True)
-        for name in ('TakuClock', 'TakuWeather'):
+        for name in ('TakuClock', 'TakuWeather', 'TakuMusic'):
             print(run(*command, 'install', '--no-incremental', '-r', ROOT / 'system/desktop-widgets/out' / (name + '.apk')))
         # Verify the installed, launchable application set rather than just adb exit codes.
         launchers = {}

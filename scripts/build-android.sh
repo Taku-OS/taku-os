@@ -11,7 +11,7 @@ for option in "$@"; do
     *) echo 'Usage: bash scripts/build-android.sh [--with-diagnostics] [--with-tryon]' >&2; exit 2 ;;
   esac
 done
-for script in system/audio-engine/build.sh system/assistant/build.sh system/action-recorder/build.sh system/display/build.sh system/overlay/build.sh system/surfaces/build.sh system/proactivity/build.sh system/memory/build.sh tooling/app-kit/build-shell.sh; do
+for script in system/audio-engine/build.sh system/assistant/build.sh system/action-recorder/build.sh system/display/build.sh system/overlay/build.sh system/surfaces/build.sh system/localapp-installer/build.sh system/proactivity/build.sh system/memory/build.sh tooling/app-kit/build-shell.sh; do
   bash "$script"
 done
 if "$with_diagnostics"; then bash tooling/diagnostics/build.sh; fi

@@ -33,6 +33,8 @@
     "SYSTEM_EXT/etc/init/taku-magpie.rc",
     "SYSTEM_EXT/etc/magpie-LICENSE",
     "SYSTEM_EXT/etc/default-permissions/taku-assistant.xml",
+    "SYSTEM_EXT/app/TakuClock/TakuClock.apk",
+    "SYSTEM_EXT/app/TakuMusic/TakuMusic.apk",
     "SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk",
     "SYSTEM_EXT/etc/default-permissions/taku-notebook.xml"
   ],
@@ -85,6 +87,7 @@
     "TakuSurfaces",
     "TakuArrival",
     "TakuClock",
+    "TakuMusic",
     "TakuWeather",
     "TakuNotebook",
     "TakuProactivity",

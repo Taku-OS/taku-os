@@ -35,14 +35,20 @@ public final class DeviceEventSources extends BroadcastReceiver {
     }
 
     /** Send one observation to the task service. Never throws; the reply is logged by reason code only. */
-    static void publish(String source, JSONObject fields) {
+    static boolean publish(String source, JSONObject fields) {
         try {
             JSONObject answer = NativeClient.exchange(new JSONObject().put("op", "proactiveEventSource").put("producer", PRODUCER)
                     .put("source", source).put("fields", fields), 10_000);
             if (answer.optBoolean("skipped")) Log.d(TAG, source + " event skipped: " + answer.optString("reason"));
+            return true;
         } catch (Exception failure) {
             Log.w(TAG, source + " event not published: " + failure.getMessage());
+            return false;
         }
+    }
+
+    static boolean albumPhotoEnabled() throws Exception {
+        return NativeClient.exchange(new JSONObject().put("op", "proactiveAlbumPhotoEnabled"), 1_000).getBoolean("enabled");
     }
 
     /** The highest row ID already handled for {@code collection}, or -1 before the first scan. */
