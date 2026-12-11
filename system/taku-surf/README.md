@@ -21,6 +21,10 @@ In ROM builds (`image/taku-core.mk`), `TakuSurf` is packaged alongside `TakuSurf
 cmd role get-role-holders --user 0 android.app.role.BROWSER
 ```
 
+## Links that leave the web
+
+A page can only navigate to `http` and `https`. The one exception is Taku's own return links, `taku-account://auth/callback` and `taku-account://composio/callback`: when a sign-in that began in Taku (the Taku account's, or an outside app's on the Connector page) redirects the main frame to one, Surf hands it to `org.agentos.assistant` and to no other app. It does so only when the link comes straight from one of Taku's own services (`https` on `taku.ai` or a subdomain: the page shown, or the redirect just before the link), so no other site can send the browser into Taku. Every other non-web link is ignored.
+
 ## Agent access & permissions
 
 Surf exposes `content://org.taku.surf.open-access` with session management (`sessions/list`, `sessions/create`, `sessions/show`, `sessions/close`, `sessions/closeAll`, `sessions/navigate`, `sessions/back`, `sessions/forward`, `sessions/reload`), settings (`settings/read`, `settings/set`), web apps (`webapps/inspect`, `webapps/install`, `webapps/open`, `webapps/remove`), capability discovery (`capabilities`), and `taku.surf.cdp/1` CDP commands (`cdp/send` supporting `Target.getTargets`, `Page.navigate`, `Page.reload`, `Page.getNavigationHistory`, `Runtime.evaluate`, `Page.addScriptToEvaluateOnNewDocument`, and `Page.removeScriptToEvaluateOnNewDocument`).

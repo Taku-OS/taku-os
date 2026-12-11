@@ -36,6 +36,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
+                // Trusted callers only (see denial); the root scope is what is left if that check is ever bypassed.
+                || method.startsWith("connectors/")
                 || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/");
@@ -54,6 +56,9 @@ public final class AgentOpenAccessPolicy {
                 method.startsWith("matter/") || method.equals("reply/read")) {
             return trusted ? null : "PERMISSION_DENIED";
         }
+        // Connectors reach the phone owner's accounts in other services: their mail, files and
+        // calendar, and which accounts are connected. No app's grant extends to them.
+        if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 }

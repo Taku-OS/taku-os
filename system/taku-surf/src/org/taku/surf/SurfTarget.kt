@@ -153,7 +153,13 @@ internal class SurfTarget(
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!alive) return true
-            val url = httpSurfUrl(request.url.toString()) ?: return true
+            val url = httpSurfUrl(request.url.toString())
+            if (url == null) {
+                // Not a web page. A sign-in's return link goes back to Taku; anything else is ignored.
+                // displayUrl is where the link came from: the redirect before it while a load is under way, else the page shown.
+                if (request.isForMainFrame) browser.returnToTaku(request.url.toString(), displayUrl)
+                return true
+            }
             if (request.isForMainFrame) {
                 browser.checkAppScope(this@SurfTarget, url)
                 if (!fragmentOnly(url)) {

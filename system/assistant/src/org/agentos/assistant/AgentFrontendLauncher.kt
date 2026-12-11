@@ -13,7 +13,7 @@ internal object AgentFrontendLauncher {
     private const val MAIN_ACTIVITY = "$PACKAGE.MainActivity"
     private const val HOME_ACTIVITY = "$PACKAGE.home.HomeActivity"
     private const val FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-    private val routes = setOf("/", "/task-detail", "/system-ai", "/workspaces", "/plugin-market", "/assistant-suggestion", "/assistant-management")
+    private val routes = setOf("/", "/task-detail", "/system-ai", "/workspaces", "/plugin-market", "/connectors", "/assistant-suggestion", "/assistant-management")
 
     @JvmStatic
     fun openHome(context: Context): Boolean = start(context, HOME_ACTIVITY, Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
