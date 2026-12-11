@@ -56,6 +56,7 @@ final class WorkspaceInspection {
     static long deadlineNanos() { return System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5); }
     static ToolResult prepareTool(JSONObject call, long deadline) { throw new AssertionError("Inspection requires Android"); }
     static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+    static JSONObject toolFailure(String code, String message) throws Exception { return PhoneNativeTools.failure(message == null ? code : message); }
 }
 
 final class ShortcutDefinition {

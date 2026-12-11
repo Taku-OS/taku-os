@@ -14,6 +14,16 @@ interface PhoneTasks {
 
     record AppActivity(int displayId, String packageName, String className) {}
 
+    /**
+     * Android dialogs that can be left as a task's base activity after the App itself closed:
+     * permission prompts, install and uninstall confirmations, and the resolver and chooser
+     * (AOSP and Google builds of each).
+     */
+    Set<String> SYSTEM_DIALOG_PACKAGES = Set.of("com.android.permissioncontroller",
+            "com.google.android.permissioncontroller", "com.android.packageinstaller",
+            "com.google.android.packageinstaller", "android", "com.android.intentresolver",
+            "com.google.android.intentresolver");
+
     List<Task> list() throws Exception;
 
     List<AppActivity> appActivities() throws Exception;
@@ -31,6 +41,15 @@ interface PhoneTasks {
                 }
 
                 public List<AppActivity> appActivities() throws Exception {
+                    try {
+                        return baseActivities();
+                    } catch (ReflectiveOperationException | RuntimeException hiddenApiChanged) {
+                        // getTasks is hidden; a platform that changes it still has `am stack list`.
+                        return activities(TaskBroker.command("/system/bin/am", "stack", "list"));
+                    }
+                }
+
+                private List<AppActivity> baseActivities() throws ReflectiveOperationException {
                     Object service = Class.forName("android.app.ActivityTaskManager")
                             .getMethod("getService").invoke(null);
                     Method getTasks = Class.forName("android.app.IActivityTaskManager")
@@ -61,6 +80,28 @@ interface PhoneTasks {
      * Each display's tasks top to bottom (Android lists root tasks that way). Tasks without an App
      * are left out: Android names them "unknown" (split-screen containers on the main screen).
      */
+    /** The fallback reads each task's root activity, as `am stack list` names it, off the main display. */
+    static List<AppActivity> activities(String text) {
+        List<AppActivity> out = new ArrayList<>();
+        int display = -1;
+        for (String line : text.split("\n")) {
+            Matcher root = ROOT.matcher(line);
+            if (root.find()) {
+                display = Integer.parseInt(root.group(1));
+                continue;
+            }
+            Matcher child = CHILD.matcher(line);
+            if (display <= 0 || !child.find()) continue;
+            String name = child.group(2);
+            int slash = name.indexOf('/');
+            if (slash <= 0 || slash == name.length() - 1) continue;
+            String packageName = name.substring(0, slash), className = name.substring(slash + 1);
+            out.add(new AppActivity(display, packageName,
+                    className.startsWith(".") ? packageName + className : className));
+        }
+        return out;
+    }
+
     static List<Task> parse(String text) {
         List<Task> out = new ArrayList<>();
         int display = -1;

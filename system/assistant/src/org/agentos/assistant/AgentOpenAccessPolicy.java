@@ -11,7 +11,11 @@ public final class AgentOpenAccessPolicy {
             "manageAssistant", "manageSystemAi", "setSystemAi", "bindSystemAi",
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
             "panels/continue", "matter/dispatch", "sessions/removals",
-            "interrupt", "cancelQueued", "readTaskDetail");
+            "interrupt", "cancelQueued", "readTaskDetail",
+            // Lists every conversation's screen, task title and apps; inspectUi needs one of its leases.
+            "workspaces/list",
+            // Reads another App's visible controls, as capture/ reads screen content.
+            "workspaces/inspectUi");
     private static final Set<String> CONTROL_READS = Set.of(
             "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
             "taku_account/status", "taku_account_status",
@@ -19,6 +23,9 @@ public final class AgentOpenAccessPolicy {
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
+
+    private static final Set<String> TRUSTED_WORKSPACES = Set.of(
+            "workspaces/list", "workspaces/inspectUi", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
 
@@ -43,8 +50,8 @@ public final class AgentOpenAccessPolicy {
     }
 
     public static String denial(String method, boolean trusted, Predicate<String> allowed) {
-        // These stores contain the phone owner's shared conversations, not UID-owned objects.
-        // A scope grant cannot confer ownership; deny before parsing or clearing Binder identity.
+        // Workspace leases and shared conversation stores have no third-party UID ownership.
+        if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
                 method.startsWith("matter/") || method.equals("reply/read")) {
             return trusted ? null : "PERMISSION_DENIED";
