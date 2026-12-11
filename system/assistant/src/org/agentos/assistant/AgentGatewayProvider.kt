@@ -279,7 +279,7 @@ class AgentGatewayProvider : ContentProvider() {
             AgentGatewayProtocol.COMPOSER_IMPORT -> return ComposerState.importLegacy(preferences(), thread, input.getString("text"))
             AgentGatewayProtocol.COMPOSER_MOVE -> return ComposerDelivery.move(context!!, input)
             AgentGatewayProtocol.COMPOSER_RECEIPT, AgentGatewayProtocol.COMPOSER_SUBMIT,
-            AgentGatewayProtocol.COMPOSER_SETTLE, AgentGatewayProtocol.COMPOSER_RELEASE -> return ComposerDelivery.call(context!!, action, input)
+            AgentGatewayProtocol.COMPOSER_SETTLE, AgentGatewayProtocol.COMPOSER_RELEASE -> return ComposerDelivery.call(context!!, action, input, userWords = true)
             AgentGatewayProtocol.COMPOSER_REMOVE -> return ComposerState.removeAttachment(preferences(), thread, input.getString("expectedRevision"), input.getString("attachmentId"))
             AgentGatewayProtocol.COMPOSER_PLUGIN_ADD -> return ComposerDelivery.addPlugin(context!!, input)
             AgentGatewayProtocol.COMPOSER_PLUGIN_REMOVE -> return ComposerState.removePlugin(preferences(), thread, input.getString("expectedRevision"), input.getString("pluginId"))
@@ -296,7 +296,7 @@ class AgentGatewayProvider : ContentProvider() {
                 val state = NativeClient.state(thread)
                 if (input.getString("expectedTurnId") != state.optString("activeTurnId")) throw IOException("TURN_CHANGED")
             }, {
-                NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
+                NativeClient.rpcSyncUserWords("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
             }, object : AgentGatewaySubmissions.Fallback {
                 @Throws(Exception::class)
@@ -487,12 +487,13 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     @Throws(Exception::class)
-    private fun submit(input: JSONObject): JSONObject = matters.services.submit(input)
+    // Only the signed Agent UI reaches this provider (enforceCaller): its messages are the user's own words.
+    private fun submit(input: JSONObject): JSONObject = matters.services.submit(input, userWords = true)
 
     private fun checkSubmit(thread: String) { matters.services.checkSubmit(thread) }
 
     private fun publishSubmit(thread: String, text: String, requireConfirmation: Boolean, before: TaskRequests.BeforePublish): String =
-        matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), before)
+        matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), true, before)
 
     private fun checkSubmitAfterTurn(thread: String) {
         var attempt = 0

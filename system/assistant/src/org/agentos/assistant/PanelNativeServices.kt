@@ -40,9 +40,11 @@ internal class PanelNativeServices(private val context: Context) {
     }
     fun checkScreenshot(input: JSONObject) = AssistantInvocationCapture.check(context, input)
     fun appendScreenshot(input: JSONObject, content: JSONArray) = AssistantInvocationCapture.append(context, input, content)
-    fun submit(input: JSONObject): JSONObject = submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
-        { checkSubmit(input.getString("threadId")); checkScreenshot(input) }, { before -> publish(input, before) })
-    fun publish(input: JSONObject, before: TaskRequests.BeforePublish): String {
+    /** userWords: the Agent UI sent this message (see ComposerDelivery.call); other callers' messages are not the user's words. */
+    fun submit(input: JSONObject, userWords: Boolean = false): JSONObject = submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
+        { checkSubmit(input.getString("threadId")); checkScreenshot(input) }, { before -> publish(input, userWords, before) })
+    fun publish(input: JSONObject, before: TaskRequests.BeforePublish): String = publish(input, false, before)
+    fun publish(input: JSONObject, userWords: Boolean, before: TaskRequests.BeforePublish): String {
         val thread = input.getString("threadId")
         val prefs = preferences()
         val options = input.optJSONObject("options")?.let { JSONObject(it.toString()) } ?: JSONObject().also {
@@ -50,6 +52,8 @@ internal class PanelNativeServices(private val context: Context) {
             ComposerOptions.withSubmission(context) { options -> options.apply(prefs, thread, it) }
         }
         if (input.has("options")) options.put("composerRequestId", input.getString("requestId"))
+        // A composer request's options already carry the system-set mark; nothing a caller sends sets it.
+        if (userWords) options.put("userWords", true)
         if (input.optBoolean("requireConfirmation")) options.put("permissionMode", "ask")
         if (input.has("panelUpdate")) options.put("panelUpdate", input.getJSONObject("panelUpdate"))
         if (input.has("panelContext")) options.put("panelContext", input.getString("panelContext"))

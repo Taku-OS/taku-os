@@ -28,6 +28,18 @@ public final class NativeBridgeSocketTest {
                 .put("params", new JSONObject().put("keyPath", "unrelated").put("value", true)
                         .put("mergeStrategy", "upsert"));
         check(!NativeBridge.isCallerAuthorized(2000, invalidSetting, unexpected), "unrelated config write");
+        JSONObject steer = new JSONObject().put("op", "rpc").put("method", "turn/steer").put("userWords", true);
+        String assistant = NativeBridge.domain("u:r:taku_system_app:s0:c512,c768");
+        check("taku_system_app".equals(assistant) && "system_app".equals(NativeBridge.domain("u:r:system_app:s0"))
+                && NativeBridge.domain("garbage") == null && NativeBridge.domain("u:object_r:taku_data_file:s0") == null,
+                "the peer's SELinux domain is read from its context");
+        check(NativeBridge.userWords(1000, assistant, steer), "the Taku app's steer marked as the user's words");
+        check(!NativeBridge.userWords(1000, assistant, new JSONObject().put("op", "rpc").put("method", "turn/steer")), "an unmarked steer");
+        for (int uid : new int[]{0, 2000, 10042})
+            check(!NativeBridge.userWords(uid, assistant, steer), "the user's-words mark ignored from UID " + uid);
+        // On the ROM every agent command is UID 1000 as well: only the assistant's domain counts, and an unreadable one fails closed.
+        for (String worker : new String[]{"taku_agent_worker", "taku_broker", "su", "untrusted_app", null})
+            check(!NativeBridge.userWords(1000, worker, steer), "the user's-words mark ignored from UID 1000 in domain " + worker);
 
         byte[] json = ("{}" + " ".repeat(1_999_998)).getBytes(StandardCharsets.UTF_8);
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(json), 0, unexpected).isEmpty(), "exact byte limit");
@@ -50,6 +62,6 @@ public final class NativeBridgeSocketTest {
                 "unrecognized system service is refused without reading or a policy lookup");
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(pluginBytes), 2000, unexpected) != null,
                 "shell plugin request needs no policy lookup");
-        System.out.println("NativeBridgeSocketTest passed (17 checks)");
+        System.out.println("NativeBridgeSocketTest passed (28 checks)");
     }
 }

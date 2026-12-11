@@ -215,6 +215,7 @@ public final class StoreTests extends Instrumentation {
   check(Lang.of("¿Nos vemos mañana en la cena?").contains("es")&&Lang.of("Morgen ist der Termin beim Arzt und ich bin nicht da").contains("de")&&Lang.of("Hôm nay trời đẹp quá").contains("latin"),"Latin-script languages other than English are recognised");
   check(Lang.of("Zoë booked Café Rouge for Friday, a naïve plan").equals(Set.of("en"))&&Lang.of("José said the piñata is at the party").equals(Set.of("en")),"English with borrowed accents stays English");
   check(Privacy.thirdPartySensitive("Mi madre tiene cáncer y está en el hospital")&&Privacy.selfSensitive("Mein Gehalt kommt am 10.")&&Privacy.thirdPartySensitive("엄마가 병원에 입원했어요"),"text the privacy rules cannot read is treated as sensitive");
+  check(Privacy.selfSensitive("Remember у меня ВИЧ, appointment tomorrow at the clinic downtown")&&!Privacy.selfSensitive("Call Владимир tomorrow about the contract"),"a short phrase in another script fails closed; a name written in it does not");
   check(!Privacy.thirdPartySensitive("Jay wants the Aurora K75 keyboard for his birthday")&&!Privacy.thirdPartySensitive("阿杰想要极光K75键盘")&&!Privacy.selfSensitive("坐飞机一定订过道"),"supported-language text is judged by its rules as before");
   JSONObject card=Privacy.cleanProfile(new JSONObject().put("me",new JSONArray().put(new JSONObject().put("item","Siempre pido asiento de pasillo").put("applies","vuelos")).put(new JSONObject().put("item","I always book an aisle seat").put("applies","flights")))
    .put("people",new JSONArray().put(new JSONObject().put("name","Ana").put("relation","friend").put("notes",new JSONArray().put("Ana está embarazada").put("Ana's birthday is Dec 5")).put("dates",new JSONArray()))),java.time.LocalDate.now(),null);
@@ -243,7 +244,8 @@ public final class StoreTests extends Instrumentation {
  }
  /** 0.18: Taku conversations. What the user tells Taku is evidence; Taku's replies are kept for questions about them only. */
  void chats(MemoryStore s)throws Exception{
-  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED),"the Taku-reply rule covers exactly the supported languages");
+  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED)&&Recall.TAKU_ASK_WORDS.keySet().equals(Lang.SUPPORTED),"the Taku-reply rules cover exactly the supported languages");
+  check(Recall.askWord("recommended")&&Recall.askWord("name")&&Recall.askWord("推荐")&&!Recall.askWord("deli")&&!Recall.askWord("Vatican")&&!Recall.askWord("火锅店"),"the words that ask about Taku's answer are told apart from its subject");
   check(Recall.asksTaku("What was the name of the deli you recommended near the Vatican?")&&Recall.asksTaku("Can you remind me of our previous conversation about the chess opening?")&&Recall.asksTaku("你上次推荐的那家火锅店叫什么")&&Recall.asksTaku("我们之前聊过的那个方案是什么")
    &&!Recall.asksTaku("When is my dental cleaning")&&!Recall.asksTaku("婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
   java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread","5f0c2e7a-0000-4000-8000-000000000018").put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
@@ -257,6 +259,10 @@ public final class StoreTests extends Instrumentation {
   check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
   JSONObject steered=turn.apply(new String[]{"u1","user","Also the brake pads were $40 at the same shop"});
   check(steered.getBoolean("stored")&&s.search("brake pads shop",10).toString().contains("$40"),"a message sent while Taku was still replying is kept in the same turn");
+  check(turn.apply(new String[]{"s1","user","我对花生过敏"}).getBoolean("stored")&&s.search("花生过敏",10).toString().contains("我对花生过敏"),"a short Chinese statement is kept: Chinese characters weigh more than Latin letters");
+  check(turn.apply(new String[]{"s2","user","好的"}).getString("reason").equals("short"),"an acknowledgement too short to say anything is not kept");
+  check(turn.apply(new String[]{"s3","user","Where can I get lunch near the Vatican tomorrow"}).getBoolean("stored")&&turn.apply(new String[]{"s3","assistant","Pizzarium near the Vatican is a small deli selling pizza by the slice"}).getBoolean("stored"),"a question and Taku's answer are kept");
+  check(s.search("What was the name of the deli you recommended near the Vatican?",10).toString().contains("Pizzarium"),"a question about what Taku said finds a reply that does not repeat the question's own words (name, recommended)");
   check(s.search("bike tune-up chain",10).toString().contains("$25"),"what the user said is found like other memories");
   check(s.search("bike tune-up chain",10).getJSONObject(0).optString("speaker").equals("user"),"search says who said it");
   JSONObject first=s.search("bike tune-up chain",10).getJSONObject(0);check(!first.has("cut")&&first.has("seenAt"),"a whole short message is not marked cut, and carries its local time");
@@ -274,6 +280,11 @@ public final class StoreTests extends Instrumentation {
   try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analysis_queue WHERE id IN (?,?)",new String[]{said.getString("id"),reply.getString("id")})){c.moveToFirst();check(c.getInt(0)==0,"conversation turns skip the analysis queue");}
   String handed=s.context.getString(R.string.feed_ask_prompt,"Mom","Dinner at 7?","You also have a dentist visit at 6");
   check(!turn.apply(new String[]{"u2","user",handed}).getBoolean("stored")&&!turn.apply(new String[]{"u2","assistant","Dinner at 7 works if you leave the dentist by 6:40"}).getBoolean("stored"),"a reminder memory handed to Taku is not kept, nor its reply");
+  s.nudgeLines();
+  s.saveNudge("message","Dentist","Leave by 5:40 for the 6pm dentist visit","","",System.currentTimeMillis());
+  check(turn.apply(new String[]{"s5","user","From Taku Memory: Leave by 5:40 for the 6pm dentist visit"}).getString("reason").equals("handoff"),"a reminder saved after the reminder lines were read is still recognised when handed to Taku");
+  JSONObject asked=turn.apply(new String[]{"s6","user","Is there a good deli near the Vatican for lunch?"}),answered=turn.apply(new String[]{"s6","assistant","Try Pizzarium on Via della Meloria, pizza by the slice"});
+  check(asked.getBoolean("stored")&&answered.getBoolean("stored")&&Recall.takuReplies(s.getReadableDatabase(),java.util.List.of("deli","vatican"),0,Long.MAX_VALUE,10).contains("e:"+answered.getString("id")),"Taku's reply is found through the question it answered, though it repeats none of its words");
   check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
   check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
   String today=java.time.LocalDate.now().toString();

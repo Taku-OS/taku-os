@@ -23,8 +23,8 @@ final class Embedder implements AutoCloseable {
   session=env.createSession(modelPath,o);
  }
 
- /** query is kept for callers: this model encodes questions and stored text alike. */
- float[] encode(String text,boolean query)throws Exception{
+ /** This model encodes questions and stored text alike. */
+ float[] encode(String text)throws Exception{
   int[] ids=tokenizer.encode(text,MAX_TOKENS);
   long[] in=new long[ids.length],mask=new long[ids.length];
   for(int i=0;i<ids.length;i++){in[i]=ids[i];mask[i]=1;}

@@ -31,8 +31,13 @@ final class NativeBridge {
   volatile boolean nativeSent,responseReceived;
   Guard workspaceGuard;
   boolean cleanup, workspaceHandback;
-  /** Sent by a bridge client (the Taku app) rather than made by the Broker itself. */
-  boolean fromClient;
+  /**
+   * The Taku app marked this request as the user's own words ("userWords" on the rpc request: the Agent UI's composer and
+   * gateway steers), honoured only from the assistant process ({@link NativeBridge#userWords}). Other bridge callers
+   * (agents, ADB, apps the permission center allows) and the Broker's own calls are not, so their text is never recorded
+   * as the user's (TakuChatMemory).
+   */
+  boolean userWords;
   Call(String m,JSONObject p){method=m;params=p;}
  }
  static final ScheduledExecutorService streamExpiry=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"session-stream-expiry");t.setDaemon(true);return t;});
@@ -178,6 +183,33 @@ final class NativeBridge {
   return params!=null && params.optString("keyPath").matches("plugins\\.\"[A-Za-z0-9_.@-]+\"\\.enabled")
     && params.opt("value") instanceof Boolean && "upsert".equals(params.optString("mergeStrategy"));
  }
+ /**
+  * Whether an rpc request carries the user's own words: only the Taku app may say so. UID 1000 alone does not identify
+  * it: on the ROM the Broker runs as system, so every agent command (taku_agent_worker) is UID 1000 too and may connect
+  * here. The peer must also be in the assistant's SELinux domain (taku_system_app; system_app on development images
+  * without Taku's seapp_contexts), read from the socket itself (SO_PEERSEC), which a worker cannot change. Root (agents on
+  * development images), the shell (ADB), apps the permission center allows and an unreadable context are refused, so
+  * their text is never recorded as something the user said. The assistant sets the flag only for the signed Agent UI.
+  */
+ static boolean userWords(int uid, String peerDomain, JSONObject input) {
+  return uid == 1000 && input.optBoolean("userWords") && peerDomain != null && ASSISTANT_DOMAINS.contains(peerDomain);
+ }
+ static final Set<String> ASSISTANT_DOMAINS = Set.of("taku_system_app", "system_app");
+ /** The SELinux domain of a socket's peer ("taku_system_app" from "u:r:taku_system_app:s0:c512,c768"), or null if unreadable. */
+ static String peerDomain(LocalSocket socket) {
+  try {
+   // android.os.SELinux is framework-internal; the Broker runs under app_process, where it is available.
+   Object context = Class.forName("android.os.SELinux").getMethod("getPeerContext", FileDescriptor.class)
+     .invoke(null, socket.getFileDescriptor());
+   return context instanceof String ? domain((String) context) : null;
+  } catch (Throwable unreadable) {
+   return null;
+  }
+ }
+ static String domain(String context) {
+  String[] parts = context.split(":");
+  return parts.length >= 4 && parts[1].equals("r") && !parts[2].isEmpty() ? parts[2] : null;
+ }
  static boolean isCallerAuthorized(int uid, JSONObject input, java.util.function.IntPredicate permissionProvider) {
   if (uid == 0 || uid == 1000) return true;
   return pluginClient(input) && (uid == 2000 || permissionProvider.test(uid));
@@ -256,7 +288,7 @@ final class NativeBridge {
      if(params==null)params=new JSONObject();
      if(params.isNull("marketplaceKinds"))params.put("marketplaceKinds",new JSONArray().put("local"));
     }
-    Call call=new Call(method,params);call.fromClient=true;
+    Call call=new Call(method,params);call.userWords=input.optBoolean("userWords")&&userWords(uid,peerDomain(s),input);
     if(!enqueue(call))throw new IOException("Runtime is busy. Please retry later");
     answer=call.result.get(40,TimeUnit.SECONDS);
     break;

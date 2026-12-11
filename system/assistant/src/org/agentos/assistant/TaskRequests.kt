@@ -148,6 +148,8 @@ internal object TaskRequests {
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
         }
+        // The Agent UI sent this message (ComposerDelivery.call / AgentGatewayProvider): Taku Memory may keep it.
+        if (options.optBoolean("userWords")) request.put("userWords", true)
         if (options.has("diningBookingKey")) {
             val key = options.opt("diningBookingKey") as? String ?: throw IOException("BOOKING_RECEIPT_TARGET_CHANGED")
             if (!key.matches(Regex("booking:[a-f0-9]{40}"))) throw IOException("BOOKING_RECEIPT_TARGET_CHANGED")

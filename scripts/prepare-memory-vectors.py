@@ -35,6 +35,10 @@ for item in assets:
     pathlib.Path(temporary.name).replace(dest)
 
 import importlib.util
+import shutil
+# Before 0.17 this script laid out downloads/assets/bge/; Android.bp packages all of downloads/assets, so a build machine
+# that ran the old script would ship the old model beside the new one.
+shutil.rmtree(MEMORY / 'downloads/assets/bge', ignore_errors=True)
 src = MEMORY / 'downloads/bekko-embedding-v1-a8m'
 out = MEMORY / 'downloads/assets/embed'
 out.mkdir(parents=True, exist_ok=True)
@@ -45,5 +49,10 @@ if not model.exists() or not os.path.samefile(model, src / 'onnx/model.onnx'):
 spec = importlib.util.spec_from_file_location('tokenizer_bin', MEMORY / 'tools/tokenizer_bin.py')
 tokenizer_bin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tokenizer_bin)
-tokenizer_bin.convert(src / 'tokenizer.json', out / 'tokenizer.bin')
+# Converting the 34 MB tokenizer.json takes a while: redo it only when the source or the converter changed.
+stamp = out / 'tokenizer.bin.sha256'
+want = sha256(src / 'tokenizer.json') + ' ' + sha256(MEMORY / 'tools/tokenizer_bin.py')
+if not (out / 'tokenizer.bin').exists() or not stamp.exists() or stamp.read_text().strip() != want:
+    tokenizer_bin.convert(src / 'tokenizer.json', out / 'tokenizer.bin')
+    stamp.write_text(want + '\n')
 print(MEMORY / 'downloads')
