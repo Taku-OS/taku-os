@@ -120,4 +120,27 @@
  <string name="bscreen_access_released">已释放应用访问</string>
  <string name="bscreen_access_retained">你仍在接管此画面</string>
  <string name="bscreen_access_superseded">工作区已更改</string>
+ <string name="bscreen_launch_action">启动</string>
+ <string name="bscreen_launch_cta">在后台屏打开应用</string>
+ <string name="bscreen_launch_title">在后台屏启动应用</string>
+ <string name="bscreen_launch_hint">在独立后台屏幕上运行已允许的应用。</string>
+ <string name="bscreen_launch_started">已在后台屏启动 %1$s。</string>
+ <string name="bscreen_launch_disabled">后台工作已关闭，请先开启后再启动。</string>
+ <string name="bscreen_search_apps">搜索应用…</string>
+ <string name="bscreen_filter_all">全部</string>
+ <string name="bscreen_filter_allowed">已允许</string>
+ <string name="bscreen_filter_blocked">已阻止</string>
+ <string name="bscreen_blocked_summary">已阻止 %1$d 个</string>
+ <string name="bscreen_all_allowed">全部允许</string>
+ <string name="bscreen_status_active">运行中</string>
+ <string name="bscreen_status_ready">就绪</string>
+ <string name="bscreen_status_off">已关闭</string>
+ <string name="bscreen_metric_screens">活跃屏幕</string>
+ <string name="bscreen_metric_tasks">任务数</string>
+ <string name="bscreen_metric_blocked">已阻止应用</string>
+ <string name="bscreen_display_badge">屏幕 #%1$d</string>
+ <string name="bscreen_display_pending">分配中</string>
+ <string name="bscreen_details_label">详情</string>
+ <string name="bscreen_save_changes">保存更改 (%1$d)</string>
+ <string name="bscreen_no_matching_apps">没有匹配的应用</string>
 </resources>
