@@ -38,9 +38,14 @@ public final class PhoneTextInput {
         finally {AUTOMATION_LOCK.unlock();}
     }
     private static void enterLocked(int display, int webUser, String text) throws Exception {
-        ProcessBuilder builder = new ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneTextInput.class.getName());
-        builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
-        if (webUser >= 0) builder.command().add("web");
+        ProcessBuilder builder;
+        if (webUser >= 0) {
+            // Only the isolated helper domain receives callbacks from untrusted apps.
+            builder = new ProcessBuilder("/system_ext/bin/taku-web-input");
+        } else {
+            builder = new ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneTextInput.class.getName());
+            builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
+        }
         java.lang.Process helper = builder.redirectErrorStream(true).start();
         OutputStream input = helper.getOutputStream();
         try {
@@ -185,9 +190,8 @@ public final class PhoneTextInput {
             if (window.getDisplayId() != display || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
             AccessibilityNodeInfo root = window.getRoot();
             // Do not guess a unique editor when another application window cannot be inspected.
-            // In Enforcing builds a null Chrome root can mean its accessibility Binder
-            // callback was denied, including for the only focused window. Fix the callback
-            // policy; skipping unknown roots or pasting globally would break display isolation.
+            // A denied or unavailable callback may leave even the focused root null.
+            // Skipping unknown roots or pasting globally would break display isolation.
             if (root == null) throw new IOException("BACKGROUND_WINDOW_UNAVAILABLE");
             queue.add(root);
         }

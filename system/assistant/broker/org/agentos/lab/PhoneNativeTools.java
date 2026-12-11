@@ -62,14 +62,14 @@ final class PhoneNativeTools {
     new JSONObject().put("title",string(120)).put("summary",string(300))));
   tools.put(tool("hand_over_screen",
     "When the user must act in an App on your background screen themselves (log in, enter a phone number or"
-      + " verification code, pay, solve a captcha, select album photos, upload a file, or confirm a system permission"
-      + " when direct attempts are blocked): call this last, once the screen shows the page they need, then"
-      + " end your turn. After a successful turn the screen stays open and the conversation shows it as a card the"
-      + " user opens to take over; tell them to open that card and to tell you when they are done. Do not only tell"
-      + " the user to go to the App: without this the screen closes when your turn ends. Any later screen action"
-      + " cancels it. Never ask for the codes or passwords yourself. Complete work you can reliably do directly;"
-      + " if two targeted attempts or two minutes make no progress on a picker/upload/permission step, hand over"
-      + " that screen or ask_user for missing information instead of repeating taps. Handoff never authorizes payment.",
+      + " verification code, pay, solve a captcha, select album photos, upload a file, or decide an App permission):"
+      + " call this last, once the screen shows the page they need, then end your turn. Never grant an Android"
+      + " runtime permission, Allow all photos, or special access for an App yourself. Hand over that dialog"
+      + " immediately so the user can decide. After a successful turn the screen stays open and the conversation"
+      + " shows it as a card the user opens to take over; tell them to open that card and reply when done."
+      + " Any later screen action cancels it. Never ask for the codes or passwords yourself. If two targeted"
+      + " attempts or two minutes make no progress on an ordinary picker or upload, hand over or ask_user for"
+      + " missing information. Handoff never authorizes payment.",
     new JSONObject()));
   tools.put(tool("observe_background","Observe this thread's assigned Android execution screen. Returns its real screenshot and screen/frame identity. mode compact returns a same-size JPEG; full (default) returns PNG. Reuse a fresh_frame returned by an action with after=observe; do not immediately observe again unless the page is visibly loading or the state is uncertain.",new JSONObject().put("mode",observationMode()),new String[0]));
   tools.put(tool("show_background",

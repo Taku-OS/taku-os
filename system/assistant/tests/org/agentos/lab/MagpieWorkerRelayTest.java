@@ -212,6 +212,34 @@ public final class MagpieWorkerRelayTest {
                 check(expected.equals(lastBody.get()), "continued body rewritten");
             }
 
+            // A slow near-limit request holds its budget after 100 Continue while another
+            // worker's >16 MiB body is still trimmed through the same HTTP path.
+            try (Socket holding = new Socket("127.0.0.1", port)) {
+                holding.setSoTimeout(5000);
+                String largeHeaders = responseHeaders(w1, ScreenScreenshotWindow.MAX_BYTES, true);
+                holding.getOutputStream().write(largeHeaders.getBytes(StandardCharsets.US_ASCII));
+                BufferedReader reader = new BufferedReader(new InputStreamReader(holding.getInputStream(), StandardCharsets.US_ASCII));
+                check("HTTP/1.1 100 Continue".equals(reader.readLine()), "slow worker holds body budget");
+
+                byte[] largeBody = ScreenScreenshotWindowTest.largeFixture();
+                checkStatus(rawRequest(port, responseHeaders(w2, largeBody.length, false), largeBody), 200,
+                        "concurrent screenshot body above original size cap");
+                String largeTrimmed = new String(ScreenScreenshotWindow.trim(largeBody), StandardCharsets.UTF_8);
+                check(largeTrimmed.length() < 16 * 1024, "large fixture shortened");
+                check(largeTrimmed.equals(lastBody.get()), "concurrent body uses identical screenshot window");
+                check(Integer.parseInt(lastLength.get()) == largeTrimmed.getBytes(StandardCharsets.UTF_8).length,
+                        "large rewrite byte length matches");
+
+                int beforeBusy = upstreamCalls.get();
+                String busy = rawRequest(port, responseHeaders(w2, ScreenScreenshotWindow.MAX_BYTES, true));
+                checkStatus(busy, 503, "saturated budget gives retryable error");
+                check(busy.contains("\r\nRetry-After: 1\r\n"), "busy response supplies a retry delay");
+                check(upstreamCalls.get() == beforeBusy, "busy request does not reach upstream untrimmed");
+            }
+            checkStatus(rawRequest(port, responseHeaders(w2, screenshots.getBytes(StandardCharsets.UTF_8).length, false)
+                    + screenshots), 200, "screenshot routing recovers after slow worker closes");
+            check(expected.equals(lastBody.get()), "recovered request rewritten");
+
             // 6. Per-worker revocation only invalidates the revoked worker.
             relay.revokeWorkerToken("worker-1");
             checkStatus(rawRequest(port, "GET /v1/codex/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + w1 + "\r\n\r\n"), 401, "revoked worker-1 rejected");
@@ -227,10 +255,21 @@ public final class MagpieWorkerRelayTest {
     }
 
     private static String rawRequest(int port, String request) throws IOException {
+        return rawRequest(port, request, new byte[0]);
+    }
+
+    private static String responseHeaders(String token, int contentLength, boolean expectContinue) {
+        return "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token
+                + (expectContinue ? "\r\nExpect: 100-continue" : "")
+                + "\r\nContent-Length: " + contentLength + "\r\n\r\n";
+    }
+
+    private static String rawRequest(int port, String request, byte[] body) throws IOException {
         try (Socket sock = new Socket(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), port)) {
             sock.setSoTimeout(5_000);
             OutputStream out = sock.getOutputStream();
             out.write(request.getBytes(StandardCharsets.UTF_8));
+            out.write(body);
             out.flush();
             sock.shutdownOutput();
             InputStream in = sock.getInputStream();

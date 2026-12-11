@@ -260,6 +260,12 @@ sh_binary {
     system_ext_specific: true,
 }
 
+cc_binary {
+    name: "taku-web-input",
+    srcs: ["system/assistant/web-input.c"],
+    system_ext_specific: true,
+}
+
 sh_binary {
     name: "taku-plugin",
     src: "system/assistant/taku-plugin",

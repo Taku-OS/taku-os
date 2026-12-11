@@ -97,9 +97,8 @@ class SepolicyContractTests(unittest.TestCase):
             for index, line in enumerate(lines, 1):
                 if line.lstrip().startswith('neverallow'):
                     continue
-                # UiAutomation hands apps a result callback. This one-way Binder call
-                # is not the broker control socket and grants no fd, file or socket access.
-                if path.name == 'taku_broker.te' and line.strip() == 'allow untrusted_app_all taku_broker:binder call;':
+                # The one exception is the helper's accessibility result callback.
+                if path.name == 'taku_web_input.te' and line.strip() == 'allow untrusted_app_all taku_web_input:binder call;':
                     continue
                 self.assertIsNone(
                     bare_system_app.search(line),
@@ -112,7 +111,14 @@ class SepolicyContractTests(unittest.TestCase):
 
     def test_accessibility_callback_and_photo_boundary(self):
         broker = self.read_te('taku_broker.te')
-        self.assertIn('allow untrusted_app_all taku_broker:binder call;', broker)
+        self.assertIn('neverallow untrusted_app_all taku_broker:binder call;', broker)
+        isolated = self.read_te('taku_web_input.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_web_input_exec, taku_web_input)', isolated)
+        self.assertIn('allow untrusted_app_all taku_web_input:binder call;', isolated)
+        self.assertIn('neverallow taku_web_input taku_secret_file:', isolated)
+        self.assertIn('neverallow taku_web_input { taku_broker taku_system_app }:unix_stream_socket connectto;', isolated)
+        self.assertNotIn('net_domain(taku_web_input)', isolated)
+        self.assertIn('taku-web-input', (ROOT / 'image/core/taku-core.mk').read_text())
         worker = self.read_te('taku_agent_worker.te')
         self.assertNotRegex(worker, r'(?m)^\s*(?:allow|binder_call)[^\n]*(?:mediaprovider|fuse|sdcard|media_rw)')
         self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
@@ -122,6 +128,7 @@ class SepolicyContractTests(unittest.TestCase):
         startup = (ROOT / 'image/runtime/start').read_text()
         self.assertIn('pm grant org.agentos.assistant android.permission.READ_CLIPBOARD_IN_BACKGROUND', startup)
         helper = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneTextInput.java').read_text()
+        self.assertIn('new ProcessBuilder("/system_ext/bin/taku-web-input")', helper)
         self.assertIn('case Process.SYSTEM_UID -> "org.agentos.assistant";', helper)
 
     def test_runtime_secret_isolation_and_agent_worker_domain(self):

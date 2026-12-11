@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Broker-owned loopback relay on 127.0.0.1:3428 for confined Codex worker processes.
@@ -35,13 +36,17 @@ final class MagpieWorkerRelay {
     static final String BASE_URL = "http://127.0.0.1:" + DEFAULT_PORT + "/v1";
 
     private static final int MAX_HEADER_BYTES = 64 * 1024;
-    private static final long MAX_BODY_BYTES = 64L * 1024 * 1024;
+    private static final long MAX_BODY_BYTES = ScreenScreenshotWindow.MAX_BYTES;
     private static final int MAX_ACTIVE_WORKERS = 64;
     private static final int HEADER_TIMEOUT_MS = 15_000;
     private static final int BODY_TIMEOUT_MS = 60_000;
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int IO_BUF_BYTES = 16 * 1024;
-    private static final Semaphore SCREEN_REWRITE_CAPACITY = new Semaphore(1);
+    private static final int MIB = 1024 * 1024;
+    private static final int SCREEN_PARSE_MIB = 16;
+    private static final int SCREEN_BUFFER_WAIT_MS = 1500;
+    // Budget the fixed-size body and the bounded parser's temporary metadata together.
+    private static final Semaphore SCREEN_REWRITE_CAPACITY = new Semaphore(128, true);
 
     private static final Set<String> STRIPPED_HEADERS = Set.of(
             "host",
@@ -278,6 +283,7 @@ final class MagpieWorkerRelay {
 
     private void handleClient(Socket client) {
         Socket upstream = null;
+        int bufferPermits = 0;
         try {
             client.setTcpNoDelay(true);
             client.setSoTimeout(HEADER_TIMEOUT_MS);
@@ -439,6 +445,22 @@ final class MagpieWorkerRelay {
                 return;
             }
 
+            boolean identityEncoding = true;
+            for (Map.Entry<String, String> entry : parsedHeaders) {
+                if (entry.getKey().equalsIgnoreCase("Content-Encoding")
+                        && !entry.getValue().equalsIgnoreCase("identity")) identityEncoding = false;
+            }
+            // Keep compressed, chunked, and other routes on the original streaming path.
+            if ("POST".equals(method) && "/v1/responses".equals(path) && !chunked
+                    && identityEncoding && contentLength > 0) {
+                int requested = (int) ((contentLength + MIB - 1) / MIB) + SCREEN_PARSE_MIB;
+                if (!SCREEN_REWRITE_CAPACITY.tryAcquire(requested, SCREEN_BUFFER_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                    sendJsonError(clientOut, 503, "Service Unavailable", "Screenshot history buffer is busy. Retry the request.");
+                    return;
+                }
+                bufferPermits = requested;
+            }
+
             String upstreamBearer;
             try {
                 upstreamBearer = upstreamAuth.authorizationHeader();
@@ -463,23 +485,8 @@ final class MagpieWorkerRelay {
             }
             client.setSoTimeout(BODY_TIMEOUT_MS);
             BufferedSocketInput bodyIn = new BufferedSocketInput(headerBuf, headerEnd, totalRead, clientIn);
-            byte[] rewritten = null;
-            boolean identityEncoding = true;
-            for (Map.Entry<String, String> entry : parsedHeaders) {
-                if (entry.getKey().equalsIgnoreCase("Content-Encoding")
-                        && !entry.getValue().equalsIgnoreCase("identity")) identityEncoding = false;
-            }
-            // Codex's HTTP Responses transport sends a fixed-size JSON body. Chunked,
-            // compressed and over-budget requests keep the original streaming path.
-            if ("POST".equals(method) && "/v1/responses".equals(path) && !chunked
-                    && identityEncoding && contentLength > 0 && contentLength <= ScreenScreenshotWindow.MAX_BYTES
-                    && SCREEN_REWRITE_CAPACITY.tryAcquire()) {
-                try {
-                    ByteArrayOutputStream buffered = new ByteArrayOutputStream((int) contentLength);
-                    copyFixedBody(bodyIn, buffered, contentLength);
-                    rewritten = ScreenScreenshotWindow.trim(buffered.toByteArray());
-                } finally { SCREEN_REWRITE_CAPACITY.release(); }
-            }
+            ScreenScreenshotWindow.Rewrite rewritten = bufferPermits == 0 ? null
+                    : ScreenScreenshotWindow.plan(readFixedBody(bodyIn, (int) contentLength), ScreenScreenshotWindow.KEEP);
 
             StringBuilder forward = new StringBuilder(1024);
             forward.append(method).append(' ').append(target).append(" HTTP/1.1\r\n");
@@ -494,7 +501,7 @@ final class MagpieWorkerRelay {
                 }
                 forward.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
             }
-            if (rewritten != null) forward.append("Content-Length: ").append(rewritten.length).append("\r\n");
+            if (rewritten != null) forward.append("Content-Length: ").append(rewritten.length()).append("\r\n");
             forward.append("\r\n");
 
             OutputStream upstreamOut = upstream.getOutputStream();
@@ -502,7 +509,11 @@ final class MagpieWorkerRelay {
             upstreamOut.flush();
 
             if (rewritten != null) {
-                upstreamOut.write(rewritten);
+                rewritten.writeTo(upstreamOut);
+                // The following response stream may stay open long after the body is sent.
+                rewritten = null;
+                SCREEN_REWRITE_CAPACITY.release(bufferPermits);
+                bufferPermits = 0;
             } else if (chunked) {
                 copyChunkedBody(bodyIn, upstreamOut);
             } else if (contentLength > 0) {
@@ -525,8 +536,11 @@ final class MagpieWorkerRelay {
                 sendJsonError(client.getOutputStream(), httpErr.status, httpErr.reason, httpErr.getMessage());
             } catch (IOException ignored) {
             }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         } catch (IOException ignored) {
         } finally {
+            if (bufferPermits != 0) SCREEN_REWRITE_CAPACITY.release(bufferPermits);
             closeQuietly(upstream);
             closeQuietly(client);
         }
@@ -560,6 +574,19 @@ final class MagpieWorkerRelay {
         }
         int q = target.indexOf('?');
         return q >= 0 ? target.substring(0, q) : target;
+    }
+
+    private static byte[] readFixedBody(BufferedSocketInput in, int contentLength) throws IOException {
+        byte[] body = new byte[contentLength];
+        byte[] io = new byte[Math.min(contentLength, IO_BUF_BYTES)];
+        int offset = 0;
+        while (offset < body.length) {
+            int n = in.read(io, 0, Math.min(io.length, body.length - offset));
+            if (n < 0) throw new HttpError(400, "Bad Request", "Truncated HTTP request body");
+            System.arraycopy(io, 0, body, offset, n);
+            offset += n;
+        }
+        return body;
     }
 
     private static void copyFixedBody(BufferedSocketInput in, OutputStream out, long contentLength) throws IOException {
@@ -709,6 +736,7 @@ final class MagpieWorkerRelay {
         String header = "HTTP/1.1 " + status + " " + reason + "\r\n"
                 + "Content-Type: application/json; charset=utf-8\r\n"
                 + "Content-Length: " + body.length + "\r\n"
+                + (status == 503 ? "Retry-After: 1\r\n" : "")
                 + "Connection: close\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.US_ASCII));
         out.write(body);

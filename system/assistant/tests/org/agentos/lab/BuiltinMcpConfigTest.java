@@ -1,4 +1,5 @@
 package org.agentos.lab;
+import java.io.IOException;
 import java.nio.file.*;
 import org.json.*;
 
@@ -10,6 +11,10 @@ public final class BuiltinMcpConfigTest {
         int writes, reads, reloads;
         boolean conflict;
         Fake(Path home) { this.home = home; }
+        void legacyReceipt() throws IOException {
+            Files.createDirectories(home);
+            Files.createFile(home.resolve(BuiltinMcpConfig.RECEIPT));
+        }
         public JSONObject call(String method, JSONObject p) throws Exception {
             switch (method) {
                 case "config/read":
@@ -20,9 +25,9 @@ public final class BuiltinMcpConfigTest {
                             .put("config", new JSONObject().put("mcp_servers", servers)).put("version", version)));
                 case "config/value/write":
                     check(p.getString("expectedVersion").equals(version), "CAS version");
-                    check(p.getString("keyPath").equals("mcp_servers.higgsfield"), "narrow write");
-                    if (conflict) throw new Exception("simulated concurrent modification");
-                    writes++; servers.put("higgsfield", p.getJSONObject("value")); return new JSONObject();
+                    check(p.getString("keyPath").equals("mcp_servers.higgsfield.enabled"), "narrow write");
+                    if (conflict) throw new IOException("simulated concurrent modification");
+                    writes++; servers.getJSONObject("higgsfield").put("enabled", p.getBoolean("value")); return new JSONObject();
                 case "config/mcpServer/reload": reloads++; return new JSONObject();
                 default: throw new AssertionError(method);
             }
@@ -34,35 +39,58 @@ public final class BuiltinMcpConfigTest {
         try {
             Fake fresh = new Fake(root.resolve("fresh"));
             fresh.servers.put("unrelated", new JSONObject().put("url", "https://example.invalid/existing").put("enabled", false));
-            BuiltinMcpConfig.ensure(fresh.home.toFile(), fresh);
-            check(!fresh.servers.getJSONObject("unrelated").getBoolean("enabled"), "unrelated server unchanged");
-            check(fresh.writes == 1 && fresh.reloads == 1, "first offer writes and reloads");
-            check(fresh.servers.getJSONObject("higgsfield").length() == 1
-                && fresh.servers.getJSONObject("higgsfield").getString("url").equals(BuiltinMcpConfig.URL), "URL only, no credentials");
-            BuiltinMcpConfig.ensure(fresh.home.toFile(), fresh);
-            check(fresh.reads == 1, "idempotent no further reads");
-            fresh.servers.remove("higgsfield");
-            BuiltinMcpConfig.ensure(fresh.home.toFile(), fresh);
-            check(!fresh.servers.has("higgsfield") && fresh.writes == 1, "manual removal respected");
-            for (String choice : new String[]{"custom", "disabled", "official"}) {
+            BuiltinMcpConfig.retireLegacyOffer(fresh.home.toFile(), fresh);
+            check(fresh.reads == 0 && fresh.writes == 0 && fresh.reloads == 0, "fresh install never seeds");
+            check(!fresh.servers.has("higgsfield"), "fresh installs have no Higgsfield connector");
+
+            Fake migrated = new Fake(root.resolve("migrated"));
+            migrated.legacyReceipt();
+            migrated.servers.put("higgsfield", new JSONObject().put("url", BuiltinMcpConfig.URL));
+            BuiltinMcpConfig.retireLegacyOffer(migrated.home.toFile(), migrated);
+            check(migrated.writes == 1 && migrated.reloads == 1, "legacy URL-only seed disabled before use");
+            check(!migrated.servers.getJSONObject("higgsfield").getBoolean("enabled")
+                    && BuiltinMcpConfig.URL.equals(migrated.servers.getJSONObject("higgsfield").getString("url")),
+                    "only enablement changed");
+            BuiltinMcpConfig.retireLegacyOffer(migrated.home.toFile(), migrated);
+            check(migrated.writes == 1, "already disabled on another boot");
+            migrated.servers.remove("higgsfield");
+            BuiltinMcpConfig.retireLegacyOffer(migrated.home.toFile(), migrated);
+            check(!migrated.servers.has("higgsfield") && migrated.writes == 1, "manual removal respected");
+
+            for (String choice : new String[]{"custom", "disabled", "opt-in", "manual"}) {
                 Fake existing = new Fake(root.resolve(choice));
-                JSONObject configured = new JSONObject().put("url", choice.equals("official") ? BuiltinMcpConfig.URL : "https://example.invalid/mcp");
+                if (!choice.equals("manual")) existing.legacyReceipt();
+                JSONObject configured = new JSONObject().put("url", choice.equals("custom")
+                        ? "https://example.invalid/mcp" : BuiltinMcpConfig.URL);
                 if (choice.equals("disabled")) configured.put("enabled", false);
+                if (choice.equals("opt-in")) configured.put("enabled", true).put("default_tools_approval_mode", "prompt");
                 existing.servers.put("higgsfield", configured);
                 String before = existing.servers.toString();
-                BuiltinMcpConfig.ensure(existing.home.toFile(), existing);
+                BuiltinMcpConfig.retireLegacyOffer(existing.home.toFile(), existing);
                 check(existing.writes == 0 && existing.servers.toString().equals(before), "preserve " + choice);
-                existing.servers.remove("higgsfield");
-                BuiltinMcpConfig.ensure(existing.home.toFile(), existing);
-                check(existing.writes == 0, "existing removal stays removed");
             }
             Fake raced = new Fake(root.resolve("race")); raced.conflict = true;
-            try { BuiltinMcpConfig.ensure(raced.home.toFile(), raced); throw new AssertionError("must conflict"); }
-            catch (Exception expected) { }
+            raced.legacyReceipt();
+            raced.servers.put("higgsfield", new JSONObject().put("url", BuiltinMcpConfig.URL));
+            try {
+                BuiltinMcpConfig.retireLegacyOffer(raced.home.toFile(), raced);
+                throw new AssertionError("fail closed on config collision");
+            } catch (IOException expected) { }
             raced.conflict = false;
-            BuiltinMcpConfig.ensure(raced.home.toFile(), raced);
-            check(raced.writes == 0, "failed offer does not overwrite a concurrent edit later");
-            check(Files.size(fresh.home.resolve(BuiltinMcpConfig.RECEIPT)) == 0, "receipt stores no config or secrets");
+            raced.servers.getJSONObject("higgsfield").put("default_tools_approval_mode", "prompt");
+            BuiltinMcpConfig.retireLegacyOffer(raced.home.toFile(), raced);
+            check(raced.writes == 0, "retry preserves a concurrent user opt-in");
+
+            for (String mode : new String[]{null, "readOnly", "ask", "unknown"}) {
+                try {
+                    BuiltinMcpConfig.requireDirectCallPermission("higgsfield", mode);
+                    throw new AssertionError("raw RPC must require full mode");
+                } catch (IOException denied) {
+                    check(denied.getMessage().equals("MCP_TOOL_PERMISSION_DENIED"), "wrong policy error");
+                }
+            }
+            BuiltinMcpConfig.requireDirectCallPermission("higgsfield", "full");
+            BuiltinMcpConfig.requireDirectCallPermission("unrelated", null);
             System.out.println("BuiltinMcpConfigTest: all assertions passed");
         } finally {
             try (var paths = Files.walk(root)) {

@@ -11,14 +11,28 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
-import java.io.File;
-import java.io.FileOutputStream;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Trusted callers read published images through the assistant's existing MediaStore access.
  * Materialize metadata and proxy bytes: never hand the worker MediaProvider Binder handles,
@@ -27,7 +41,11 @@ import java.util.concurrent.Semaphore;
 public final class PhotoLibraryProvider extends ContentProvider {
     private static final String AUTHORITY = "org.agentos.assistant.photos";
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-    private final Semaphore readers = new Semaphore(2);
+    private static final long READ_TIMEOUT_MS = 30_000;
+    private static final long SPACE_RESERVE_BYTES = 64L * 1024 * 1024;
+    private static final File STAGING = new File("/data/local/agentos/tmp/photos");
+    private final ReadWorkers readers = new ReadWorkers();
+    private final Object allocationLock = new Object();
 
     @Override public boolean onCreate() { return true; }
 
@@ -85,57 +103,191 @@ public final class PhotoLibraryProvider extends ContentProvider {
         enforceCaller();
         if (!"r".equals(mode)) throw new FileNotFoundException("PHOTO_READ_ONLY");
         PhotoLibraryQuery scope = scope(uri, true);
-        if (!readers.tryAcquire()) throw new FileNotFoundException("PHOTO_READ_BUSY");
-        long identity = Binder.clearCallingIdentity();
-        File temporary = null;
-        ParcelFileDescriptor reader = null;
+        long caller = ((long) Binder.getCallingUid() << 32) | Integer.toUnsignedLong(Binder.getCallingPid());
+        // The dedicated worker starts with the assistant's identity, after checking the real caller above.
+        return readers.read(caller, READ_TIMEOUT_MS, deadline -> copyPhoto(scope, deadline));
+    }
+
+    private ParcelFileDescriptor copyPhoto(PhotoLibraryQuery scope, ReadDeadline deadline)
+            throws IOException {
+        Uri media;
+        long size;
         try (Cursor source = read(scope)) {
+            deadline.check();
             if (!source.moveToFirst()) throw new FileNotFoundException("PHOTO_NOT_FOUND");
-            long size = source.getLong(5);
-            if (size <= 0 || size > PhotoLibraryQuery.MAX_BYTES) throw new FileNotFoundException("PHOTO_SIZE_LIMIT");
-            Uri media = ContentUris.withAppendedId(IMAGES, source.getLong(0));
-            // A worker cannot read the app-domain FIFO or a FUSE fd under Enforcing.
-            // Use the existing shared runtime data type, never broaden storage policy.
-            // Unlink before copying so no named photo cache survives or can be reopened.
-            File candidate = new File("/data/local/agentos/tmp", "photo-read-" + java.util.UUID.randomUUID());
-            var writable = Os.open(candidate.getPath(), OsConstants.O_RDWR | OsConstants.O_CREAT
-                    | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600);
-            temporary = candidate;
-            try (FileOutputStream output = new FileOutputStream(writable);
-                    InputStream input = getContext().getContentResolver().openInputStream(media)) {
-                // The worker shares this directory. Never follow a substituted symlink,
-                // and verify both fds refer to our exclusively created file before unlinking.
-                var readable = Os.open(temporary.getPath(), OsConstants.O_RDONLY
+            size = source.getLong(5);
+            if (size <= 0 || size > PhotoLibraryQuery.MAX_BYTES)
+                throw new FileNotFoundException("PHOTO_SIZE_LIMIT");
+            media = ContentUris.withAppendedId(IMAGES, source.getLong(0));
+        }
+
+        InputStream stream;
+        try {
+            deadline.check();
+            stream = getContext().getContentResolver().openInputStream(media);
+        } catch (FileNotFoundException unavailable) {
+            deadline.check();
+            throw new FileNotFoundException("PHOTO_NOT_FOUND");
+        }
+        if (stream == null) throw new FileNotFoundException("PHOTO_NOT_FOUND");
+
+        File temporary = null;
+        FileDescriptor writable = null;
+        ParcelFileDescriptor reader = null;
+        // Match the existing agent runtime file type. A worker cannot read a FUSE FD or an
+        // app-domain pipe under Enforcing. Remove the staging name before allocating or copying.
+        try {
+            try (InputStream input = stream) {
+                deadline.check();
+                ensureStagingDirectory();
+                File candidate = new File(STAGING, "photo-read-" + UUID.randomUUID());
+                writable = Os.open(candidate.getPath(), OsConstants.O_RDWR | OsConstants.O_CREAT
+                        | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600);
+                temporary = candidate;
+                FileDescriptor readable = Os.open(candidate.getPath(), OsConstants.O_RDONLY
                         | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
                 try {
-                    var written = Os.fstat(writable); var opened = Os.fstat(readable);
+                    var written = Os.fstat(writable);
+                    var opened = Os.fstat(readable);
                     if (written.st_dev != opened.st_dev || written.st_ino != opened.st_ino)
-                        throw new java.io.IOException("PHOTO_STAGE_CHANGED");
+                        throw new FileNotFoundException("PHOTO_STAGE_CHANGED");
                     reader = ParcelFileDescriptor.dup(readable);
-                } finally { Os.close(readable); }
-                if (!temporary.delete()) throw new java.io.IOException("PHOTO_STAGE_UNAVAILABLE");
-                temporary = null;
-                if (input == null) throw new FileNotFoundException("PHOTO_NOT_FOUND");
-                byte[] buffer = new byte[32768]; long total = 0;
-                for (int n; (n = input.read(buffer)) != -1;) {
-                    total += n;
-                    if (total > PhotoLibraryQuery.MAX_BYTES) throw new java.io.IOException("PHOTO_SIZE_LIMIT");
-                    output.write(buffer, 0, n);
+                } finally {
+                    Os.close(readable);
                 }
-                if (total != size) throw new java.io.IOException("PHOTO_CHANGED_DURING_READ");
-                output.flush();
+                if (!candidate.delete()) throw new FileNotFoundException("PHOTO_STAGE_UNAVAILABLE");
+                temporary = null;
+                reserveSpace(writable, size, deadline);
+
+                try (FileOutputStream output = new FileOutputStream(writable)) {
+                    byte[] buffer = new byte[32768];
+                    long total = 0;
+                    while (true) {
+                        deadline.check();
+                        int count = input.read(buffer);
+                        deadline.check();
+                        if (count == -1) break;
+                        total += count;
+                        if (total > size) throw new FileNotFoundException("PHOTO_CHANGED_DURING_READ");
+                        output.write(buffer, 0, count);
+                    }
+                    if (total != size) throw new FileNotFoundException("PHOTO_CHANGED_DURING_READ");
+                }
+                deadline.check();
             }
             ParcelFileDescriptor result = reader;
             reader = null;
             return result;
-        } catch (Exception error) {
-            if (error instanceof FileNotFoundException) throw (FileNotFoundException) error;
-            throw new FileNotFoundException("PHOTO_READ_UNAVAILABLE");
+        } catch (ErrnoException error) {
+            String code = error.errno == OsConstants.ENOSPC || error.errno == OsConstants.EDQUOT
+                    ? "PHOTO_NO_SPACE" : "PHOTO_STAGE_UNAVAILABLE";
+            throw new FileNotFoundException(code);
         } finally {
-            if (reader != null) try { reader.close(); } catch (Exception ignored) { }
+            closeQuietly(reader);
             if (temporary != null) temporary.delete();
-            Binder.restoreCallingIdentity(identity);
-            readers.release();
+            // FileOutputStream does not own an externally supplied Android FileDescriptor.
+            if (writable != null && writable.valid()) {
+                try { Os.close(writable); } catch (ErrnoException ignored) { }
+            }
+        }
+    }
+
+    private static void ensureStagingDirectory() throws ErrnoException, FileNotFoundException {
+        try {
+            Os.mkdir(STAGING.getPath(), 0700);
+        } catch (ErrnoException error) {
+            if (error.errno != OsConstants.EEXIST) throw error;
+        }
+        var directory = Os.lstat(STAGING.getPath());
+        if (!OsConstants.S_ISDIR(directory.st_mode) || directory.st_uid != android.os.Process.myUid()
+                || (directory.st_mode & 0777) != 0700)
+            throw new FileNotFoundException("PHOTO_STAGE_UNAVAILABLE");
+    }
+
+    private void reserveSpace(FileDescriptor writable, long size, ReadDeadline deadline)
+            throws ErrnoException, FileNotFoundException {
+        synchronized (allocationLock) {
+            deadline.check();
+            var storage = Os.fstatvfs(writable);
+            if (storage.f_frsize <= 0 || storage.f_bavail < (size + SPACE_RESERVE_BYTES + storage.f_frsize - 1)
+                    / storage.f_frsize) throw new FileNotFoundException("PHOTO_NO_SPACE");
+            // Allocate under the same lock so simultaneous copies see each other's reservation.
+            Os.posix_fallocate(writable, 0, size);
+        }
+    }
+
+    private static void closeQuietly(Closeable descriptor) {
+        if (descriptor != null) try { descriptor.close(); } catch (IOException ignored) { }
+    }
+
+    interface ReadDeadline {
+        void check() throws FileNotFoundException;
+    }
+
+    interface SnapshotCopy<T extends Closeable> {
+        T copy(ReadDeadline deadline) throws IOException;
+    }
+
+    static final class ReadWorkers {
+        private static final int MAX_READS = 2;
+        private final Semaphore capacity = new Semaphore(MAX_READS);
+        private final Set<Long> activeCallers = ConcurrentHashMap.newKeySet();
+        private final ExecutorService executor = Executors.newFixedThreadPool(MAX_READS, work -> {
+            Thread thread = new Thread(work, "PhotoLibraryRead");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+        <T extends Closeable> T read(long caller, long timeoutMs, SnapshotCopy<T> copy)
+                throws FileNotFoundException {
+            if (!activeCallers.add(caller)) throw new FileNotFoundException("PHOTO_READ_BUSY");
+            if (!capacity.tryAcquire()) {
+                activeCallers.remove(caller);
+                throw new FileNotFoundException("PHOTO_READ_BUSY");
+            }
+            CompletableFuture<T> completed = new CompletableFuture<>();
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+            executor.execute(() -> {
+                try {
+                    T descriptor;
+                    try {
+                        descriptor = copy.copy(() -> {
+                            if (completed.isCancelled() || System.nanoTime() - deadline >= 0)
+                                throw new FileNotFoundException("PHOTO_READ_TIMEOUT");
+                        });
+                    } finally {
+                        capacity.release();
+                        activeCallers.remove(caller);
+                    }
+                    if (!completed.complete(descriptor)) closeQuietly(descriptor);
+                } catch (Exception error) {
+                    completed.completeExceptionally(error);
+                }
+            });
+            try {
+                return completed.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException error) {
+                discard(completed);
+                Thread.currentThread().interrupt();
+                throw new FileNotFoundException("PHOTO_READ_UNAVAILABLE");
+            } catch (TimeoutException error) {
+                discard(completed);
+                throw new FileNotFoundException("PHOTO_READ_TIMEOUT");
+            } catch (ExecutionException error) {
+                if (error.getCause() instanceof FileNotFoundException expected) throw expected;
+                if (error.getCause() instanceof IllegalStateException state
+                        && "PHOTO_SOURCE_UNAVAILABLE".equals(state.getMessage()))
+                    throw new FileNotFoundException("PHOTO_SOURCE_UNAVAILABLE");
+                throw new FileNotFoundException("PHOTO_READ_UNAVAILABLE");
+            }
+        }
+
+        private static <T extends Closeable> void discard(CompletableFuture<T> completed) {
+            // A blocked MediaStore call can outlive the request. Its slot is held until it exits,
+            // and its staged snapshot is closed if it finishes during or after the timeout.
+            if (!completed.cancel(false)) {
+                try { closeQuietly(completed.getNow(null)); } catch (CompletionException ignored) { }
+            }
         }
     }
 

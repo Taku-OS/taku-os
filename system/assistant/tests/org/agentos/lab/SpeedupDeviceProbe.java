@@ -52,21 +52,26 @@ public final class SpeedupDeviceProbe {
         Path home = Path.of(args[1]);
         if (!home.toString().startsWith("/data/local/tmp/taku-speedup-")) throw new IOException("Isolated home required");
         Files.createDirectories(home);
-        Files.writeString(home.resolve("config.toml"), "# fixture user comment\nmodel = \"fixture-existing-model\"\n");
+        Path configPath = home.resolve("config.toml");
+        String original = "# fixture user comment\nmodel = \"fixture-existing-model\"\n";
+        Files.writeString(configPath, original);
         try (Runtime runtime = new Runtime(home)) {
-            BuiltinMcpConfig.ensure(home.toFile(), runtime);
-            String config = Files.readString(home.resolve("config.toml"));
+            BuiltinMcpConfig.retireLegacyOffer(home.toFile(), runtime);
+            if (!original.equals(Files.readString(configPath))) throw new AssertionError("fresh install never seeds");
+            Files.writeString(configPath, original + "\n[mcp_servers.higgsfield]\nurl = \"" + BuiltinMcpConfig.URL + "\"\n");
+            Files.createFile(home.resolve(BuiltinMcpConfig.RECEIPT));
+            BuiltinMcpConfig.retireLegacyOffer(home.toFile(), runtime);
+            String config = Files.readString(configPath);
             if (!config.contains("fixture-existing-model") || !config.contains("# fixture user comment")) throw new AssertionError("unrelated config preserved");
-            if (!config.contains(BuiltinMcpConfig.URL) || config.contains("token") || config.contains("secret")) throw new AssertionError("URL-only default");
-            BuiltinMcpConfig.ensure(home.toFile(), runtime);
-            if (!config.equals(Files.readString(home.resolve("config.toml")))) throw new AssertionError("idempotence");
+            BuiltinMcpConfig.retireLegacyOffer(home.toFile(), runtime);
+            if (!config.equals(Files.readString(configPath))) throw new AssertionError("idempotence");
             JSONObject read = runtime.call("config/read", new JSONObject());
             JSONObject server = read.getJSONObject("config").getJSONObject("mcp_servers").getJSONObject("higgsfield");
-            if (!BuiltinMcpConfig.URL.equals(server.getString("url"))) throw new AssertionError("effective config");
-            Files.writeString(home.resolve("config.toml"), "model = \"fixture-user-choice\"\n");
-            BuiltinMcpConfig.ensure(home.toFile(), runtime);
-            if (Files.readString(home.resolve("config.toml")).contains("higgsfield")) throw new AssertionError("manual removal");
-            System.out.println("Pixel config: native config/read + CAS write + reload, URL only, idempotence and removal passed");
+            if (!BuiltinMcpConfig.URL.equals(server.getString("url")) || server.getBoolean("enabled")) throw new AssertionError("legacy server must be disabled");
+            Files.writeString(configPath, original);
+            BuiltinMcpConfig.retireLegacyOffer(home.toFile(), runtime);
+            if (!original.equals(Files.readString(configPath))) throw new AssertionError("manual removal");
+            System.out.println("Pixel config: fresh install, native CAS retirement of the legacy seed, idempotence and removal passed");
         }
     }
 }

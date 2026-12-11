@@ -28,6 +28,15 @@ public final class ScreenScreenshotWindowTest {
     }
     static byte[] bytes(String text) { return text.getBytes(StandardCharsets.UTF_8); }
     static String trim(String text) { return new String(ScreenScreenshotWindow.trim(bytes(text)), StandardCharsets.UTF_8); }
+    static byte[] largeFixture() throws Exception {
+        JSONObject request = fixture(7).put("unicode", "é中文🌈");
+        String largeUrl = "data:image/png;base64," + "A".repeat(4500000);
+        for (int i = 0; i < 4; i++) {
+            request.getJSONArray("input").getJSONObject(i * 2 + 1).getJSONArray("output").getJSONObject(1)
+                    .put("image_url", largeUrl);
+        }
+        return bytes(request.toString());
+    }
     static int images(JSONObject request) throws Exception {
         int count = 0;
         JSONArray input = request.getJSONArray("input");
@@ -87,10 +96,28 @@ public final class ScreenScreenshotWindowTest {
         unchanged(fixture(6).put("previous_response_id", "response-fixture").toString(), "incremental fail open");
         check(images(new JSONObject(trim(fixture(6).put("previous_response_id", JSONObject.NULL).toString()))) == 3, "null previous id");
         for (String invalid : new String[]{"{", "{\"input\":[],}", "{\"input\":[],\"input\":[]}", "{input:[]}", "{\"input\":[]}tail", "[1,]", "{\"n\":01}", "{\"n\":1.}", "[".repeat(70) + "0" + "]".repeat(70)}) unchanged(invalid, "invalid JSON fail open");
-        String spaced = "{\"big\":123456789012345678901234567890,\"unicode\":\"中文\", " + fixture(6).toString().substring(1);
-        check(trim(spaced).startsWith("{\"big\":123456789012345678901234567890,\"unicode\":\"中文\", "), "unrelated bytes lossless");
+        String spaced = "{\"big\":123456789012345678901234567890,\"unicode\":\"é中文🌈\", " + fixture(6).toString().substring(1);
+        check(trim(spaced).startsWith("{\"big\":123456789012345678901234567890,\"unicode\":\"é中文🌈\", "), "unrelated bytes lossless");
+        String escaped = fixture(6).toString().replace("\"input\"", "\"\\u0069nput\"")
+                .replace("data:image/", "data:image\\/");
+        check(images(new JSONObject(trim(escaped))) == 3, "escaped keys and image prefixes");
         byte[] invalidUtf8 = {(byte)0xc3, (byte)0x28};
         check(ScreenScreenshotWindow.trim(invalidUtf8) == invalidUtf8, "invalid UTF8 fail open");
+        for (String malformed : new String[]{"c028", "eda080", "f4908080", "f09f8c"}) {
+            // Invalid UTF-8 in an unrelated field must prevent any splice into an otherwise supported request.
+            byte[] needle = java.util.HexFormat.of().parseHex(malformed);
+            byte[] prefix = bytes("{\"unrelated\":\"");
+            byte[] suffix = bytes("\", " + spaced.substring(1));
+            byte[] invalid = java.util.Arrays.copyOf(prefix, prefix.length + needle.length + suffix.length);
+            System.arraycopy(needle, 0, invalid, prefix.length, needle.length);
+            System.arraycopy(suffix, 0, invalid, prefix.length + needle.length, suffix.length);
+            check(ScreenScreenshotWindow.trim(invalid) == invalid, "invalid UTF8 in string " + malformed);
+        }
+        byte[] large = largeFixture();
+        check(large.length > 16 * 1024 * 1024, "large fixture crosses previous ceiling");
+        byte[] trimmed = ScreenScreenshotWindow.trim(large);
+        check(trimmed.length < 16 * 1024, "old large screenshots omitted");
+        check(images(new JSONObject(new String(trimmed, StandardCharsets.UTF_8))) == 3, "large body still retains last three");
         byte[] huge = new byte[ScreenScreenshotWindow.MAX_BYTES + 1];
         check(ScreenScreenshotWindow.trim(huge) == huge, "size limit fail open");
         check(trim(trim(source.toString())).equals(trim(source.toString())), "idempotent");

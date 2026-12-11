@@ -40,7 +40,12 @@ final class PhotoLibraryQuery {
 
     private static long number(String value, long min, long max) {
         if (value == null || !value.matches("[0-9]{1,19}")) throw new IllegalArgumentException("PHOTO_INVALID_NUMBER");
-        long number = Long.parseLong(value);
+        long number;
+        try {
+            number = Long.parseLong(value);
+        } catch (NumberFormatException overflow) {
+            throw new IllegalArgumentException("PHOTO_INVALID_NUMBER");
+        }
         if (number < min || number > max) throw new IllegalArgumentException("PHOTO_INVALID_NUMBER");
         return number;
     }

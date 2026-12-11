@@ -4,13 +4,7 @@ cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 output=$(mktemp -d)
 trap 'rm -rf "$output"' EXIT
-python3 - "$output/json.jar" <<'PY'
-import hashlib, pathlib, sys, urllib.request
-with urllib.request.urlopen('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', timeout=30) as r:
-    data = r.read()
-assert hashlib.sha256(data).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
-pathlib.Path(sys.argv[1]).write_bytes(data)
-PY
+python3 scripts/fetch-host-json.py "$output/json.jar"
 "$JDK/bin/javac" --release 17 -cp "$output/json.jar" -d "$output/classes" \
  system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
  system/assistant/broker/org/agentos/lab/BuiltinMcpConfig.java \
@@ -29,5 +23,13 @@ harness=json.loads((root/'res/raw/taku_harness.json').read_text())
 assert 'observationState=fresh_frame' in json.dumps(harness)
 native=(root/'broker/org/agentos/lab/PhoneNativeTools.java').read_text()
 assert 'full (default)' in native and 'do not immediately call observe_background again' in native
+assert 'Never grant an Android' in native and 'runtime permission, Allow all photos, or special access' in native
+assert 'picker/upload/permission' not in native
+assert 'call hand_over_screen immediately' in json.dumps(harness)
+photo=(root/'assets/skills/taku-higgsfield/photo.sh').read_text()
+assert "--proto '=https'" in photo and '--max-redirs 0' in photo
+assert 'https://upload.higgsfield.ai/*' in photo and '/data/local/agentos/work/candidate-' not in skill
+assert photo.index('rm -- "$staged"') < photo.index('content read ')
+assert 'photo.sh preview' in skill and 'photo.sh upload' in skill
 print('Speedup instruction contracts: passed')
 PY

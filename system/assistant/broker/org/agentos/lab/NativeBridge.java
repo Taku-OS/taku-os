@@ -134,6 +134,12 @@ final class NativeBridge {
   String previous = phonePermissions.put(thread,mode);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
  } }
+ static void requireDirectMcpPermission(JSONObject params) throws IOException {
+  try (CleanupWork.Held held = lock()) {
+   BuiltinMcpConfig.requireDirectCallPermission(params.optString("server"),
+     phonePermissions.get(params.optString("threadId")));
+  }
+ }
  static final Map<String,List<JSONObject>> audio=new HashMap<>();
  static final JSONArray globalEvents=new JSONArray();static JSONObject protocol;static long audioSequence;static boolean started, initializing;
  static JSONObject protocol() throws Exception { try (CleanupWork.Held held4 = lock()) {

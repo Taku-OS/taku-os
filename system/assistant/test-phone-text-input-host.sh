@@ -12,5 +12,7 @@ trap 'rm -rf "$work"' EXIT
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$work" \
  system/assistant/src/org/agentos/assistant/PhotoLibraryQuery.java \
  system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java \
- system/assistant/tests/photo-library/PhotoLibraryQueryTest.java
+ system/assistant/tests/photo-library/PhotoLibraryQueryTest.java \
+ system/assistant/tests/photo-library/PhotoLibraryReadWorkersTest.java
 "$JDK/bin/java" -cp "$work" org.agentos.assistant.PhotoLibraryQueryTest
+"$JDK/bin/java" -cp "$work:$ANDROID_JAR" org.agentos.assistant.PhotoLibraryReadWorkersTest
