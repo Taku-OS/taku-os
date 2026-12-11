@@ -1107,6 +1107,8 @@ private fun lateResult(only: String? = null) {
           rig.driver.responseCreates("o-1") == (if(fell) 0 else 1)) { "$outcome: the tool result carries it: ${rig.driver.outputFor("o-1")}" }
         // A fall's turn is a robot control note, not the reply bound to its output (see MossLiveDriver.robotReply).
         check(rig.driver.commentaries() == if(fell) listOf(RobotProtocol.NUDGE_RECOVER) else emptyList()) { "$outcome: the turn it gets: ${rig.driver.commentaries()}" }
+        if(!fell) check(rig.link.nav == "arrived" && rig.driver.outputFor("o-1")!!.getJSONObject("state").getString("nav_status") == RobotProtocol.MOTION_DONE &&
+          rig.driver.sent().none { saysNavArrived(it.toString()) }) { "CON-635: the gateway's nav_status arrived reaches the model as motion_done: ${rig.driver.outputFor("o-1")}" }
         rig.beat(); rig.beat(); rig.beat()
         check(rig.driver.lateResults().isEmpty() && rig.driver.commentaries().size == (if(fell) 1 else 0) && rig.driver.outputs("o-1") == 1) { "$outcome: one result, nothing after it" }
         rig.reminded(if(fell) RobotProtocol.NUDGE_RECOVER else RobotProtocol.NUDGE_MOVE, if(fell) recoverAt else moveAt)
@@ -1119,6 +1121,8 @@ private fun lateResult(only: String? = null) {
       val result = rig.told("d-1", "arrived", RobotProtocol.NEXT_MOVE)
       check(result.getBoolean("ok") && result.getString("tool") == RobotProtocol.EXECUTE_MOTION && result.getInt("steps_completed") == 1 && !result.has("outcome_source")) { "the gateway's own record: $result" }
       check(result.getJSONObject("state").let { it.getString("mozi_mode") == "STAND" && !it.has("stop_epoch") && !it.has("cmd_seq") && !it.has("active_task") }) { "with the state fields of a tool result and nothing else: $result" }
+      check(rig.link.nav == "arrived" && result.getJSONObject("state").getString("nav_status") == RobotProtocol.MOTION_DONE &&
+        rig.driver.sent().none { saysNavArrived(it.toString()) }) { "CON-635: neither the late context nor its turn says nav_status arrived: ${rig.driver.sent()}" }
       check(!rig.driver.fast().moving() && robots().last().state == "ready" && rig.link.stops == 0) { "and Live Talk shows it ready" }
       rig.reminded(RobotProtocol.NUDGE_MOVE, moveAt)
     },

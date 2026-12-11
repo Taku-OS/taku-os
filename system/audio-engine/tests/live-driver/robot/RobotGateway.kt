@@ -39,13 +39,13 @@ internal class FakeLink : RobotLink {
   var recoverStands = true
   /** Answers the long-poll of a task itself (and may block first); null leaves it to the script below. */
   var poll: ((String) -> RobotReply?)? = null
-  /** A finished task as the gateway reports it, with the robot state [state] or the current one. */
-  fun finished(taskId: String, outcome: String, state: JSONObject? = null, kind: String? = null) = RobotReply("", JSONObject().put("ok", true).put("task", JSONObject()
+  /** A finished task as the gateway reports it, with the robot state [state] or the current one (a walk's `arrived` left in [nav], as the gateway does). */
+  fun finished(taskId: String, outcome: String, state: JSONObject? = null, kind: String? = null) = RobotReply("", JSONObject().put("ok", true).also { if(outcome == "arrived") nav = "arrived" }.put("task", JSONObject()
     .put("task_id", taskId).put("kind", kind ?: started.getOrNull((taskId.removePrefix("t-").toIntOrNull() ?: 0) - 1)?.first ?: "execute_motion")
     .put("status", "done").put("outcome", outcome).put("ok", outcome == "arrived")
     .put("steps_completed", 1).put("steps_total", 1).put("plan_summary", "plan").put("state", state ?: robotState())))
   private var tasks = 0
-  /** The gateway's `nav_status`; the watchdog leaves `watchdog_stopped` there. */
+  /** The gateway's `nav_status`; the watchdog leaves `watchdog_stopped` there, a walk that ran its steps `arrived`. */
   var nav = "idle"
   /** Run when a heartbeat has reached the gateway and its answer is not made yet. */
   var duringHeartbeat: (() -> Unit)? = null
@@ -99,6 +99,8 @@ internal class FakeLink : RobotLink {
     val kind = started.last().first
     val result = if(outcome != "arrived") outcome else if(kind == "recover") "recovered" else if(kind == "play_motion") "finished" else "arrived"
     if(result == "fallen") mode = "FALLEN"
+    // The real gateway leaves a walk's end in nav_status: every later state says `arrived` until the next motion (CON-635).
+    if(result == "arrived") nav = "arrived"
     return answer(JSONObject().put("task", JSONObject().put("task_id", taskId).put("kind", kind).put("status", "done").put("outcome", result)
       .put("ok", result in setOf("arrived", "recovered", "finished")).put("steps_completed", 1).put("steps_total", 1).put("plan_summary", "plan").put("state", robotState())))
   }
@@ -119,3 +121,6 @@ internal class ManualRunner : RobotFastPath.Runner {
   override fun pause(ms: Long) { onPause?.also { onPause = null }?.invoke() }
   fun run() { while(true) (tasks.removeFirstOrNull() ?: break)() }
 }
+
+/** CON-635: true when [frame] (a wire frame as sent, nested JSON strings included) tells the model the gateway's `nav_status: arrived`. */
+internal fun saysNavArrived(frame: String): Boolean = Regex("""nav_status\\*"\s*:\s*\\*"arrived""").containsMatchIn(frame)

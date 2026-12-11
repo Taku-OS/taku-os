@@ -252,8 +252,15 @@ internal object RobotProtocol {
     fun shownOutcome(tool: String, outcome: String): String = if(tool == EXECUTE_MOTION && outcome == "arrived") MOTION_DONE else outcome
     private val MOTORS_OFF_OUTCOMES = setOf("estop", "disarm")
 
-    /** The state fields the model can use; counters and anything not listed stay on the phone. */
-    fun state(state: JSONObject?): JSONObject? = state?.let { source -> JSONObject().apply { for(key in STATE_KEYS) if(source.has(key)) put(key, source.get(key)) } }
+    /**
+     * The state fields the model can use; counters and anything not listed stay on the phone. The gateway's `nav_status: arrived`
+     * is told as [MOTION_DONE], for the same reason as a walk's outcome ([shownOutcome]): it says the steps ran, not where MOZI is.
+     * Only this copy changes; every decision here reads the gateway's own state.
+     */
+    fun state(state: JSONObject?): JSONObject? = state?.let { source -> JSONObject().apply {
+        for(key in STATE_KEYS) if(source.has(key)) put(key, source.get(key))
+        if(optString("nav_status") == "arrived") put("nav_status", MOTION_DONE)
+    } }
 
     fun fallen(state: JSONObject?): Boolean = state != null && (state.optBoolean("fallen") || state.optString("mozi_mode") == "FALLEN")
 

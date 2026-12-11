@@ -232,6 +232,8 @@ fun main() {
     val walk = robot.driver.response("w-1")!!
     check(walk.getString("name") == RobotProtocol.EXECUTE_MOTION && walk.getJSONObject("response").getString("scheduling") == "WHEN_IDLE" &&
       robot.driver.result("w-1")!!.let { it.getBoolean("ok") && it.getString("outcome") == RobotProtocol.MOTION_DONE && it.getString("next") == RobotProtocol.NEXT_MOVE }) { "the result returns as a toolResponse the model acts on when idle: $walk" }
+    check(robot.link.nav == "arrived" && robot.driver.result("w-1")!!.getJSONObject("state").getString("nav_status") == RobotProtocol.MOTION_DONE &&
+      robot.driver.sent().none { saysNavArrived(it.toString()) }) { "CON-635: the gateway's nav_status arrived reaches Gemini as motion_done: $walk" }
     robot.complete("r-1", RobotProtocol.RECOVER)
     check(robot.link.started.last().first == "recover" && robot.driver.result("r-1")!!.getString("outcome") == "recovered") { "robot_recover" }
     robot.complete("p-1", RobotProtocol.PLAY_MOTION, """{"motion_name":"tiktok"}""")
