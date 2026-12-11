@@ -11,6 +11,7 @@ import {VoiceIcon} from '../chat/VoiceIcon';
 import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
+import {formatLiveTemplate, liveConnectionBanner, liveStandbyHint, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from '../chat/liveVideo';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
@@ -37,7 +38,7 @@ import {MenuAppCard} from '../chat/MenuAppCard';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
 import {failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
 import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus';
-import {openVoiceSettings, stopReplySpeech} from '../native/voice';
+import {openAudioSettings, openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
@@ -757,9 +758,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     positions.current[viewKey] = {y: 0, follow: true};
     dispatchScroll({type: 'tappedToBottom'});
   };
-  const collapseChat = () => { cancelDictation(); stopReading(); live.stop(); (props.onCollapse ?? props.onClose)(); };
+  const collapseChat = () => { cancelDictation(); stopReading(); (props.onCollapse ?? props.onClose)(); };
   const openSidebar = () => {
-    live.stop();
     cancelDictation();
     stopReading();
     props.onOpenHistory?.();
@@ -770,7 +770,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const closeSidebar = () => slideSidebarOut(drawer, () => setLayer(null));
   const selectMainChat = () => {
-    live.stop();
     if (props.onSelectMainChat) props.onSelectMainChat();
     else if (mainThread) props.onSelectThread(mainThread.id);
   };
@@ -780,14 +779,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // came after, so any other way in clears it.
   const [openedFromTaku, setOpenedFromTaku] = useState<{id: string; opens: number} | null>(null);
   const selectTaskThread = (id: string, fromTaku = false) => {
-    live.stop();
     setOpenedFromTaku(fromTaku ? {id, opens: externalOpens} : null);
     props.onSelectThread(id);
   };
   const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
     && openedFromTaku.opens === externalOpens;
   const createIndependentTask = () => {
-    live.stop();
     (props.onCreateTaskThread ?? props.onCreateThread)();
   };
   const running = props.session?.running;
@@ -853,6 +850,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     : voice?.muted ? 'liveMicPaused' : voice?.playback.state === 'speaking' ? 'liveSpeaking'
     : voice?.capturing ? 'listening' : 'liveReady';
   const liveDisconnected = voice?.lifecycle === 'disconnected' || voice?.lifecycle === 'failed';
+  const liveBanner = liveConnectionBanner(voice);
+  const standbyHint = liveStandbyHint(voice);
+  const coldStandby = voice?.standbyState === 'cold_standby';
+  const wakeLive = () => { void live.wake().catch(error => onVoiceFailure(failureOf(error?.code))); };
+  const liveVideoInfo = liveVideoStatus(voice?.video);
+  const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted);
+  const videoSwitching = voice?.video?.phase === 'switching';
+  const selectVideoSource = (target: 'none' | 'screen') => {
+    void live.setVideo(target).catch(error => onVoiceFailure(failureOf(error?.code)));
+  };
   const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
   // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
   const falPrompted = useRef<string | null>(null);
@@ -1194,24 +1201,47 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>}
     {voice ? <View style={[styles.livePanel, {bottom: composerBottom}]} onLayout={event => setComposerBox(event.nativeEvent.layout.height)}>
       <View style={styles.liveTranscript}>
-        {/* Figma 297:433: speech and waveform only; connection state remains accessible. */}
-        <View accessible accessibilityLabel={ct(liveStatus)} accessibilityLiveRegion="polite">
+        {/* Waveform plus visible connection, signal, video and actionable error status. */}
+        {/* In cold standby the waveform and the hint below reconnect on a tap. */}
+        <Pressable testID="live-talk-wave" accessible accessibilityRole={coldStandby ? 'button' : undefined} disabled={!coldStandby}
+          accessibilityLabel={standbyHint && coldStandby ? formatLiveTemplate(ct(standbyHint.key), standbyHint.params) : ct(liveStatus)}
+          accessibilityLiveRegion="polite" onPress={wakeLive}>
           <VoiceEffect kind="wave" target="live" level={liveLevel} flat={!voice.capturing} style={{width: 66, height: 28, opacity: voice.capturing ? 1 : 0.45}}/>
-        </View>
+        </Pressable>
+        {liveBanner && <Label testID="live-talk-status" role="meta" style={[styles.center,
+          liveBanner.tone === 'error' ? {color: colors.error} : styles.secondary]}>
+          {formatLiveTemplate(ct(liveBanner.key), liveBanner.params)}
+        </Label>}
         {!!voice.input?.text && <Text numberOfLines={2} style={[chatType.bodyMd(language === 'zh'), styles.center]}>{voice.input.text}</Text>}
         {!!voice.output?.text && <Text numberOfLines={3} style={[chatType.bodyMd(language === 'zh'), styles.center, styles.secondary]}>{voice.output.text}</Text>}
         {voice.duplex === 'turn-taking' &&
           <Label testID="live-talk-turn-taking" role="meta" style={[styles.center, styles.secondary]}>{ct('liveTurnTaking')}</Label>}
-        {liveFalKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveFalKeyMissing')}</Label>}
         {liveFalKeyMissing &&
           <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }}><Label role="label">{ct('addFalKey')}</Label></Pressable>}
+        {liveBanner?.action === 'audioSettings' &&
+          <Pressable testID="live-talk-open-audio-settings" accessibilityRole="button" onPress={() => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }} style={styles.liveActionPill}>
+            <Label role="label">{ct('liveOpenAudioSettings')}</Label>
+          </Pressable>}
+        {standbyHint && (coldStandby
+          ? <Pressable testID="live-talk-standby-wake" accessibilityRole="button" onPress={wakeLive} hitSlop={8}>
+            <Label role="meta" style={[styles.center, styles.secondary]}>{formatLiveTemplate(ct(standbyHint.key), standbyHint.params)}</Label>
+          </Pressable>
+          : <Label role="meta" style={[styles.center, styles.secondary]}>{ct(standbyHint.key)}</Label>)}
+        {liveVideoInfo &&
+          <Label testID="live-talk-video-status" role="meta" style={[styles.center,
+            liveVideoInfo.tone === 'error' ? {color: colors.error} : styles.secondary]}>
+            {ct(liveVideoInfo.key)}
+          </Label>}
         {liveDisconnected &&
-          <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
+          <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk} style={styles.liveActionPill}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
       </View>
       <View style={styles.liveControls}>
         <View style={styles.liveControlGroup}>
           <Pressable accessibilityRole="button" accessibilityLabel="More tools" onPress={openSidebar} style={styles.liveControl}><VoiceIcon name="plusLive"/></Pressable>
-          <View accessibilityRole="button" accessibilityLabel="Video input unavailable" accessibilityState={{disabled: true}} style={[styles.liveControl, {opacity: 0.45}]}><VoiceIcon name="video"/></View>
+          <Pressable testID="live-talk-video" accessibilityRole="button" accessibilityLabel={ct(liveVideoLabel(voice.video?.source ?? 'none', videoSupported))}
+            accessibilityState={{disabled: !videoSupported || videoSwitching, selected: !!voice.video?.active}} disabled={!videoSupported || videoSwitching}
+            onPress={() => selectVideoSource(nextVideoSource(voice.video?.source ?? 'none'))}
+            style={[styles.liveControl, (!videoSupported || videoSwitching) && {opacity: 0.45}, !!voice.video?.active && {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="video"/></Pressable>
         </View>
         <View style={styles.liveControlGroup}>
           <Pressable testID="live-talk-mic" accessibilityRole="button" accessibilityLabel={ct(voice.muted ? 'liveMicResume' : 'liveMicPause')}
@@ -1276,9 +1306,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { live.stop(); selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { live.stop(); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
-          newChat: () => { live.stop(); createIndependentTask(); closeSidebar(); },
+          openThread: id => { selectTaskThread(id); closeSidebar(); },
+          openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
+          newChat: () => { createIndependentTask(); closeSidebar(); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
@@ -1300,7 +1330,8 @@ function slideSidebarOut(drawer: Animated.Value, done: () => void) {
 const styles = themedStyles(() => StyleSheet.create({
   host: {flex: 1},
   livePanel: {position: 'absolute', left: 16, right: 16},
-  liveTranscript: {alignItems: 'center', gap: 24, marginBottom: 24},
+  liveTranscript: {alignItems: 'center', gap: 14, marginBottom: 20},
+  liveActionPill: {paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.12)'},
   liveControls: {flexDirection: 'row', justifyContent: 'space-between'},
   liveControlGroup: {flexDirection: 'row', gap: 16},
   liveControl: {width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)'},

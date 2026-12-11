@@ -42,7 +42,8 @@ class SecretScanAllowlist(unittest.TestCase):
     def test_audio_provider_digest_exception_is_exact_and_path_bound(self):
         for digest in (
                 'f02875f8a2d7a74122617cce82a8f2e5e85114fb8a73e957d88eb3e777674ea9',
-                '633a2d4ef93e9a6a7138766adce7bd2a1196516bb5adfedf843aed4338a4fed0'):
+                '633a2d4ef93e9a6a7138766adce7bd2a1196516bb5adfedf843aed4338a4fed0',
+                '19cc5e15c9a30c7b2b0d5824fed16f61003b27b9197566eb004ed6fe05614f82'):
             with self.subTest(digest=digest):
                 self.assert_path_bound_allowlist('system/audio-engine/rom-input-lock.json', digest)
 

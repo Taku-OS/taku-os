@@ -21,6 +21,8 @@ android_app {
     manifest: "music/AndroidManifest.xml",
     srcs: ["music/src/**/*.java"],
     resource_dirs: ["shared-res", "music/res"],
+    // Soong links secondary resource directories as overlays; music defines new strings.
+    aaptflags: ["--auto-add-overlay"],
     certificate: "platform",
     sdk_version: "current",
     min_sdk_version: "31",

@@ -101,10 +101,6 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt',
     },
-    ('system/audio-engine/AndroidManifest.xml', 'service', '.AudioEngineService'): {
-        'kind': 'messenger_service',
-        'source': 'system/audio-engine/src/org/agentos/audio/AudioEngineService.kt',
-    },
     ('system/desktop-widgets/clock/AndroidManifest.xml', 'provider', '.DataProvider'): {
         'kind': 'provider',
         'source': 'system/desktop-widgets/clock/src/org/taku/widgets/DataProvider.java',
@@ -288,7 +284,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 34)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 33)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):

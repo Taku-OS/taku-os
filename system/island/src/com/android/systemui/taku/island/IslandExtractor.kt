@@ -38,7 +38,7 @@ class IslandExtractor @Inject constructor(private val context: Context, private 
                         error = "not_ongoing"
                     } else if (result.isValid) {
                         try {
-                            return Extraction(custom(sbn, result.payload), null)
+                            return Extraction(custom(sbn, result.payload, publisher.taku), null)
                         } catch (invalid: Exception) {
                             error = "invalid_references_or_host"
                         }
@@ -60,7 +60,7 @@ class IslandExtractor @Inject constructor(private val context: Context, private 
     /** Identity comes from the package manager ([IslandPolicy.platformSigned]), never from the payload. */
     fun publisher(sbn: StatusBarNotification): IslandPayload.Publisher = policy.publisher(sbn.packageName, sbn.userId)
 
-    private fun custom(sbn: StatusBarNotification, payload: JSONObject): IslandActivity {
+    private fun custom(sbn: StatusBarNotification, payload: JSONObject, takuPublisher: Boolean): IslandActivity {
         val extras = sbn.notification.extras
         val picBundle = extras.getBundle("taku.island.pics") ?: Bundle.EMPTY
         val actionBundle = extras.getBundle("taku.island.actions") ?: Bundle.EMPTY
@@ -108,7 +108,7 @@ class IslandExtractor @Inject constructor(private val context: Context, private 
         }
         return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics.toMap(),
             actions.toMap(), sbn.notification.contentIntent?.takeIf { it.creatorUid == sbn.uid }, service, null,
-            source = IslandActivity.SOURCE_CUSTOM)
+            source = IslandActivity.SOURCE_CUSTOM, notificationTag = sbn.tag.orEmpty(), takuPublisher = takuPublisher)
     }
 
     /**
@@ -180,7 +180,7 @@ class IslandExtractor @Inject constructor(private val context: Context, private 
         return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics,
             actions, n.contentIntent?.takeIf { it.creatorUid == sbn.uid } ?: n.fullScreenIntent?.takeIf { it.creatorUid == sbn.uid },
             null, fallback, source = if (category != null && !media) IslandActivity.SOURCE_SYSTEM else IslandActivity.SOURCE_LIVE_UPDATE,
-            tier = tier, category = category)
+            tier = tier, category = category, notificationTag = sbn.tag.orEmpty())
     }
 
     /** Progress from Android 16 ProgressStyle (rebuilt from extras) or the legacy progress extras. */

@@ -285,6 +285,10 @@
 +    val tier: Int = IslandStore.TIER_ACTIVITY,
 +    /** What SystemUI recognised it as (`call`, `alarm`, `timer`, `media`), never from JSON; null otherwise. */
 +    val category: String? = null,
++    /** Android notification tag (`sbn.tag`, empty string for an untagged SBN, null for non-notification sources). */
++    val notificationTag: String? = null,
++    /** Platform-signed Taku Agent publisher, verified by PackageManager in [IslandExtractor], never from JSON. */
++    val takuPublisher: Boolean = false,
 +) {
 +    /** Capsule content (groups A and B); null means this activity never shows a capsule. */
 +    val compact: JSONObject? get() = payload.optJSONObject("compact")
@@ -304,11 +308,7 @@
 +    /** Taku Agent's native conversation card (the parser reserves the template to Taku Agent). */
 +    val nativeAssistant: Boolean get() = template == "assistant"
 +    /** Transitional: Taku onboarding's progress chrome until it becomes the public basic template. */
-+    val nativeProgressCard: Boolean get() = packageName == IslandPayload.TAKU_PACKAGE && template == "basic" &&
-+        !expanded.has("content") && !expanded.has("pic") && !expanded.has("steps") && !expanded.has("progress") &&
-+        // A styled card is an ordinary template card: the onboarding chrome would drop its colours.
-+        backgroundColor == null && accentColor == null &&
-+        (expanded.optJSONArray("actions")?.length() ?: 0) <= 1
++    val nativeProgressCard: Boolean get() = IslandPayload.isOnboardingProgressCard(packageName, payload, notificationTag)
 +    /** A host-rendered clock in the capsule needs a tick every second. */
 +    val timed: Boolean get() = listOf("a", "b").any { compact?.optJSONObject(it)?.optString("type") in setOf("timer", "countdown") }
 +
@@ -1910,7 +1910,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,491 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2327,9 +2327,12 @@
 +                }
 +                val native = activity.nativeActions[id]
 +                val app = if (native == null) activity.actions[id] else null
++                val trustedLiveStop = app != null && IslandLockScreenPolicy.trustedLiveStopWhileLocked(
++                    activity.takuPublisher, activity.source, activity.notificationTag, id,
++                    app.actionIntent?.isActivity != false, app.isAuthenticationRequired)
 +                // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
 +                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category,
-+                    app?.isAuthenticationRequired == true)) { LOCKED }
++                    app?.isAuthenticationRequired == true, trustedLiveStop)) { LOCKED }
 +                // The lock screen's card takes no keyboard focus; a reply waits for the unlocked card.
 +                require(!request.has("reply") || !keyguard.isShowing) { "reply_unavailable_on_lock_screen" }
 +                if (native != null) {
@@ -2442,7 +2445,7 @@
 +                        error = "not_ongoing"
 +                    } else if (result.isValid) {
 +                        try {
-+                            return Extraction(custom(sbn, result.payload), null)
++                            return Extraction(custom(sbn, result.payload, publisher.taku), null)
 +                        } catch (invalid: Exception) {
 +                            error = "invalid_references_or_host"
 +                        }
@@ -2464,7 +2467,7 @@
 +    /** Identity comes from the package manager ([IslandPolicy.platformSigned]), never from the payload. */
 +    fun publisher(sbn: StatusBarNotification): IslandPayload.Publisher = policy.publisher(sbn.packageName, sbn.userId)
 +
-+    private fun custom(sbn: StatusBarNotification, payload: JSONObject): IslandActivity {
++    private fun custom(sbn: StatusBarNotification, payload: JSONObject, takuPublisher: Boolean): IslandActivity {
 +        val extras = sbn.notification.extras
 +        val picBundle = extras.getBundle("taku.island.pics") ?: Bundle.EMPTY
 +        val actionBundle = extras.getBundle("taku.island.actions") ?: Bundle.EMPTY
@@ -2512,7 +2515,7 @@
 +        }
 +        return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics.toMap(),
 +            actions.toMap(), sbn.notification.contentIntent?.takeIf { it.creatorUid == sbn.uid }, service, null,
-+            source = IslandActivity.SOURCE_CUSTOM)
++            source = IslandActivity.SOURCE_CUSTOM, notificationTag = sbn.tag.orEmpty(), takuPublisher = takuPublisher)
 +    }
 +
 +    /**
@@ -2584,7 +2587,7 @@
 +        return IslandActivity(sbn.key, sbn.packageName, sbn.uid, sbn.userId, payload, pics,
 +            actions, n.contentIntent?.takeIf { it.creatorUid == sbn.uid } ?: n.fullScreenIntent?.takeIf { it.creatorUid == sbn.uid },
 +            null, fallback, source = if (category != null && !media) IslandActivity.SOURCE_SYSTEM else IslandActivity.SOURCE_LIVE_UPDATE,
-+            tier = tier, category = category)
++            tier = tier, category = category, notificationTag = sbn.tag.orEmpty())
 +    }
 +
 +    /** Progress from Android 16 ProgressStyle (rebuilt from extras) or the legacy progress extras. */
@@ -2852,7 +2855,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,133 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -2877,6 +2880,10 @@
 +
 +    /** Field [IslandActivity#category] of a Now Playing activity. */
 +    public static final String MEDIA = "media";
++    /** Notification tag of Taku Agent's Live Talk capsule (`LiveIslandCard.TAG`). */
++    public static final String LIVE_TAG = "taku-island:live";
++    /** Action ID that ends an active Live Talk session (`LiveIslandCard.STOP`). */
++    public static final String LIVE_STOP_ACTION = "live_stop";
 +
 +    private IslandLockScreenPolicy() {}
 +
@@ -2930,8 +2937,36 @@
 +     * call, alarm or Now Playing card, as the stock shade's buttons do.
 +     */
 +    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category, boolean authenticationRequired) {
++        return actionWhileLocked(tier, nativeAction, category, authenticationRequired, false);
++    }
++
++    /**
++     * As above, also permitting Taku Agent's trusted Live Talk End action ({@link #trustedLiveStopWhileLocked})
++     * to stop Live Talk immediately while the keyguard is locked (matching voice stop while locked).
++     * Every other custom action and every activity-launching or auth-required action still waits for
++     * authentication.
++     */
++    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category,
++            boolean authenticationRequired, boolean trustedLiveStop) {
 +        if (authenticationRequired) return false;
-+        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
++        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category) || trustedLiveStop;
++    }
++
++    /**
++     * Narrow contract for Taku Agent's Live Talk End action while locked: ending Live Talk stops
++     * capture and playback without reading, showing or modifying user data. All identity inputs come
++     * from Android ({@code takuPublisher} from PackageManager platform signature, {@code notificationTag}
++     * from {@code StatusBarNotification.getTag}, {@code activityIntent} from {@code PendingIntent.isActivity}),
++     * never from payload JSON.
++     */
++    public static boolean trustedLiveStopWhileLocked(boolean takuPublisher, String source,
++            String notificationTag, String actionId, boolean activityIntent, boolean authenticationRequired) {
++        return takuPublisher
++                && "custom".equals(source)
++                && LIVE_TAG.equals(notificationTag)
++                && LIVE_STOP_ACTION.equals(actionId)
++                && !activityIntent
++                && !authenticationRequired;
 +    }
 +
 +    /**
@@ -3249,7 +3284,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPayload.java
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,419 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -3276,6 +3311,8 @@
 +    public static final int MAX_LIFETIME_S = 43200;
 +    public static final int MAX_ACTIONS = 32;
 +    public static final String TAKU_PACKAGE = "org.agentos.agent";
++    /** Notification tag of Taku's transitional onboarding progress card (`OnboardingIsland.TAG`). */
++    public static final String ONBOARDING_TAG = "TakuOnboardingIsland";
 +    /** Card background the accent colour must contrast with (IslandStyle card, opaque fallback). */
 +    private static final int CARD_RGB = 0x121212;
 +    private static final Set<String> AI_ANIMATIONS = new HashSet<>(Arrays.asList("ai-working", "ai-listening"));
@@ -3632,6 +3669,37 @@
 +                return parsed;
 +            default: throw new IllegalArgumentException("invalid_json_token");
 +        }
++    }
++
++    /**
++     * Whether an extracted activity should render with Taku onboarding's transitional progress chrome
++     * ({@code IslandProgressCard}, which adds a local Close button beside the onboarding action).
++     * Narrowed strictly to Taku onboarding ({@link #TAKU_PACKAGE}, {@link #ONBOARDING_TAG} when
++     * notification-backed, unstyled {@code basic} template with the single onboarding {@code open}
++     * primary action) so Live Talk and other Taku {@code basic} cards always use {@code IslandTemplateCard}.
++     */
++    public static boolean isOnboardingProgressCard(String packageName, JSONObject payload, String notificationTag) {
++        if (!TAKU_PACKAGE.equals(packageName) || payload == null) return false;
++        if (notificationTag != null && !ONBOARDING_TAG.equals(notificationTag)) return false;
++        JSONObject expanded = payload.optJSONObject("expanded");
++        if (expanded == null || !"basic".equals(expanded.optString("template"))) return false;
++        if (expanded.has("content") || expanded.has("pic") || expanded.has("steps") || expanded.has("progress")) return false;
++        if (hasHexColor(expanded, "backgroundColor") || hasHexColor(expanded, "accentColor")) return false;
++        JSONArray actions = expanded.optJSONArray("actions");
++        return actions != null && actions.length() == 1
++                && "open".equals(actions.optString(0))
++                && "open".equals(expanded.optString("primaryAction"));
++    }
++
++    private static boolean hasHexColor(JSONObject expanded, String field) {
++        String value = expanded.optString(field);
++        if (value.length() != 7 || value.charAt(0) != '#') return false;
++        for (int i = 1; i < 7; i++) {
++            char c = value.charAt(i);
++            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
++            if (!hex) return false;
++        }
++        return true;
 +    }
 +
 +    private IslandPayload() {}
