@@ -60,6 +60,9 @@ internal fun parseSurfArgs(text: String?): JSONObject {
 private val explicitWebScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 private const val URI_TAIL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;="
 private val registryHost = Regex("^[a-z0-9_-]+(\\.[a-z0-9_-]+)*\\.?$")
+private val bracketedHost = Regex("^\\[[0-9a-fA-F:.]+](:\\d{1,5})?$")
+private val localName = Regex("^[a-zA-Z][a-zA-Z0-9-]*$")
+private val portSuffix = Regex("^:\\d{1,5}$")
 private val ipv4Prefix = Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$")
 
 /**
@@ -163,9 +166,15 @@ internal fun looksLikeUrlInput(raw: String): Boolean {
     if (lower == "localhost" || lower.startsWith("localhost:") || lower.startsWith("localhost/")) return true
     if (ipv4Prefix.matches(trimmed)) return true
     val authority = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (bracketedHost.matches(authority)) return true
     val hostOnly = authority.substringBefore(':')
+    // A port or a path marks an address even for a one-word name on the local network, such as
+    // nas:8080 or intranet/wiki. Searching for those would send the name to the search engine.
+    if (localName.matches(hostOnly) && (portSuffix.matches(authority.substring(hostOnly.length)) || '/' in trimmed)) return true
+    val last = hostOnly.substringAfterLast('.')
+    // No top-level domain is all digits, so 3.14 is a query.
     return '.' in hostOnly && !hostOnly.startsWith('.') && !hostOnly.endsWith('.') &&
-        hostOnly.substringAfterLast('.').length >= 2
+        last.length >= 2 && last.any { it.isLetter() }
 }
 
 internal fun resolveOmniboxInput(raw: String, engineId: String): String {

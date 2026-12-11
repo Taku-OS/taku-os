@@ -47,6 +47,8 @@ public final class AgentOpenAccessPolicy {
                 method.startsWith("matter/") || method.equals("reply/read")) {
             return trusted ? null : "PERMISSION_DENIED";
         }
+        // A frame is a picture of whatever app is on the owner's BScreen, like workspaces/inspectUi.
+        if (method.equals("workspaces/frame")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 }

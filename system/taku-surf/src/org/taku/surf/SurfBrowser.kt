@@ -255,12 +255,20 @@ internal class SurfBrowser private constructor(private val context: Context) {
         previews[target.sessionId] = bitmap
     }
 
-    fun clearCacheAndCookies() {
-        targets.values.forEach { it.view.clearCache(true) }
+    private fun clearCacheAndCookies(done: () -> Unit) {
+        // The cache belongs to the app, not to a tab, but only a WebView can clear it.
+        val live = targets.values.firstOrNull()?.view
+        if (live != null) live.clearCache(true) else WebView(context).run { clearCache(true); destroy() }
+        SurfFavicons.get(context).clear()
         val cookies = CookieManager.getInstance()
-        cookies.removeAllCookies(null)
-        cookies.flush()
+        cookies.removeAllCookies {
+            cookies.flush()
+            done()
+        }
     }
+
+    /** Whether [id] is attached to a Surf window other than [host]. */
+    fun attachedElsewhere(id: String, host: SurfActivity): Boolean = targets[id]?.host.let { it != null && it !== host }
 
     fun targetChanged(target: SurfTarget) {
         if (target.host.selectedId == target.sessionId) target.host.refreshChrome()
@@ -412,10 +420,15 @@ internal class SurfBrowser private constructor(private val context: Context) {
             "history/clear" -> {
                 args.fields()
                 val cleared = state.history.size
+                SurfFavicons.get(context).clear()
                 commit(state.copy(history = emptyList())) { result ->
                     reply(result.map { JSONObject().put("status", "cleared").put("clearedCount", cleared) })
                 }
                 hosts.forEach { it.refreshChrome() }
+            }
+            "data/clear" -> {
+                args.fields()
+                clearCacheAndCookies { reply.ok(JSONObject().put("status", "cleared")) }
             }
             "sessions/list" -> { args.fields(); reply.ok(sessionList(access)) }
             "sessions/create" -> {

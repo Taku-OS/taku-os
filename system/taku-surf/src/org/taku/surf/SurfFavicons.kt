@@ -12,7 +12,6 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
-import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -84,6 +83,13 @@ internal class SurfFavicons private constructor(context: Context) {
         }
     }
 
+    /** Forgets every stored icon. The file names are derived from the sites the user opened. */
+    fun clear() {
+        memory.evictAll()
+        negative.clear()
+        worker.execute { cacheDir.listFiles()?.forEach { it.delete() } }
+    }
+
     private fun loadFromDisk(host: String): Bitmap? {
         val file = diskFile(host)
         if (!file.exists()) return null
@@ -102,10 +108,10 @@ internal class SurfFavicons private constructor(context: Context) {
 
     private fun fetchForHost(host: String): Bitmap? {
         if (isLocalHost(host)) return null
+        // Only the site itself is asked. An icon service would learn every host the user opens.
         val candidates = listOf(
             "https://$host/apple-touch-icon.png" to 32,
             "https://$host/apple-touch-icon-precomposed.png" to 32,
-            "https://www.google.com/s2/favicons?domain=${URLEncoder.encode(host, "UTF-8")}&sz=128" to 24,
             "https://$host/favicon.ico" to 16,
         )
         var fallbackSmall: Bitmap? = null
@@ -150,6 +156,10 @@ internal class SurfFavicons private constructor(context: Context) {
                 out.toByteArray()
             }
             if (bytes.isEmpty()) return null
+            // A small file can still declare a huge picture; check the size before decoding it.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth !in 1..MAX_ICON_SIDE || bounds.outHeight !in 1..MAX_ICON_SIDE) return null
             val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
             if (raw.width > 192 || raw.height > 192) {
                 Bitmap.createScaledBitmap(raw, 128, 128, true).also { raw.recycle() }
@@ -187,6 +197,7 @@ internal class SurfFavicons private constructor(context: Context) {
 
     companion object {
         private const val MAX_ICON_BYTES = 512 * 1024
+        private const val MAX_ICON_SIDE = 1024
         @Volatile
         private var instance: SurfFavicons? = null
 

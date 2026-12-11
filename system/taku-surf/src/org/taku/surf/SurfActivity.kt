@@ -262,12 +262,14 @@ class SurfActivity : Activity() {
         else sessionCommand("sessions/navigate", JSONObject().put("url", url))
     }
 
-    private fun swipeTab(delta: Int) {
-        val all = browser.sessionsSnapshot()
-        if (all.size < 2) return
-        val idx = all.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: 0
-        val next = all[(idx + delta + all.size) % all.size]
-        showSession(next.id)
+    private fun swipeTab(delta: Int) = call("sessions/list") { result ->
+        // The Tabs sheet's sessions, minus those another Surf window holds: a swipe must not stop
+        // on a tab it cannot show, or pull one away from the screen an Agent is using.
+        val ids = result.getJSONArray("sessions").objects().map { it.getString("sessionId") }
+            .filter { it == selectedId || !browser.attachedElsewhere(it, this) }
+        if (ids.size < 2) return@call
+        val index = ids.indexOfFirst { it == selectedId }.coerceAtLeast(0)
+        showSession(ids[(index + delta + ids.size) % ids.size])
     }
 
     private fun toggleBookmark() {
@@ -565,8 +567,7 @@ class SurfActivity : Activity() {
                 }
             },
             clearCacheCookies = {
-                browser.clearCacheAndCookies()
-                Toast.makeText(this, R.string.surf_cache_cleared, Toast.LENGTH_SHORT).show()
+                call("data/clear") { Toast.makeText(this, R.string.surf_cache_cleared, Toast.LENGTH_SHORT).show() }
             },
         )
         settingsPage = page

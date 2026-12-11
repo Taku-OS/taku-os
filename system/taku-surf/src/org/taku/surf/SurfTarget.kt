@@ -41,6 +41,8 @@ internal class SurfTarget(
     private var pendingGet: String? = null
     private var currentGet: String? = null
     private var loadingUrl: String? = null
+    // The failure that was showing when the current load began. A stopped load returns to it.
+    private var failedBefore: Pair<String?, String>? = null
     val displayUrl: String? get() = if (status == "loading" || status == "failed") loadingUrl ?: url else url
     private var alive = true
     private val accessibilityManager = host.getSystemService(AccessibilityManager::class.java)
@@ -93,10 +95,18 @@ internal class SurfTarget(
     fun stopLoading() {
         if (!alive) return
         view.stopLoading()
-        if (status == "loading") {
-            loadProgress = 100
-            status = if (url != null) "ready" else "ready"
-            browser.targetChanged(this)
+        if (status != "loading") return
+        // A stopped load leaves the last committed document on screen: the page from before, or
+        // the new one if it had already committed. Report that one, not the address it was
+        // heading to, so the address bar and the page tools describe what is shown.
+        val shown = view.copyBackForwardList().currentItem?.url
+        val committed = httpSurfUrl(shown)
+        val earlier = failedBefore
+        loadProgress = 100
+        when {
+            earlier != null && sameRequest(earlier.first, committed ?: shown) -> fail(earlier.first, earlier.second)
+            committed == null && shown != null && shown != "about:blank" -> fail(shown, "The page could not be opened")
+            else -> settle(committed)
         }
     }
 
@@ -178,6 +188,8 @@ internal class SurfTarget(
         url?.substringBefore('#') == next.substringBefore('#')
 
     private fun begin(requested: String? = null) {
+        if (status == "failed") failedBefore = failure?.let { loadingUrl to it }
+        else if (status == "ready") failedBefore = null
         documentId = null
         status = "loading"
         failure = null
@@ -187,6 +199,23 @@ internal class SurfTarget(
         loadingUrl = requested
         page.onPageStarted()
         browser.targetChanged(this)
+    }
+
+    private fun settle(committed: String?) {
+        val document = newSurfId()
+        url = committed
+        documentId = document
+        status = "ready"
+        failedBefore = null
+        currentGet = pendingGet?.takeIf { it == committed }
+        loadingUrl = null
+        pendingGet = null
+        if (committed != null) {
+            page.onPageCommitVisible(committed, document)
+            browser.checkAppScope(this, committed)
+        }
+        browser.pageUpdated(this, view.title?.take(512), currentGet)
+        flushWebViewAccessibility()
     }
 
     private fun sameRequest(first: String?, second: String?): Boolean = first != null && second != null &&
@@ -239,19 +268,7 @@ internal class SurfTarget(
                 fail(url, "The page could not be opened")
                 return
             }
-            val document = newSurfId()
-            this@SurfTarget.url = committed
-            documentId = document
-            status = "ready"
-            currentGet = pendingGet?.takeIf { it == committed }
-            loadingUrl = null
-            pendingGet = null
-            if (committed != null) {
-                page.onPageCommitVisible(committed, document)
-                browser.checkAppScope(this@SurfTarget, committed)
-            }
-            browser.pageUpdated(this@SurfTarget, view.title?.take(512), currentGet)
-            flushWebViewAccessibility()
+            settle(committed)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {

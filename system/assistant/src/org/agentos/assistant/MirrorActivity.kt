@@ -935,6 +935,9 @@ class MirrorActivity : Activity() {
 
     private fun watch(token: Int) {
         val socketName = lease?.let { "taku-mirror-${it.getString("screenKey")}" } ?: "taku-mirror"
+        // Whether this viewer has reached the screen's own socket. Once it has, an error is an
+        // interruption to reconnect from, not a reason to fetch every frame through the broker.
+        var direct = false
         while (watching(token)) {
             try {
                 var binding = verifyLease()
@@ -945,6 +948,7 @@ class MirrorActivity : Activity() {
                     if (!watching(token)) return
                     frames = channel.socket
                     validateHost(channel, JSONObject(String(channel.call("status"), StandardCharsets.UTF_8)), binding)
+                    direct = true
                     main.post {
                         if (watching(token) && !isFinishing && !isDestroyed) updateConnection(Connection.WAITING_FOR_FRAME)
                     }
@@ -960,12 +964,8 @@ class MirrorActivity : Activity() {
                         if (jpeg.isNotEmpty()) {
                             val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                             if (bitmap != null) main.post {
-                                if (watching(token) && !isFinishing && !isDestroyed) {
-                                    hasFrame = true
-                                    preview.setImageBitmap(bitmap)
-                                    if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
-                                    else renderStageChrome()
-                                } else bitmap.recycle()
+                                if (watching(token) && !isFinishing && !isDestroyed) showFrame(bitmap)
+                                else bitmap.recycle()
                             }
                         }
                         Thread.sleep(200)
@@ -978,7 +978,7 @@ class MirrorActivity : Activity() {
                 return
             } catch (error: Exception) {
                 android.util.Log.w("MirrorActivity", "watch stream interrupted: ${error.javaClass.simpleName}: ${error.message}")
-                if (lease != null && error is IOException && watching(token)) {
+                if (lease != null && error is IOException && !direct && watching(token)) {
                     try {
                         watchViaBroker(token)
                         return
@@ -1033,12 +1033,8 @@ class MirrorActivity : Activity() {
                 val jpeg = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
                 val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                 if (bitmap != null) main.post {
-                    if (watching(token) && !isFinishing && !isDestroyed) {
-                        hasFrame = true
-                        preview.setImageBitmap(bitmap)
-                        if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
-                        else renderStageChrome()
-                    } else bitmap.recycle()
+                    if (watching(token) && !isFinishing && !isDestroyed) showFrame(bitmap)
+                    else bitmap.recycle()
                 }
             }
             Thread.sleep(200)
@@ -1145,6 +1141,16 @@ class MirrorActivity : Activity() {
         (statusDot.background as GradientDrawable).setColor(color(dotColor))
         renderStageChrome()
         controls()
+    }
+
+    private fun showFrame(bitmap: android.graphics.Bitmap) {
+        val first = !hasFrame
+        hasFrame = true
+        preview.setImageBitmap(bitmap)
+        if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
+        // Most frames change only the picture. What surrounds it is redrawn for the first frame
+        // and for a new size.
+        else if (first || resolutionBadge.text.toString() != "${width}×${height}") renderStageChrome()
     }
 
     private fun renderStageChrome() {

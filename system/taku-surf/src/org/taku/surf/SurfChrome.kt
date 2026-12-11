@@ -351,7 +351,9 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 securityIcon.setImageResource(R.drawable.ic_taku_search)
                 securityIcon.imageTintList = ColorStateList.valueOf(style.muted)
             }
-            url.startsWith("https://", ignoreCase = true) -> {
+            // A lock is a claim about the page on screen. An address still loading, or one that
+            // was refused (a bad certificate, say), has not earned it.
+            page.state == PageState.Ready && url.startsWith("https://", ignoreCase = true) -> {
                 securityIcon.setImageResource(R.drawable.ic_taku_lock)
                 securityIcon.imageTintList = ColorStateList.valueOf(style.success)
             }
@@ -670,11 +672,13 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
     private fun rebuildEditChipStrip(current: Page) {
         editChipStrip.removeAllViews()
         val clipboard = context.getSystemService(ClipboardManager::class.java)
-        val clipText = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2048 }
-        if (clipText != null && clipText != current.url) {
+        // Reading the clip is what Android reports to the user as a paste, so only its description
+        // decides whether to offer the chip. The text is read when the chip is tapped.
+        if (clipboard?.primaryClipDescription?.hasMimeType("text/*") == true) {
             addChip(context.getString(R.string.surf_chrome_paste_and_go), active = true, accent = true) {
-                submitAddress(clipText)
+                val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                if (!text.isNullOrEmpty() && text.length <= 2048) submitAddress(text)
             }
         }
         if (!current.url.isNullOrBlank()) {
