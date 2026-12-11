@@ -282,6 +282,28 @@ class SepolicyContractTests(unittest.TestCase):
                     f'{rel}:{lineno} uses heredoc/here-string, which fails in Android mksh when TMPDIR is unwritable',
                 )
 
+    def test_taku_vault_storage_isolation_and_neverallow(self):
+        """Taku Agent Vault: isolate taku_vault_file inside taku_vault_app and block worker/shell/untrusted apps."""
+        file_te = self.read_te('file.te')
+        vault_lines = [l for l in file_te.splitlines() if 'taku_vault_file' in l]
+        self.assertEqual(len(vault_lines), 1)
+        self.assertNotIn('mlstrustedobject', vault_lines[0])
+        seapp = (SEPOLICY_DIR / 'seapp_contexts').read_text(encoding='utf-8')
+        self.assertRegex(
+            seapp,
+            r'user=_app\s+seinfo=platform\s+name=org\.taku\.vault\s+domain=taku_vault_app\s+type=taku_vault_file',
+        )
+        vault_te = self.read_te('taku_vault.te')
+        self.assertIn('neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:', vault_te)
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            if path.name in ('taku_vault.te', 'file.te'):
+                continue
+            for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                line = raw.split('#', 1)[0].strip()
+                if not line or line.startswith('neverallow'):
+                    continue
+                self.assertNotIn('taku_vault_file', line, f'{path.name}:{index} must not allow taku_vault_file')
+
 
 if __name__ == '__main__':
     unittest.main()

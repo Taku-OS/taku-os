@@ -4,15 +4,18 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.view.Display
+import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 internal data class SurfLease(
     val threadId: String, val turnId: String, val screenKey: String, val generation: String,
@@ -48,6 +51,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val store = SurfStore(context)
     private val targets = mutableMapOf<String, SurfTarget>()
+    private val previews = mutableMapOf<String, Bitmap>()
     private val apps = mutableMapOf<String, SurfWebApp>()
     private val hosts = linkedSetOf<SurfActivity>()
     private val lost = mutableSetOf<String>()
@@ -63,7 +67,8 @@ internal class SurfBrowser private constructor(private val context: Context) {
     private var state = SurfState()
     private val webApps by lazy { surfWebApps(context) }
     private val defaultUserAgent get() = WebSettings.getDefaultUserAgent(context)
-    private val effectiveUserAgent get() = state.override ?: defaultUserAgent
+    private val effectiveUserAgent: String
+        get() = state.override ?: if (state.desktopMode) DESKTOP_USER_AGENT else defaultUserAgent
 
     init {
         store.read { result ->
@@ -141,7 +146,11 @@ internal class SurfBrowser private constructor(private val context: Context) {
                     if (selected != null && state.sessions.any { it.id == selected } &&
                         hosts.none { it !== host && it.selectedId == selected }) {
                         showHere(selected, host, {}, reply)
+                    } else {
+                        host.refreshChrome()
                     }
+                } else {
+                    host.refreshChrome()
                 }
             }
         }
@@ -160,11 +169,6 @@ internal class SurfBrowser private constructor(private val context: Context) {
         }
     }
 
-    /**
-     * The window that held [lease]'s admission is gone (back with no history, recreation). Its
-     * admission and page access end, but the revision is not fenced: the Broker still holds Surf
-     * for that screen, and opening Surf there again admits the same lease. Revocation fences.
-     */
     private fun releaseAdmission(lease: SurfLease) {
         admissions.remove(lease.allocationId)
         pageOwners[lease.allocationId]?.let { owners ->
@@ -176,11 +180,6 @@ internal class SurfBrowser private constructor(private val context: Context) {
         }
     }
 
-    /**
-     * [allocation] ended for good. Its agent's sessions (and any ephemeral sessions opened on its
-     * dedicated BScreen [displayId] by a standalone Shortcut) would otherwise linger after release:
-     * close them, except any the user is viewing on the main display, which become ordinary sessions.
-     */
     private fun endAllocation(allocation: String, displayId: Int? = null) {
         val matchDisplay = displayId?.takeIf { it != Display.DEFAULT_DISPLAY && it != Display.INVALID_DISPLAY }
         val owned = state.sessions.filter {
@@ -197,7 +196,6 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     private fun closeEphemeralSet(owned: List<SurfSession>) {
-        // The allocation's own screen is going away; only a window on the main display keeps one.
         val viewed = owned.filter { session ->
             hosts.any { it.displayId == Display.DEFAULT_DISPLAY && it.selectedId == session.id }
         }.mapTo(HashSet()) { it.id }
@@ -220,13 +218,10 @@ internal class SurfBrowser private constructor(private val context: Context) {
         hosts.forEach { host ->
             if (host.selectedId in closed) host.select(null, null)
             host.refreshTabs()
+            host.refreshChrome()
         }
     }
 
-    /**
-     * Sessions the allocation's agent created stay its own across Surf restarts, windows and
-     * revisions: an admitted lease sees them again, so it can always list and close them.
-     */
     private fun rebind(admitted: Binding) {
         for (session in state.sessions) {
             if (session.agentAllocation != admitted.lease.allocationId) continue
@@ -237,9 +232,37 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     fun currentTarget(host: SurfActivity): SurfTarget? = targets[host.selectedId]
+
     fun webAppChrome(host: SurfActivity): SurfWebApp? {
         val session = state.sessions.find { it.id == host.selectedId } ?: return null
         return if (!session.browserChrome) apps[session.webAppId]?.takeIf { it.kind == "pwa" } else null
+    }
+
+    fun tabCount(): Int = state.sessions.size
+    fun searchEngineId(): String = state.searchEngine
+    fun desktopModeEnabled(): Boolean = state.desktopMode
+    fun currentTextZoom(): Int = state.textZoom
+    fun bookmarksSnapshot(): List<SurfBookmark> = state.bookmarks
+    fun historySnapshot(): List<SurfHistoryEntry> = state.history
+    fun sessionsSnapshot(): List<SurfSession> = state.sessions
+    fun previewFor(sessionId: String): Bitmap? = previews[sessionId]
+
+    fun isBookmarked(url: String?): Boolean {
+        val normalized = httpSurfUrl(url) ?: return false
+        return state.bookmarks.any { it.url == normalized }
+    }
+
+    fun capturePreview(target: SurfTarget) {
+        if (targets[target.sessionId] !== target) return
+        val bitmap = target.capturePreview() ?: return
+        previews[target.sessionId] = bitmap
+    }
+
+    fun clearCacheAndCookies() {
+        targets.values.forEach { it.view.clearCache(true) }
+        val cookies = CookieManager.getInstance()
+        cookies.removeAllCookies(null)
+        cookies.flush()
     }
 
     fun targetChanged(target: SurfTarget) {
@@ -249,10 +272,37 @@ internal class SurfBrowser private constructor(private val context: Context) {
     fun pageUpdated(target: SurfTarget, title: String?, recoverable: String? = null) {
         if (targets[target.sessionId] !== target) return
         val old = session(target.sessionId)
-        val next = old.copy(title = title ?: old.title, recoverableUrl = recoverable ?: old.recoverableUrl,
-            initialUrl = old.initialUrl.takeIf { recoverable == null })
-        if (old != next) replace(next)
+        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+        val next = old.copy(
+            title = cleanTitle ?: old.title,
+            recoverableUrl = recoverable ?: old.recoverableUrl,
+            initialUrl = old.initialUrl.takeIf { recoverable == null },
+        )
+        val committedUrl = target.url
+        val updatedHistory = if (committedUrl != null && old.agentAllocation == null && old.ephemeralDisplayId == null) {
+            recordHistory(state.history, committedUrl, cleanTitle ?: next.title ?: committedUrl)
+        } else {
+            state.history
+        }
+        if (old != next || updatedHistory !== state.history) {
+            commit(state.copy(
+                sessions = state.sessions.map { if (it.id == next.id) next else it },
+                history = updatedHistory,
+            )) {}
+        }
         targetChanged(target)
+    }
+
+    private fun recordHistory(existing: List<SurfHistoryEntry>, url: String, title: String): List<SurfHistoryEntry> {
+        val now = System.currentTimeMillis()
+        val first = existing.firstOrNull()
+        if (first != null && first.url == url) {
+            if (first.title == title && now - first.visitedAt < 10_000L) return existing
+            return listOf(first.copy(title = title, visitedAt = now)) + existing.drop(1)
+        }
+        val filtered = existing.filterNot { it.url == url && now - it.visitedAt < 60_000L }
+        val entry = SurfHistoryEntry(newSurfId(), url, title.take(256), now)
+        return (listOf(entry) + filtered).take(MAX_HISTORY)
     }
 
     /**
@@ -303,12 +353,89 @@ internal class SurfBrowser private constructor(private val context: Context) {
             }
             "settings/read" -> { args.fields(); reply.ok(settings()) }
             "settings/set" -> {
-                args.fields("userAgentOverride")
-                val override = validateUserAgent(args.opt("userAgentOverride"))
-                commit(state.copy(override = override)) { result ->
+                args.fields("userAgentOverride", "searchEngine", "desktopMode", "textZoom")
+                if (args.length() == 0) surfInvalid("Specify at least one setting to update")
+                val nextOverride = if (args.has("userAgentOverride")) validateUserAgent(args.opt("userAgentOverride")) else state.override
+                val nextEngine = if (args.has("searchEngine")) validateSearchEngine(args.opt("searchEngine")) else state.searchEngine
+                val nextDesktop = if (args.has("desktopMode")) validateDesktopMode(args.opt("desktopMode")) else state.desktopMode
+                val nextZoom = if (args.has("textZoom")) validateTextZoom(args.opt("textZoom")) else state.textZoom
+                val zoomChanged = nextZoom != state.textZoom
+                commit(state.copy(
+                    override = nextOverride,
+                    searchEngine = nextEngine,
+                    desktopMode = nextDesktop,
+                    textZoom = nextZoom,
+                )) { result ->
                     reply(result.map { settings() })
                 }
-                hosts.forEach { it.refreshSettings() }
+                if (zoomChanged) {
+                    targets.values.forEach { it.applyTextZoom(nextZoom) }
+                }
+                hosts.forEach {
+                    it.refreshSettings()
+                    it.refreshChrome()
+                }
+            }
+            "bookmarks/list" -> {
+                args.fields()
+                val arr = JSONArray()
+                state.bookmarks.forEach { arr.put(it.json()) }
+                reply.ok(JSONObject().put("bookmarks", arr))
+            }
+            "bookmarks/add" -> {
+                args.fields("url", "title")
+                val url = surfUrl(args.string("url"))
+                val rawTitle = (args.opt("title") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                val title = (rawTitle ?: url).take(256)
+                val existing = state.bookmarks.firstOrNull { it.url == url }
+                val bookmark = existing?.copy(title = title)
+                    ?: SurfBookmark(newSurfId(), url, title, System.currentTimeMillis())
+                val next = if (existing != null) {
+                    state.bookmarks.map { if (it.id == existing.id) bookmark else it }
+                } else {
+                    if (state.bookmarks.size >= MAX_BOOKMARKS) surfFail("BOOKMARK_LIMIT", "Remove a bookmark before adding another")
+                    listOf(bookmark) + state.bookmarks
+                }
+                commit(state.copy(bookmarks = next)) { result ->
+                    reply(result.map { JSONObject().put("bookmark", bookmark.json()) })
+                }
+                hosts.forEach { it.refreshChrome() }
+            }
+            "bookmarks/remove" -> {
+                args.fields("bookmarkId", "url")
+                if (!args.has("bookmarkId") && !args.has("url")) {
+                    surfInvalid("Specify bookmarkId or url")
+                }
+                val targetId = if (args.has("bookmarkId")) args.string("bookmarkId") else null
+                val targetUrl = if (args.has("url")) surfUrl(args.string("url")) else null
+                val next = state.bookmarks.filterNot {
+                    (targetId != null && it.id == targetId) || (targetUrl != null && it.url == targetUrl)
+                }
+                val removed = state.bookmarks.size - next.size
+                commit(state.copy(bookmarks = next)) { result ->
+                    reply(result.map { JSONObject().put("status", "removed").put("removedCount", removed) })
+                }
+                hosts.forEach { it.refreshChrome() }
+            }
+            "history/list" -> {
+                args.fields("query", "limit")
+                val query = (args.opt("query") as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val limit = if (args.has("limit")) args.natural("limit").toInt().coerceIn(1, MAX_HISTORY) else MAX_HISTORY
+                val filtered = state.history.asSequence()
+                    .filter { query.isEmpty() || it.title.lowercase(Locale.ROOT).contains(query) || it.url.lowercase(Locale.ROOT).contains(query) }
+                    .take(limit)
+                    .toList()
+                val arr = JSONArray()
+                filtered.forEach { arr.put(it.json()) }
+                reply.ok(JSONObject().put("entries", arr))
+            }
+            "history/clear" -> {
+                args.fields()
+                val cleared = state.history.size
+                commit(state.copy(history = emptyList())) { result ->
+                    reply(result.map { JSONObject().put("status", "cleared").put("clearedCount", cleared) })
+                }
+                hosts.forEach { it.refreshChrome() }
             }
             "sessions/list" -> { args.fields(); reply.ok(sessionList(access)) }
             "sessions/create" -> {
@@ -327,7 +454,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
                 args.fields()
                 closeAll(access, reply)
             }
-            "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload" -> {
+            "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload", "sessions/stop" -> {
                 if (method == "sessions/navigate") args.fields("sessionId", "url") else args.fields("sessionId")
                 val session = scopedSession(args.string("sessionId"), access)
                 val target = targets[session.id]
@@ -385,6 +512,54 @@ internal class SurfBrowser private constructor(private val context: Context) {
                         openNew(app.startUrl, app, access, reply)
                     }
                 }
+            }
+            "vault/pageInfo" -> {
+                if (access.lease == null) surfFail("PERMISSION_DENIED", "Broker lease required")
+                args.fields("sessionId", "documentId")
+                val sid = args.string("sessionId")
+                scopedSession(sid, access)
+                val target = targets[sid] ?: surfFail("TARGET_GONE", "Page target is gone")
+                val requestedDoc = if (args.has("documentId")) args.string("documentId") else target.documentId
+                if (requestedDoc != null) requireDocument(target, requestedDoc)
+                val origin = target.url?.let(::surfOrigin)
+                reply.ok(JSONObject()
+                    .put("sessionId", sid)
+                    .put("targetId", target.id)
+                    .putNullable("documentId", target.documentId)
+                    .putNullable("url", target.url)
+                    .putNullable("origin", origin)
+                    .put("status", target.status)
+                    .put("secretTainted", target.page.isSecretTainted(target.documentId)))
+            }
+            "vault/fill" -> {
+                if (access.lease == null) surfFail("PERMISSION_DENIED", "Broker lease required")
+                args.fields("sessionId", "documentId", "expectedOrigin", "entries", "submit", "maskVisual")
+                val sid = args.string("sessionId")
+                scopedSession(sid, access)
+                val target = targets[sid] ?: surfFail("TARGET_GONE", "Page target is gone")
+                val docId = args.string("documentId")
+                requireDocument(target, docId)
+                val expectedOrigin = args.string("expectedOrigin")
+                val liveOrigin = target.url?.let(::surfOrigin)
+                if (liveOrigin == null || liveOrigin != expectedOrigin) {
+                    surfFail("ORIGIN_MISMATCH", "Live document origin does not match expected origin")
+                }
+                val entries = args.optJSONArray("entries") ?: surfInvalid("entries array is required")
+                val submit = args.optBoolean("submit", false)
+                val maskVisual = args.optBoolean("maskVisual", true)
+                target.page.vaultFill(
+                    documentId = docId,
+                    expectedOrigin = expectedOrigin,
+                    entries = entries,
+                    submit = submit,
+                    maskVisual = maskVisual,
+                    allocationId = registerPageOwner(access.lease),
+                    guard = {
+                        access.guard()
+                        requireDocument(target, docId)
+                    },
+                    callback = reply,
+                )
             }
             else -> surfFail("UNKNOWN_METHOD", "Unknown Surf method")
         }
@@ -472,8 +647,13 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun settings(): JSONObject {
         val default = defaultUserAgent
-        return JSONObject().putNullable("userAgentOverride", state.override)
-            .put("effectiveUserAgent", state.override ?: default).put("defaultUserAgent", default)
+        return JSONObject()
+            .putNullable("userAgentOverride", state.override)
+            .put("effectiveUserAgent", effectiveUserAgent)
+            .put("defaultUserAgent", default)
+            .put("searchEngine", state.searchEngine)
+            .put("desktopMode", state.desktopMode)
+            .put("textZoom", state.textZoom)
     }
 
     private fun session(id: String): SurfSession = state.sessions.find { it.id == id }
@@ -503,7 +683,6 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     private fun admit(lease: SurfLease): Binding {
-        // Android's UID space reserves 100,000 UIDs for each user.
         if (lease.userId != Process.myUid() / 100_000) surfFail("PERMISSION_DENIED", "Android user mismatch")
         if (lease.displayId == Display.DEFAULT_DISPLAY) surfFail("DISPLAY_REQUIRED", "A dedicated Surf display is required")
         requireLeaseFence(lease)
@@ -574,6 +753,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
         commit(state.copy(sessions = state.sessions + session)) { result ->
             reply(result.map { JSONObject().put("sessionId", session.id) })
         }
+        hosts.forEach { it.refreshChrome() }
     }
 
     private fun openNew(url: String?, app: SurfWebApp?, access: Access, reply: SurfReply) {
@@ -638,6 +818,9 @@ internal class SurfBrowser private constructor(private val context: Context) {
     private fun select(id: String, host: SurfActivity, guard: () -> Unit, reply: SurfReply) {
         guard()
         if (host !in hosts) surfFail("DISPLAY_REQUIRED", "Surf Activity is unavailable")
+        currentTarget(host)?.let { previous ->
+            if (previous.sessionId != id) capturePreview(previous)
+        }
         val session = session(id)
         var target = targets[id]
         if (target?.host != null && target.host !== host) {
@@ -670,9 +853,10 @@ internal class SurfBrowser private constructor(private val context: Context) {
         if (targets.size >= 3) {
             val evict = targets.values.filterNot { it.host.shown && it.host.selectedId == it.sessionId }
                 .minByOrNull { it.lastUsed } ?: surfFail("TARGET_LIMIT", "Every browser target is in the foreground")
+            capturePreview(evict)
             destroy(evict)
         }
-        return SurfTarget(id, host, effectiveUserAgent, this).also { targets[id] = it }
+        return SurfTarget(id, host, effectiveUserAgent, state.desktopMode, state.textZoom, this).also { targets[id] = it }
     }
 
     private fun destroy(target: SurfTarget, rendererGone: Boolean = false) {
@@ -682,6 +866,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun discardSession(id: String) {
         targets[id]?.let { destroy(it) }
+        previews.remove(id)
         bindings.remove(id)
         lost.remove(id)
     }
@@ -700,6 +885,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
         hosts.forEach { host ->
             if (host.selectedId in ids) host.select(null, null)
             host.refreshTabs()
+            host.refreshChrome()
         }
     }
 
@@ -727,6 +913,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
             }
             reply(result.map { JSONObject().put("sessionId", id).put("status", "closed") })
         }
+        hosts.forEach { it.refreshChrome() }
     }
 
     private fun navigation(target: SurfTarget, method: String, url: String?) {
@@ -738,17 +925,19 @@ internal class SurfBrowser private constructor(private val context: Context) {
             }
             "sessions/back" -> target.go(-1)
             "sessions/forward" -> target.go(1)
+            "sessions/stop" -> target.stopLoading()
             "sessions/reload" -> {
-                if (target.appliedUserAgent == effectiveUserAgent) {
+                if (target.appliedUserAgent == effectiveUserAgent && target.appliedDesktopMode == state.desktopMode) {
                     target.reload()
                 } else {
                     val session = session(target.sessionId)
                     val host = target.host
+                    val targetUrl = target.url ?: session.recoverableUrl ?: session.initialUrl
                     destroy(target)
                     val replacement = newTarget(session.id, host)
                     replacement.lastUsed = android.os.SystemClock.elapsedRealtime()
                     if (host.selectedId == session.id) host.select(session.id, replacement)
-                    replacement.load(session.recoverableUrl)
+                    replacement.load(targetUrl)
                 }
             }
         }
@@ -770,11 +959,16 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     companion object {
+        private const val MAX_BOOKMARKS = 200
+        private const val MAX_HISTORY = 200
+        private const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val cdpMethods = setOf("Target.getTargets", "Page.navigate", "Page.reload", "Page.getNavigationHistory",
             "Runtime.evaluate", "Page.addScriptToEvaluateOnNewDocument", "Page.removeScriptToEvaluateOnNewDocument")
         private val scopedMethods = setOf("sessions/list", "sessions/create", "sessions/show", "sessions/close", "sessions/closeAll",
-            "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload", "sessions/showBrowserChrome",
-            "cdp/send", "scripts/list", "webapps/inspect", "webapps/install", "webapps/open")
+            "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload", "sessions/stop",
+            "sessions/showBrowserChrome", "cdp/send", "scripts/list", "webapps/inspect", "webapps/install", "webapps/open",
+            "vault/pageInfo", "vault/fill")
         private var instance: SurfBrowser? = null
 
         fun get(context: Context): SurfBrowser {

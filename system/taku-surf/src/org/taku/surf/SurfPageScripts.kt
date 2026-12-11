@@ -215,3 +215,216 @@ internal fun surfEvaluationScript(marker: String, token: String, expression: Str
       }
     })()
 """.trimIndent()
+
+internal fun surfVaultFillScript(
+    marker: String,
+    token: String?,
+    expectedOrigin: String,
+    payloadJson: String,
+): String = """
+    (() => {
+      if (window !== window.top || location.origin !== ${JSONObject.quote(expectedOrigin)}) return {status:'stale'};
+      ${if (token != null) "if (globalThis[${JSONObject.quote(marker)}] !== ${JSONObject.quote(token)}) return {status:'stale'};" else ""}
+      const payload = $payloadJson;
+      const isVisible = el => {
+        if (!el || el.disabled || el.readOnly) return false;
+        const r = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return r.width > 1 && r.height > 1 && style.visibility !== 'hidden' && style.display !== 'none';
+      };
+      const isEditable = el => {
+        if (!el) return false;
+        const tag = (el.tagName || '').toUpperCase();
+        if (tag === 'INPUT') {
+          const t = (el.type || 'text').toLowerCase();
+          return !['hidden','submit','button','checkbox','radio','file','image','reset'].includes(t);
+        }
+        return tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+      };
+      const labelText = el => {
+        const parts = [
+          el.getAttribute('autocomplete') || '',
+          el.getAttribute('name') || '',
+          el.getAttribute('id') || '',
+          el.getAttribute('placeholder') || '',
+          el.getAttribute('aria-label') || '',
+          el.type || ''
+        ];
+        if (el.id) {
+          const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          if (lbl) parts.push(lbl.textContent || '');
+        }
+        const parentLbl = el.closest('label');
+        if (parentLbl) parts.push(parentLbl.textContent || '');
+        return parts.join(' ').toLowerCase();
+      };
+      const matchHeuristics = {
+        username: ['username', 'email', 'login', 'user', 'account', 'identifier'],
+        email: ['email', 'e-mail'],
+        password: ['current-password', 'new-password', 'password', 'passwd', 'pass'],
+        number: ['cc-number', 'cardnumber', 'card-number', 'card number', 'pan', 'ccnum'],
+        exp_mmyy: ['cc-exp', 'expir', 'exp-date', 'mm/yy', 'mmyy'],
+        exp_mmyyyy: ['cc-exp', 'expir', 'mm/yyyy'],
+        exp_month: ['cc-exp-month', 'exp-month', 'expmonth', 'month'],
+        exp_year: ['cc-exp-year', 'exp-year', 'expyear', 'year'],
+        cvv: ['cc-csc', 'cvv', 'cvc', 'csc', 'security code', 'security-code'],
+        holder: ['cc-name', 'cardholder', 'name on card', 'card-name'],
+        billing_zip: ['postal-code', 'zip', 'postcode'],
+        code: ['one-time-code', 'otp', 'totp', '2fa', 'verification', 'code', 'token'],
+        phone: ['tel', 'phone', 'mobile'],
+      };
+      const used = new Set();
+      const findElement = (field, selector) => {
+        if (selector && typeof selector === 'string') {
+          let el = null;
+          try { el = document.querySelector(selector); } catch (_) { el = null; }
+          if (el && isEditable(el) && !el.disabled && !el.readOnly) return el;
+          return null;
+        }
+        const candidates = Array.from(document.querySelectorAll('input, textarea, select')).filter(el => !used.has(el) && isEditable(el) && isVisible(el));
+        if (field === 'password') {
+          const pw = candidates.find(el => (el.type || '').toLowerCase() === 'password');
+          if (pw) return pw;
+        }
+        const hints = matchHeuristics[field] || [field];
+        let best = null;
+        let bestScore = 0;
+        for (const el of candidates) {
+          const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+          const txt = labelText(el);
+          let score = 0;
+          for (let i = 0; i < hints.length; i++) {
+            const h = hints[i];
+            if (ac === h) score += 20;
+            else if (ac.includes(h)) score += 10;
+            if (txt.includes(h)) score += (hints.length - i);
+          }
+          if (field === 'username' && (el.type || '').toLowerCase() === 'password') score = 0;
+          if (score > bestScore) { bestScore = score; best = el; }
+        }
+        return best;
+      };
+      const setNativeValue = (el, val) => {
+        const tag = (el.tagName || '').toUpperCase();
+        const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+                    : tag === 'SELECT' ? HTMLSelectElement.prototype
+                    : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        el.focus();
+        if (desc && typeof desc.set === 'function') {
+          desc.set.call(el, val);
+        } else if (el.isContentEditable) {
+          el.textContent = val;
+        } else {
+          el.value = val;
+        }
+        el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+        el.dispatchEvent(new Event('blur', {bubbles: true}));
+      };
+
+      const filledFields = [];
+      const missingFields = [];
+      const redactedRects = [];
+      let lastForm = null;
+      const dpr = window.devicePixelRatio || 1;
+      // A GET submission puts the fields in the next URL, where the agent can read them. Judge
+      // the method the browser will actually use: a submit button's formmethod overrides the
+      // form's, and a form without a method submits GET (form.method is the normalized value).
+      const declaredGet = node => (node.getAttribute('method') || node.getAttribute('formmethod') || '').toLowerCase() === 'get';
+      const effectiveMethod = (form, submitter) => String(
+        submitter && submitter.hasAttribute && submitter.hasAttribute('formmethod') ? submitter.formMethod : form.method,
+      ).toLowerCase() || 'get';
+      const submitters = form => Array.from(form.elements).filter(c => {
+        const tag = (c.tagName || '').toUpperCase();
+        const type = (c.getAttribute('type') || '').toLowerCase();
+        return (tag === 'BUTTON' && (type === '' || type === 'submit')) || (tag === 'INPUT' && (type === 'submit' || type === 'image'));
+      });
+      const canGuard = typeof navigation !== 'undefined' && navigation && typeof navigation.addEventListener === 'function';
+      const guarded = new Map(); // form -> secret elements
+      const targets = [];
+      for (const entry of (payload.entries || [])) {
+        const el = findElement(entry.field, entry.selector || null);
+        if (!el) {
+          missingFields.push(entry.field);
+          continue;
+        }
+        used.add(el);
+        const form = el.form;
+        if (entry.isSecret && form) {
+          // Declared GET, on the form or any of its submit buttons: never safe.
+          if (declaredGet(form) || submitters(form).some(declaredGet)) return {status:'unsafe_form'};
+          const methods = [effectiveMethod(form, null), ...submitters(form).map(b => effectiveMethod(form, b))];
+          if (methods.includes('get')) {
+            // GET only by default: most such forms are submitted by the page's own script, but a
+            // native submission must be stopped. Without the Navigation API that cannot be
+            // guaranteed (form.submit() fires no submit event), so refuse.
+            if (!canGuard) return {status:'unsafe_form'};
+            if (!guarded.has(form)) guarded.set(form, []);
+            guarded.get(form).push(el);
+          }
+        }
+        targets.push([entry, el]);
+      }
+      if (guarded.size > 0) {
+        const secretEls = Array.from(guarded.values()).flat();
+        const leaks = raw => {
+          let url;
+          try { url = new URL(raw, location.href); } catch (_) { return false; }
+          const values = secretEls.map(el => String(el.value || '')).filter(v => v.length > 0);
+          const query = Array.from(url.searchParams.values());
+          return values.some(v => query.includes(v) || (v.length >= 4 && (url.search + url.hash).includes(encodeURIComponent(v))));
+        };
+        // Bubbling on window runs after the page's own form handlers, so a page that handles
+        // the submit itself (preventDefault) is left alone; a native GET submission is stopped.
+        window.addEventListener('submit', e => {
+          const form = e.target;
+          if (!guarded.has(form) || e.defaultPrevented) return;
+          if (effectiveMethod(form, e.submitter || null) === 'get') e.preventDefault();
+        });
+        // form.submit() and script navigations fire no submit event; stop any navigation whose
+        // URL would carry a filled secret.
+        navigation.addEventListener('navigate', e => {
+          if (e.cancelable && e.destination && leaks(e.destination.url)) e.preventDefault();
+        });
+      }
+      for (const [entry, el] of targets) {
+        setNativeValue(el, String(entry.value ?? ''));
+        filledFields.push(entry.field);
+        if (el.form) lastForm = el.form;
+        if (entry.isSecret) {
+          el.setAttribute('data-taku-vault-masked', '1');
+          const t = (el.type || '').toLowerCase();
+          if (t !== 'password' && payload.maskVisual) {
+            try { el.style.webkitTextSecurity = 'disc'; } catch (_) {}
+          }
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            redactedRects.push({
+              field: entry.field,
+              x: Math.round(r.left * dpr),
+              y: Math.round(r.top * dpr),
+              width: Math.round(r.width * dpr),
+              height: Math.round(r.height * dpr),
+            });
+          }
+        }
+      }
+      let submitted = false;
+      if (payload.submit && filledFields.length > 0) {
+        const scope = lastForm || document;
+        const btn = scope.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+        if (btn && typeof btn.click === 'function') {
+          btn.click();
+          submitted = true;
+        } else if (lastForm) {
+          try {
+            if (typeof lastForm.requestSubmit === 'function') lastForm.requestSubmit();
+            else lastForm.submit();
+            submitted = true;
+          } catch (_) {}
+        }
+      }
+      return {status: 'ok', filledFields, missingFields, redactedRects, submitted, dpr};
+    })()
+""".trimIndent()

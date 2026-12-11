@@ -40,7 +40,14 @@ final class PhoneNativeTools {
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class WorkspacePolicy {
+    static void requireAppAllowed(String pkg) {
+        throw new AssertionError("Workspace app policy is outside this routing test");
+    }
+}
 final class PhoneSurf {
+    static final String AUTHORITY = "content://org.taku.surf.open-access";
+    static int currentUser() { throw new AssertionError("Surf user lookup requires Android"); }
     static final class Action { final boolean write = false; }
     record Request(Action action) {}
     record Prepared(Request request) {}
@@ -173,6 +180,7 @@ final class DedicatedScreensOnDevice {
     static DedicatedScreens shared() { return shared; }
 }
 final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
+    JSONObject browserLease(String thread, String turn) { throw new AssertionError("Browser leases require Android"); }
     java.util.List<String> family=java.util.List.of("parent","child");
     private java.util.function.Predicate<String> fence=thread->false;
     void removalFence(java.util.function.Predicate<String> fence){this.fence=fence;}

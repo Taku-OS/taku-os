@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.taku.vault"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="37" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Platform-signed: shows VaultConfirmActivity when an agent or shell request needs the user. -->
+    <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+    <queries>
+        <package android:name="org.agentos.assistant" />
+        <package android:name="org.taku.surf" />
+        <provider android:authorities="org.agentos.assistant.permissions" />
+    </queries>
+    <application
+        android:label="@string/app_name"
+        android:icon="@drawable/vault_icon"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:debuggable="false"
+        android:usesCleartextTraffic="false"
+        android:theme="@style/VaultTheme">
+        <activity
+            android:name=".VaultActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".VaultConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:finishOnTaskLaunch="true"
+            android:theme="@style/VaultDialogTheme" />
+        <provider
+            android:name=".VaultProvider"
+            android:authorities="org.taku.vault.open-access"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+        <service
+            android:name=".VaultAutofillService"
+            android:label="@string/autofill_service_label"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/autofill_service" />
+        </service>
+    </application>
+</manifest>

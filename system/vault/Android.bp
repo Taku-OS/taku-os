@@ -1,0 +1,10 @@
+android_app {
+    name: "TakuVault",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.kt"],
+    resource_dirs: ["res"],
+    static_kotlin_stdlib: true,
+    sdk_version: "current",
+    certificate: "platform",
+    system_ext_specific: true,
+}

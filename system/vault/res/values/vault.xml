@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Taku Vault</string>
+    <string name="autofill_service_label">Taku Vault Autofill</string>
+
+    <color name="vault_wall">#F1F1F3</color>
+    <color name="vault_card">#FFFFFF</color>
+    <color name="vault_ink">#1B1B1B</color>
+    <color name="vault_ink_muted">#686870</color>
+    <color name="vault_accent">#FF5A1F</color>
+    <color name="vault_border">#E3E3E7</color>
+    <color name="vault_chip_bg">#ECECEF</color>
+    <color name="vault_success">#1D7A46</color>
+    <color name="vault_danger">#C62828</color>
+
+    <style name="VaultTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/vault_wall</item>
+        <item name="android:colorBackground">@color/vault_wall</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">@color/vault_accent</item>
+        <item name="android:textColorPrimary">@color/vault_ink</item>
+        <item name="android:textColorSecondary">@color/vault_ink_muted</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+
+    <style name="VaultDialogTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+
+    <string name="vault_subtitle">Zero-disclosure secrets for you &amp; Taku Agent</string>
+    <string name="vault_add">+ Add</string>
+    <string name="vault_search_hint">Search logins, cards, domains, last 4…</string>
+    <string name="vault_tab_items">Vault</string>
+    <string name="vault_tab_audit">Audit</string>
+    <string name="vault_tab_settings">Settings</string>
+    <string name="vault_cat_all">All</string>
+    <string name="vault_cat_login">Logins</string>
+    <string name="vault_cat_card">Cards</string>
+    <string name="vault_cat_totp">2FA</string>
+    <string name="vault_cat_api_key">API Keys</string>
+    <string name="vault_cat_identity">Identity</string>
+    <string name="vault_empty_title">Your Vault is ready</string>
+    <string name="vault_empty_desc">Store logins, cards, 2FA codes, and API keys here. Taku Agent can use them blindly without ever seeing your secrets.</string>
+    <string name="vault_audit_empty">No agent fill events yet. Every approved, denied, or blocked Vault use is logged here.</string>
+    <string name="vault_policy_never">No agent use</string>
+    <string name="vault_policy_confirm_always">Ask always</string>
+    <string name="vault_policy_confirm_origin">Ask per site</string>
+    <string name="vault_policy_auto">Auto on bound site</string>
+    <string name="vault_policy_never_desc">Human-only. Hidden from agent discovery and blocked from agent blind-fill.</string>
+    <string name="vault_policy_confirm_always_desc">Agent never sees the secret. Can blind-fill only after you approve each time.</string>
+    <string name="vault_policy_confirm_origin_desc">Agent never sees the secret. Asks you once per site or app before blind-filling.</string>
+    <string name="vault_policy_auto_desc">Agent never sees the secret. Blind-fills automatically only on the exact saved site or app.</string>
+    <string name="vault_policy_guide_title">How Agent Policies Work</string>
+    <string name="vault_policy_guide_intro">Agents can never read your plaintext passwords, card numbers, CVVs, or codes in any mode. Policies control whether and when the agent may blind-fill them.</string>
+    <string name="vault_confirm_approve">Approve</string>
+    <string name="vault_confirm_deny">Deny</string>
+</resources>

@@ -45,6 +45,9 @@ object ShortcutEngineTest {
         testStoreRecoveryAndSizeLimits()
         testFlowSafetyGuards()
         testCompileGoalReportsAiFailure()
+        testVaultPlaceholdersOnlyFromTemplate()
+        testVaultScrubberAndDisplayParsing()
+        testHttpDestinationAddresses()
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -318,6 +321,7 @@ object ShortcutEngineTest {
         val mediaActions = ArrayList<String>()
         var clipboardText: String = "initial clip"
         var httpResponder: ((String, String, Map<String, String>, String?) -> JSONObject)? = null
+        var vaultResolver: ((String, String, String) -> PhoneVault.ResolvedHttpSecret)? = null
         var deviceEnv: JSONObject = JSONObject().put("batteryLevel", 100).put("charging", false).put("wifiConnected", true).put("hour", 10).put("minute", 0).put("dayOfWeek", "Mon").put("dayOfWeekNum", 1)
         var aiResponder: ((String) -> String?)? = null
         var memoryResult: JSONObject = JSONObject().put("count", 1).put("items", JSONArray().put(JSONObject().put("title", "Flight note"))).put("summary", "- Flight note")
@@ -474,6 +478,9 @@ object ShortcutEngineTest {
             timeoutMs: Int,
             deadlineNanos: Long,
         ): JSONObject = httpResponder?.invoke(method, url, headers, body) ?: throw IOException("HTTP_FAILED")
+
+        override fun resolveVaultHttpSecret(url: String, vaultId: String, field: String): PhoneVault.ResolvedHttpSecret =
+            vaultResolver?.invoke(url, vaultId, field) ?: throw IOException("VAULT_UNAVAILABLE")
 
         override val uiBackend: AndroidUiAccess.Backend = object : AndroidUiAccess.Backend {
             override fun snapshot(
@@ -2267,6 +2274,107 @@ object ShortcutEngineTest {
         )
         return awaitTerminal(engine, run.getString("runId"))
     }
+
+    private fun testVaultPlaceholdersOnlyFromTemplate() =
+        runTest("Vault placeholders resolve only where the author wrote them, never from runtime text") {
+            val dir = Files.createTempDirectory("taku-sc-vault-http").toFile()
+            val env = FakeEnv()
+            val engine = ShortcutEngine(ShortcutStore(dir, env.clockMs), env)
+            try {
+                val resolved = ArrayList<String>()
+                env.vaultResolver = { _, vaultId, field ->
+                    resolved.add("$vaultId.$field")
+                    PhoneVault.ResolvedHttpSecret("tok_SECRET_123456", setOf("api.example.com"))
+                }
+                val sent = ArrayList<Pair<Map<String, String>, String?>>()
+                env.httpResponder = { _, _, headers, body ->
+                    sent.add(headers to body)
+                    JSONObject().put("status", 200).put("body", "echo tok_SECRET_123456")
+                }
+                // Runtime text (as from an SMS or earlier response) carrying a placeholder stays literal.
+                val injected = runAndAwait(
+                    engine,
+                    flow(
+                        "Injected placeholder",
+                        JSONObject().put("id", "v").put("op", "setVar").put("output", "sms").put("template", "{{vault:vlt_gh.token}}"),
+                        JSONObject().put("id", "h").put("op", "httpFetch").put("method", "POST").put("url", "https://api.example.com/comments")
+                            .put("body", "{\"comment\":\"{{sms}}\"}").put("output", "r"),
+                    ),
+                )
+                check(injected.getString("status") == "succeeded", "Injected run should still send literally: $injected")
+                check(resolved.isEmpty(), "Runtime text must never resolve a Vault secret, resolved $resolved")
+                check(sent.single().second == "{\"comment\":\"{{vault:vlt_gh.token}}\"}", "Body must keep the literal text: ${sent.single().second}")
+
+                // The author's own placeholder resolves, and the response is scrubbed.
+                sent.clear()
+                val authored = runAndAwait(
+                    engine,
+                    flow(
+                        "Authored placeholder",
+                        JSONObject().put("id", "h").put("op", "httpFetch").put("method", "GET").put("url", "https://api.example.com/me")
+                            .put("headers", JSONObject().put("Authorization", "Bearer {{vault:vlt_gh.token}}")).put("output", "r"),
+                    ),
+                )
+                check(authored.getString("status") == "succeeded", "Authored run should succeed: $authored")
+                check(resolved == listOf("vlt_gh.token"), "Authored placeholder resolves once, got $resolved")
+                check(sent.single().first["Authorization"] == "Bearer tok_SECRET_123456", "Header carries the secret")
+                check(!authored.toString().contains("tok_SECRET_123456"), "Secret must not reach run outputs")
+            } finally {
+                engine.shutdown()
+                dir.deleteRecursively()
+            }
+        }
+
+    private fun testVaultScrubberAndDisplayParsing() =
+        runTest("Vault scrubbing outlives the filling turn; display ids match exactly") {
+            val first = VaultSecretScrubber.ownerKey("thread-v", "turn-1")
+            val next = VaultSecretScrubber.ownerKey("thread-v", "turn-2")
+            VaultSecretScrubber.registerSecrets(first, listOf("4242424242424242"))
+            VaultSecretScrubber.clearTurn("thread-v", "turn-1")
+            val (cleaned, leaked) = VaultSecretScrubber.scrubText(next, "card 4242 4242 4242 4242 on screen")
+            check(leaked && !cleaned.contains("4242 4242"), "A later turn must still scrub the filled PAN: $cleaned")
+            check(!VaultSecretScrubber.scrubText(VaultSecretScrubber.ownerKey("thread-w", "turn-1"), "4242424242424242").second,
+                "Another conversation has its own secrets")
+            VaultSecretScrubber.clearTurn("thread-v", "")
+            check(!VaultSecretScrubber.scrubText(next, "4242424242424242").second, "Ending the thread drops its secrets")
+
+            val dump = """
+                Display #10 (activities from top to bottom):
+                  topResumedActivity=ActivityRecord{1 u0 com.other.app/.Main t5}
+                Display #1 (activities from top to bottom):
+                  topResumedActivity=ActivityRecord{2 u0 com.target.app/.Login t6}
+            """.trimIndent()
+            check(PhoneVault.topPackageIn(dump, 1) == "com.target.app", "Display 1 must not match display 10")
+            check(PhoneVault.topPackageIn(dump, 10) == "com.other.app", "Display 10 resolves its own app")
+            check(PhoneVault.topPackageIn(dump, 12) == null, "An absent display has no app")
+        }
+
+    private fun testHttpDestinationAddresses() =
+        runTest("Shortcut HTTP checks every resolved address, including mapped IPv4 and loopback for Vault") {
+            fun ip(text: String) = java.net.InetAddress.getByName(text)
+            for (blocked in listOf(
+                "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "0.0.0.0",
+                "198.18.0.1", "203.0.113.5", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fd00::1",
+                "::ffff:10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "ff02::1",
+            )) {
+                check(!ShortcutNetGuard.isPublic(ip(blocked)), "$blocked must not count as public")
+            }
+            for (public in listOf("93.184.216.34", "8.8.8.8", "2606:4700::1111", "64:ff9b::808:808")) {
+                check(ShortcutNetGuard.isPublic(ip(public)), "$public is public")
+            }
+            // One private answer among public ones is enough to refuse (DNS rebinding).
+            expectCode("ADDRESS_NOT_ALLOWED") {
+                ShortcutNetGuard.check("https://rebind.example/x", allowLoopback = true) { listOf(ip("93.184.216.34"), ip("10.0.0.5")) }
+            }
+            expectCode("ADDRESS_NOT_ALLOWED") {
+                ShortcutNetGuard.check("https://[::ffff:192.168.0.1]/", allowLoopback = true) { listOf(ip(it)) }
+            }
+            ShortcutNetGuard.check("https://api.example.com/x", allowLoopback = false) { listOf(ip("93.184.216.34")) }
+            ShortcutNetGuard.check("http://127.0.0.1:8080/a", allowLoopback = true) { throw AssertionError("loopback name is not resolved") }
+            expectCode("ADDRESS_NOT_ALLOWED") {
+                ShortcutNetGuard.check("http://localhost/a", allowLoopback = false) { listOf(ip("127.0.0.1")) }
+            }
+        }
 
     private fun flow(title: String, vararg steps: JSONObject): JSONObject = JSONObject()
         .put("schema", ShortcutDefinition.SCHEMA)

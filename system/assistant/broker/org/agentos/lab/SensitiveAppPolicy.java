@@ -40,6 +40,7 @@ public final class SensitiveAppPolicy {
             "io.metamask",
             "com.wallet.crypto.trustapp",
             // Password Managers & 2FA Authenticators
+            "org.taku.vault",
             "com.google.android.apps.authenticator2",
             "com.azure.authenticator",
             "com.authy.authy",

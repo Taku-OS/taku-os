@@ -1,14 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="surf_chrome_address">Website address</string>
-    <string name="surf_chrome_enter_address">Enter website address</string>
+    <string name="surf_chrome_address">Search or enter website</string>
+    <string name="surf_chrome_enter_address">Search or enter website</string>
     <string name="surf_chrome_go">Go</string>
     <string name="surf_chrome_cancel">Cancel</string>
+    <string name="surf_chrome_clear">Clear</string>
     <string name="surf_chrome_back">Back</string>
     <string name="surf_chrome_forward">Forward</string>
     <string name="surf_chrome_reload">Reload</string>
+    <string name="surf_chrome_stop">Stop loading</string>
     <string name="surf_chrome_tabs">Tabs</string>
     <string name="surf_chrome_more">More options</string>
     <string name="surf_chrome_loading">Loading page</string>
     <string name="surf_chrome_load_error">Page unavailable</string>
+    <string name="surf_chrome_try_again">Try again</string>
+    <string name="surf_chrome_edit_address">Edit address</string>
+    <string name="surf_chrome_paste_and_go">Paste &amp; go</string>
+    <string name="surf_chrome_copy_url">Copy link</string>
+    <string name="surf_chrome_copied">Link copied</string>
+    <string name="surf_chrome_search_with">Search %1$s for \"%2$s\"</string>
+    <string name="surf_chrome_open_url">Go to %1$s</string>
+    <string name="surf_chrome_switch_tab">Switch to tab</string>
+    <string name="surf_chrome_bookmark_add">Bookmark page</string>
+    <string name="surf_chrome_bookmark_remove">Remove bookmark</string>
+    <string name="surf_chrome_find_hint">Find in page…</string>
+    <string name="surf_chrome_find_prev">Previous match</string>
+    <string name="surf_chrome_find_next">Next match</string>
+    <string name="surf_start_tagline">Fast, private, agent-ready web</string>
+    <string name="surf_start_quick_access">Quick access</string>
+    <string name="surf_start_bookmarks">Bookmarks</string>
+    <string name="surf_start_web_apps">Installed web apps</string>
+    <string name="surf_start_recent">Recent visits</string>
+    <string name="surf_start_see_all">See all</string>
+    <string name="surf_start_open_tabs_resume">%1$d open tabs · View</string>
+    <string name="surf_reader_title">Reader view</string>
+    <string name="surf_reader_exit">Exit reader</string>
+    <string name="surf_reader_unavailable">No readable article found on this page</string>
 </resources>

@@ -3,11 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
-task_json="${TAKU_TEST_JSON_JAR:-$PWD/out/ime-replies-host/json-20240303.jar}"
-if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; fi
-mkdir -p "$PWD/out"
-task_out="$(mktemp -d "$PWD/out/agent-view-routing-host.XXXXXX")"
+task_out="$(mktemp -d "${TMPDIR:-/tmp}/taku-agent-view-routing.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
+task_json="$task_out/json.jar"
+python3 scripts/fetch-host-json.py "$task_json"
+
 # Only the native transport, unrelated phone endpoints, and host filesystem are adapters.
 # NativeBridge, all three field filters, and PhoneSubAgents are production sources.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
@@ -15,6 +15,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/PhoneVault.kt \
+ system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
+ system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
  system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
@@ -60,8 +63,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/org/agentos/lab/AgentViewProjectionTest.java \
  system/assistant/tests/agent-view-routing/org/agentos/lab/AgentViewRoutingHostTest.java
 task_classpath="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR"
-"$JDK/bin/java" -Dmain.reply.test.root="$task_out/state" -cp "$task_classpath" \
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -Dmain.reply.test.root="$task_out/state" -cp "$task_classpath" \
  org.agentos.lab.AgentViewRoutingHostTest "$@"
-"$JDK/bin/java" -cp "$task_classpath" org.agentos.lab.AgentViewProjectionTest
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_classpath" org.agentos.lab.AgentViewProjectionTest
 
-"$JDK/bin/java" -cp "$task_classpath" org.agentos.lab.ThreadListOrderTest
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_classpath" org.agentos.lab.ThreadListOrderTest

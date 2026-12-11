@@ -35,7 +35,11 @@ final class SessionRemovalRuntime {
                         screens.removalCancelled(session); NativeBridge.cancelRemovedSession(session); AgentViews.remove(session);
                     }
                     public void cleanup(JSONObject resource) throws Exception { screens.cleanupRemoval(resource); }
-                    public void forget(Set<String> sessions) { screens.forgetRemoved(sessions); }
+                    public void forget(Set<String> sessions) {
+                        screens.forgetRemoved(sessions);
+                        // A removed conversation's filled Vault values can no longer reach the model.
+                        for (String session : sessions) VaultSecretScrubber.clearTurn(session, "");
+                    }
                 }, message -> android.util.Log.w("TakuSessionRemovals", message));
         screens.removalFence(value::pending);
         store = value;

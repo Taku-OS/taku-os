@@ -1,1 +1,2 @@
 user=system seinfo=platform isPrivApp=true name=org.agentos.assistant domain=taku_system_app type=system_app_data_file levelFrom=user
+user=_app seinfo=platform name=org.taku.vault domain=taku_vault_app type=taku_vault_file levelFrom=user

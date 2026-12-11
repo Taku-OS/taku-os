@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_service_label">Taku Vault 自动填充</string>
+    <string name="vault_subtitle">零明文泄露 · 供你与 Taku Agent 安全盲用</string>
+    <string name="vault_add">+ 添加</string>
+    <string name="vault_search_hint">搜索账号、银行卡、域名或尾号…</string>
+    <string name="vault_tab_items">密钥库</string>
+    <string name="vault_tab_audit">审计</string>
+    <string name="vault_tab_settings">设置</string>
+    <string name="vault_cat_all">全部</string>
+    <string name="vault_cat_login">账号</string>
+    <string name="vault_cat_card">银行卡</string>
+    <string name="vault_cat_totp">2FA</string>
+    <string name="vault_cat_api_key">API 密钥</string>
+    <string name="vault_cat_identity">身份</string>
+    <string name="vault_empty_title">密钥库已就绪</string>
+    <string name="vault_empty_desc">在此保存密码、银行卡、2FA 与 API 密钥。Taku Agent 可在验证目标后盲填，全程无法看到明文。</string>
+    <string name="vault_audit_empty">暂无 Agent 使用记录。每次批准、拒绝或拦截都会记录在此。</string>
+    <string name="vault_policy_never">禁止 Agent 使用</string>
+    <string name="vault_policy_confirm_always">每次询问</string>
+    <string name="vault_policy_confirm_origin">按站点询问</string>
+    <string name="vault_policy_auto">绑定站点自动盲填</string>
+    <string name="vault_policy_never_desc">仅限本人手动使用。对 Agent 完全隐藏，且禁止盲填。</string>
+    <string name="vault_policy_confirm_always_desc">Agent 永远看不到明文。每次盲填前都需你确认批准。</string>
+    <string name="vault_policy_confirm_origin_desc">Agent 永远看不到明文。在每个新站点或应用首次盲填时询问你。</string>
+    <string name="vault_policy_auto_desc">Agent 永远看不到明文。仅在已绑定的精确站点或应用上自动盲填。</string>
+    <string name="vault_policy_guide_title">Agent 权限标签说明</string>
+    <string name="vault_policy_guide_intro">无论选择哪种模式，Agent 都永远无法读取密码、卡号、CVV 或验证码明文。标签仅控制是否允许由系统代为盲填，以及何时向你确认。</string>
+    <string name="vault_confirm_approve">批准</string>
+    <string name="vault_confirm_deny">拒绝</string>
+</resources>
