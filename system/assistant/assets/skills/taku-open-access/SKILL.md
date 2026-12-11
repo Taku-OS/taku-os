@@ -744,6 +744,88 @@ Failure JSON has `ok:false`, a `code`, and a `message`. `INVALID_ARGUMENT` cover
 
 `UI_INSPECT_PROTECTED` means Android confirmed window protection. `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, and `UI_INSPECT_UNAVAILABLE` indicate a busy reader, a timed-out read, or a window Android could not verify. Use `observe_background` when it is available under the existing screenshot rules. The platform target is the Android 17 development image. The broker and its short-lived inspection helper run as the system UID in separate SELinux domains; the helper cannot read runtime credentials.
 
+### Shortcuts and Action Recorder
+
+Record, edit, compile, test, run, automate, and self-heal deterministic single-app, multi-app, and system/AI Shortcuts (`taku.shortcut/1`) through `content://org.agentos.assistant.open-access` (`$D`). Trusted on-device Agents, ADB shell, system, root, and the preinstalled Action Recorder Visual Flow Studio (`org.taku.actionrecorder`) share the same Broker store, validation, and execution engine. Ordinary third-party apps receive `PERMISSION_DENIED`. The owner user must be current and unlocked (`USER_LOCKED`, `USER_UNAVAILABLE`).
+
+```sh
+taku_call "$D" workspaces/apps '{}'
+taku_call "$D" shortcuts/list '{}'
+taku_call "$D" shortcuts/get '{"shortcutId":"SHORTCUT_UUID"}'
+taku_call "$D" shortcuts/save '{"definition":{"schema":"taku.shortcut/1","title":"Check setting","appId":"APP_ID","inputs":{},"steps":[{"id":"open","op":"launch"},{"id":"ready","op":"waitFor","selector":{"resourceId":"TARGET_CONTAINER_ID"},"heal":true,"timeoutMs":10000},{"id":"value","op":"read","selector":{"resourceId":"TARGET_VALUE_ID","ancestor":{"resourceId":"TARGET_CONTAINER_ID"}},"heal":true,"field":"text","output":"value","timeoutMs":5000}]}}'
+taku_call "$D" shortcuts/run '{"shortcutId":"SHORTCUT_UUID","revision":1,"requestId":"REQUEST_UUID","inputs":{}}'
+taku_call "$D" shortcuts/runStatus '{"runId":"RUN_UUID","includeOutputs":true}'
+taku_call "$D" shortcuts/runPreview '{"runId":"RUN_UUID"}'
+taku_call "$D" shortcuts/cancel '{"runId":"RUN_UUID"}'
+taku_call "$D" shortcuts/runs '{"shortcutId":"SHORTCUT_UUID"}'
+taku_call "$D" shortcuts/delete '{"shortcutId":"SHORTCUT_UUID","ifRevision":1}'
+taku_call "$D" shortcuts/templates '{}'
+taku_call "$D" shortcuts/compileGoal '{"goal":"Dim brightness and alert me when battery drops below 25%","createDraft":true}'
+taku_call "$D" shortcuts/export '{"shortcutId":"SHORTCUT_UUID"}'
+taku_call "$D" shortcuts/import '{"bundle":{"definition":{...}},"save":false}'
+taku_call "$D" shortcuts/applyHeal '{"shortcutId":"SHORTCUT_UUID","ifRevision":1,"runId":"RUN_UUID"}'
+taku_call "$D" shortcuts/triggers/list '{}'
+taku_call "$D" shortcuts/triggers/save '{"shortcutId":"SHORTCUT_UUID","kind":"environment","signal":"battery_below","threshold":25,"enabled":true,"allowAutonomousAppInput":false}'
+taku_call "$D" shortcuts/triggers/toggle '{"triggerId":"TRIGGER_UUID","enabled":false}'
+taku_call "$D" shortcuts/triggers/evaluate '{}'
+taku_call "$D" shortcuts/triggers/delete '{"triggerId":"TRIGGER_UUID"}'
+taku_call "$D" shortcuts/kv/list '{"scope":"global"}'
+taku_call "$D" shortcuts/kv/get '{"scope":"shortcut","shortcutId":"SHORTCUT_UUID","key":"last_balance"}'
+taku_call "$D" shortcuts/kv/set '{"scope":"global","key":"daily_goal","value":"100"}'
+taku_call "$D" shortcuts/kv/delete '{"scope":"global","key":"daily_goal"}'
+```
+
+Recording and repair commands:
+
+```sh
+taku_call "$D" recordings/start '{"appId":"APP_ID"}'
+taku_call "$D" recordings/start '{"mode":"live"}'
+taku_call "$D" recordings/status '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/pause '{"recordingId":"RECORDING_UUID","paused":true}'
+taku_call "$D" recordings/preview '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/inspect '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/step '{"recordingId":"RECORDING_UUID","draftRevision":1,"requestId":"REQUEST_UUID","step":{"op":"read","id":"read_value","targetToken":"TOKEN_UUID","field":"text","output":"value","timeoutMs":5000}}'
+taku_call "$D" recordings/explore '{"recordingId":"RECORDING_UUID","input":{"type":"tap","x":100,"y":200}}'
+taku_call "$D" recordings/end '{"recordingId":"RECORDING_UUID"}'
+taku_call "$D" recordings/drafts '{}'
+taku_call "$D" recordings/createDraft '{"shortcutId":"SHORTCUT_UUID","revision":1}'
+taku_call "$D" recordings/get '{"draftId":"DRAFT_UUID"}'
+taku_call "$D" recordings/update '{"draftId":"DRAFT_UUID","ifRevision":1,"definition":{...}}'
+taku_call "$D" shortcuts/test '{"draftId":"DRAFT_UUID","draftRevision":2,"requestId":"REQUEST_UUID","inputs":{}}'
+taku_call "$D" recordings/discard '{"draftId":"DRAFT_UUID","ifRevision":2}'
+```
+
+Portable schema `taku.shortcut/1`:
+- Up to 64 steps (nesting depth 4), 16 typed `inputs` (`type`: `string` | `number` | `boolean` | `choice`, optional `default`, `choices` 2–16, `required`), 32 outputs, 64 KiB UTF-8 JSON, optional `appId` (pure system/AI/memory/KV/HTTP flows allocate zero BScreens), and `{{var}}` / `{{obj.field}}` interpolation (including `setText.template`).
+- Step-level resilience on every step: optional `retry:{maxAttempts:1..5,backoffMs:100..5000}` and `onError:"fail"|"continue"`. `retry` repeats a failed attempt only if it took no app input: a step or block that already clicked, scrolled, typed, ran `settingSet`/`clipboardSet`/`mediaControl`, or sent a `POST`/`PUT` (which may have reached the server) fails without repeating it. Each retry re-checks the owner lock, lease and model access first. Run receipts include a zero-plaintext per-step execution `trace` (`[{stepId,op,status,durationMs,detail?,errorCode?}]`).
+- UI & multi-app ops: `launch`, `switchApp` (`appId`, `timeoutMs`), `waitFor`, `read` (`field`: `text` | `contentDescription` | `checked`), `click`, `scroll` (`direction`: `forward` | `backward`), `setText` (`input` or `template`, optional `submit`). All UI steps support `stopIf`, `fallbackSelectors` (up to 4), and `heal:true` (enabled by default on newly recorded steps; recoveries record on `receipt.healedSteps` and persist via `shortcuts/applyHeal`).
+- Control flow & resilience ops:
+  - `setVar` (`output`, `transform`: `template` | `extractNumber` | `trim` | `lowercase` | `uppercase` | `length` | `regex` | `replace` | `math` (`add`|`sub`|`mul`|`div`) | `jsonPath`).
+  - `if` (`condition`: `eq` | `neq` | `contains` | `notContains` | `matches` | `gt` | `gte` | `lt` | `lte` | `exists` | `empty` | `uiExists`, `then`, optional `else`).
+  - `repeat` (`count` 1–20 or `over` + optional `delimiter`/`itemVar`/`maxIterations`, exposes `{{loop_index}}` and `{{<itemVar>}}`).
+  - `tryCatch` (`try`, `catch`, optional `errorVar` default `error` exposing `{code,stepId}`).
+  - `parallel` (`branches`: 2–4 concurrent non-UI step lists with synchronized output/trace merging).
+  - `delay` (`ms` 50–10000), `return` (optional `outputs` map), `callShortcut` (`shortcutId`, optional `inputs`/`outputPrefix`, max depth 4 with `CYCLE_DETECTED`). Each `parallel` branch has its own call stack, so two branches may call the same Shortcut; a Shortcut called from a branch must not use UI steps (`INVALID_ARGUMENT` when it reaches one).
+- Persistent state, OS, network, AI & ambient ops:
+  - `kvGet` (`key`, `scope`: `shortcut`|`global`, optional `default`, `output`) & `kvSet` (`key`, `scope`, `value`) — persistent state across runs, also accessible via `shortcuts/kv/*`.
+  - `deviceEnv` (`output` default `env`: `batteryLevel` 0–100, `charging`, `wifiConnected` — each `null` when it cannot be read — plus `hour`, `minute`, `dayOfWeek`, `dayOfWeekNum`, `timestampMs`), `settingGet` (`namespace`: `system`|`global`|`secure`, `key`, `output`), `settingSet` (`namespace`: `system`|`global`, allowlisted `key` in `screen_brightness`, `screen_off_timeout`, `accelerometer_rotation`, `zen_mode`, `low_power`, `stay_on_while_plugged_in`, `value`).
+  - `clipboardGet` (`output` default `clipboard`; `""` for an empty clipboard, `CLIPBOARD_UNAVAILABLE` when the read fails), `clipboardSet` (`value`; `CLIPBOARD_UNAVAILABLE` unless the copy is confirmed), `mediaControl` (`action`: `playPause`|`next`|`previous`|`volumeUp`|`volumeDown`|`mute`).
+  - `httpFetch` (`method`: `GET`|`POST`|`PUT`, `url` HTTPS to any host or plain HTTP to exactly `127.0.0.1`/`localhost`, optional `headers`/`body`, `timeoutMs` 500–15000, `output` returning `{status,ok,body,json?}`). The interpolated URL is parsed before each request: user info (`http://localhost@host`), look-alike hosts and other schemes fail with `INVALID_ARGUMENT`. `GET` follows up to 5 redirects, each checked the same way; `POST`/`PUT` return the 3xx response.
+  - `memorySearch` (`query`, `limit` 1–10, `output`), `aiTransform` (`mode`: `extract`|`summarize`|`classify`|`decide`|`generate`, `prompt`, optional `choices` 2–8, optional `fallbackTemplate`, `output`, `timeoutMs` 100–30000), `notify` (`title`, `body`, `channel`: `island`|`notification`).
+- Titles and optional step labels are 1–80 Unicode code points; identifiers match `[a-z][a-z0-9_]{0,31}`; UI step `timeoutMs` is 100–10000 ms; `appId` is at most 400 characters; selector strings are 1–512 Unicode code points; each UI step has at most 8 `stopIf` guards. Duplicate JSON keys and unknown fields fail `INVALID_ARGUMENT`. `effect` is `appInput` if any step (recursively) is `click`, `scroll`, `setText`, `settingSet`, `clipboardSet`, `mediaControl`, or non-`GET` `httpFetch`; else `read`. `appInput` runs and tests require `confirmAppInput:true` (`APP_INPUT_CONFIRMATION_REQUIRED`).
+
+`shortcuts/compileGoal` (`goal` 1–500 characters, optional `createDraft`) turns a goal into a flow with System AI only, on the assistant's consumer and "App text processing" route (the same switch and route as notification AI actions: `manageSystemAi` `setApp` `{"app":"org.agentos.assistant","enabled":true}` and a group bound to `org.agentos.assistant.text`). It returns `{compiledBy:"system_ai",definition,draft?}`; the model is told to add only the steps the goal asks for and to honour its constraints, so review the draft before running it. There is no offline fallback, and no draft is created on failure: `AI_UNAVAILABLE` with `reason` `paused` (Taku AI paused), `assistant_off` (Taku AI off for the assistant), `no_model` (nothing bound to App text processing), `busy`, `timeout` or `unavailable`; `COMPILE_FAILED` with `reason` `invalid_output` (no JSON flow in the answer) or `invalid_definition` (it does not validate). Both carry a user-facing `message`. For a ready-made starting point use `shortcuts/templates`.
+
+Regular expressions (`setVar` `transform:"regex"` `pattern`, `if` `matches` `right`) run in linear time, using Java syntax limited to: literals and escapes, `.`, classes `[...]`/`[^...]` with ranges, `\d \D \w \W \s \S`, `^ $ \A \z \b \B`, `( )`, `(?: )`, `(?<name> )`, `|`, greedy and lazy `* + ? {n} {n,} {n,m}` (counts up to 1000), and a leading `(?i)`. Backreferences, lookaround, atomic groups, possessive quantifiers, `\p{…}` and other flags are refused: `regex` fails with `INVALID_ARGUMENT` and `matches` is false. Patterns are at most 1,024 characters, and input length × pattern size is bounded (`INVALID_ARGUMENT` above it).
+
+Autonomous triggers (`shortcuts/triggers/*`): supports `kind:"interval"` (`everyMinutes` 1–1440), `kind:"daily"` (`hour` 0–23, `minute` 0–59, optional `daysOfWeek` 1–7), and `kind:"environment"` (`signal`: `battery_below`, `battery_above`, `charging_started`, `charging_stopped`, `wifi_connected`, `wifi_disconnected`, optional `threshold` 1–99), with `cooldownMs` (default 300000) and edge detection. An environment signal that cannot be read (`null` in `deviceEnv`) neither fires nor resets its trigger; Wi-Fi state comes from `cmd wifi status` and battery from `dumpsys battery`. Evaluated every 30s in the Broker and on demand via `shortcuts/triggers/evaluate`. Triggers for `appInput` shortcuts fire only when `allowAutonomousAppInput:true`, and create transactional `kind:"trigger"` receipts with `triggerId`.
+
+Runtime and retention: standalone runs allocate a BScreen directly through the workspace ledger without a chat thread or running model runtime (pure system/AI/memory `taku.shortcut/1` flows allocate zero BScreens), run under a 45-second deadline, and release their lease on every terminal path (`cleanupState`: `pending`, `released`, `failed`, or `parentOwned` for turn-attached runs). Reuse the same lowercase UUID `requestId` only for identical requests within the 7-day receipt window (`REQUEST_ID_CONFLICT` on mismatch). Receipts retain metadata for 7 days without plaintext inputs or outputs, within 4 MiB: frequent runs drop the oldest finished receipts first. Captured outputs live in memory for 5 minutes (`outputState`: `available`, `expired`, `none`) and clear on device lock, user change, model revocation, or when any app the run opened — the root `appId` or a `switchApp` target — is blocked; blocking such an app also cancels the run. Stored Shortcuts (4 MiB), drafts (4 MiB), triggers (2 MiB) and KV values (2 MiB) are size-limited per file; a save past the limit fails with `STORAGE_FULL` and changes nothing. A stored record that no longer validates is moved to `<file>.rejected-<ms>` (an unreadable file to `<file>.corrupt-<ms>`) in `/data/local/agentos/runtime/shortcuts` and the rest load. Recording sessions allow one active capture at a time (`RECORDING_BUSY`), expire selection tokens after 15 seconds or on re-inspect/window change (`TARGET_STALE`), and auto-release after 10 minutes of inactivity while keeping accepted draft steps. `recordings/step` supports `addStopIf` and `replaceTarget` with zero app input; `setText` uses `sampleInput` once in live preview and omits it from the saved draft.
+
+Model tools in new conversations: `taku_phone.list_shortcuts {}` lists only published Shortcuts with `modelAllowed:true` (default `false`); `taku_phone.run_shortcut {"shortcutId","revision","requestId","inputs"}` runs on the active turn's already-authorized BScreen with the target app held and on top (or directly for app-less `taku.shortcut/1` flows). A conversation runs a Shortcut without asking only when it neither sends app input nor contains `httpFetch` (any method), `notify`, `kvSet`, `clipboardGet` or `callShortcut`. Any other Shortcut is refused in read-only conversations with `APP_INPUT_CONFIRMATION_REQUIRED` and needs the phone-tool approval card in `ask` mode, even when its `effect` is `read`. A `callShortcut` child must itself have `modelAllowed:true`, or the run fails with `MODEL_ACCESS_DISABLED`. Turning off `modelAllowed` or deleting the Shortcut invalidates pending approvals, cancels active model runs, and clears cached model results.
+
+Errors: `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `USER_LOCKED`, `USER_UNAVAILABLE`, `SHORTCUT_NOT_FOUND`, `RUN_NOT_FOUND`, `DRAFT_NOT_FOUND`, `RECORDING_NOT_FOUND`, `TRIGGER_NOT_FOUND`, `REVISION_CHANGED`, `REQUEST_ID_CONFLICT`, `RECORDING_ACTIVE`, `RECORDING_BUSY`, `APP_NOT_ALLOWED`, `BACKGROUND_WORK_DISABLED`, `APP_IN_USE`, `SCREEN_LIMIT_REACHED`, `APP_NOT_OPENED_ON_SCREEN`, `OPEN_LANDED_ON_MAIN`, `SCREEN_CHANGED`, `SCREEN_AGENT_PAUSED`, `TURN_NOT_ACTIVE`, `SCREEN_INPUT_BUSY`, `TARGET_NOT_FOUND`, `TARGET_AMBIGUOUS`, `TARGET_STALE`, `SNAPSHOT_INCOMPLETE`, `VALUE_UNAVAILABLE`, `SIGN_IN_REQUIRED`, `UNEXPECTED_PAGE`, `UI_INSPECT_PROTECTED`, `UI_INSPECT_UNAVAILABLE`, `UI_INSPECT_BUSY`, `UI_INSPECT_TIMEOUT`, `ACTION_NOT_SUPPORTED`, `ACTION_REJECTED`, `ACTION_OUTCOME_UNKNOWN`, `RUN_TIMEOUT`, `BROKER_RESTARTED`, `APP_INPUT_CONFIRMATION_REQUIRED`, `MODEL_ACCESS_DISABLED`, `AI_UNAVAILABLE`, `CYCLE_DETECTED`, `SETTING_NOT_ALLOWED`, `HTTP_FAILED`, `CLIPBOARD_UNAVAILABLE`, `STORAGE_FULL`, `COMPILE_FAILED`. Errors that say why (`AI_UNAVAILABLE`, `COMPILE_FAILED`) add `reason` and a user-facing `message`. Android limitations: `FLAG_SECURE` windows, password/accessibility-sensitive subtrees, and pixel-only custom surfaces cannot produce semantic steps or outputs; browser DOM automation stays on Taku Surf.
+
 ### Preview, open, and control an exact lease
 
 ```sh
