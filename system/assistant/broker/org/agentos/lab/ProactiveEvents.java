@@ -158,7 +158,7 @@ final class ProactiveEvents {
                         + "clear_buffer (optional eventIds) manage buffered events. emit: publish a thread event (topic, payload, optional dedupeKey) to other "
                         + "conversations that subscribed to source thread; it never wakes this conversation; 30 per hour. wait: wake this conversation once on "
                         + "the next source+matchKey event or after timeoutSeconds (60-86400) with a timer event; one wait per conversation, and wait turns run "
-                        + "read-only. The first-party sources notification, location_arrival, calendar, memory_nudge, screenshot, file_download, sms, "
+                        + "read-only. The first-party sources notification, location_arrival, calendar, memory_nudge, album_photo, screenshot, file_download, sms, "
                         + "device_context and missed_call carry the user's private data: "
                         + "only the user can bind them (subscribe and wait return EVENT_SOURCE_USER_GRANT_REQUIRED); source subagent reports finished "
                         + "background tasks of other conversations (matchKey completed, failed, needs_user, cancelled or *). "
@@ -306,6 +306,10 @@ final class ProactiveEvents {
         JSONObject fields = input.optJSONObject("fields");
         if (fields == null) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
         return ProactiveEventSources.publish(bus, deviceContext, producer, input.optString("source"), fields, clock.getAsLong());
+    }
+
+    JSONObject albumPhotoEnabled() throws Exception {
+        return new JSONObject().put("enabled", bus.hasActiveBinding(ProactiveEventSources.ALBUM_PHOTO));
     }
 
     /** A TaskBroker task reached a terminal state: publish a `subagent` event (loop guards in ProactiveEventSources). */

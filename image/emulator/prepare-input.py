@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 
 sys.dont_write_bytecode = True
+CODEX_PREBUILT = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/codex_prebuilt.py'))
 
 
 def sha(path):
@@ -24,8 +25,15 @@ def git(root, *args):
     return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
 
 
+def stage_runtime_executables(root, assets):
+    """Derive the installed binaries from the already locked runtime archives."""
+    CODEX_PREBUILT['stage'](root, assets)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arch', choices=('arm64', 'x86_64'),
+                        default=os.environ.get('TAKU_EMULATOR_ARCH', 'arm64'), help='Target image architecture')
     parser.add_argument('--source', type=Path, required=True, help='Clean committed project checkout')
     parser.add_argument('--agent-build', type=Path, required=True, help='Checkout where npm run build:android completed')
     parser.add_argument('--cache', type=Path, action='append', default=[], help='Additional roots with locked dependencies')
@@ -79,6 +87,7 @@ def main():
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, target)
+        runpy.run_path(str(source / 'image/app-kit-native.py'))['stage'](source, root, arch=args.arch, cache_roots=args.cache)
         for item in assets:
             name = item['path']
             if Path(name).is_absolute() or '..' in Path(name).parts:
@@ -90,24 +99,7 @@ def main():
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, target)
-        # Unpack immutable Codex binaries required by Android.bp (taku-codex-runtime, taku-code-mode-host).
-        codex_lock = json.loads((source / 'image/runtime-assets.lock.json').read_text())['assets']
-        codex_item = next((i for i in codex_lock if i['path'] == 'adapters/codex-runtime/downloads/codex.tar.gz'), None)
-        if codex_item is not None:
-            for archive_rel, member_name, dest_rel, expected_sha in (
-                ('adapters/codex-runtime/downloads/codex.tar.gz', 'codex-aarch64-unknown-linux-musl',
-                 'adapters/codex-runtime/downloads/codex-aarch64-unknown-linux-musl', codex_item.get('executableSha256')),
-                ('adapters/codex-runtime/downloads/code-mode-host.tar.gz', 'codex-code-mode-host-aarch64-unknown-linux-musl',
-                 'adapters/codex-runtime/downloads/codex-code-mode-host', None),
-            ):
-                with tarfile.open(root / archive_rel, 'r:gz') as tar:
-                    data = tar.extractfile(tar.getmember(member_name)).read()
-                actual_sha = hashlib.sha256(data).hexdigest()
-                if expected_sha and actual_sha != expected_sha:
-                    raise ValueError(f'Extracted {member_name} SHA mismatch: {actual_sha} != {expected_sha}')
-                dest = root / dest_rel
-                dest.write_bytes(data)
-                dest.chmod(0o755)
+        stage_runtime_executables(root, assets)
         target = root / 'system/agent-app/out/TakuAgent.apk'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(apk, target)

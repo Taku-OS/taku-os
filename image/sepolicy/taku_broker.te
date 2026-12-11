@@ -55,6 +55,9 @@ allow taku_broker { zygote_exec shell_exec toolbox_exec system_file taku_runtime
 allow taku_broker system_file:dir r_dir_perms;
 allow taku_broker system_file:lnk_file r_file_perms;
 allow taku_broker system_file:file lock;
+# HarnessCatalog reads the installed Assistant APK, including /data/app updates.
+# APK resources are public code; this grants no access to application data.
+r_dir_file(taku_broker, apk_data_file)
 allow taku_broker apex_info_file:file r_file_perms;
 allow taku_broker apex_module_data_file:dir search;
 get_prop(taku_broker, { device_config_runtime_native_prop device_config_runtime_native_boot_prop odsign_prop })

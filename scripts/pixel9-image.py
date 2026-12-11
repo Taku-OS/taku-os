@@ -146,6 +146,7 @@ def snapshot(preinstall_tryon=False):
         if name in GOOGLE_APPS_ADDITIONS:continue
         if name=='Android.bp' or name in additional_files or p.parts[0] in ('system','adapters','core','spec','image'):
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
+    files += runpy.run_path(str(ROOT / 'image/app-kit-native.py'))['stage'](ROOT, ROOT)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
     files+=codex_prebuilts
