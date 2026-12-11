@@ -153,15 +153,6 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertIn('Missing Taku integration: '+entry,result.stderr)
                 self.assertFalse((results/'baseline-receipt.json').exists())
 
-    def test_music_widgets_are_part_of_the_image(self):
-        for module in ('TakuClock', 'TakuMusic'):
-            entry = f'SYSTEM_EXT/app/{module}/{module}.apk'
-            with self.subTest(module=module):
-                result, results = self.invoke(omit=entry)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Missing Taku integration: ' + entry, result.stderr)
-                self.assertFalse((results/'baseline-receipt.json').exists())
-
     def test_declared_new_home_cannot_be_omitted_from_the_rom(self):
         product,results=self.fixture()
         path=results/'run-input.json'

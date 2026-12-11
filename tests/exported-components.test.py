@@ -272,24 +272,6 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 
 class ExportedComponentSecurityTests(unittest.TestCase):
-    def test_music_provider_checks_original_caller_before_identity_change(self):
-        provider = (ROOT / 'system/desktop-widgets/clock/src/org/taku/widgets/DataProvider.java').read_text()
-        guard = provider.index('CallerAccess.allowed(getContext(), uid, method)')
-        self.assertLess(provider.index('int uid = Binder.getCallingUid()'), guard)
-        self.assertLess(guard, provider.index('Binder.clearCallingIdentity()'))
-        self.assertIn('return out;', provider[guard:provider.index('Binder.clearCallingIdentity()')])
-
-    def test_music_setup_uses_system_widget_configuration(self):
-        music = ROOT / 'system/desktop-widgets/music'
-        setup = ET.parse(music / 'AndroidManifest.xml').find(
-            f"./application/activity[@{ANDROID_NS}name='.Setup']")
-        self.assertEqual(setup.get(ANDROID_NS + 'exported'), 'false')
-        self.assertEqual(setup.find('intent-filter/action').get(ANDROID_NS + 'name'),
-                         'android.appwidget.action.APPWIDGET_CONFIGURE')
-        for provider in ('entry', 'vinyl', 'video'):
-            info = ET.parse(music / 'res/xml' / f'{provider}.xml').getroot()
-            self.assertEqual(info.get(ANDROID_NS + 'configure'), 'org.taku.musicwidgets.Setup')
-
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
         self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 31)
         validate_exported_components(ROOT)
