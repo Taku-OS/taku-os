@@ -18,14 +18,25 @@ public final class CallerAccess {
 
     private CallerAccess() {}
 
-    public static boolean allowed(Context context, int uid) {
+    public static boolean trusted(Context context, int uid) {
+        if (context == null) return false;
         if (uid == 0 || uid == Process.SYSTEM_UID || uid == Process.SHELL_UID || uid == Process.myUid()) return true;
-        PackageManager pm = context.getPackageManager();
-        String[] packages = pm.getPackagesForUid(uid);
+        return context.getPackageManager().checkSignatures(Process.SYSTEM_UID, uid) == PackageManager.SIGNATURE_MATCH;
+    }
+
+    public static boolean allowed(Context context, int uid) {
+        return trusted(context, uid) || granted(context, uid);
+    }
+
+    public static boolean allowed(Context context, int uid, String method) {
+        if (method == null) return false;
+        return method.startsWith("music/") ? trusted(context, uid) : allowed(context, uid);
+    }
+
+    private static boolean granted(Context context, int uid) {
+        if (context == null) return false;
+        String[] packages = context.getPackageManager().getPackagesForUid(uid);
         if (packages == null || packages.length == 0) return false;
-        for (String pkg : packages) {
-            if (pm.checkSignatures("android", pkg) == PackageManager.SIGNATURE_MATCH) return true;
-        }
         try {
             Bundle reply = context.getContentResolver().call(GATE, "check",
                     new JSONObject().put("uid", uid).put("scope", "taku.control").toString(), null);

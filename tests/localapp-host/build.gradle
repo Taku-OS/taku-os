@@ -1,0 +1,26 @@
+plugins {
+    id 'com.android.library' version '9.2.1'
+}
+
+layout.buildDirectory = file('../../out/localapp-host-tests')
+
+android {
+    namespace 'org.agentos.surfaces'
+    compileSdk 36
+    defaultConfig { minSdk 34 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main {
+        java.srcDirs '../../system/localapp-installer/src', '../../system/surfaces/contract',
+                '../../system/surfaces/wire', '../../system/surfaces/client', '../../system/surfaces/src'
+        res.srcDir '../../system/surfaces/res'
+    }
+}
+
+dependencies {
+    implementation files('../../system/localapp-installer/downloads/apksig.jar')
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+}

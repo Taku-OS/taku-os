@@ -53,3 +53,5 @@ evidence/**/*.jsonl
 /system/taku-surf/downloads/
 # Local UI review screenshots; never synced by Git.
 /screenshots/
+
+/system/localapp-installer/prebuilt/

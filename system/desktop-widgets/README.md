@@ -1,30 +1,28 @@
 # Taku desktop widget applications
 
 `TakuClock` (`org.taku.widgets`) supplies standard RemoteViews Clock, Next alarm, Date,
-Today remaining, and Now playing providers. `TakuWeather` (`org.taku.weather`) supplies
-Weather and its source settings. Both are independent applications; the launcher is
-only an AppWidgetHost. No provider reads Taku Feed state.
-These packages have no launcher entries: Home lists only the actual Clock and Pixel
-Weather apps. Android Settings identifies the provider packages as Taku Widgets and
-Taku Weather Widget. Keep them installed to retain their widgets, cache and Agent APIs.
+Today remaining, Now playing (2×2), and Record shelf (4×4) providers. `TakuWeather` (`org.taku.weather`) supplies
+Weather and its source settings. Taku Music (`org.taku.musicwidgets`) supplies Glass Vinyl and Video Window.
+Taku Home hosts their RemoteViews and the inline video player. No provider reads Taku Feed state.
+Android Settings lists the providers as Taku Widgets, Taku Weather Widget and Taku Music.
+Their widgets are available in the Home widget picker.
 
 Build with `bash system/desktop-widgets/build.sh`. Outputs are ignored under `out/`.
-Both APKs use the existing local development platform certificate and ordinary application
-UIDs. `image/taku.mk` includes their source-built modules in development system images.
-Install both before the launcher APK for the one-time default layout. Reinstalling keeps
+The three APKs use the existing local development platform certificate and ordinary application
+UIDs. `image/core/taku-core.mk` includes their source-built modules in development system images.
+Install TakuClock and TakuWeather before Home seeds its one-time default layout. Reinstalling keeps
 configuration; never clear launcher data merely to migrate the desktop.
 
 The Clock app reads system time, AlarmManager and active MediaSessions. Its RemoteViews
 renders the clock digits in Space Grotesk; minute/time/alarm broadcasts and a non-wakeup
 minute alarm refresh its content. The alarm also restarts the provider after process reclamation;
 it does not wake a sleeping phone merely to redraw the clock. Day remaining is measured to the next local midnight (including timezone
-and DST changes). Music uses the selected playing MediaSession and the same transport
-controls exposed by its content provider. Media session access requires the platform-granted
-MEDIA_CONTENT_CONTROL permission. It is not backed by sample track data.
+and DST changes). The nine-slot record shelf aggregates Spotify and YouTube Music.
+The widget and its provider share the same shelf store. Reading active tracks and queues
+uses the platform-granted MEDIA_CONTENT_CONTROL permission.
 
-Date taps open Calendar and Next alarm taps open the alarm application. Music taps open
-the active player's session activity/launcher, or the default music application. Play
-remains usable with no session and opens that music application. These foreground routes
+Date taps open Calendar and Next alarm taps open the alarm application. The legacy music
+command opens the active player or default music application. These foreground routes
 share `ClockData.command` with the Agent API; commands requiring an activity return an
 `agentCommand` instead of claiming a background launch succeeded. Unknown commands and
 missing calendar/music/alarm handlers report explicit errors. Clock and Today remaining
@@ -58,7 +56,8 @@ The source-settings GUI remains explicitly available via
 `am start -n org.taku.weather/.WeatherSettingsActivity`, with the same cache/validation
 as `cities/search`, `location/set` and `refresh`; normal taps never open that page.
 
-Authoritative on-device Agent commands, errors and data limitations are documented in
+Shelf placement, track pinning and inline playback are documented in
+`system/assistant/assets/skills/taku-music-widgets/SKILL.md`. General widget commands are documented in
 `system/assistant/assets/skills/taku-open-access/SKILL.md` (Standard Android App Widgets).
 
 The visual system matches Figma 4-1 and the original Compose widgets: imported Space Grotesk

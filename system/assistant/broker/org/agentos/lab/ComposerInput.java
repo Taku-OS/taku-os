@@ -216,7 +216,7 @@ public final class ComposerInput {
         if (context.length() > 0) {
             String guidance = "The user spoke while viewing the attached menu. Use the photo and scan for the current request. "
                     + "For an app request without another purpose, follow the Menu Scan ordering workflow in the built-in "
-                    + "taku-app-development skill and return its installer receipt. Handle other requests as stated. "
+                    + "taku-app-development skill. Return its installer receipt only after installing a native APK. Handle other requests as stated. "
                     + "If the speech is incomplete, clarify before starting a build.";
             Matcher speech = ORDERING_SPEECH.matcher(text);
             if (speech.matches() && !(speech.group(1).equalsIgnoreCase("build") && speech.group(2).equalsIgnoreCase("an")

@@ -89,3 +89,7 @@ SLF4J and Agora dependencies. Their original licenses, sources and redistributio
 notices are retained in system/tryon/app/third-party/ and included in the APK.
 The XMax protocol adapter retains its upstream MIT notice there. No provider
 model weights, credentials, TikTok assets or user images are included in source.
+
+Taku Local Apps uses the unmodified Android apksig 8.10.1 library (AOSP, Apache-2.0).
+The native app-kit compiler inputs and their licenses are listed in tooling/app-kit/toolchain.lock.json.
+The ARM64 image includes the locked notices in /system_ext/etc/taku/app-kit/notices.

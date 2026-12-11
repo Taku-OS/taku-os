@@ -63,7 +63,7 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
             z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n')
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
-            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')))
+            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')))
             if certificate is not None:
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)
@@ -82,7 +82,7 @@ class ArtifactBoundary(unittest.TestCase):
                     with zipfile.ZipFile(memory,'w') as nested:
                         if assistant_manifest is not None:
                             nested.writestr('AndroidManifest.xml',assistant_manifest)
-                        for entry in ['assets/native/protocol.json','assets/skills/taku-app-development/SKILL.md','assets/skills/taku-app-development/references/native.md','assets/skills/taku-app-development/references/menu-scan.md','res/raw/taku_harness.json']:
+                        for entry in ['assets/native/protocol.json','assets/skills/taku-music-widgets/SKILL.md','assets/skills/taku-app-development/SKILL.md','assets/skills/taku-app-development/references/native.md','assets/skills/taku-app-development/references/menu-scan.md','res/raw/taku_harness.json']:
                             nested.writestr(entry,(ROOT/'system/assistant'/entry).read_bytes())
                     content=memory.getvalue()
                 if name.endswith('agentos-task-broker.jar'):
@@ -96,7 +96,7 @@ class ArtifactBoundary(unittest.TestCase):
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
-            for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml']:
+            for name in ['SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk','SYSTEM_EXT/etc/default-permissions/taku-notebook.xml','SYSTEM_EXT/app/TakuClock/TakuClock.apk','SYSTEM_EXT/app/TakuMusic/TakuMusic.apk']:
                 if omit!=name:z.writestr(name,b'contract fixture only')
             for name in (ROOT / 'image/app-kit-files.txt').read_text().splitlines():
                 entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
@@ -106,7 +106,7 @@ class ArtifactBoundary(unittest.TestCase):
                 z.writestr('SYSTEM_EXT/etc/resolv.conf','nameserver 127.0.0.1\n')
             if google:z.writestr('PRODUCT/priv-app/NexusLauncher/NexusLauncher.apk',b'forbidden package fixture')
         # Core platform modules share the image platform key (image/core/core-artifacts.json).
-        platform_signers={name:AOSP_TEST_CERTIFICATE for name in ('TakuAssistant','TakuNotebook','TakuGestureOverlay')}
+        platform_signers={name:AOSP_TEST_CERTIFICATE for name in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')}
         platform_signers.update(signers or {})
         apk_signing_fixture.sign_archive_apks(folder/'target.zip',platform_signers)
         with zipfile.ZipFile(product/'test-ota.zip','w') as z:
