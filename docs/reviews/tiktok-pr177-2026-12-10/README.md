@@ -1,3 +1,7 @@
+# Split update — 2026-12-11
+
+At maintainer request, staged IME drafts have been removed from PR #177 and preserved for a separate draft PR. The original signing and IME device-acceptance blockers below apply to that follow-up only. This PR retains TikTok public metadata lookup, cloud video understanding, and the workflow skill; its preinstalled instructions now describe manual composer handoff without the unshipped draft tools. The production debug main entry point was removed and the original device evidence was redacted. No production IME source or APK pin changes remain.
+
 # PR #177 合并前复核（2026-12-10）
 
 分支：`feat/tiktok-p0-closure`。复核原始 head `279251ecaef91e5696be88e9b734cd0947896436`，合入 main `405880d45866e8aedd29119fbbe90a659b8a1b68`。#165、#170 的旧 Changes requested 尚未解除，因此这里不是这两个 PR 合并后的 main。最终合并前仍需再次同步 main。

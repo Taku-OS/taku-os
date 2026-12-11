@@ -37,6 +37,9 @@ final class PhoneNativeTools {
     .put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50))));
   JSONObject packages = new JSONObject().put("type", "array").put("minItems", 1)
     .put("maxItems", DedicatedScreens.MAX_APPS_PER_REQUEST).put("items", string(200));
+  tools.put(tool("save_video", "Download an authorized HTTPS MP4 to Movies/Taku, verify bytes and header, scan into the gallery and post a completion notification. No screen required. Use the same stableId (app/job/output) on every resume: repeats return the same mediaUri without another download. Each conversation can run one delivery at a time. The same stable target cannot run twice at once. Low storage stops new downloads; existing verified deliveries can still be reused. maxBytes defaults to 268435456 and cannot exceed it. Retries transient transfers at most three attempts; never generates or purchases media. Returns mediaUri, devicePath, bytes, reused, scanned and notificationPosted (false when notifications are disabled). Signed URLs are private; never include them in receipts.",
+    new JSONObject().put("url",string(8192)).put("stableId",string(200))
+      .put("maxBytes",new JSONObject().put("type","integer").put("minimum",16).put("maximum",268435456)),new String[]{"url","stableId"}));
   tools.put(tool("request_apps",
     "Get the Apps a step needs before touching the phone: every App the step keeps open at once (e.g. X and the Y"
       + " you share into). You get all or none; if another thread holds one, the call queues until you hold them all."
@@ -292,6 +295,7 @@ final class PhoneNativeTools {
    catch(InterruptedException stopped){throw stopped;}
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
+  if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
   if(name.equals("card_layout_guide")){
    try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}
