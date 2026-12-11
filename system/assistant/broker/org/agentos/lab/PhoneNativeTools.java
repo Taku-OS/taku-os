@@ -23,6 +23,13 @@ final class PhoneNativeTools {
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
   tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
+  tools.put(tool("video_provider_status","Read cloud video provider configuration status without accessing API keys.",new JSONObject()));
+  JSONObject understandVideo=tool("understand_video","Analyze a public TikTok, YouTube, Instagram, X or Facebook video using Supadata or configured Gemini for YouTube. Availability and supported duration depend on the provider. If status is pending, wait retryAfterMs and repeat the same call in this conversation to check the existing Supadata job. Never saves local gallery files. Use transcript for speech and extract/auto for visual and audio questions.",new JSONObject()
+    .put("url",string(VideoUnderstandClient.MAX_URL_LENGTH))
+    .put("question",string(VideoUnderstandClient.MAX_QUESTION_LENGTH))
+    .put("mode",new JSONObject().put("type","string").put("enum",new JSONArray().put("auto").put("extract").put("transcript"))));
+  understandVideo.getJSONObject("inputSchema").put("required",new JSONArray().put("url").put("question"));
+  tools.put(understandVideo);
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(tool("apps","Discover actual apps on this Android device and its current user before choosing apps for a task. Query a visible name (including Chinese) or package name; an empty query lists launcher apps. Results are paginated and refreshed from PackageManager. Installed/launchable/allowed do not prove login, background compatibility or business capabilities. This read-only discovery needs no execution screen.",new JSONObject()
     .put("query",new JSONObject().put("type","string").put("maxLength",200))
@@ -328,6 +335,11 @@ final class PhoneNativeTools {
    PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
    try {String pkg=args.getString("packageName");WorkspacePolicy.requireAppAllowed(pkg);DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();PhoneGestures.requireIdle();return text(PhoneDraftHandoff.prepare(pkg,args.getString("conversationTitle"),args.getString("text")).toString());}
    finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
+  }
+  if(name.equals("video_provider_status"))return text(VideoUnderstandClient.configStatus().toString());
+  if(name.equals("understand_video")){
+   return text(VideoUnderstandClient.shared().understand(p.getString("threadId"),
+     args.getString("url"),args.getString("question"),args.optString("mode","auto"),VideoUnderstandClient.loadConfig()).toString());
   }
   String thread = p.optString("threadId");
   if (name.equals("request_apps")) {
