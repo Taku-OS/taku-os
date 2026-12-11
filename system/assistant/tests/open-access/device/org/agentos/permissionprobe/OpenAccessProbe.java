@@ -9,13 +9,10 @@ import org.json.JSONObject;
 public final class OpenAccessProbe extends Instrumentation {
     private String mode;
     private int probeUid;
-    @Override public void onCreate(Bundle arguments) {
-        mode = arguments.getString("mode", "control");
-        probeUid = Integer.parseInt(arguments.getString("probeUid", "-1"));
-            }
     private int subjectUid;
     @Override public void onCreate(Bundle arguments) {
         mode = arguments.getString("mode", "control");
+        probeUid = Integer.parseInt(arguments.getString("probeUid", "-1"));
         subjectUid = Integer.parseInt(arguments.getString("subjectUid", "-1"));
         start();
     }
