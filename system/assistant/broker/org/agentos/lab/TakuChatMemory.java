@@ -12,12 +12,17 @@ import java.util.concurrent.*;
  * The user's words reach the runtime two ways, and only these are sent:
  * <ul>
  * <li>A new message (typed in the composer, or spoken in Live Talk) becomes a chat task: {@link #taskTurn} reads its
- * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Chat tasks that are not the
- * user's words ({@link #userWords}) and tasks on threads started with their own developer instructions are not sent.</li>
+ * prompt before the Broker starts the turn, and it is sent when the runtime names the turn. Only a task the Taku app
+ * marked as the user's words ({@link #userWords}: set for messages from the signed Agent UI, never for open-access
+ * callers) counts, and not one on a thread started with its own developer instructions.</li>
  * <li>A message sent while Taku is still replying is steered into that turn by the app; {@link #request} sends it once
  * the runtime accepts the steer, and only into a turn whose message was sent. Only a steer the Taku app marks as the
- * user's words counts: the Broker steers its own notes the same way, and other bridge callers (agents, ADB) may too.</li>
+ * user's words counts ({@link NativeBridge#userWords}: UID 1000 in the assistant's SELinux domain): the Broker steers its
+ * own notes the same way, and agents (UID 1000 too, in the worker domain), ADB and other bridge callers may too.</li>
  * </ul>
+ * Task files are written by the assistant into the runtime directory, which only system-UID processes can write: the
+ * assistant and the agent runtime, both trusted callers. Untrusted apps reach tasks only through the assistant's
+ * providers, which never set the mark for them.
  * Native turns started directly (organizer threads, structured tasks, screen interactions, other apps through the
  * management interface) are never sent. Taku's reply is the readable text of the turn's final message, sent once the
  * turn completes, and only for a turn whose message was sent.
@@ -96,12 +101,14 @@ final class TakuChatMemory {
     }
 
     /**
-     * Whether a chat task carries the user's own words: not a step the app composes itself (the dining ride and booking),
-     * not a task Taku Memory started (a reminder handed to the Agent, an accepted suggestion), and not a background screen
-     * suggestion, which attaches the screen without a composer request (the composer's own screenshot always comes with one).
+     * Whether a chat task carries the user's own words: the Taku app marked it ("userWords", set only for messages from the
+     * signed Agent UI, so open-access composer submissions from agents, ADB or apps are left out), and it is not a step the
+     * app composes itself (the dining ride and booking), not a task Taku Memory started (a reminder handed to the Agent, an
+     * accepted suggestion), and not a background screen suggestion, which attaches the screen without a composer request
+     * (the composer's own screenshot always comes with one).
      */
     static boolean userWords(JSONObject task) {
-        if (!task.has("conversationId")) return false;
+        if (!task.has("conversationId") || !task.optBoolean("userWords")) return false;
         for (String key : new String[]{"diningRideKey", "diningBookingKey", "memoryNudge", "memoryId"}) if (task.has(key)) return false;
         return !(task.optBoolean("includeScreenshot") && !task.has("composerRequestId"));
     }

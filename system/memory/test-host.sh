@@ -32,3 +32,4 @@ CP="$ANDROID_JAR:$MARKDOWN_CP:$OUTPUT/ort/classes.jar"
 "$JDK/bin/javac" --release 17 -d "$OUTPUT/fakes" tests/host/android/util/Log.java
 "$JDK/bin/javac" --release 17 -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" -d "$OUTPUT/classes" tests/host/org/agentos/memory/*.java
 "$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.EmbedderFallbackHostTests
+"$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.LangPrivacyHostTests

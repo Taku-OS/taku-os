@@ -249,8 +249,22 @@ final class MemoryStore extends SQLiteOpenHelper {
  /**
   * Tells the Broker whether conversation memory is on, so it neither sends turns while it is off nor misses the first ones
   * after it is turned on. On every change and from the maintenance job, in case the Broker restarted or missed one.
+  * One sender thread sends in order and reads the switch when it sends, not when asked, so quick toggles end with the
+  * current value; notices asked for while one waits are merged. A failed send (the Broker restarting) is retried after
+  * 2, 10 and 60 seconds before the maintenance job's next repeat.
   */
- void tellBroker(){boolean on=chatsOn();new Thread(()->{try{BrokerClient.call("chatsSwitch",new JSONObject().put("on",on));}catch(Exception brokerUnavailable){android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);}},"memory-chats-switch").start();}
+ void tellBroker(){if(switchQueued.compareAndSet(false,true))switchSender.execute(()->sendSwitch(0));}
+ private final java.util.concurrent.atomic.AtomicBoolean switchQueued=new java.util.concurrent.atomic.AtomicBoolean();
+ private final java.util.concurrent.ScheduledExecutorService switchSender=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"memory-chats-switch");t.setDaemon(true);return t;});
+ static final long[] SWITCH_RETRY_S={2,10,60};
+ private void sendSwitch(int attempt){
+  switchQueued.set(false);   // A change from here on queues another send, which reads the newer value.
+  try{BrokerClient.call("chatsSwitch",new JSONObject().put("on",chatsOn()));}
+  catch(Exception brokerUnavailable){
+   if(attempt<SWITCH_RETRY_S.length)switchSender.schedule(()->{if(!switchQueued.get())sendSwitch(attempt+1);},SWITCH_RETRY_S[attempt],java.util.concurrent.TimeUnit.SECONDS);
+   else android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);
+  }
+ }
  synchronized JSONObject chat(JSONObject p,boolean handedOff)throws Exception{
   String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
   if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
@@ -292,12 +306,14 @@ final class MemoryStore extends SQLiteOpenHelper {
  /**
   * The lines of the last week's reminders long enough to recognise (weight 12), with when each was sent. Read from the
   * database once, then kept up to date by saveNudge, so a message does not scan the reminders table.
+  * Guarded by the store's own monitor, never a second lock: getReadableDatabase() synchronizes on this helper, and
+  * saveNudge holds it while it updates the list, so a separate lock taken around the read would invert that order and
+  * could deadlock the store. Only the first read waits on the monitor; later reads take the published list.
   */
  private volatile List<Map.Entry<Long,String>> nudgeLines;
- private final Object nudgeLinesLock=new Object();
  List<Map.Entry<Long,String>> nudgeLines(){
   List<Map.Entry<Long,String>> out=nudgeLines;if(out!=null)return out;
-  synchronized(nudgeLinesLock){
+  synchronized(this){
    if(nudgeLines!=null)return nudgeLines;
    out=new ArrayList<>();
    try(Cursor c=getReadableDatabase().rawQuery("SELECT at,body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-NUDGE_HANDOFF_MS)})){while(c.moveToNext())addNudgeLines(out,c.getLong(0),c.getString(1));}
@@ -307,14 +323,12 @@ final class MemoryStore extends SQLiteOpenHelper {
  static void addNudgeLines(List<Map.Entry<Long,String>> out,long at,String body){
   for(String line:body.split("\n")){String l=line.trim();if(weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
  }
- /** A reminder was just saved: its lines join the cached ones, and lines older than a week leave. */
- void nudgeSaved(long at,String body){
-  synchronized(nudgeLinesLock){
-   if(nudgeLines==null)return;
-   long since=System.currentTimeMillis()-NUDGE_HANDOFF_MS;List<Map.Entry<Long,String>> out=new ArrayList<>();
-   for(Map.Entry<Long,String> line:nudgeLines)if(line.getKey()>=since)out.add(line);
-   addNudgeLines(out,at,body);nudgeLines=Collections.unmodifiableList(out);
-  }
+ /** A reminder was just saved (saveNudge, which holds the store's monitor): its lines join the cached ones, and lines older than a week leave. */
+ synchronized void nudgeSaved(long at,String body){
+  if(nudgeLines==null)return;
+  long since=System.currentTimeMillis()-NUDGE_HANDOFF_MS;List<Map.Entry<Long,String>> out=new ArrayList<>();
+  for(Map.Entry<Long,String> line:nudgeLines)if(line.getKey()>=since)out.add(line);
+  addNudgeLines(out,at,body);nudgeLines=Collections.unmodifiableList(out);
  }
  private volatile List<String> feedPrompts;
  /** The fixed text of the home-feed prompts in both languages: the longest piece of each, read once. */

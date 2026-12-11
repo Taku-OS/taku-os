@@ -7,7 +7,8 @@ public final class TakuChatMemoryCheck {
  static JSONObject ev(String m,JSONObject p){return new JSONObject().put("method",m).put("params",p);}
  static void settle()throws Exception{Thread.sleep(300);}
  static final String TH="0d6c1a52-6f44-4b71-9c0b-7a1d2f3e4a5b";
- static JSONObject chat(String prompt){return new JSONObject().put("id","41").put("conversationId",TH).put("prompt",prompt);}
+ // A chat task from the signed Agent UI: the assistant marks it as the user's words (TaskRequests "userWords").
+ static JSONObject chat(String prompt){return new JSONObject().put("id","41").put("conversationId",TH).put("prompt",prompt).put("userWords",true);}
  static JSONObject params(String thread){return new JSONObject().put("threadId",thread).put("input",new JSONArray().put(new JSONObject().put("type","text").put("text","x")));}
  static void started(String thread,String turn){TakuChatMemory.event(ev("turn/started",new JSONObject().put("threadId",thread).put("turn",new JSONObject().put("id",turn))));}
  static void said(String thread,String turn,String text){TakuChatMemory.event(ev("item/completed",new JSONObject().put("threadId",thread).put("turnId",turn).put("item",new JSONObject().put("type","agentMessage").put("text",text))));}
@@ -38,6 +39,10 @@ public final class TakuChatMemoryCheck {
   TakuChatMemory.taskTurn(chat("Add this to my calendar. Verify against the attached screenshot.").put("includeScreenshot",true),params(TH));started(TH,"t42");
   settle();
   check(MemoryBridge.calls.isEmpty(),"memory's own tasks (an accepted suggestion, a handed-off reminder however short) and background screen suggestions are not the user's words");
+  TakuChatMemory.taskTurn(chat("I am allergic to peanuts and my PIN is in the drawer").put("userWords",false),params(TH));started(TH,"t44");
+  TakuChatMemory.taskTurn(new JSONObject().put("id","45").put("conversationId",TH).put("prompt","Remember that I moved to Lisbon"),params(TH));started(TH,"t45");
+  settle();
+  check(MemoryBridge.calls.isEmpty(),"a chat task the Taku app did not mark (an open-access composer message from an agent, ADB or an app) is not the user's words");
   TakuChatMemory.taskTurn(chat("What is on my screen right now?").put("includeScreenshot",true).put("composerRequestId","c"),params(TH));started(TH,"t43");
   settle();
   check(MemoryBridge.calls.size()==1&&call(0).getString("turn").equals("t43"),"a composer message with its screenshot is");

@@ -84,6 +84,38 @@ final class Lang {
   if(accents>=(english==0?1:2))return best!=null?best:"latin";
   return "en";
  }
- /** Whether the privacy rules can read every language in the text. Text with no letters is covered. */
- static boolean covered(String s){return SUPPORTED.containsAll(of(s));}
+ /**
+  * Whether the privacy rules can read every language in the text. Text with no letters is covered. This decides what the
+  * rules may judge, so it fails closed where of() is lenient: beyond the languages of() names, any word of two or more
+  * letters in a script without rules makes the text unreadable, however small its share, unless it is written as a name
+  * (a capitalised word in a cased script: "Владимир", "Σοφία"). "Call Владимир tomorrow" is covered; "Remember у меня
+  * ВИЧ, appointment tomorrow" is not, though of() reads it as English. A single letter is a symbol ("β版", "10μg"). A name
+  * in a script without capitals ("김민수") cannot be told from words, so such text stays unreadable; a card's person name
+  * is judged separately (Privacy.nameLike).
+  */
+ static boolean covered(String s){return SUPPORTED.containsAll(of(s))&&!unreadableWord(s);}
+ /** A word of two or more letters in a script without rules that is not written as a name (see covered). */
+ static boolean unreadableWord(String s){
+  if(s==null)return false;
+  for(int i=0;i<s.length();){
+   int cp=s.codePointAt(i);Character.UnicodeScript sc=Character.UnicodeScript.of(cp);
+   if(!Character.isLetter(cp)||!ruleless(sc)){i+=Character.charCount(cp);continue;}
+   // One word: letters of this script, with the combining marks between them (Devanagari vowel signs are marks, not letters).
+   int letters=0;boolean title=Character.isUpperCase(cp)||Character.isTitleCase(cp);
+   while(i<s.length()){
+    int c=s.codePointAt(i);
+    if(Character.isLetter(c)&&Character.UnicodeScript.of(c)==sc){if(letters>0&&!Character.isLowerCase(c))title=false;letters++;}
+    else if(!mark(c))break;
+    i+=Character.charCount(c);
+   }
+   if(letters>=2&&!title)return true;
+  }
+  return false;
+ }
+ /** A script the privacy rules have no patterns for (Chinese and Latin-script English do; kana is judged by of()). */
+ static boolean ruleless(Character.UnicodeScript sc){
+  return sc!=Character.UnicodeScript.HAN&&sc!=Character.UnicodeScript.LATIN&&sc!=Character.UnicodeScript.HIRAGANA
+   &&sc!=Character.UnicodeScript.KATAKANA&&sc!=Character.UnicodeScript.COMMON&&sc!=Character.UnicodeScript.INHERITED;
+ }
+ static boolean mark(int c){int t=Character.getType(c);return t==Character.NON_SPACING_MARK||t==Character.COMBINING_SPACING_MARK||t==Character.ENCLOSING_MARK;}
 }

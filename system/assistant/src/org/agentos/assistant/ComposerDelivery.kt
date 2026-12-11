@@ -57,8 +57,14 @@ internal object ComposerDelivery {
         ComposerState.setQuote(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE),
             input.getString("threadId"), input.getString("expectedRevision"), ComposerQuote.resolve(input.opt("quote")))
 
+    /**
+     * @param userWords the request came from the signed Agent UI (AgentGatewayProvider), so its text is the user's own
+     * words. The mark is a system-built submission option (callers cannot set it), carried to the steer and the chat
+     * task, where Taku Memory's recorder honours it. Open-access callers (agents, ADB, apps with taku.root) pass false.
+     */
     @JvmStatic
-    fun call(context: Context, method: String, input: JSONObject): JSONObject {
+    @JvmOverloads
+    fun call(context: Context, method: String, input: JSONObject, userWords: Boolean = false): JSONObject {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val runtime = MatterRuntime.get(context)
         val id = input.getString("requestId")
@@ -70,6 +76,7 @@ internal object ComposerDelivery {
             val reserve = { options: ComposerOptions.SubmissionOptions? ->
                 ComposerState.reserveSubmission(prefs, input) { target, output ->
                     checkNotNull(options).apply(prefs, target, output)
+                    if (userWords) output.put("userWords", true)
                     if (pollSendIntent.isEmpty()) {
                         AssistantInvocationCapture.reserve(context, id, output,
                             input.optString("invocationId").ifEmpty { null })
@@ -140,7 +147,9 @@ internal object ComposerDelivery {
             params = turnParams()
             services.appendScreenshot(request, params.getJSONArray("input"))
         }, {
-            NativeClient.rpcSyncUserWords("turn/steer", params)
+            // Only the Agent UI's own submissions carry the mark (see call); an open-access steer is not the user's words.
+            if (request.getJSONObject("options").optBoolean("userWords")) NativeClient.rpcSyncUserWords("turn/steer", params)
+            else NativeClient.rpcSync("turn/steer", params)
         }, object : AgentGatewaySubmissions.Fallback {
             override fun check() {
                 turnParams()
