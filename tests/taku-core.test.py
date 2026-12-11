@@ -87,7 +87,8 @@ class TakuCoreTest(unittest.TestCase):
     def test_pixel_hardened_default_and_dev_escape_hatch(self):
         pixel = expand((ROOT / 'image/taku.mk').read_text(), PROFILES)
         kit = ROOT / 'tooling/app-kit'
-        runtime_files = {'build-native.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml'}
+        runtime_files = {'build-environment.sh', 'build-native.sh', 'install-toolchain.sh', 'toolchain.device.lock',
+                         'toolchain.sh', 'native-project.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml'}
         for folder in ('src', 'template'):
             runtime_files.update(p.relative_to(kit).as_posix() for p in (kit / 'menu-app' / folder).rglob('*')
                                  if p.is_file() and not p.name.startswith('.'))

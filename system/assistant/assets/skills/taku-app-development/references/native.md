@@ -1,6 +1,33 @@
 # On-device native Java development
 
-The development image includes the build helper. Prepare the compiler and signing files in `/data/local/agentos/light-app-lab/toolchain/` and the native tools and libraries in the adjacent `native/` directory before building.
+Choose this path for native Android capabilities or a standalone APK. For lightweight
+tools, including menus, use an available Web or Mini-App shell.
+
+Check `capabilities.nativeCompilerPrepared` before preparing inputs. The enforcing
+Agent worker cannot run ELF binaries from runtime data. Use an available lightweight
+shell when this capability is false, or report the missing native capability if the
+request specifically requires an APK. For an explicitly requested development setup,
+run preflight in the shell that will build the app:
+
+```sh
+kit=/system_ext/etc/taku/app-kit
+sh "$kit/build-native.sh" --check-env
+```
+
+Exit 0 reports `APP_KIT_STATUS=ready` after checking the device signing files,
+matching every toolchain file to the ROM SHA-256 lock and executing the verified
+`aapt2 version`. The toolchain lives at `/data/local/agentos/toolchain`; place the
+device's own `debug.pk8` and `debug.x509.pem` under `/data/local/agentos/app-kit-signing`.
+Alternate compiler and signing directories are rejected (exit 2).
+
+On an authorized ARM64 development setup, exit 69 for missing or invalid compiler
+files can be addressed with `sh "$kit/install-toolchain.sh" --install`. The installer
+tests execution in the target directory before the transfer. For an offline setup or
+a release that has not been published, use `--install --archive /absolute/path/to/toolchain.tar.gz`.
+Repeat the builder preflight after setup. Installer `--verify` checks integrity only.
+Exit 78 requires a signing identity, 77 means execution was denied, 70 reports a failed
+native command, and 75 means preflight could not obtain the read lock. Report the
+specific condition before choosing another route.
 
 Write the application's own `AndroidManifest.xml` and `src/<package>/MainActivity.java`. Set `<uses-sdk android:targetSdkVersion="…"/>` to the device's API level (`getprop ro.build.version.sdk`) and follow that level's permission and foreground-service rules: Play Protect blocks apps built for an older Android (`INSTALL_FAILED_VERIFICATION_FAILURE`), and the helper stops before compiling with `BUILD_STATUS=target_sdk_missing` or `BUILD_STATUS=target_sdk_too_old` when the manifest targets less. It reads the value from the manifest as aapt2 linked it, so any valid XML spelling works. The minimal helper uses Android framework classes, Java 16 or earlier, ECJ, D8, aapt2/aapt, zipalign and a dedicated development signature. It does not establish support for arbitrary Gradle/AndroidX dependencies.
 

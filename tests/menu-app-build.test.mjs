@@ -7,80 +7,43 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 const builder = fileURLToPath(new URL('../tooling/app-kit/menu-app/build.sh', import.meta.url));
-const compilerFiles = ['ecj.jar', 'd8.dex', 'android.jar', 'android.classes.jar',
-  'apksigner.dex', 'debug.pk8', 'debug.x509.pem'];
-const nativeTools = ['aapt', 'aapt2', 'zipalign'];
-
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'menu build '));
   t.after(() => rmSync(root, {recursive: true, force: true}));
-  const compiler = join(root, 'compiler');
-  const native = join(root, 'native');
   writeFileSync(join(root, 'menu.json'), '{}');
   const run = arg => spawnSync('sh', [builder, arg], {
-    cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root, APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
+    cwd: root, encoding: 'utf8', env: {PATH: process.env.PATH, TAKU_AGENTOS_ROOT: root},
   });
-  return {root, compiler, native, run};
+  return {root, run};
 }
 
-function provisionToolchain(compiler, native) {
-  mkdirSync(compiler);
-  mkdirSync(join(native, 'lib'), {recursive: true});
-  for (const name of compilerFiles) writeFileSync(join(compiler, name), '');
-  for (const name of nativeTools) writeFileSync(join(native, name), '#!/bin/sh\nexit 99\n', {mode: 0o755});
-}
-
-test('preflight and build report every missing dependency before creating a project', t => {
-  const {root, compiler, native, run} = fixture(t);
-  const expected = [
-    ...compilerFiles.map(name => 'APP_KIT_MISSING=toolchain_file PATH=' + join(compiler, name)),
-    ...nativeTools.map(name => 'APP_KIT_MISSING=executable PATH=' + join(native, name)),
-    'APP_KIT_MISSING=library_dir PATH=' + join(native, 'lib'),
-  ];
+test('preflight and build report missing signing files before creating a project', t => {
+  const {root, run} = fixture(t);
   for (const arg of ['--check-env', 'menu.json']) {
     const result = run(arg);
-    assert.equal(result.status, 69, result.stderr);
+    assert.equal(result.status, 78, result.stderr);
     assert.equal(result.stdout, '');
-    const lines = result.stderr.trimEnd().split('\n');
-    assert.deepEqual(lines.filter(line => line.startsWith('APP_KIT_MISSING=')), expected);
-    assert.ok(lines.includes('APP_KIT_STATUS=missing_files'));
-    assert.match(result.stderr, /APP_KIT_TOOLCHAIN_DIR/);
-    assert.match(result.stderr, /APP_KIT_NATIVE_DIR/);
+    for (const name of ['debug.pk8', 'debug.x509.pem']) {
+      assert.ok(result.stderr.includes('APP_KIT_MISSING=signing_file PATH=' + join(root, 'app-kit-signing', name)));
+    }
+    assert.match(result.stderr, /APP_KIT_STATUS=missing_signing_identity/);
     assert.deepEqual(readdirSync(root), ['menu.json']);
   }
 });
 
-test('preflight accepts custom tool directories and requires executable native files', t => {
-  const {root, compiler, native, run} = fixture(t);
-  provisionToolchain(compiler, native);
-  const before = readdirSync(root, {recursive: true}).sort();
-  const ready = run('--check-env');
-  assert.equal(ready.status, 0, ready.stderr);
-  assert.equal(ready.stdout.trimEnd(), 'APP_KIT_STATUS=files_present');
-  assert.equal(ready.stderr, '');
-  assert.deepEqual(readdirSync(root, {recursive: true}).sort(), before);
-
-  rmSync(join(native, 'zipalign'));
-  writeFileSync(join(native, 'zipalign'), '', {mode: 0o644});
-  const incomplete = run('--check-env');
-  assert.equal(incomplete.status, 69, incomplete.stderr);
-  assert.deepEqual(incomplete.stderr.split('\n').filter(line => line.startsWith('APP_KIT_MISSING=')),
-    ['APP_KIT_MISSING=executable PATH=' + join(native, 'zipalign')]);
-});
-
 test('build reports elapsed stages on stderr and returns only the verified receipt', t => {
-  const {root, compiler, native} = fixture(t);
-  provisionToolchain(compiler, native);
+  const {root} = fixture(t);
+  const native = join(root, 'native');
+  mkdirSync(native);
 
   // The Android commands advance a fixture clock at each real build boundary.
   const clock = join(root, 'uptime');
   const nativeBuilder = join(root, 'build-native.sh');
-  writeFileSync(nativeBuilder, 'echo 21.00 > "$TMPDIR/uptime"\n');
+  writeFileSync(nativeBuilder, 'build_native_project() { echo 21.00 > "$TMPDIR/uptime"; }\n');
   writeFileSync(join(native, 'aapt'), `#!/bin/sh
 project=$(dirname "$(dirname "$3")")
 echo "package: name='$(basename "$project")'"
-`);
+`, {mode: 0o755});
   const commands = `
 getprop() { echo 36; }
 dalvikvm() {
@@ -98,14 +61,14 @@ pm() { echo "package:$PACKAGE"; }
 cmd() { echo 22.00 > "$TMPDIR/uptime"; echo "$PACKAGE/.MainActivity"; }
 `;
   const script = readFileSync(builder, 'utf8')
-    .replace('LAB=/data/local/agentos/light-app-lab', 'LAB="$TMPDIR"')
-    .replace('BUILDER="$KIT/../build-native.sh"', 'BUILDER="$TMPDIR/build-native.sh"')
+    // The toolchain suite exercises the real lock, identity and executable probes.
+    .replace('check_build_environment "$KIT/.."\n', 'root=$TMPDIR; toolchain_dir=$TMPDIR/compiler; native_dir=$TMPDIR/native\n')
+    .replace('BUILDER="$KIT/../native-project.sh"', 'BUILDER="$TMPDIR/build-native.sh"')
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', commands)
     .replace('/proc/uptime', '"$TEST_UPTIME"');
   const run = clockPath => spawnSync('sh', ['-c', script, builder, 'menu.json'], {
     cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root, TEST_UPTIME: clockPath,
-      APP_KIT_TOOLCHAIN_DIR: compiler, APP_KIT_NATIVE_DIR: native},
+    env: {PATH: process.env.PATH, TMPDIR: root, TAKU_AGENTOS_ROOT: root, TEST_UPTIME: clockPath},
   });
   const receipt = /^taku-menu-app:org\.agentos\.generated\.menu\.m[0-9a-f]{32}\n$/;
   writeFileSync(clock, '10.00 0.00\n');

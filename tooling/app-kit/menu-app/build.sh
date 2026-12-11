@@ -6,20 +6,9 @@ if [ "$#" -ne 1 ] || { [ "$1" != --check-env ] && [ ! -f "$1" ]; }; then
   exit 2
 fi
 
-LAB=/data/local/agentos/light-app-lab
 KIT=$(CDPATH= cd "$(dirname "$0")" && pwd)
-BUILDER="$KIT/../build-native.sh"
-export APP_KIT_TOOLCHAIN_DIR="${APP_KIT_TOOLCHAIN_DIR:-$LAB/toolchain}"
-export APP_KIT_NATIVE_DIR="${APP_KIT_NATIVE_DIR:-$LAB/native}"
-for directory in "$APP_KIT_TOOLCHAIN_DIR" "$APP_KIT_NATIVE_DIR"; do
-  case "$directory" in /*) ;; *) echo "Expected absolute app-kit directory: $directory" >&2; exit 2;; esac
-done
-
-missing=false
-missing_path() {
-  printf 'APP_KIT_MISSING=%s PATH=%s\n' "$1" "$2" >&2
-  missing=true
-}
+BUILDER="$KIT/../native-project.sh"
+. "$KIT/../build-environment.sh"
 
 for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$KIT/src/MenuData.java" "$KIT/src/MenuDishArtwork.java" \
@@ -29,24 +18,14 @@ for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/template/index.html" \
   "$BUILDER"; do
   [ -f "$prerequisite" ] && [ -r "$prerequisite" ] || missing_path rom_file "$prerequisite"
 done
-for file in ecj.jar d8.dex android.jar android.classes.jar apksigner.dex debug.pk8 debug.x509.pem; do
-  path="$APP_KIT_TOOLCHAIN_DIR/$file"
-  [ -f "$path" ] && [ -r "$path" ] || missing_path toolchain_file "$path"
-done
-for native in aapt aapt2 zipalign; do
-  path="$APP_KIT_NATIVE_DIR/$native"
-  [ -f "$path" ] && [ -x "$path" ] || missing_path executable "$path"
-done
-[ -d "$APP_KIT_NATIVE_DIR/lib" ] && [ -x "$APP_KIT_NATIVE_DIR/lib" ] || missing_path library_dir "$APP_KIT_NATIVE_DIR/lib"
-if [ "$missing" = true ]; then
-  echo 'APP_KIT_STATUS=missing_files' >&2
-  echo 'Use the development ROM menu template and provision the separate Android build tools. Set APP_KIT_TOOLCHAIN_DIR and APP_KIT_NATIVE_DIR for custom locations.' >&2
-  exit 69
-fi
 if [ "$1" = --check-env ]; then
-  echo 'APP_KIT_STATUS=files_present'
+  check_build_environment "$KIT/.." -n
+  report_build_ready
   exit 0
 fi
+
+check_build_environment "$KIT/.."
+. "$BUILDER"
 
 case "$1" in
   /*) INPUT="$1" ;;
@@ -89,8 +68,8 @@ if [ "${#ID}" -ne 32 ]; then
 fi
 PACKAGE="org.agentos.generated.menu.m$ID"
 umask 077
-mkdir -p "$LAB/generated"
-PROJECT="$LAB/generated/$PACKAGE"
+mkdir -p "$root/light-app-lab/generated"
+PROJECT="$root/light-app-lab/generated/$PACKAGE"
 mkdir "$PROJECT"
 CLEANUP_INSTALL=false
 cleanup() {
@@ -105,10 +84,10 @@ trap 'exit 1' HUP INT TERM
 mkdir -p "$PROJECT/assets" "$PROJECT/src" "$PROJECT/validation/classes" "$PROJECT/validation/dex"
 cp -R "$KIT/template/." "$PROJECT/assets/"
 dalvikvm -Xmx512m -Djava.io.tmpdir="$PROJECT/validation" \
-  -cp "$APP_KIT_TOOLCHAIN_DIR/ecj.jar" org.eclipse.jdt.internal.compiler.batch.Main -proc:none -16 \
-  -cp "$APP_KIT_TOOLCHAIN_DIR/android.classes.jar" -d "$PROJECT/validation/classes" \
+  -cp "$toolchain_dir/ecj.jar" org.eclipse.jdt.internal.compiler.batch.Main -proc:none -16 \
+  -cp "$toolchain_dir/android.classes.jar" -d "$PROJECT/validation/classes" \
   "$KIT/src/MenuData.java" "$KIT/src/MenuDishArtwork.java" "$KIT/src/RecommendationLinks.java" >&2
-dalvikvm -Xmx512m -cp "$APP_KIT_TOOLCHAIN_DIR/d8.dex" com.android.tools.r8.D8 --lib "$APP_KIT_TOOLCHAIN_DIR/android.jar" \
+dalvikvm -Xmx512m -cp "$toolchain_dir/d8.dex" com.android.tools.r8.D8 --lib "$toolchain_dir/android.jar" \
   --min-api 36 --output "$PROJECT/validation/dex" \
   $(find "$PROJECT/validation/classes" -name '*.class') >&2
 chmod a-w "$PROJECT/validation/dex/classes.dex"
@@ -124,11 +103,11 @@ for source in MainActivity RecommendationLinks; do
   sed "s/^package org\.agentos\.generated\.menu;/package $PACKAGE;/" \
     "$KIT/src/$source.java" > "$PROJECT/src/$source.java"
 done
-sh "$BUILDER" --install-only "$PROJECT" >&2
+build_native_project --install-only "$PROJECT" >&2
 CLEANUP_INSTALL=true
 report_step_time package-and-install
 
-APK_PACKAGE=$(LD_LIBRARY_PATH="$APP_KIT_NATIVE_DIR/lib" "$APP_KIT_NATIVE_DIR/aapt" dump badging "$PROJECT/build/app.apk" | \
+APK_PACKAGE=$(LD_LIBRARY_PATH="$native_dir/lib" "$native_dir/aapt" dump badging "$PROJECT/build/app.apk" | \
   sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 if [ "$APK_PACKAGE" != "$PACKAGE" ]; then
   echo 'The generated APK package does not match' >&2
