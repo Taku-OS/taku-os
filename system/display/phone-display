@@ -66,7 +66,7 @@ case "$action" in
    setprop ctl.start taku_display
   else
    # Long-lived hosts must not inherit the wrapper's lifecycle lock descriptor.
-   setsid /system/bin/sh -c 'CLASSPATH=/system_ext/framework/agentos-virtual-display.jar exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost "$1"' phone-display "$screen_key" 9>&- </dev/null >"$D/host.log" 2>&1 &
+   setsid /system_ext/bin/taku-display-host "$screen_key" 9>&- </dev/null >"$D/host.log" 2>&1 &
   fi
   for n in 1 2 3 4 5; do
    if control status "$screen_key" 2>/dev/null; then exit 0; fi

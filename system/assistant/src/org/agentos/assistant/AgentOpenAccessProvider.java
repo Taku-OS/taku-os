@@ -78,22 +78,15 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
-        if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
-        if (ShortcutCommands.isShortcutMethod(method)) return callShortcut(out, ctx, caller, method, arg);
-        if (method.equals("workspaces/list") || method.equals("workspaces/configure") || method.equals("workspaces/release")) {
-            if (caller != 0 && caller != android.os.Process.SYSTEM_UID && caller != android.os.Process.SHELL_UID) {
-                out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
-                return out;
-            }
-        } else {
-            String denied = AgentOpenAccessPolicy.denial(method,
-                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
-                    scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
-            if (denied != null) {
-                out.putString("result", error(denied).toString());
-                return out;
-            }
+        String denied = AgentOpenAccessPolicy.denial(method,
+                AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
+                scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
+        if (denied != null) {
+            out.putString("result", error(denied).toString());
+            return out;
         }
+        if (ShortcutCommands.isShortcutMethod(method)) return callShortcut(out, ctx, caller, method, arg);
+        if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
         int callerPid = Binder.getCallingPid();
         // The on-device Agent, as opposed to a third-party app holding a granted scope.
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
@@ -101,7 +94,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
-                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.startsWith("connectors/") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -126,10 +119,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 out.putString("result", error("INVALID_ARGUMENT").toString());
                 return out;
             }
-            String denied = AgentOpenAccessPolicy.managementDenial(management.optString("operation"),
+            String managementDenied = AgentOpenAccessPolicy.managementDenial(management.optString("operation"),
                     AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL));
-            if (denied != null) {
-                out.putString("result", error(denied).toString());
+            if (managementDenied != null) {
+                out.putString("result", error(managementDenied).toString());
                 return out;
             }
         }
@@ -184,6 +177,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
+            // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
+            else if (method.startsWith("connectors/")) result = ConnectorsBridge.execute(context, method.substring(11), input);
             else if (method.equals("matter/read")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).read(input.getString("matterId"));
@@ -363,11 +358,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             return out;
         } finally { Binder.restoreCallingIdentity(identity); }
     }
+    /** The App Permission Center has already admitted the caller with taku.root. */
     private Bundle inspectUi(Bundle out, Context context, int caller, String arg) {
-        if (!AppPermissionCatalog.isTrustedSubject(context, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
-            out.putString("result", error("PERMISSION_DENIED").toString());
-            return out;
-        }
         long identity = Binder.clearCallingIdentity();
         try {
             JSONObject result = WorkspaceCommands.call(context, WorkspaceCommands.INSPECT_UI,

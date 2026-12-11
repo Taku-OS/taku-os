@@ -15,6 +15,12 @@ internal object AssistantRequests {
             }
             else -> false
         }
+        /**
+         * A connector's confirmation card shows a change to one of the user's outside accounts
+         * (an email about to be sent), and confirming it makes that change. Like a secret, it is
+         * read and answered by trusted callers only.
+         */
+        val trustedOnly: Boolean get() = secret || method == "phone/confirmAction" && params.has("connector")
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -30,8 +36,8 @@ internal object AssistantRequests {
 
     /**
      * [trusted] callers are the settings app and the on-device Agent. Only they may read or
-     * answer a request that carries or asks for a secret; a third-party app gets
-     * `SECURE_INPUT_REQUIRED` for those.
+     * answer a request that carries or asks for a secret, or a connector's confirmation card;
+     * a third-party app gets `SECURE_INPUT_REQUIRED` for those.
      */
     @JvmStatic
     fun execute(method: String, input: JSONObject, extras: Bundle?, trusted: Boolean): JSONObject {
@@ -49,12 +55,12 @@ internal object AssistantRequests {
         return when (method) {
             "requests/list" -> JSONObject().put("requests", JSONArray(visible(thread).map(::description)))
             "requests/read" -> find(thread, key).let { request ->
-                if (request.secret && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
                 form(request)
             }
             "requests/submit" -> {
                 val request = find(thread, key)
-                if (request.secret && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
                 val values = input.optJSONObject("values") ?: JSONObject()
                 // Secret fields may arrive as a JSON object in a read-only descriptor instead.
                 AssistantAccounts.credentialText(extras)?.let { text ->
@@ -211,7 +217,7 @@ internal object AssistantRequests {
         ?: throw IOException("REQUEST_EXPIRED")
 
     fun respond(request: Request, response: JSONObject, secure: Boolean): JSONObject {
-        if (request.secret && !secure) throw IOException("SECURE_INPUT_REQUIRED")
+        if (request.trustedOnly && !secure) throw IOException("SECURE_INPUT_REQUIRED")
         val normalized = when (request.method) {
             "item/tool/call" -> {
                 PanelProtocol.exact(response, setOf("text"))

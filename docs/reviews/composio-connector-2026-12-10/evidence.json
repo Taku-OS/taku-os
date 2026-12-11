@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-10",
+  "timezone": "America/Puerto_Rico",
+  "screenshots": [
+    {
+      "file": "screenshots/gmail-real-callback.png",
+      "sourceCommit": "ced3ff7b",
+      "caption": "Real Gmail OAuth automatically returned from Surf to Connector; two apps connected at capture time.",
+      "sha256": "14b2f04e7fb1679911e6af406c47e6ba43be3edaf601701c5d6849b2a8d22ebe"
+    },
+    {
+      "file": "screenshots/overview-after-test-callback.png",
+      "sourceCommit": "4ad1f167",
+      "caption": "UI regression: started Slack authorization from its sheet, then injected the callback through ADB. The list is visible; Slack remains Authorize because no Slack OAuth was completed.",
+      "sha256": "1b64cd0ed3c534f7a5d881c684db6d36ebcd8cbd4ea2dd4be827ce26598c7503"
+    },
+    {
+      "file": "screenshots/app-detail-sheet.png",
+      "sourceCommit": "4ad1f167",
+      "caption": "Actual Slack detail sheet before tapping Connect.",
+      "sha256": "041e4bde2d8a1c4a02aef9eaecd207617be32ab60983db1adea47432b4b66682"
+    },
+    {
+      "file": "screenshots/untrusted-origin-blocked.png",
+      "sourceCommit": "ced3ff7b",
+      "caption": "Local HTTP page redirected to a Taku callback; Surf stayed in front and did not open Assistant.",
+      "sha256": "2ee75dc46ee7451a7aca6edd6ea5e66df2db8e847fea6ee725f6e810c5979431"
+    }
+  ]
+}

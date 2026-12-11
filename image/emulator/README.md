@@ -18,7 +18,7 @@ AGENTS.md. Use a clean worktree. `prepare-input.py` checks that the app source c
 build checkout matches the image source checkout; it verifies the APK identity and signature,
 copies only tracked build sources and hash-locked dependencies, regenerates the audio/memory
 product inputs and records every final file digest. It does not modify the production release lock
-or publish a release. Cache roots may be previous **build snapshots**, never device data directories.
+or publish a release. Use dependency cache roots from trusted build checkouts or previous **build snapshots**.
 
 ```sh
 python3 image/emulator/prepare-input.py \
@@ -83,7 +83,7 @@ both images (`apk_identity` still sees the ARM64 build):
 TAKU_AGENT_ARCHITECTURES=arm64-v8a,x86_64 npm run build:android
 ```
 
-Seal the input with `prepare-input.py` as above, then build with
+Seal the input with `prepare-input.py --arch x86_64` to skip the ARM64 App Kit archive, then build with
 `TAKU_EMULATOR_ARCH=x86_64` (Google apps default to and must stay `false`). The build
 runs `verify-abi.py`, which rejects an Agent without x86_64 libraries or an installed
 ARM64-only module, and records `omittedArm64OnlyModules` in `images.json`.

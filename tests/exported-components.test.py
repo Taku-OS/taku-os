@@ -34,6 +34,10 @@ FAIL_OPEN_PROVIDER_PATTERNS = (
 # Exact reviewed inventory of android:exported="true" components without android:permission.
 # Adding any new permissionless exported component requires an explicit security audit entry here.
 AUDITED_PERMISSIONLESS_EXPORTS = {
+    ('system/localapp-installer/AndroidManifest.xml', 'provider', '.InstallProvider'): {
+        'kind': 'provider',
+        'source': 'system/localapp-installer/src/org/agentos/localinstaller/InstallProvider.java',
+    },
     ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.menuscan.MenuCaptureProvider'): {
         'kind': 'taku_home_provider',
         'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/menuscan/MenuCaptureProvider.kt',
@@ -71,6 +75,17 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/assistant/AndroidManifest.xml', 'provider', '.PhotoLibraryProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java',
+    },
+    # Device-account data and operations require trusted system/shell or platform-signed callers.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CalendarProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CalendarProvider.java',
+    },
+    # Media delivery enforces taku.control by Binder UID. The native submit/cancel
+    # aliases additionally require root, system, or shell before accepting an internal thread/ID.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.MediaDeliveryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/MediaDeliveryProvider.java',
     },
     ('system/assistant/AndroidManifest.xml', 'provider', '.EventSourceProvider'): {
         'kind': 'provider',
@@ -113,6 +128,9 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'appwidget_receiver',
     },
     ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicShelfWidget'): {
         'kind': 'appwidget_receiver',
     },
     ('system/desktop-widgets/weather/AndroidManifest.xml', 'provider', '.DataProvider'): {
@@ -276,7 +294,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 31)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 35)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):

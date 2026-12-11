@@ -28,6 +28,8 @@ final class BackgroundQuestion {
             if(reason.length()>160)reason=reason.substring(0,159)+"…";
             args=new JSONObject().put("question",reason).put("options",new JSONArray()
                 .put(chinese?"允许这一次":"Allow once").put(chinese?"不允许":"Don't allow"));
+            JSONArray details=params.optJSONArray("approvalDetails");
+            if(details!=null)args.put("details",details);
         } else args=params.getJSONObject("arguments");
         return new BackgroundQuestion(method,args,chinese);
     }
@@ -59,6 +61,14 @@ final class BackgroundQuestion {
                 if(!(option instanceof String) || ((String)option).isBlank() || ((String)option).length()>80)
                     throw new IllegalArgumentException("Invalid question option");
                 nextActions.add(new SurfaceSpec.Action("answer-"+i,(String)option,i==0));
+            }
+            JSONArray details=args.optJSONArray("details");
+            if(method.equals("phone/action/requestApproval")&&details!=null) {
+                if(details.length()>8)throw new IllegalArgumentException("Invalid approval details");
+                for(int i=0;i<details.length();i++) {
+                    String detail=details.getString(i);
+                    nextBlocks.add(new SurfaceSpec.Block("text","",detail));
+                }
             }
         }
         actions=List.copyOf(nextActions);blocks=List.copyOf(nextBlocks);

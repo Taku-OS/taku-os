@@ -100,6 +100,11 @@ prebuilt_etc {
 }
 
 filegroup {
+    name: "taku-ai-client-sources",
+    srcs: ["system/ai/client/org/agentos/ai/AiClient.java"],
+}
+
+filegroup {
     name: "taku-notebook-ai-sources",
     srcs: [
         "system/ai/client/org/agentos/ai/AiClient.java",
@@ -238,6 +243,18 @@ sh_binary {
     name: "taku-device-probe",
     filename: "device-probe.sh",
     src: "core/device-probe.sh",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-display-host",
+    src: "image/runtime/taku-display-host",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-ui-inspect",
+    src: "image/runtime/taku-ui-inspect",
     system_ext_specific: true,
 }
 

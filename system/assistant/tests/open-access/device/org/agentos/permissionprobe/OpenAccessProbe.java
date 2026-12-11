@@ -8,9 +8,11 @@ import org.json.JSONObject;
 /** Runs as its own ordinary app UID on an isolated emulator; never submits a real mutation. */
 public final class OpenAccessProbe extends Instrumentation {
     private String mode;
+    private int probeUid;
     private int subjectUid;
     @Override public void onCreate(Bundle arguments) {
         mode = arguments.getString("mode", "control");
+        probeUid = Integer.parseInt(arguments.getString("probeUid", "-1"));
         subjectUid = Integer.parseInt(arguments.getString("subjectUid", "-1"));
         start();
     }
@@ -22,6 +24,53 @@ public final class OpenAccessProbe extends Instrumentation {
         Bundle output = new Bundle();
         try {
             String open = "org.agentos.assistant.open-access";
+            if (mode.equals("workspace-setup")) {
+                String gateway = "org.agentos.assistant.agent-gateway";
+                JSONObject configured = call(gateway, "setAppPermissionMode", "{\"mode\":\"manual\"}");
+                if (!configured.optBoolean("ok")) throw new AssertionError("Fixture mode failed: " + configured);
+                for (String scope : new String[]{"taku.control", "taku.root"}) {
+                    JSONObject granted = call(gateway, "setAppPermissionScope", new JSONObject()
+                            .put("packageName", "org.agentos.permissionprobe.control")
+                            .put("scope", scope).put("allowed", true).toString());
+                    if (!granted.optBoolean("ok")) throw new AssertionError("Fixture grant failed: " + granted);
+                }
+                // Instrumentation runs with the target app's package visibility. The runner reads
+                // the probe UID with adb shell pm list packages -U and passes it explicitly.
+                int uid = probeUid;
+                if (uid < 10000) throw new AssertionError("Pass the installed third-party probeUid");
+                JSONObject verdict = call("org.agentos.assistant.permissions", "check",
+                        new JSONObject().put("uid", uid).put("scope", "taku.root").toString());
+                if (!verdict.optBoolean("allowed")) throw new AssertionError("Root grant is not effective: " + verdict);
+                output.putString("result", new JSONObject().put("passed", true).put("uid", uid)
+                        .put("rootGrant", verdict).toString());
+                finish(-1, output);
+                return;
+            }
+            if (mode.equals("workspace") || mode.equals("workspace-trusted")) {
+                boolean trusted = mode.equals("workspace-trusted");
+                int checks = 0;
+                for (String method : new String[]{"workspaces/list", "workspaces/inspectUi",
+                        "workspaces/configure", "workspaces/release"}) {
+                    // No valid lease or mutation input is sent, even if the access guard regresses.
+                    JSONObject result = call(open, method, "{");
+                    boolean denied = "WORKSPACE_PERMISSION_DENIED".equals(result.optString("code"));
+                    if (denied == trusted) throw new AssertionError("Workspace boundary: " + method + " " + result);
+                    if (trusted && "PERMISSION_DENIED".equals(result.optString("code")))
+                        throw new AssertionError("Trusted caller rejected: " + method + " " + result);
+                    checks++;
+                }
+                JSONObject read = call(open, "reactions/options", "{}");
+                if (!read.optBoolean("ok")) throw new AssertionError("Ordinary control read failed: " + read);
+                if (trusted) {
+                    JSONObject workspaces = call(open, "workspaces/list", "{}");
+                    if (!workspaces.optBoolean("ok")) throw new AssertionError("Trusted list failed: " + workspaces);
+                    checks++;
+                }
+                output.putString("result", new JSONObject().put("passed", true).put("mode", mode)
+                        .put("uid", android.os.Process.myUid()).put("checks", checks + 1).toString());
+                finish(-1, output);
+                return;
+            }
             if (mode.equals("cards-setup")) {
                 JSONObject configured = call("org.agentos.assistant.agent-gateway", "setAppPermissionMode",
                         new JSONObject().put("mode", "manual").toString());
@@ -56,7 +105,7 @@ public final class OpenAccessProbe extends Instrumentation {
                         "recordings/start", "recordings/preview", "recordings/inspect", "recordings/step",
                         "recordings/explore", "recordings/pause", "recordings/status", "recordings/drafts",
                         "recordings/createDraft", "recordings/get", "recordings/update", "recordings/end",
-                        "recordings/discard", "recordings/future-operation", "workspaces/inspectUi"}) {
+                        "recordings/discard", "recordings/future-operation"}) {
                     // Malformed JSON makes this safe even when authorization regresses.
                     JSONObject result = call(open, method, "{");
                     if ("PERMISSION_DENIED".equals(result.optString("code")) == trusted)
