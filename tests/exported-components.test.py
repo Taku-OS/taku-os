@@ -109,6 +109,9 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicWidget'): {
         'kind': 'appwidget_receiver',
     },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicShelfWidget'): {
+        'kind': 'appwidget_receiver',
+    },
     ('system/desktop-widgets/weather/AndroidManifest.xml', 'provider', '.DataProvider'): {
         'kind': 'provider',
         'source': 'system/desktop-widgets/weather/src/org/taku/weather/DataProvider.java',
@@ -270,7 +273,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 30)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 31)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
