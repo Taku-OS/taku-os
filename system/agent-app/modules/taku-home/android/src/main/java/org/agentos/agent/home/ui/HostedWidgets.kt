@@ -100,7 +100,9 @@ fun HostedWidget(controller: HomeController, slot: Slot.Widget, page: Int, index
           }
         }
         addView(view, FrameLayout.LayoutParams(-1, -1))
+        InlineVideoHost.attach(this, view)
         start = { point, bounds ->
+          InlineVideoHost.stop(this)
           controller.drag.menu = null
           val preview = runCatching {
             android.graphics.Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888).also { draw(android.graphics.Canvas(it)) }.asImageBitmap()
@@ -113,6 +115,7 @@ fun HostedWidget(controller: HomeController, slot: Slot.Widget, page: Int, index
       }
     }, update = { frame ->
       frame.edit = controller.editingHome
+      if (frame.edit) InlineVideoHost.stop(frame)
     })
   }
 }
