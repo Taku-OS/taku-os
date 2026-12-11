@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.assistant" android:versionCode="82" android:versionName="20261207-assistant" android:sharedUserId="android.uid.system">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.assistant" android:versionCode="83" android:versionName="20261207-assistant" android:sharedUserId="android.uid.system">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <permission android:name="org.agentos.assistant.permission.IME_REPLIES" android:protectionLevel="signature|knownSigner" android:knownCerts="@array/ime_reply_signers"/>
  <permission android:name="org.agentos.assistant.permission.USE_AI" android:protectionLevel="normal"/>
@@ -6,6 +6,7 @@
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.READ_CALENDAR"/>
  <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
+ <uses-permission android:name="android.permission.WRITE_SYNC_SETTINGS"/>
  <uses-permission android:name="android.permission.RECEIVE_SMS"/>
  <uses-permission android:name="android.permission.READ_CALL_LOG"/>
  <uses-permission android:name="android.permission.READ_CONTACTS"/>
@@ -41,6 +42,7 @@
   <provider android:name=".AgentOpenAccessProvider" android:authorities="org.agentos.assistant.open-access" android:exported="true"/>
   <provider android:name=".AppPermissionProvider" android:authorities="org.agentos.assistant.permissions" android:exported="true"/>
   <!-- First-party proactive event producers (platform-signed Taku APKs); the provider verifies the caller's signature in code. -->
+  <provider android:name=".CalendarProvider" android:authorities="org.agentos.assistant.calendar" android:exported="true"/>
   <provider android:name=".MediaDeliveryProvider" android:authorities="org.agentos.assistant.media-delivery" android:exported="true"/>
   <provider android:name=".EventSourceProvider" android:authorities="org.agentos.assistant.event-sources" android:exported="true"/>
   <receiver android:name=".CalendarEventSource" android:exported="false">

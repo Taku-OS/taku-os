@@ -568,6 +568,9 @@ final class NativeBridge {
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
    boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
+   boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
+   if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(!observation&&mode.equals("readOnly")){
@@ -582,8 +585,14 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&mode.equals("ask")){
+   if(!observation&&(mode.equals("ask")||calendarApproval)){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
+    // Details are generated from the very arguments that will run on acceptance.
+    visible.remove("approvalDetails");
+    if(calendarApproval) {
+     try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
+     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
     if(surf!=null)surfCalls.put(visible,surf);
     if(preparedShortcut!=null){
      String boundAllocation=DedicatedScreensOnDevice.shared().describe(params.optString("threadId")).optString("allocationId");
@@ -599,6 +608,7 @@ final class NativeBridge {
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
+  if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
@@ -645,6 +655,11 @@ final class NativeBridge {
    return;
   }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
+  if(changes.isEmpty()&&matchesTool(params.optString("tool"),"calendar")&&CalendarBridge.requiresApproval(params.optJSONObject("arguments"))
+      &&(!approved||"readOnly".equals(phonePermissions.get(params.optString("threadId"))))) {
+   try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This calendar operation requires approval in a writable conversation"));}catch(Exception ignored){}
+   return;
+  }
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(tool,"surf");
   ShortcutEngine.PreparedModelRun preparedShortcut=shortcutCalls.remove(params);
