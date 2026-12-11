@@ -111,9 +111,16 @@ Android Settings owns the default browser. Read `cmd role get-role-holders --use
 taku_call "$S" capabilities '{}'
 taku_call "$S" settings/read '{}'
 taku_call "$S" settings/set '{"userAgentOverride":"Taku Surf QA"}'
-taku_call "$S" settings/set '{"userAgentOverride":null}'
+taku_call "$S" settings/set '{"userAgentOverride":null,"searchEngine":"duckduckgo","desktopMode":true,"textZoom":110}'
+taku_call "$S" bookmarks/list '{}'
+taku_call "$S" bookmarks/add '{"url":"https://example.org/","title":"Example"}'
+taku_call "$S" bookmarks/remove '{"url":"https://example.org/"}'
+taku_call "$S" history/list '{"limit":20}'
+taku_call "$S" history/clear '{}'
+taku_call "$S" data/clear '{}'
 taku_call "$S" sessions/create '{"url":"https://example.org/"}'
 taku_call "$S" sessions/show '{"sessionId":"SESSION_ID"}'
+taku_call "$S" sessions/stop '{"sessionId":"SESSION_ID"}'
 taku_call "$S" sessions/list '{}'
 taku_call "$S" sessions/closeAll '{}'
 taku_call "$S" cdp/send '{"request":{"id":1,"method":"Target.getTargets"}}'
@@ -125,7 +132,9 @@ taku_call "$L" layout/get '{}'
 taku_call "$L" layout/move '{"key":"pwa:WEBAPP_ID","page":1,"index":0}'
 ```
 
-The **Tabs** sheet shows the sessions in `sessions/list` and their count. The current tab appears first if the browser window has a selected session. Tap a row to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Tab actions > Close all tabs** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
+`settings/read` returns `userAgentOverride`, `effectiveUserAgent`, `defaultUserAgent`, `searchEngine` (`google`, `duckduckgo`, `bing`, `kagi`), `desktopMode` (boolean), and `textZoom` (`75`..`175`). `settings/set` accepts any non-empty subset of those fields. `bookmarks/add` normalizes `url` and updates an existing entry if already bookmarked (returns `BOOKMARK_LIMIT` above 200); `bookmarks/remove` accepts `bookmarkId` or `url`. `history/list` accepts optional `query` and `limit`; `history/clear` clears all recorded visits and the stored site icons. `data/clear` is the settings page's **Clear cache & cookies**: it clears cached files, stored site icons and every site cookie, so websites are signed out, and returns `{status:"cleared"}`. History, bookmarks, tabs and installed websites are kept. `sessions/stop` stops a loading page and leaves the session `ready` on the page that is on screen. `sessions/stop` requires `taku.root` for third-party callers. `bookmarks/*`, `history/*` and `data/clear` are for trusted callers only (ADB shell, system, root and Taku Assistant): any other app gets `PERMISSION_DENIED`, whatever it was granted.
+
+The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid and their count. The current tab appears first if the browser window has a selected session. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Close all** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
 
 The error card uses `sessions/reload`. Read `status` and `error` from the session after navigation. **More options > Developer tools > Diagnostics** shows `capabilities {}`. In a standalone web app, **Open in browser** uses `sessions/showBrowserChrome`.
 
@@ -877,6 +886,7 @@ Errors: `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `USER_LOCKED`, `USER_UNAVAILABL
 
 ```sh
 taku_call "$D" workspaces/preview '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
+taku_call "$D" workspaces/frame '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
 taku_call "$D" workspaces/open '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION"}'
 taku_call "$D" workspaces/pause '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID","controlRevision":7}'
 taku_call "$D" workspaces/takeControl '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
@@ -890,6 +900,8 @@ Use the exact lease tuple for every call and the current integer `controlRevisio
 
 Home's app icon confirmation uses `workspaces/takeControl`. To open the live viewer after taking control, call `workspaces/preview` with the same tuple and `allocationId`. The preview reflects the confirmed owner. Cancel leaves the existing owner in place. Preview, pause, and takeControl accept an optional `allocationId` for the same exact-selection check as release. Pause also accepts an optional `controlRevision`.
 After a release, the viewer disables live operations and offers a visible exit. The activity history remains available. Refresh `workspaces/list` before opening a new preview.
+
+`workspaces/frame` returns the picture the live viewer shows. Pass the same lease tuple and `allocationId` as `workspaces/preview`. The result has `width`, `height`, `displayId`, `frameSequence` and `frameBase64` (a JPEG, empty when no frame is ready yet). A large result arrives as `resultUri`. Only a trusted caller (ADB shell, system, root) can use it. Any other app gets `PERMISSION_DENIED`, whatever it was granted.
 
 The BScreen instruction editor follows Taku Agent's chat appearance. `settings --user 0 get secure taku_chat_appearance` reports `light`, `dark`, or an unset value that defaults to dark. The editor sends the same `workspaces/addRequirement` operation described above.
 

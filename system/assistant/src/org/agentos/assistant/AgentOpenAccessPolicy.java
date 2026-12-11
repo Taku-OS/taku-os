@@ -56,6 +56,8 @@ public final class AgentOpenAccessPolicy {
                 method.startsWith("matter/") || method.equals("reply/read")) {
             return trusted ? null : "PERMISSION_DENIED";
         }
+        // A frame is a picture of whatever app is on the owner's BScreen, like workspaces/inspectUi.
+        if (method.equals("workspaces/frame")) return trusted ? null : "PERMISSION_DENIED";
         // Connectors reach the phone owner's accounts in other services: their mail, files and
         // calendar, and which accounts are connected. No app's grant extends to them.
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";

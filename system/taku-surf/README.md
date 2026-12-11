@@ -27,11 +27,11 @@ A page can only navigate to `http` and `https`. The one exception is Taku's own 
 
 ## Agent access & permissions
 
-Surf exposes `content://org.taku.surf.open-access` with session management (`sessions/list`, `sessions/create`, `sessions/show`, `sessions/close`, `sessions/closeAll`, `sessions/navigate`, `sessions/back`, `sessions/forward`, `sessions/reload`), settings (`settings/read`, `settings/set`), web apps (`webapps/inspect`, `webapps/install`, `webapps/open`, `webapps/remove`), capability discovery (`capabilities`), and `taku.surf.cdp/1` CDP commands (`cdp/send` supporting `Target.getTargets`, `Page.navigate`, `Page.reload`, `Page.getNavigationHistory`, `Runtime.evaluate`, `Page.addScriptToEvaluateOnNewDocument`, and `Page.removeScriptToEvaluateOnNewDocument`).
+Surf exposes `content://org.taku.surf.open-access` with session management (`sessions/list`, `sessions/create`, `sessions/show`, `sessions/close`, `sessions/closeAll`, `sessions/navigate`, `sessions/back`, `sessions/forward`, `sessions/reload`, `sessions/stop`), settings (`settings/read`, `settings/set`), bookmarks and history (`bookmarks/list`, `bookmarks/add`, `bookmarks/remove`, `history/list`, `history/clear`), cache and cookies (`data/clear`), web apps (`webapps/inspect`, `webapps/install`, `webapps/open`, `webapps/remove`), capability discovery (`capabilities`), and `taku.surf.cdp/1` CDP commands (`cdp/send` supporting `Target.getTargets`, `Page.navigate`, `Page.reload`, `Page.getNavigationHistory`, `Runtime.evaluate`, `Page.addScriptToEvaluateOnNewDocument`, and `Page.removeScriptToEvaluateOnNewDocument`).
 
 - Trusted callers (`UID 0 / 1000 / 2000`, platform-signed `org.agentos.assistant`, and platform-signed `org.agentos.agent` for `webapps/open` and `webapps/remove`) have direct access.
 - `agent/execute` and `agent/revoke` require `UID 0` (Broker identity).
-- Ordinary third-party apps (`UID >= 10000`) are governed by the central App Permission Center (`content://org.agentos.assistant.permissions`, default `deny`), requiring `taku.control` for read-only methods and `taku.root` for state-changing, script, and session operations.
+- Ordinary third-party apps (`UID >= 10000`) are governed by the central App Permission Center (`content://org.agentos.assistant.permissions`, default `deny`), requiring `taku.control` for read-only methods and `taku.root` for state-changing, script, and session operations. Bookmarks, history and `data/clear` are the owner's browsing data and are refused to these apps whatever they were granted.
 
 Full on-device Agent commands and error codes are documented in the preinstalled [taku-open-access skill](../assistant/assets/skills/taku-open-access/SKILL.md#taku-surf).
 

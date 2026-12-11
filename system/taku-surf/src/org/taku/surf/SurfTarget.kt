@@ -1,6 +1,7 @@
 package org.taku.surf
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.http.SslError
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -19,6 +20,8 @@ internal class SurfTarget(
     val sessionId: String,
     val host: SurfActivity,
     val appliedUserAgent: String,
+    val appliedDesktopMode: Boolean,
+    initialTextZoom: Int,
     private val browser: SurfBrowser,
 ) {
     val id = newSurfId()
@@ -32,10 +35,14 @@ internal class SurfTarget(
         private set
     var failure: String? = null
         private set
+    var loadProgress = 0
+        private set
     var lastUsed = 0L
     private var pendingGet: String? = null
     private var currentGet: String? = null
     private var loadingUrl: String? = null
+    // The failure that was showing when the current load began. A stopped load returns to it.
+    private var failedBefore: Pair<String?, String>? = null
     val displayUrl: String? get() = if (status == "loading" || status == "failed") loadingUrl ?: url else url
     private var alive = true
     private val accessibilityManager = host.getSystemService(AccessibilityManager::class.java)
@@ -52,6 +59,12 @@ internal class SurfTarget(
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             safeBrowsingEnabled = true
             userAgentString = appliedUserAgent
+            useWideViewPort = appliedDesktopMode
+            loadWithOverviewMode = appliedDesktopMode
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            textZoom = initialTextZoom.coerceIn(75, 175)
         }
         page = SurfPage(view)
         view.webViewClient = Client()
@@ -59,8 +72,61 @@ internal class SurfTarget(
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (alive && status == "ready") browser.pageUpdated(this@SurfTarget, title?.take(512))
             }
+
+            override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+                if (!alive || icon == null) return
+                // An icon belongs to the document the WebView last committed. `url` still names the
+                // page before it until the new one is visible, and `view.url` can name a page that
+                // has only begun to load, so neither says whose icon this is.
+                SurfFavicons.get(host).storeFromPage(view.copyBackForwardList().currentItem?.url, icon)
+            }
+
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (!alive) return
+                loadProgress = newProgress.coerceIn(0, 100)
+                browser.targetChanged(this@SurfTarget)
+            }
         }
         accessibilityManager?.addAccessibilityStateChangeListener(accessibilityStateListener)
+    }
+
+    fun applyTextZoom(zoom: Int) {
+        if (!alive) return
+        view.settings.textZoom = zoom.coerceIn(75, 175)
+    }
+
+    fun stopLoading() {
+        if (!alive) return
+        view.stopLoading()
+        if (status != "loading") return
+        // A stopped load leaves the last committed document on screen: the page from before, or
+        // the new one if it had already committed. Report that one, not the address it was
+        // heading to, so the address bar and the page tools describe what is shown.
+        val shown = view.copyBackForwardList().currentItem?.url
+        val committed = httpSurfUrl(shown)
+        val earlier = failedBefore
+        loadProgress = 100
+        when {
+            earlier != null && sameRequest(earlier.first, committed ?: shown) -> fail(earlier.first, earlier.second)
+            committed == null && shown != null && shown != "about:blank" -> fail(shown, "The page could not be opened")
+            else -> settle(committed)
+        }
+    }
+
+    fun capturePreview(): Bitmap? {
+        if (!alive || url == null || view.width <= 0 || view.height <= 0) return null
+        return runCatching {
+            val targetWidth = 540
+            val scale = targetWidth.toFloat() / view.width.toFloat()
+            val targetHeight = (view.height * scale).toInt().coerceIn(320, 720)
+            val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            canvas.scale(scale, scale)
+            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            view.draw(canvas)
+            bitmap
+        }.getOrNull()
     }
 
     private fun flushWebViewAccessibility() {
@@ -125,14 +191,34 @@ internal class SurfTarget(
         url?.substringBefore('#') == next.substringBefore('#')
 
     private fun begin(requested: String? = null) {
+        if (status == "failed") failedBefore = failure?.let { loadingUrl to it }
+        else if (status == "ready") failedBefore = null
         documentId = null
         status = "loading"
         failure = null
+        loadProgress = 10
         currentGet = null
         pendingGet = null
         loadingUrl = requested
         page.onPageStarted()
         browser.targetChanged(this)
+    }
+
+    private fun settle(committed: String?) {
+        val document = newSurfId()
+        url = committed
+        documentId = document
+        status = "ready"
+        failedBefore = null
+        currentGet = pendingGet?.takeIf { it == committed }
+        loadingUrl = null
+        pendingGet = null
+        if (committed != null) {
+            page.onPageCommitVisible(committed, document)
+            browser.checkAppScope(this, committed)
+        }
+        browser.pageUpdated(this, view.title?.take(512), currentGet)
+        flushWebViewAccessibility()
     }
 
     private fun sameRequest(first: String?, second: String?): Boolean = first != null && second != null &&
@@ -144,6 +230,7 @@ internal class SurfTarget(
         documentId = null
         status = "failed"
         failure = message
+        loadProgress = 0
         pendingGet = null
         currentGet = null
         page.onPageStarted()
@@ -190,25 +277,20 @@ internal class SurfTarget(
                 fail(url, "The page could not be opened")
                 return
             }
-            val document = newSurfId()
-            this@SurfTarget.url = committed
-            documentId = document
-            status = "ready"
-            currentGet = pendingGet?.takeIf { it == committed }
-            loadingUrl = null
-            pendingGet = null
-            if (committed != null) {
-                page.onPageCommitVisible(committed, document)
-                browser.checkAppScope(this@SurfTarget, committed)
-            }
-            browser.pageUpdated(this@SurfTarget, view.title?.take(512), currentGet)
-            flushWebViewAccessibility()
+            settle(committed)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
             if (!alive) return
+            loadProgress = 100
+            browser.targetChanged(this@SurfTarget)
             flushWebViewAccessibility()
-            view.postDelayed({ if (alive) flushWebViewAccessibility() }, 150L)
+            view.postDelayed({
+                if (alive) {
+                    flushWebViewAccessibility()
+                    browser.capturePreview(this@SurfTarget)
+                }
+            }, 200L)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {

@@ -1,24 +1,20 @@
 package org.taku.surf
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.SystemClock
-import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.net.URI
-import java.util.concurrent.Executors
 
 class SurfActivity : Activity() {
     internal val displayId: Int get() = display?.displayId ?: android.view.Display.INVALID_DISPLAY
@@ -34,6 +30,7 @@ class SurfActivity : Activity() {
     private var settingsPage: SurfSettingsPage? = null
     private var attached: SurfTarget? = null
     private var restoredId: String? = null
+    private var cachedWebApps: List<SurfChrome.QuickWebApp> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +50,7 @@ class SurfActivity : Activity() {
         setContentView(root)
         root.requestApplyInsets()
         refreshChrome()
+        loadWebAppsCache()
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -71,10 +69,12 @@ class SurfActivity : Activity() {
         super.onPostResume()
         resumed = true
         attached?.view?.onResume()
+        loadWebAppsCache()
     }
 
     override fun onPause() {
         resumed = false
+        attached?.let { browser.capturePreview(it) }
         attached?.view?.onPause()
         super.onPause()
     }
@@ -101,15 +101,21 @@ class SurfActivity : Activity() {
             if (target != null) {
                 (target.view.parent as? ViewGroup)?.removeView(target.view)
                 chrome.body.addView(target.view, 0, FrameLayout.LayoutParams(-1, -1))
+                target.view.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+                    chrome.updateFindMatches(activeMatchOrdinal, numberOfMatches)
+                }
                 if (resumed) target.view.onResume() else target.view.onPause()
             }
         }
+        chrome.hideReaderMode()
+        chrome.closeFindBar()
         panels.selectTab(id)
         refreshChrome()
     }
 
     internal fun detach(target: SurfTarget, pause: Boolean = true) {
         if (attached !== target) return
+        target.view.setFindListener(null)
         if (pause) target.view.onPause()
         chrome.body.removeView(target.view)
         attached = null
@@ -140,6 +146,7 @@ class SurfActivity : Activity() {
     internal fun refreshChrome() {
         val target = browser.currentTarget(this)
         settingsPage?.showApplied(target?.appliedUserAgent)
+        settingsPage?.updateHistoryCount(browser.historySnapshot().size)
         val history = target?.view?.copyBackForwardList()
         val standalone = browser.webAppChrome(this)?.let {
             SurfChrome.Standalone(it.name, surfOrigin(it.startUrl).orEmpty())
@@ -153,13 +160,28 @@ class SurfActivity : Activity() {
             target.url == null -> SurfChrome.PageState.Empty
             else -> SurfChrome.PageState.Ready
         }
+        val currentUrl = target?.displayUrl?.takeUnless { it == "about:blank" }
+        val openTabs = browser.sessionsSnapshot().mapNotNull { s ->
+            val u = s.recoverableUrl ?: s.initialUrl ?: return@mapNotNull null
+            SurfChrome.OpenTabHint(s.id, s.title.orEmpty(), u)
+        }
         chrome.render(SurfChrome.Page(
             sessionId = selectedId,
-            url = target?.displayUrl?.takeUnless { it == "about:blank" },
+            url = currentUrl,
+            title = target?.view?.title?.takeIf { it.isNotBlank() },
             standalone = standalone,
             state = state,
+            progress = target?.loadProgress ?: 0,
             canBack = history != null && history.currentIndex > 0,
             canForward = history != null && history.currentIndex + 1 < history.size,
+            tabCount = browser.tabCount(),
+            isBookmarked = browser.isBookmarked(currentUrl),
+            desktopMode = browser.desktopModeEnabled(),
+            searchEngineId = browser.searchEngineId(),
+            bookmarks = browser.bookmarksSnapshot(),
+            history = browser.historySnapshot(),
+            openTabs = openTabs,
+            webApps = cachedWebApps,
         ))
     }
 
@@ -168,6 +190,23 @@ class SurfActivity : Activity() {
             if (!isFinishing && !isDestroyed) {
                 Toast.makeText(this, (error as? SurfError)?.message ?: getString(R.string.surf_operation_failed),
                     Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun loadWebAppsCache() {
+        browser.call("webapps/list", JSONObject(), this) { result ->
+            if (isFinishing || isDestroyed) return@call
+            result.onSuccess { json ->
+                cachedWebApps = json.getJSONArray("webApps").objects().map {
+                    SurfChrome.QuickWebApp(
+                        id = it.getString("webAppId"),
+                        name = it.getString("name"),
+                        origin = it.getString("origin"),
+                        iconBase64 = it.opt("icon") as? String,
+                    )
+                }
+                refreshChrome()
             }
         }
     }
@@ -181,20 +220,143 @@ class SurfActivity : Activity() {
 
     private fun onChromeAction(action: SurfChrome.Action) {
         when (action) {
-            is SurfChrome.Action.Navigate -> {
-                if (selectedId == null) newSession(action.url)
-                else sessionCommand("sessions/navigate", JSONObject().put("url", action.url))
-            }
+            is SurfChrome.Action.Navigate -> navigateInput(action.input)
+            is SurfChrome.Action.SwitchTab -> showSession(action.sessionId)
+            is SurfChrome.Action.SwipeTab -> swipeTab(action.delta)
+            is SurfChrome.Action.OpenWebApp -> call("webapps/open", JSONObject().put("webAppId", action.webAppId))
             SurfChrome.Action.Back -> sessionCommand("sessions/back")
             SurfChrome.Action.Forward -> sessionCommand("sessions/forward")
             SurfChrome.Action.Reload -> sessionCommand("sessions/reload")
+            SurfChrome.Action.Stop -> sessionCommand("sessions/stop")
+            SurfChrome.Action.NewTab -> newSession(null)
             SurfChrome.Action.Tabs -> sessions()
             SurfChrome.Action.Menu -> menu()
+            SurfChrome.Action.ToggleBookmark -> toggleBookmark()
+            SurfChrome.Action.OpenBookmarks -> showBookmarks()
+            SurfChrome.Action.OpenHistory -> showHistory()
+            SurfChrome.Action.OpenSettings -> settings()
+            is SurfChrome.Action.FindQuery -> {
+                val view = browser.currentTarget(this)?.view
+                if (action.query.isEmpty()) {
+                    view?.clearMatches()
+                    chrome.updateFindMatches(0, 0)
+                } else {
+                    view?.findAllAsync(action.query)
+                }
+            }
+            SurfChrome.Action.FindNext -> browser.currentTarget(this)?.view?.findNext(true)
+            SurfChrome.Action.FindPrev -> browser.currentTarget(this)?.view?.findNext(false)
+            SurfChrome.Action.FindClose -> browser.currentTarget(this)?.view?.clearMatches()
+            SurfChrome.Action.ExitReader -> Unit
         }
+    }
+
+    private fun navigateInput(rawInput: String) {
+        val url = try {
+            resolveOmniboxInput(rawInput, browser.searchEngineId())
+        } catch (error: SurfError) {
+            onCommand(Result.failure(error))
+            return
+        }
+        if (selectedId == null) newSession(url)
+        else sessionCommand("sessions/navigate", JSONObject().put("url", url))
+    }
+
+    private fun swipeTab(delta: Int) = call("sessions/list") { result ->
+        // The Tabs sheet's sessions, minus those another Surf window holds: a swipe must not stop
+        // on a tab it cannot show, or pull one away from the screen an Agent is using.
+        val ids = result.getJSONArray("sessions").objects().map { it.getString("sessionId") }
+            .filter { it == selectedId || !browser.attachedElsewhere(it, this) }
+        if (ids.size < 2) return@call
+        val index = ids.indexOfFirst { it == selectedId }.coerceAtLeast(0)
+        showSession(ids[(index + delta + ids.size) % ids.size])
+    }
+
+    private fun toggleBookmark() {
+        val target = browser.currentTarget(this) ?: return
+        val url = target.displayUrl?.takeUnless { it == "about:blank" } ?: return
+        if (browser.isBookmarked(url)) {
+            call("bookmarks/remove", JSONObject().put("url", url)) {
+                Toast.makeText(this, R.string.surf_bookmark_removed, Toast.LENGTH_SHORT).show()
+                refreshChrome()
+            }
+        } else {
+            val title = target.view.title?.trim()?.takeIf { it.isNotEmpty() } ?: style.displayHost(url)
+            call("bookmarks/add", JSONObject().put("url", url).put("title", title)) {
+                Toast.makeText(this, R.string.surf_bookmark_added, Toast.LENGTH_SHORT).show()
+                refreshChrome()
+            }
+        }
+    }
+
+    private fun toggleDesktopSite() {
+        val next = !browser.desktopModeEnabled()
+        call("settings/set", JSONObject().put("desktopMode", next)) {
+            if (selectedId != null && browser.currentTarget(this)?.url != null) {
+                sessionCommand("sessions/reload")
+            }
+            refreshChrome()
+        }
+    }
+
+    private fun toggleReaderMode() {
+        if (chrome.isReaderActive) {
+            chrome.hideReaderMode()
+            return
+        }
+        val target = browser.currentTarget(this) ?: return
+        val url = target.url ?: return
+        target.view.evaluateJavascript(READER_EXTRACT_JS) { raw ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val article = parseReaderResult(raw, style.displayHost(url))
+            if (article != null) {
+                chrome.showReaderMode(article)
+            } else {
+                Toast.makeText(this, R.string.surf_reader_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun parseReaderResult(raw: String?, fallbackHost: String): SurfChrome.ReaderArticle? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return runCatching {
+            val unquoted = JSONTokener(raw).nextValue() as? String ?: return null
+            val obj = JSONObject(unquoted)
+            val title = obj.optString("title").trim()
+            val byline = obj.optString("byline").trim()
+            val arr = obj.optJSONArray("paragraphs") ?: return null
+            val paragraphs = List(arr.length()) { arr.optString(it).trim() }.filter { it.isNotEmpty() }
+            if (paragraphs.isEmpty()) null else SurfChrome.ReaderArticle(
+                title = title.ifEmpty { fallbackHost },
+                byline = byline,
+                host = fallbackHost,
+                paragraphs = paragraphs,
+            )
+        }.getOrNull()
+    }
+
+    private fun copyCurrentUrl() {
+        val url = browser.currentTarget(this)?.displayUrl?.takeUnless { it == "about:blank" } ?: return
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+        Toast.makeText(this, R.string.surf_chrome_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareCurrentUrl() {
+        val target = browser.currentTarget(this) ?: return
+        val url = target.displayUrl?.takeUnless { it == "about:blank" } ?: return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, target.view.title.orEmpty())
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        runCatching { startActivity(Intent.createChooser(intent, getText(R.string.surf_share))) }
     }
 
     private fun handleBack() {
         if (panels.dismiss() || showBrowser()) return
+        if (chrome.hideReaderMode()) return
+        if (chrome.closeFindBar()) return
         if (chrome.cancelAddressEdit()) return
         if (browser.currentTarget(this)?.view?.canGoBack() == true) sessionCommand("sessions/back") else finish()
     }
@@ -220,6 +382,7 @@ class SurfActivity : Activity() {
 
     private fun listTabs(receive: (List<SurfPanels.Tab>) -> Unit) = call("sessions/list") { result ->
         val current = browser.currentTarget(this)
+        current?.let { browser.capturePreview(it) }
         val entries = result.getJSONArray("sessions").objects().sortedWith(
             compareByDescending<JSONObject> { it.getString("sessionId") == selectedId }
                 .thenByDescending { it.getLong("lastUsedAt") },
@@ -230,7 +393,7 @@ class SurfActivity : Activity() {
             val url = if (current?.sessionId == id) current.displayUrl else listedUrl
             val trustedUrl = url?.takeIf { surfOrigin(it) != null }?.let { URI(it).toASCIIString() }
             val title = (entry.opt("title") as? String)?.takeIf { trustedUrl != null && it != url && url == listedUrl }
-            SurfPanels.Tab(id, title, trustedUrl)
+            SurfPanels.Tab(id, title, trustedUrl, browser.previewFor(id))
         })
     }
 
@@ -246,8 +409,74 @@ class SurfActivity : Activity() {
         if (panels.showingTabs) listTabs(panels::refreshTabs)
     }
 
+    private fun showBookmarks() {
+        panels.bookmarksSheet(
+            bookmarks = browser.bookmarksSnapshot(),
+            onOpen = { url -> navigateInput(url) },
+            onRemove = { bm, updated ->
+                call("bookmarks/remove", JSONObject().put("bookmarkId", bm.id)) {
+                    updated(browser.bookmarksSnapshot())
+                    refreshChrome()
+                }
+            },
+        )
+    }
+
+    private fun showHistory() {
+        panels.historySheet(
+            entries = browser.historySnapshot(),
+            onOpen = { url -> navigateInput(url) },
+            onClearAll = { updated ->
+                call("history/clear") {
+                    Toast.makeText(this, R.string.surf_history_cleared, Toast.LENGTH_SHORT).show()
+                    updated(browser.historySnapshot())
+                    refreshChrome()
+                }
+            },
+        )
+    }
+
     private fun menu() {
         val target = browser.currentTarget(this)
+        val currentUrl = target?.displayUrl?.takeUnless { it == "about:blank" }
+        val hasPage = currentUrl != null
+        val isBookmarked = browser.isBookmarked(currentUrl)
+        val isDesktop = browser.desktopModeEnabled()
+
+        val toggles = listOf(
+            SurfPanels.QuickToggle(
+                label = getText(if (isBookmarked) R.string.surf_bookmarked else R.string.surf_bookmark),
+                glyph = if (isBookmarked) SurfGlyph.STAR_FILLED else SurfGlyph.STAR,
+                active = isBookmarked,
+                enabled = hasPage,
+                action = ::toggleBookmark,
+            ),
+            SurfPanels.QuickToggle(
+                label = getText(R.string.surf_find_in_page),
+                glyph = SurfGlyph.SEARCH,
+                active = false,
+                enabled = hasPage,
+                action = { chrome.openFindBar() },
+            ),
+            SurfPanels.QuickToggle(
+                label = getText(R.string.surf_reader_mode),
+                glyph = SurfGlyph.READER,
+                active = chrome.isReaderActive,
+                enabled = target?.url != null,
+                action = ::toggleReaderMode,
+            ),
+            SurfPanels.QuickToggle(
+                label = getText(R.string.surf_desktop_site),
+                glyph = SurfGlyph.DESKTOP,
+                active = isDesktop,
+                enabled = true,
+                action = ::toggleDesktopSite,
+            ),
+        )
+
+        val bmCount = browser.bookmarksSnapshot().size
+        val histCount = browser.historySnapshot().size
+
         val groups = buildList {
             if (browser.webAppChrome(this@SurfActivity) != null) {
                 add(listOf(
@@ -258,35 +487,89 @@ class SurfActivity : Activity() {
                 ))
             }
             add(listOf(
+                SurfPanels.Item(R.string.surf_bookmarks, SurfGlyph.STAR, badge = bmCount.takeIf { it > 0 }?.toString(), action = ::showBookmarks),
+                SurfPanels.Item(R.string.surf_history, SurfGlyph.HISTORY, badge = histCount.takeIf { it > 0 }?.toString(), action = ::showHistory),
+            ))
+            add(listOf(
                 SurfPanels.Item(R.string.surf_add_to_home, SurfGlyph.ADD,
                     enabled = target?.documentId != null && target.url != null) { target?.let(::inspect) },
-                SurfPanels.Item(R.string.surf_installed_websites, SurfGlyph.GLOBE, action = ::installedWebsites),
+                SurfPanels.Item(R.string.surf_installed_websites, SurfGlyph.GLOBE,
+                    badge = cachedWebApps.size.takeIf { it > 0 }?.toString(), action = ::installedWebsites),
             ))
             add(listOf(
                 SurfPanels.Item(R.string.surf_settings, SurfGlyph.SETTINGS, action = ::settings),
                 SurfPanels.Item(R.string.surf_developer_tools, SurfGlyph.CODE, action = ::developerTools),
             ))
         }
-        panels.menu(R.string.surf_chrome_more, groups)
+
+        panels.quickMenu(
+            pageTitle = target?.view?.title,
+            pageUrl = currentUrl,
+            toggles = toggles,
+            textZoom = browser.currentTextZoom(),
+            onZoomChange = { zoom ->
+                call("settings/set", JSONObject().put("textZoom", zoom))
+            },
+            onCopyUrl = if (hasPage) ::copyCurrentUrl else null,
+            onShareUrl = if (hasPage) ::shareCurrentUrl else null,
+            groups = groups,
+        )
     }
 
     private fun developerTools() {
         val target = browser.currentTarget(this)
         panels.menu(R.string.surf_developer_tools, listOf(listOf(
-            SurfPanels.Item(R.string.surf_page_tools, SurfGlyph.CODE, enabled = target != null) {
-                target?.let(::pageTools)
+            SurfPanels.Item(R.string.surf_evaluate_js, SurfGlyph.CODE, enabled = target?.documentId != null) {
+                target?.let { evalJs(it) }
+            },
+            SurfPanels.Item(R.string.surf_add_start_script, SurfGlyph.ADD, enabled = target?.documentId != null) {
+                target?.let { addStartScript(it) }
+            },
+            SurfPanels.Item(R.string.surf_registered_scripts, SurfGlyph.TABS, enabled = target != null) {
+                target?.let(::scripts)
             },
             SurfPanels.Item(R.string.surf_diagnostics, SurfGlyph.SETTINGS) {
-                call("capabilities") { message(getText(R.string.surf_webview_diagnostics), it.toString(2)) }
+                call("capabilities") { panels.codeOutputSheet(getText(R.string.surf_webview_diagnostics), it.toString(2)) }
             },
         )))
     }
 
-    private fun settings() {
-        val page = SurfSettingsPage(this, style, { showBrowser() }) { override, complete ->
-            browser.call("settings/set", JSONObject().put("userAgentOverride", override ?: JSONObject.NULL), this,
-                reply = complete)
+    private fun evalJs(target: SurfTarget) {
+        val document = target.documentId ?: return onCommand(Result.failure(SurfError("DOCUMENT_NOT_READY", getString(R.string.surf_wait_for_page))))
+        panels.codeInputSheet(getText(R.string.surf_evaluate_js)) { expression ->
+            cdp(target, "Runtime.evaluate", document, JSONObject().put("expression", expression).put("returnByValue", true)) {
+                panels.codeOutputSheet(getText(R.string.surf_evaluation_result), (it.optJSONObject("exceptionDetails") ?: it).toString(2))
+            }
         }
+    }
+
+    private fun addStartScript(target: SurfTarget) {
+        val document = target.documentId ?: return onCommand(Result.failure(SurfError("DOCUMENT_NOT_READY", getString(R.string.surf_wait_for_page))))
+        panels.codeInputSheet(getText(R.string.surf_add_start_script)) { source ->
+            cdp(target, "Page.addScriptToEvaluateOnNewDocument", document, JSONObject().put("source", source)) {
+                scripts(target)
+            }
+        }
+    }
+
+    private fun settings() {
+        val page = SurfSettingsPage(
+            context = this,
+            style = style,
+            back = { showBrowser() },
+            updateSettings = { patch, complete ->
+                browser.call("settings/set", patch, this, reply = complete)
+            },
+            clearHistory = { done ->
+                call("history/clear") {
+                    Toast.makeText(this, R.string.surf_history_cleared, Toast.LENGTH_SHORT).show()
+                    done()
+                }
+            },
+            clearCacheCookies = {
+                call("data/clear") { Toast.makeText(this, R.string.surf_cache_cleared, Toast.LENGTH_SHORT).show() }
+            },
+        )
         settingsPage = page
         chrome.visibility = View.GONE
         root.addView(page, FrameLayout.LayoutParams(-1, -1))
@@ -300,6 +583,7 @@ class SurfActivity : Activity() {
             if (settingsPage === page) {
                 page.render(result)
                 page.showApplied(browser.currentTarget(this)?.appliedUserAgent)
+                page.updateHistoryCount(browser.historySnapshot().size)
             }
         }
     }
@@ -314,43 +598,19 @@ class SurfActivity : Activity() {
         return true
     }
 
-    private fun pageTools(target: SurfTarget) {
-        val document = target.documentId
-        val actions = arrayOf(getText(R.string.surf_evaluate_js), getText(R.string.surf_add_start_script),
-            getText(R.string.surf_registered_scripts))
-        dialog().setTitle(R.string.surf_page_tools).setItems(actions) { _, which ->
-            if (which == 2) {
-                scripts(target)
-            } else if (document == null) {
-                onCommand(Result.failure(SurfError("DOCUMENT_NOT_READY", getString(R.string.surf_wait_for_page))))
-            } else if (which == 0) {
-                input(actions[which]) { expression ->
-                    cdp(target, "Runtime.evaluate", document,
-                        JSONObject().put("expression", expression).put("returnByValue", true)) {
-                        message(getText(R.string.surf_evaluation_result), (it.optJSONObject("exceptionDetails") ?: it).toString(2))
-                    }
-                }
-            } else {
-                input(actions[which]) { source ->
-                    cdp(target, "Page.addScriptToEvaluateOnNewDocument", document, JSONObject().put("source", source)) {
-                        scripts(target)
-                    }
-                }
-            }
-        }.show()
-    }
-
     private fun scripts(target: SurfTarget): Unit = call("scripts/list", JSONObject().put("targetId", target.id)) { result ->
-        val scripts = result.getJSONArray("scripts").objects()
-        dialog().setTitle(R.string.surf_registered_scripts)
-            .setItems(scripts.map { "${it.getString("origin")}\n${it.getString("source").take(100)}" }.toTypedArray()) { _, which ->
-                val row = scripts[which]
-                dialog().setTitle(row.getString("origin")).setMessage(row.getString("source"))
-                    .setPositiveButton(R.string.surf_remove) { _, _ ->
-                        cdp(target, "Page.removeScriptToEvaluateOnNewDocument", null,
-                            JSONObject().put("identifier", row.getString("identifier"))) { scripts(target) }
-                    }.setNegativeButton(R.string.surf_done, null).show()
-            }.setNegativeButton(R.string.surf_done, null).show()
+        val list = result.getJSONArray("scripts").objects().map {
+            SurfPanels.ScriptRow(
+                identifier = it.getString("identifier"),
+                origin = it.getString("origin"),
+                source = it.getString("source"),
+            )
+        }
+        panels.scriptsSheet(list) { identifier ->
+            cdp(target, "Page.removeScriptToEvaluateOnNewDocument", null, JSONObject().put("identifier", identifier)) {
+                scripts(target)
+            }
+        }
     }
 
     private fun cdp(target: SurfTarget, method: String, document: String?, params: JSONObject, success: (JSONObject) -> Unit) {
@@ -359,7 +619,7 @@ class SurfActivity : Activity() {
         if (document != null) args.put("documentId", document)
         call("cdp/send", args) { response ->
             val error = response.optJSONObject("error")
-            if (error != null) message(getText(R.string.surf_page_operation_failed), error.getString("message"))
+            if (error != null) panels.codeOutputSheet(getText(R.string.surf_page_operation_failed), error.getString("message"))
             else success(response.getJSONObject("result"))
         }
     }
@@ -368,72 +628,73 @@ class SurfActivity : Activity() {
         val document = target.documentId ?: return
         call("webapps/inspect", JSONObject().put("sessionId", target.sessionId).put("documentId", document)) { candidate ->
             val id = candidate.getString("candidateId")
-            val title = if (candidate.getString("kind") == "pwa") R.string.surf_install_web_app else R.string.surf_add_shortcut
+            val kind = candidate.getString("kind")
+            val title = if (kind == "pwa") R.string.surf_install_web_app else R.string.surf_add_shortcut
             val name = candidate.getString("name")
-            val icon = ImageView(this).apply {
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            val view = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(style.dp(20), style.dp(12), style.dp(20), style.dp(12))
-                addView(icon, LinearLayout.LayoutParams(style.dp(48), style.dp(48)))
-                addView(style.text("").apply {
-                    val reasons = listOfNotNull(candidate.opt("manifestReason") as? String, candidate.opt("iconReason") as? String)
-                    text = (listOf(name, candidate.getString("origin")) + reasons).joinToString("\n")
-                })
-            }
-            val dialog = dialog().setTitle(title).setView(view)
-                .setPositiveButton(R.string.surf_add_to_home) { _, _ ->
-                    call("webapps/install", JSONObject().put("candidateId", id)) {
-                        Toast.makeText(this, R.string.surf_added_to_home, Toast.LENGTH_SHORT).show()
-                    }
-                }.setNegativeButton(android.R.string.cancel, null).show()
-            (candidate.opt("icon") as? String)?.let { image ->
-                icons.execute {
-                    val bitmap = runCatching {
-                        val bytes = Base64.decode(image, Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }.getOrNull()
-                    runOnUiThread { if (dialog.isShowing && bitmap != null) icon.setImageBitmap(bitmap) }
+            val origin = candidate.getString("origin")
+            val reasons = listOfNotNull(candidate.opt("manifestReason") as? String, candidate.opt("iconReason") as? String)
+            val icon = candidate.opt("icon") as? String
+            panels.installPreviewSheet(title, name, origin, kind, reasons, icon) {
+                call("webapps/install", JSONObject().put("candidateId", id)) {
+                    Toast.makeText(this, R.string.surf_added_to_home, Toast.LENGTH_SHORT).show()
+                    loadWebAppsCache()
                 }
             }
         }
     }
 
     private fun installedWebsites() = call("webapps/list") { result ->
-        val apps = result.getJSONArray("webApps").objects()
-        dialog().setTitle(R.string.surf_installed_websites)
-            .setItems(apps.map { "${it.getString("name")}\n${it.getString("origin")}" }.toTypedArray()) { _, which ->
-                val app = apps[which]
-                val args = JSONObject().put("webAppId", app.getString("webAppId"))
-                dialog().setTitle(app.getString("name"))
-                    .setItems(arrayOf(getText(R.string.surf_open), getText(R.string.surf_remove_from_home))) { _, action ->
-                        if (action == 0) call("webapps/open", args) else call("webapps/remove", args)
-                    }.show()
-            }.setNegativeButton(R.string.surf_done, null).show()
-    }
-
-    private fun input(title: CharSequence, value: String = "", singleLine: Boolean = false, submit: (String) -> Unit) {
-        val edit = EditText(this).apply {
-            setSingleLine(singleLine)
-            setText(value)
+        val apps = result.getJSONArray("webApps").objects().map {
+            SurfPanels.WebAppRow(
+                id = it.getString("webAppId"),
+                kind = it.optString("kind", "shortcut"),
+                name = it.getString("name"),
+                origin = it.getString("origin"),
+                iconBase64 = it.opt("icon") as? String,
+            )
         }
-        dialog().setTitle(title).setView(edit)
-            .setPositiveButton(R.string.surf_submit) { _, _ -> submit(edit.text.toString()) }
-            .setNegativeButton(android.R.string.cancel, null).show()
-    }
-
-    private fun message(title: CharSequence, text: String) {
-        dialog().setTitle(title).setMessage(text).setPositiveButton(R.string.surf_done, null).show()
+        panels.webAppsSheet(
+            apps = apps,
+            onOpen = { webAppId -> call("webapps/open", JSONObject().put("webAppId", webAppId)) },
+            onRemove = { webAppId ->
+                call("webapps/remove", JSONObject().put("webAppId", webAppId)) {
+                    loadWebAppsCache()
+                }
+            },
+        )
     }
 
     private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
-    private fun dialog() = AlertDialog.Builder(this, R.style.SurfPanelDialogTheme)
 
     companion object {
         internal const val SHOW_SESSION = "org.taku.surf.SHOW_SESSION"
         internal const val LAUNCH_TOKEN = "launchToken"
-        private val icons = Executors.newSingleThreadExecutor()
+        private const val READER_EXTRACT_JS = """
+            (function() {
+              try {
+                var root = document.querySelector('article, main, [role="main"]') || document.body;
+                if (!root) return null;
+                var h1 = root.querySelector('h1') || document.querySelector('h1');
+                var title = (h1 && h1.innerText ? h1.innerText.trim() : '') || (document.title || '').trim();
+                var metaAuthor = document.querySelector('meta[name="author"]');
+                var byline = metaAuthor ? (metaAuthor.content || '').trim() : '';
+                var nodes = root.querySelectorAll('p, h2, h3, li, blockquote');
+                var paragraphs = [];
+                var seen = {};
+                for (var i = 0; i < nodes.length && paragraphs.length < 120; i++) {
+                  var el = nodes[i];
+                  if (el.closest('nav, header, footer, aside, script, style')) continue;
+                  var t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+                  if (t.length < 24 || seen[t]) continue;
+                  seen[t] = 1;
+                  paragraphs.push(t);
+                }
+                if (paragraphs.length === 0) return null;
+                return JSON.stringify({ title: title, byline: byline, paragraphs: paragraphs });
+              } catch (e) {
+                return null;
+              }
+            })();
+        """
     }
 }

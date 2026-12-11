@@ -1,0 +1,18 @@
+{
+  "seededDiskFiles": 1,
+  "oldIconRestoredAfterClear": false,
+  "diskFilesAfterClear": 0,
+  "preClearQueuedSaveRejected": true,
+  "largeIconSize": 128,
+  "requestsSeparatedAcrossClear": true,
+  "diskCap": 512,
+  "memoryBytes": 8257536,
+  "clear512FilesMs": 7,
+  "diskFilesAfterBoundedClear": 0,
+  "download:www.google.com": "32x32",
+  "download:github.com": "32x32",
+  "download:10.0.2.2": "no icon",
+  "thirdParty:bookmarks\/list": "{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"Caller is not authorized for Surf\"}",
+  "thirdParty:history\/list": "{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"Caller is not authorized for Surf\"}",
+  "thirdParty:data\/clear": "{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"Caller is not authorized for Surf\"}"
+}

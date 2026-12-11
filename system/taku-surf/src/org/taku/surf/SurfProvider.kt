@@ -105,6 +105,11 @@ class SurfProvider : ContentProvider() {
             if (homeUid == uid && pm.checkSignatures(uid, Process.myUid()) == PackageManager.SIGNATURE_MATCH) return
         }
         if (pkg == ASSISTANT_PACKAGE && pm.checkSignatures(uid, Process.SYSTEM_UID) == PackageManager.SIGNATURE_MATCH) return
+        // History, bookmarks and site cookies are the phone owner's, not any caller's. No grant
+        // extends to reading them or wiping them.
+        if (method.startsWith("history/") || method.startsWith("bookmarks/") || method == "data/clear") {
+            surfFail("PERMISSION_DENIED", "Caller is not authorized for Surf")
+        }
         // Any other app is governed by the App Permission Center (default deny), like every Taku
         // surface: reading what Surf offers needs taku.control; sessions, pages, scripts, settings
         // changes and web app changes act on the user's browsing and need taku.root.
