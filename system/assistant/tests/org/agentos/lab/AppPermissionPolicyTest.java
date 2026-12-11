@@ -27,7 +27,7 @@ public final class AppPermissionPolicyTest {
                 "taku_account/refresh", "taku_account/logout", "taku_account/futureMutation",
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
-                "panels/continue", "matter/dispatch", "sessions/removals",
+                "sessions/removals",
                 "interrupt", "cancelQueued", "readTaskDetail",
                 "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
@@ -37,21 +37,22 @@ public final class AppPermissionPolicyTest {
             check(AgentOpenAccessPolicy.denial(method, scope -> true) == null,
                     "explicit root/local-agent access remains available: " + method);
         }
-        for (String method : new String[]{"workspaces/list", "workspaces/inspectUi", "workspaces/configure", "workspaces/release"}) {
-            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> true)),
-                    "third-party root scope cannot expose cross-thread workspaces: " + method);
-            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
-                    "callers without explicit trusted identity fail closed: " + method);
-            check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
-                    "system, shell and platform-signed callers retain direct access: " + method);
-        }
         for (String method : new String[]{"readSystemAi", "requests/list", "requests/read", "accounts/read",
                 "accounts/keys", "accounts/agyRead", "taku_account/status", "taku_account_status",
                 "composer/read", "composer/receipt", "composer/options/read",
-                "panels/list", "panels/get", "matter/read", "card-view/read",
                 "skills/read", "reactions/options", "reactions/list", "reactions/set"}) {
             check(AgentOpenAccessPolicy.denial(method, "taku.control"::equals) == null,
                     "ordinary control access must remain available: " + method);
+        }
+        for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
+                "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
+                "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
+                "panels/future", "card-view/future", "matter/future"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "all scope grants must not expose the owner's cards: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted card access must not depend on a scope grant");
+            }) == null, "trusted card access must remain available: " + method);
         }
     }
     private static void check(boolean cond, String msg) {

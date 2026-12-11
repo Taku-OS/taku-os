@@ -197,13 +197,13 @@ public final class AgentGatewayProtocolTest {
                 .put("taskId", "../ready").toString()));
         check(AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)
                 .put("taskId", "12345").toString()).getString("taskId").equals("12345"));
-        JSONObject threadWorkspaces = new JSONObject().put("threadId", THREAD);
-        JSONObject homeWorkspaces = new JSONObject().put("scope", "home");
-        for (String scope : new String[]{"taku.root", "taku.control", "memory.read"}) {
-            JSONObject grant = new JSONObject().put("packageName", "com.example.permissionprobe")
+        for (String scope : new String[]{"taku.control", "taku.root", "memory.read", "memory.write"}) {
+            JSONObject grant = new JSONObject().put("packageName", "org.agentos.permissionprobe.control")
                     .put("scope", scope).put("allowed", true);
             check(AgentGatewayProtocol.request("setAppPermissionScope", grant.toString()).similar(grant));
         }
+        JSONObject threadWorkspaces = new JSONObject().put("threadId", THREAD);
+        JSONObject homeWorkspaces = new JSONObject().put("scope", "home");
         check(AgentGatewayProtocol.request("getWorkspaces", threadWorkspaces.toString()).similar(threadWorkspaces));
         check(AgentGatewayProtocol.request("getWorkspaces", homeWorkspaces.toString()).similar(homeWorkspaces));
         rejects(() -> AgentGatewayProtocol.request("getWorkspaces", "{}"));

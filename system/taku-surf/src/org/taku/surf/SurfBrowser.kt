@@ -94,7 +94,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
         }
     }
 
-    fun revoke(allocation: String, revision: Long?, turn: String?) {
+    fun revoke(allocation: String, revision: Long?, turn: String?, displayId: Int? = null) {
         if (turn != null) {
             cancelledTurns.add(allocation to turn)
         } else {
@@ -105,7 +105,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
             }
             if (revision == null) {
                 cancelledTurns.removeAll { it.first == allocation }
-                ready { endAllocation(allocation) }
+                ready { endAllocation(allocation, displayId) }
             }
         }
         pageOwners[allocation]?.let { owners ->
@@ -145,10 +145,16 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     fun detach(host: SurfActivity) {
+        val closingDisplay = host.displayId
+        val changingConfig = host.isChangingConfigurations
         hosts.remove(host)
         bindings.values.removeAll { it.host === host }
         admissions.values.filter { it.host === host }.forEach { releaseAdmission(it.lease) }
         targets.values.filter { it.host === host }.forEach { destroy(it) }
+        if (!changingConfig && closingDisplay != Display.DEFAULT_DISPLAY && closingDisplay != Display.INVALID_DISPLAY &&
+            hosts.none { it.displayId == closingDisplay }) {
+            ready { closeEphemeralDisplay(closingDisplay) }
+        }
     }
 
     /**
@@ -168,13 +174,26 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     /**
-     * [allocation] ended for good. Its agent's sessions would otherwise stay invisible to every
-     * later agent yet count toward the session limit: close them, except any the user is viewing
-     * on the main display, which become ordinary sessions.
+     * [allocation] ended for good. Its agent's sessions (and any ephemeral sessions opened on its
+     * dedicated BScreen [displayId] by a standalone Shortcut) would otherwise linger after release:
+     * close them, except any the user is viewing on the main display, which become ordinary sessions.
      */
-    private fun endAllocation(allocation: String) {
-        val owned = state.sessions.filter { it.agentAllocation == allocation }
+    private fun endAllocation(allocation: String, displayId: Int? = null) {
+        val matchDisplay = displayId?.takeIf { it != Display.DEFAULT_DISPLAY && it != Display.INVALID_DISPLAY }
+        val owned = state.sessions.filter {
+            it.agentAllocation == allocation || (matchDisplay != null && it.ephemeralDisplayId == matchDisplay)
+        }
         if (owned.isEmpty()) return
+        closeEphemeralSet(owned)
+    }
+
+    private fun closeEphemeralDisplay(displayId: Int) {
+        val owned = state.sessions.filter { it.ephemeralDisplayId == displayId }
+        if (owned.isEmpty()) return
+        closeEphemeralSet(owned)
+    }
+
+    private fun closeEphemeralSet(owned: List<SurfSession>) {
         // The allocation's own screen is going away; only a window on the main display keeps one.
         val viewed = owned.filter { session ->
             hosts.any { it.displayId == Display.DEFAULT_DISPLAY && it.selectedId == session.id }
@@ -183,11 +202,16 @@ internal class SurfBrowser private constructor(private val context: Context) {
         val remaining = state.sessions.mapNotNull { session ->
             when {
                 session.id in closed -> null
-                session.id in viewed -> session.copy(agentAllocation = null)
+                session.id in viewed -> session.copy(agentAllocation = null, ephemeralDisplayId = null)
                 else -> session
             }
         }
-        val active = if (state.activeId in closed) remaining.maxByOrNull { it.usedAt }?.id else state.activeId
+        val active = if (state.activeId in closed) {
+            hosts.firstOrNull { it.displayId == Display.DEFAULT_DISPLAY && it.selectedId != null && it.selectedId !in closed }
+                ?.selectedId
+                ?: remaining.filter { it.ephemeralDisplayId == null }.maxByOrNull { it.usedAt }?.id
+                ?: remaining.maxByOrNull { it.usedAt }?.id
+        } else state.activeId
         commit(state.copy(sessions = remaining, activeId = active)) { }
         closed.forEach(::discardSession)
         hosts.forEach { host ->
@@ -521,8 +545,11 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun create(url: String?, app: SurfWebApp?, access: Access, reply: SurfReply) {
         if (state.sessions.size >= 32) surfFail("SESSION_LIMIT", "Close a session before creating another")
+        val ephemeralDisplay = if (access.lease == null) {
+            access.host?.displayId?.takeIf { it != Display.DEFAULT_DISPLAY && it != Display.INVALID_DISPLAY }
+        } else null
         val session = SurfSession(newSurfId(), null, url, null, System.currentTimeMillis(), app?.id, app?.kind != "pwa",
-            access.lease?.allocationId)
+            access.lease?.allocationId, ephemeralDisplay)
         access.lease?.let { bindings[session.id] = Binding(it, checkNotNull(access.host)) }
         commit(state.copy(sessions = state.sessions + session)) { result ->
             reply(result.map { JSONObject().put("sessionId", session.id) })
@@ -603,7 +630,14 @@ internal class SurfBrowser private constructor(private val context: Context) {
         lost.remove(id)
         host.showBrowser()
         host.select(id, target)
-        replace(session.copy(usedAt = System.currentTimeMillis()), activeId = id) { result ->
+        val onMainDisplay = host.displayId == Display.DEFAULT_DISPLAY
+        val updatedSession = if (onMainDisplay && session.ephemeralDisplayId != null) {
+            session.copy(usedAt = System.currentTimeMillis(), ephemeralDisplayId = null)
+        } else {
+            session.copy(usedAt = System.currentTimeMillis())
+        }
+        val nextActiveId = if (onMainDisplay) id else state.activeId
+        replace(updatedSession, activeId = nextActiveId) { result ->
             deliver(reply) {
                 result.getOrThrow()
                 host.confirmShown(id, guard, reply)

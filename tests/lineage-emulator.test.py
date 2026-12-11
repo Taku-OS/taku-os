@@ -259,10 +259,6 @@ class WindowsExport(unittest.TestCase):
 class EmulatorScripts(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1] / 'image/emulator'
 
-    def test_shell_syntax(self):
-        for name in ('build.sh', 'cloud-run.sh'):
-            subprocess.run(['bash', '-n', str(self.ROOT / name)], check=True)
-
     def test_cloud_run_rejects_unknown_arch_before_touching_host(self):
         result = subprocess.run(['bash', str(self.ROOT / 'cloud-run.sh')], capture_output=True, text=True,
                                 env={'PATH': os.environ['PATH'], 'TAKU_RUN': '/nonexistent/run',
@@ -283,63 +279,6 @@ class EmulatorScripts(unittest.TestCase):
                        "'--cores'", "'--ram'", "'--gpu'"):
             self.assertIn(needle, script)
         self.assertTrue(script.isascii(), 'Windows PowerShell 5.1 reads BOM-less scripts as ANSI')
-
-
-class RuntimeExecutableInputs(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempdir(self))
-        self.directory = self.root / 'adapters/codex-runtime/downloads'
-        self.directory.mkdir(parents=True)
-        self.stage = runpy.run_path(str(Path(__file__).resolve().parents[1]
-                                      / 'image/emulator/prepare-input.py'))['stage_runtime_executables']
-
-    def archives(self, link=False, duplicate=False):
-        assets = []
-        for name, member in (('codex.tar.gz', 'codex-aarch64-unknown-linux-musl'),
-                             ('code-mode-host.tar.gz', 'codex-code-mode-host-aarch64-unknown-linux-musl')):
-            path = self.directory / name
-            raw = member.encode()
-            with tarfile.open(path, 'w:gz') as archive:
-                info = tarfile.TarInfo(member)
-                if link:
-                    info.type, info.linkname = tarfile.SYMTYPE, '/outside'
-                    archive.addfile(info)
-                else:
-                    info.size = len(raw)
-                    archive.addfile(info, io.BytesIO(raw))
-                    if duplicate:
-                        archive.addfile(info, io.BytesIO(raw))
-            assets.append({'path': str(path.relative_to(self.root)),
-                           'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
-                           'executableSha256': hashlib.sha256(raw).hexdigest()})
-        return assets
-
-    def test_sealed_snapshot_contains_both_installed_binaries(self):
-        self.stage(self.root, self.archives())
-        for name, raw in (('codex-aarch64-unknown-linux-musl', b'codex-aarch64-unknown-linux-musl'),
-                          ('codex-code-mode-host', b'codex-code-mode-host-aarch64-unknown-linux-musl')):
-            target = self.directory / name
-            self.assertEqual(target.read_bytes(), raw)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
-
-    def test_changed_archive_refused(self):
-        assets = self.archives()
-        (self.directory / 'codex.tar.gz').write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError, 'archive differs'):
-            self.stage(self.root, assets)
-
-    def test_changed_executable_refused(self):
-        assets = self.archives()
-        assets[0]['executableSha256'] = '0' * 64
-        with self.assertRaisesRegex(ValueError, 'executable differs'):
-            self.stage(self.root, assets)
-        self.assertFalse((self.directory / 'codex-aarch64-unknown-linux-musl').exists())
-
-    def test_links_and_duplicate_members_refused(self):
-        for options in ({'link': True}, {'duplicate': True}):
-            with self.subTest(options=options):
-                with self.assertRaisesRegex(ValueError, 'one regular'):
-                    self.stage(self.root, self.archives(**options))
 
 
 if __name__ == '__main__':

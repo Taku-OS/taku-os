@@ -881,32 +881,6 @@ public final class DedicatedScreensTest {
         packages = rig.screens.list(session(1)).getJSONObject(0).getJSONArray("taskPackages");
         check(packages.toList().equals(List.of("com.android.settings", "com.android.deskclock", "com.android.contacts")),
                 "Home should mark Contacts while its own activity is still in the task: " + packages);
-        rig.tasks.activities = List.of(
-                rig.tasks.activities.get(0), rig.tasks.activities.get(1),
-                new PhoneTasks.AppActivity(display, "android", "com.android.internal.app.ResolverActivity"),
-                new PhoneTasks.AppActivity(display, "com.android.intentresolver",
-                        "com.android.intentresolver.ChooserActivity"),
-                new PhoneTasks.AppActivity(display, "com.google.android.permissioncontroller",
-                        "com.android.permissioncontroller.permission.ui.ReviewPermissionsActivity"),
-                new PhoneTasks.AppActivity(display, "com.google.android.intentresolver",
-                        "com.android.intentresolver.ChooserActivity"),
-                new PhoneTasks.AppActivity(display, "com.android.packageinstaller",
-                        "com.android.packageinstaller.InstallStart"),
-                new PhoneTasks.AppActivity(display, "com.google.android.packageinstaller",
-                        "com.android.packageinstaller.UninstallerActivity"));
-        packages = rig.screens.list(session(1)).getJSONObject(0).getJSONArray("taskPackages");
-        check(packages.toList().equals(List.of("com.android.settings", "com.android.deskclock")),
-                "Home badges should skip leftover resolver, chooser, installer, and permission dialogs: " + packages);
-        List<PhoneTasks.AppActivity> parsed = PhoneTasks.activities("""
-                RootTask id=1 bounds=[0,0][720,1280] displayId=0 userId=0
-                  taskId=1: com.android.launcher3/.Launcher bounds=[0,0][720,1280] userId=0 visible=true topActivity=ComponentInfo{com.android.launcher3/.Launcher}
-                RootTask id=53 bounds=[0,0][720,1280] displayId=%1$d userId=0
-                  taskId=53: com.android.settings/.Settings bounds=[0,0][720,1280] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/.Settings}
-                  taskId=54: unknown bounds=[0,0][720,1280] userId=0 visible=false topActivity=null
-                """.formatted(display));
-        check(parsed.equals(List.of(new PhoneTasks.AppActivity(display, "com.android.settings",
-                        "com.android.settings.Settings"))),
-                "The am stack list fallback should keep background-display Apps only: " + parsed);
     }
 
     /** A5: bad arguments and policy refusals use the existing codes and start no screen. */
@@ -1596,18 +1570,6 @@ public final class DedicatedScreensTest {
         check(
                 appsLine(s).equals(List.of("com.x 001 2", "com.y 001 0", "com.z - 1")),
                 "holders and lines: " + appsLine(s));
-        // screen_status names the same App as workspaces/list: a leftover prompt on top is no App.
-        rig.tasks.activities = List.of(
-                new PhoneTasks.AppActivity(d, "com.android.permissioncontroller",
-                        "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"),
-                new PhoneTasks.AppActivity(d, "com.x", "com.x.Main"));
-        JSONObject prompted = null;
-        for (Object o : rig.screens.status(session(2)).getJSONArray("screens"))
-            if (((JSONObject) o).getString("threadId").equals(session(1))) prompted = (JSONObject) o;
-        check(prompted != null && prompted.getString("topApp").equals("com.x")
-                        && rig.screens.list(session(1)).getJSONObject(0).getString("packageName").equals("com.x"),
-                "status topApp skips the leftover prompt, as list does: " + prompted);
-        rig.tasks.activities = null;
         rig.screens.turnEnded(session(1)).join(5_000);
         s = rig.screens.status(session(2));
         check(

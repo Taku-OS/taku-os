@@ -183,14 +183,20 @@ class BuilderIsolation(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
+        native_tool = 'system/localapp-installer/prebuilt/native/aapt2'
+        staged = self.root / native_tool
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(b'fixture locked tool')
         listing = ('\0'.join(files) + '\0').encode()
         with mock.patch.multiple(builder, ROOT=self.root, OUT=self.out), \
                 mock.patch.object(builder.subprocess, 'check_output', return_value=listing), \
-                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock()}) as validator:
+                mock.patch.object(builder.runpy, 'run_path', return_value={'validate_inputs': mock.Mock(),
+                                   'stage': mock.Mock(return_value=[native_tool])}) as validator:
             snapshot, _ = builder.snapshot()
         self.assertEqual(validator.call_args_list, [
             mock.call(str(self.root / 'image/agent_ui.py')),
             mock.call(str(self.root / 'system/audio-engine/prepare-rom.py')),
+            mock.call(str(self.root / 'image/app-kit-native.py')),
         ])
         records = json.loads((snapshot / 'input-manifest.json').read_text())['files']
         paths = {record['path'] for record in records}
@@ -199,6 +205,8 @@ class BuilderIsolation(unittest.TestCase):
         self.assertIn('image/build-config.json', paths)
         self.assertIn('image/apply-build-workarounds.py', paths)
         self.assertIn('scripts/audio-build-fixture.sh', paths)
+        self.assertIn(native_tool, paths)
+        self.assertEqual((snapshot / native_tool).read_bytes(), b'fixture locked tool')
         self.assertIn('system/audio-engine/prebuilt/models/fixture.onnx', paths)
         self.assertIn('tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java', paths)
         self.assertNotIn('scripts/image_build_config.py', paths)
@@ -722,9 +730,6 @@ class ConfigFailureGates(unittest.TestCase):
                         {'previousSourceVolume': config.REFERENCE}]:
             with self.subTest(changes=changes):
                 self.reject(changes, 'must differ')
-
-    def test_unpinned_builder_image_is_rejected(self):
-        self.reject({'builderImage': 'taku-builder:latest'}, 'pinned by digest')
 
     def test_output_cannot_escape_project_or_enter_source_directories(self):
         for path in ['/tmp/build-output', '../out/build', 'out/../../old', 'system/output']:

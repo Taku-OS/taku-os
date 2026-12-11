@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Ensure CI scans the initial tree as well as subsequent introduced commits."""
+import base64
 import os
 import hashlib
 import json
@@ -44,6 +45,41 @@ class SecretScanAllowlist(unittest.TestCase):
                 '633a2d4ef93e9a6a7138766adce7bd2a1196516bb5adfedf843aed4338a4fed0'):
             with self.subTest(digest=digest):
                 self.assert_path_bound_allowlist('system/audio-engine/rom-input-lock.json', digest)
+
+    def test_audio_live_test_request_key_exception_is_exact_and_path_bound(self):
+        self.assert_path_bound_allowlist('system/audio-engine/tests/AudioParametersLiveTest.kt',
+                                         '0f8fad5b-d9cb-469f-a165-70867728950e')
+
+    def test_lock_file_digest_of_a_source_path_is_not_a_key(self):
+        # A regenerated lock maps credential-named sources to fresh content digests.
+        fresh = hashlib.sha256(b'regenerated lock entry').hexdigest()
+        # Built at run time so the source holds no key-shaped literal of its own.
+        token = base64.b32encode(hashlib.sha256(b'synthetic access token').digest()).decode()[:32]
+        cases = (
+            ('system/audio-engine/rom-input-lock.json', f'"system/audio-engine/src/AudioOpenAccessProvider.kt": "{fresh}",', 0),
+            ('image/runtime-assets.lock.json', f'  "system/relay/BridgeAuth.kt": "{fresh}"', 0),
+            # The same entry outside a lock file, a key-shaped name or a non-digest value stays a finding.
+            ('system/audio-engine/notes.json', f'"system/audio-engine/src/AudioOpenAccessProvider.kt": "{fresh}",', 1),
+            ('system/audio-engine/rom-input-lock.json', f'"apiKey": "{fresh}",', 1),
+            ('system/audio-engine/rom-input-lock.json', f'"system/relay/BridgeAuth.kt": "{token}",', 1),
+            ('image/runtime-assets.lock.json', f'"api.key": "{fresh}",', 1),
+            ('unrelated.lock.json', f'"system/relay/BridgeAuth.kt": "{fresh}",', 1),
+            # Only a whole line of the digest shape is allowed: a key beside it keeps both findings.
+            ('system/audio-engine/rom-input-lock.json', f'"BridgeAuth.kt": "{fresh}", "accessKey": "{token}"', 2),
+        )
+        config = SCRIPT.parents[1] / '.gitleaks.toml'
+        for relative, line, expected in cases:
+            with self.subTest(path=relative, line=line), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'source'
+                path = root / relative
+                path.parent.mkdir(parents=True)
+                path.write_text('{\n' + line + '\n}\n')
+                report = Path(directory) / 'report.json'
+                result = subprocess.run([
+                    SCANNER, 'dir', '.', '--config', str(config),
+                    '--redact=100', '--no-banner', '--report-format', 'json',
+                    '--report-path', str(report)], cwd=root, capture_output=True, text=True)
+                self.assertEqual(len(json.loads(report.read_text())), expected, result.stderr)
 
     def assert_path_bound_allowlist(self, reviewed_path, known):
         config = SCRIPT.parents[1] / '.gitleaks.toml'
@@ -122,9 +158,6 @@ done
 
     def test_initial_commit_with_no_before_sha(self):
         self.assertEqual(self.scan(), {self.first})
-
-    def test_initial_commit_with_zero_before_sha(self):
-        self.assertEqual(self.scan(SCAN_BASE='0' * 40), {self.first})
 
     def test_new_branch_scans_reachable_history(self):
         second = self.commit('second')

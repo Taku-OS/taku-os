@@ -1,4 +1,4 @@
 #!/system/bin/sh
 # Fixed entry point: the broker passes the validated screen through stdin.
 export CLASSPATH=/system_ext/framework/agentos-task-broker.jar
-exec /system/bin/app_process /system/bin org.agentos.lab.PhoneUiInspector
+exec /system/bin/app_process /system/bin org.agentos.lab.AndroidUiAccess

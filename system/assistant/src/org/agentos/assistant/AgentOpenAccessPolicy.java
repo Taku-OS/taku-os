@@ -36,6 +36,7 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
+                || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
@@ -46,9 +47,13 @@ public final class AgentOpenAccessPolicy {
         return denial(method, false, allowed);
     }
 
-    public static String denial(String method, boolean trustedCaller, Predicate<String> allowed) {
-        // Workspace leases are not bound to third-party UIDs. A scope grant cannot expose them.
-        if (TRUSTED_WORKSPACES.contains(method)) return trustedCaller ? null : "WORKSPACE_PERMISSION_DENIED";
+    public static String denial(String method, boolean trusted, Predicate<String> allowed) {
+        // Workspace leases and shared conversation stores have no third-party UID ownership.
+        if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
+        if (method.startsWith("panels/") || method.startsWith("card-view/") ||
+                method.startsWith("matter/") || method.equals("reply/read")) {
+            return trusted ? null : "PERMISSION_DENIED";
+        }
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 }

@@ -15,7 +15,7 @@ hal_client_domain(taku_ui_inspect, hal_graphics_allocator)
 gpu_sphal_use(taku_ui_inspect)
 allow appdomain taku_ui_inspect:binder { call transfer };
 allow taku_ui_inspect appdomain:binder transfer;
-allow taku_ui_inspect { accessibility_service display_service }:service_manager find;
+allow taku_ui_inspect { accessibility_service display_service input_service }:service_manager find;
 
 allow taku_ui_inspect { zygote_exec shell_exec system_file }:file { rx_file_perms execute_no_trans };
 allow taku_ui_inspect system_file:dir r_dir_perms;

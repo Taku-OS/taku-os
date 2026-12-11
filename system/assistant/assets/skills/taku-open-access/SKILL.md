@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -26,6 +26,17 @@ taku_call() {
 ```
 
 Check the JSON in `Bundle.result` for `ok` before using `result`. Error shape varies by provider (`code,message` or `error`). If a mutation's reply is lost, read back state or the receipt before retrying. Root, system and ADB shell (UID 0/1000/2000) and trusted platform-signed components pass the ordinary app permission check. Operation-specific user, state and caller requirements still apply. Where App Permission Center policy applies, ordinary third-party apps use `$Q` (default `deny`). App callers may need the provider authorities in manifest `<queries>`. See [Taku system AI settings](../taku-system-ai-settings/SKILL.md) for permissions, model routing, usage and Jev settings, and [Taku Island](../taku-island/SKILL.md) for the SystemUI interface.
+
+Local app installation under `org.agentos.localapp.*` uses the same installer for root
+(UID 0), the system Agent (UID 1000), ADB shell (UID 2000), and platform-signed components.
+Each request still requires approval for the exact APK. Ordinary apps are denied with
+`SecurityException: Untrusted installer caller`; `LocalAppCli` exits 1 on rejection.
+Check access with `content call --uri content://org.agentos.localinstaller --method check`.
+Submit an aligned unsigned APK with
+`CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli /data/local/tmp/app.apk`.
+The framework rejects direct `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
+use the shared installer above to preserve signing, policy validation, and approval.
 
 ### Open-access permission boundary
 
@@ -599,6 +610,12 @@ taku_call "$D" reply/read '{"threadId":"THREAD_UUID","turnId":"TURN_ID","replyId
 
 `reply/read` takes required string `threadId,turnId` and optional `replyId`. Lists at most 32 summaries with up to 4,000 readable characters each; use the returned ID for the full typed component view, provenance, readable text and lifecycle. Invalid fields return `INVALID_ARGUMENT`; missing objects return `THREAD_UNAVAILABLE/TURN_UNAVAILABLE/REPLY_UNAVAILABLE`. Lifecycle: streaming, sealed, completed, failed, interrupted. Sealed awaits native success; failed/interrupted replies may retain valid partial content. Presentation does not prove external side effects.
 
+Preset replies (the model's single `preset` record: flight, hotel_list, weather, order_item, smart_home, list) read like any other card. `card.request.blocks` holds one block with `kind:"preset"`, `config.preset`, the lead-in sentence as `text` and the preset's facts as `data`; `config.fallbackFrom` names a requested preset whose data did not fit and was shown as `list`. A preset the user picks from (hotel_list, order_item options, list) also has an ordinary `choices` block `<presetBlockId>-choice` whose items mirror the data's `id` and title/label. Select with `card-view/apply` `{"kind":"selection","id":"<presetBlockId>-choice","itemIds":["ITEM_ID"]}`; with no selection, the GUI's buttons send the item the card shows first (`recommended`, `selected`, else the first). A `checklist` is the exception: its `<presetBlockId>-choice` block has `config.multi:true`, each item's `value` is `{"type":"boolean","value":<done>}`, and its selection is the set of ticked rows. It starts as the items the data marks `done` (also what `card-view/read` returns before any change), the user ticks and unticks rows on the card, and `card-view/apply` `{"kind":"selection","id":"<presetBlockId>-choice","itemIds":[...]}` sets the whole ticked set (`[]` unticks everything). Continuing a Panel keeps the user's ticks for a kept module ID, so a later `done` change in the data does not override a tick the user made. Smart-home switches and levels, music play state and price-alert marks show state only; changing them goes through the card's buttons. Buttons are the reply's declared actions; a `matter/dispatch` caller passes the chosen item itself in `values`, e.g. `{"<presetBlockId>-choice":["ITEM_ID"]}`. `readableText` lists the data's text. The card's light or dark look is chosen by where it is shown (chat appearance, Panel, Feed) and is not part of the data. A `mode:"panel"` reply may hold up to six preset modules (at most 8 blocks in all): each module's block also carries `config.span` (`full` or `half`; half only for weather, checklist, music and vehicle_status) and `config.actions`, the IDs of its own buttons; the page lays them out in that order, pairing adjacent half modules. Continuing a Panel keeps a module's place and selections when its block ID is kept. Feed cards (`taku-feed-1`) may also be one preset component with its Buttons as children. Images are an https source URL, `taku-media://attachment/<id>` (a sent image's composer-attachments file ID), `taku-media://crop/<sha256>` or `taku-media://cache/<sha256>`, `taku-media://app-icon/<packageName>` (the launcher icon of an app installed on the phone, used for brand and app logos), or a bundled `asset:feed/...` path.
+
+Composed replies (no preset) are ordinary `block`/`item`/`action` records. When the model sends no `element` records, the broker lays the card out itself, node for node as the app's own template: a root `Card` bound to `/data/title` and `/data/summary`, one widget per block in block order (`block-<id>`: text → `Column` holding `block-<id>-title` and `block-<id>-text` `Text`, metric → `Metric` or `TimeDisplay` for instant/duration values, collection/timeline/sources → `Collection` with that `role`, choices → `ChoiceGroup`, input → `Field`, route → `RouteView`, media → `MediaSurface`, progress → `Progress`, overlay → `Overlay`; a metric with `config.size` and `config.group` holds its group's later blocks as children with `expanded` bound to `/ui/views/<group>/expanded`), then a `Row` `actions` of `action-<id>` `Button`s whose press sends the declared reply with every choices block's selection. A reply that writes its own `element` records shows exactly those once they show every block and every action (the same coverage `done` requires); until then the snapshot keeps the automatic layout, so a reply that streams its blocks before its elements never shrinks to an empty `Card`, and if they still do not cover the card at `done` the sealed card keeps the automatic layout (the model's elements are not published). A composed card has no colour of its own: it is drawn on the standard card surface, and a `scene` field (or any colour) on `begin` or `card` is refused with `INVALID_REPLY_RECORD`. A composed block's or item's `image` takes the same image references as a preset (below). Before writing its own `element` records the model reads the layout rules with the read-only `taku_phone` tool `card_layout_guide` (no arguments; returns the element, binding, button and editable-control rules and the component catalog of the installed reply contract, or `REPLY_CONTRACT_UNAVAILABLE`).
+
+Card images come only from real sources. The `taku_phone` tool `crop_card_image {box:[x,y,width,height],packageName?}` takes a fresh frame of the thread's background screen and cuts a picture shown whole on it (same 720×1280 coordinates as `tap`; at least 24×24; `IMAGE_NOT_WHOLE_ON_SCREEN`, `IMAGE_BOX_TOO_SMALL`, `INVALID_IMAGE_BOX`) into a JPEG of at most 512 px, returning `{image:"taku-media://crop/<sha256>"}`. `fetch_card_image {pageUrl,entity,imageUrl?}` reads the public https page the facts came from and fetches `imageUrl` only when that page carries it, otherwise the page's `og:image`/`twitter:image` (`PAGE_HAS_NO_IMAGE`); it refuses non-https, non-443, credential and private-network hosts (`INVALID_IMAGE_URL`, `PRIVATE_IMAGE_HOST`), pages over 2 MB and images over 8 MB, re-encodes the image as a JPEG of at most 1024 px and caches it for 30 days with its source page, returning `{image:"taku-media://cache/<sha256>",source,pageUrl}`. Both are read-only phone operations. Fetching is on by default and is the setting Taku AI settings → Chat appearance → Photos in cards: `settings --user 0 get|put secure taku_card_image_fetch` (`0` off, `1` or unset on); off, the tool returns `IMAGE_FETCH_DISABLED`. The stored JPEGs are files under `/data/local/agentos/runtime/card-media/{crop,cache}/`, served to apps by the agent gateway (`content://org.agentos.assistant.agent-gateway/media/<kind>/<sha256>`). App icons are drawn on request by the gateway (`…/app-icon/<packageName>`, a 96 px PNG); a package that is not installed fails like any missing image and the card shows its letter placeholder.
+
 ## Background workspace App access
 
 Taku BScreen, Taku AI → Background workspaces (`/workspaces`), and the live viewer use the same broker. Access requires the unlocked owner and follows the app permission policy. Other users get `USER_UNAVAILABLE`. A locked owner gets `USER_LOCKED`. Discover leases and accepted policy ranges before making changes.
@@ -964,7 +981,7 @@ node system/agent-app/modules/taku-home/scripts/read-feed-events.mjs --serial "$
 
 `feed/list` returns `cards,pins,removed,eventCursor`. If loaded with no visible cards or pins, `emptyState` describes the Ask Taku invitation (`type,app,title,message,action`); null during load/error or with content. The invitation has no card ID and opens text without sending or recording. Retry load with `feed/load-more`. `feed/ask-taku` pre-fills the composer. `feed/ask-taku` and `feed/reset` require `taku.root` for ordinary third-party callers (trusted callers retain full access). Remove persists until restore, replacement or reset; reset preserves event history and UUID.
 
-`feed/generate` takes exactly one `prompt` or full `card`. Prompts use the Magpie `agent-ui.text` route; imported cards make no model call. Generation stores a new card first, returns `id,replaced:false` and the model route when relevant, and executes no card actions. Repeating generates another card. Limits: 96,000 UTF-8 bytes per request, 16,000 UTF-16 units per prompt, 96 body elements. Errors include `INVALID_SPEC`, `INVALID_MODEL_OUTPUT`, `RUNTIME_UNAVAILABLE`, `RUNTIME_TIMEOUT`, `RUNTIME_LOST`, `BUSY`, `STATE_WRITE_FAILED`. Check `feed/list` after lost replies. The host can run `node system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs --serial SERIAL --prompt TEXT` or `--json-file FILE`; optional `--adb PATH`.
+`feed/generate` takes exactly one `prompt` or full `card`. Prompts use the Magpie `agent-ui.text` route; imported cards make no model call. Generation stores a new card first, returns `id,replaced:false` and the model route when relevant, and executes no card actions. Repeating generates another card. Limits: 96,000 UTF-8 bytes per request, 16,000 UTF-16 units per prompt, 96 body elements. Errors include `INVALID_SPEC`, `INVALID_MODEL_OUTPUT`, `RUNTIME_UNAVAILABLE`, `MODEL_GATEWAY_NOT_READY`, `MODEL_GATEWAY_INVALID`, `RUNTIME_TIMEOUT`, `RUNTIME_LOST`, `BUSY`, `STATE_WRITE_FAILED`. The two `MODEL_GATEWAY_*` errors identify a missing/unreadable or malformed device-local gateway credential; the matching Magpie wrapper, authenticated gate and network guards must be installed and running. Updating only the APK/broker on an old image does not supply these components. Do not disable authentication or import desktop credentials. Check `feed/list` after lost replies. The host can run `node system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs --serial SERIAL --prompt TEXT` or `--json-file FILE`; optional `--adb PATH`.
 
 Read events after publication to receive choices. Finite replay ends with a checkpoint. `after` excludes a cursor (default `0`); `now` starts at the opening head; `follow=1` replays then waits. Use a quoted URI and URI-encode filter values. Up to 128 repeated `cardId` values or one literal `cardIdPrefix`, not both. Filters: `origin=gui|agent`, `op=action|publish|generate|remove|restore|pin|unpin|reorder-pins|retract|reset`. Invalid cursor, unknown/duplicate scalar fields, or URI over 16 KiB fails. Filters do not enforce ownership.
 
@@ -1078,6 +1095,8 @@ am start -n org.taku.widgets/.WidgetActionActivity -a org.taku.widgets.command.c
 `widgets/providers` lists component, label, spans/minimums, resize axes and configuration activity. Add may open Android binding/configuration and return `status:"pending-user-configuration"`. Read persisted `widgets/list.pending`; use `widgets/resume {appWidgetId}` or `widgets/cancel {appWidgetId}`. Cancel frees a pending ID. Resuming an already placed widget returns added; cancel returns already-added and preserves it. Reconfigure cancel preserves its existing binding. Remove releases the ID without uninstalling. Add can append a page; resize/move reflow overflow. Host spans 1–4 columns/1–6 rows and obey provider limits; invalid moves leave placement intact.
 
 `widgets/content` reads the hosted view's text, descriptions, visibility, enabled state and click paths. Read immediately before `widgets/action`, which clicks the current path through the provider's own PendingIntent. A bitmap with no description reports `IMAGE_HAS_NO_SEMANTIC_DESCRIPTION`; collection rows exist only as instantiated and upstream private data needs its provider API. Errors: `PROVIDER_NOT_FOUND`, `NOT_FOUND`, `PROVIDER_UNAVAILABLE`, `NOT_BOUND`, `NOT_CONFIGURABLE`, `NOT_RESIZABLE`, `SIZE_TOO_SMALL`, `SIZE_TOO_LARGE`, `ACTION_UNAVAILABLE`, `INVALID_ARGUMENT`, `STATE_WRITE_FAILED`, `TIMEOUT`. Android diagnostic: `dumpsys appwidget`.
+
+For a visible Taku Music Video Window, `widgets/content` may also return `inlineTransport` with the path `inline/toggle`. Pass that path to `widgets/action` to control its official embedded player. The preview and transport state alone do not establish that a provider delivered moving video. Video Window accepts YouTube Music only, and each source is exclusive across widget styles. Trusted callers can add and configure Glass Vinyl and Video Window directly with an optional `source` of `spotify` or `youtube_music`. When YouTube Music withholds its MV ID, Video Window looks up an official embeddable match. Use `widgets/link-mv` with a videoId or url to set or correct the link. See the **taku-music-widgets** skill for shelf and placement commands.
 
 Clock `get` returns device timezone/epoch, time to next local midnight, next alarm (null if absent) and active media state. Clock commands: `clock,alarms,calendar,music,play-pause,previous,next`. If a reply has `effect:"activity-launch-required"`, execute returned `agentCommand`; this is the same foreground action as a widget tap. Previous/next without a session report `NO_MEDIA_SESSION`. Missing handlers report `NO_CLOCK_APPLICATION`, `NO_ALARM_APPLICATION`, `NO_CALENDAR_APPLICATION`, `NO_MUSIC_APPLICATION`; unknown commands report `INVALID_ARGUMENT`. Legacy `widgets/media` and `widgets/alarms` forward here.
 
@@ -1297,9 +1316,24 @@ taku_call "$A" gesture/event '{"action":"prepare","id":"my-gesture-001","source"
 taku_call "$A" gesture/activate '{"id":"my-gesture-001"}'
 ```
 
+### TikTok character try-on
+
+When the user asks to become the character or try on the outfit they are pointing to in TikTok, open the native confirmation. This applies to natural-language requests such as “Change me to this character”, “Turn me into this character”, “Help me put on this outfit”, or “帮我换成这个角色”. The user can invoke Taku by holding the bottom navigation handle on the video, waiting for the listening cue, speaking, and releasing, or by double-tapping on the video and sending the request from the opened input.
+
+Read `assistant/get` first. Use `assistant/character-request` only when `characterReference` is present and its `sourcePackage` is TikTok (`com.zhiliaoapp.musically` or `com.ss.android.ugc.trill`). This reference comes from the real system invocation on the user's screen. If the reference is absent or the request returns `NO_FRESH_REFERENCE`, ask the user to invoke Taku again from the video. A screenshot attachment or a synthetic gesture cannot supply this reference.
+
+```sh
+taku_call "$A" assistant/get
+taku_call "$A" assistant/character-request '{}'
+```
+
+Send an empty JSON object unless a short label is useful. The only supported field is `label`, an optional string of up to 60 characters (the displayed label is limited to 48). A successful request returns `phase:"confirming"`, `requestId`, `sourcePackage`, `label` and `message`. On that response, stop and wait for the user to tap **Try on** or **Not now** on the card. The request itself only opens the confirmation. It does not open the camera or start a model session. If the call returns `BUSY`, leave the existing confirmation in place. On `CHARACTER_UNAVAILABLE`, explain the returned reason.
+
+`assistant/get.characterReference` exposes only the source, input mode and expiry. `characterTryOn` exposes `requestId`, `phase`, `label` and `message`. Only the user's **Try on** selection hands the reference to Taku Try-On, which can open the front camera and start a billable model session. Direct `assistant/character-confirm` calls return `USER_CONFIRMATION_REQUIRED`, and the Island command also requires the user to confirm through the card. A trusted Taku caller, system, root or ADB shell can call `assistant/character-cancel` with the current 32-character lowercase hexadecimal `requestId`. A cancel for a replaced request returns `STALE_REQUEST`. An expired reference cannot start a preview.
+
 ### Open-access boundary and request behavior
 
-Audio, Feed events, widget actions, alarms/media and voice can expose personal data or act on the device. Check the per-provider permission policy and Android runtime restrictions. Gesture IDs only sequence operations. SystemUI supplies the native island; `listeningHeaderHost:"unavailable"` means its ROM provider is absent. Use `cmd statusbar island state` for renderer/native readiness, visible text and suggestion count, and `cmd statusbar island action 'KEY' '{"id":"ID"}'` for the same action as a card tap.
+Audio, Feed events, widget actions, alarms/media and voice can expose personal data or act on the device. Check the per-provider permission policy and Android runtime restrictions. Gesture IDs only sequence operations. SystemUI supplies the native island; `listeningHeaderHost:"unavailable"` means its ROM provider is absent. Use `cmd statusbar island state` for renderer/native readiness, visible text and suggestion count, and `cmd statusbar island action 'KEY' '{"id":"ID"}'` for card actions that allow Agent access.
 
 ## Lock screen
 
@@ -1514,6 +1548,43 @@ only run them when the user asked. If SystemUI could not register the `lockscree
 `cmd statusbar taku-lockscreen`.
 
 AI actions on notification buttons run through [Notification AI actions](#notification-ai-actions).
+
+### Optional TikTok LIVE outfit preview
+
+The Observer controls are trusted-only (UID 0/1000/2000, self, or platform-signed).
+Ordinary applications get `SecurityException("permission_denied")` even with
+`taku.control` or `taku.root`, because the LIVE session is global, not caller-owned.
+
+Read `content://org.agentos.shopping.api` method `status` for consent switches,
+connection, current LIVE eligibility and preparation state. `configure` only
+changes the actual boolean switches `enabled`, `classification` and `vision`.
+Call `tryOn` after the user's explicit request. It uses the verified current
+LIVE reference and the saved Outfit provider. Recognition and model usage may be
+billable. Use `retry` only after a new explicit user request.
+`select` opens the frozen-frame picker, or accepts paired integer `x` and
+`y` from 0 to 1000 for a point on that frame. `cancel` releases active preparation or
+an open confirmation. It returns `no_active_attempt` when neither exists and leaves an
+invitation visible. `runtime_busy` means the command was still queued and did not run.
+See the setup guide for command results and fixed error codes.
+
+For a running preview, `content://org.taku.tryon.api`
+methods `minimize` and `expand` restore the existing preview without starting
+a model. Use `status.position` for its bounds. The Observer reports
+`phase=preview_active` and withdraws automatic invitations while it is open.
+Verified TikTok LIVE detail surfaces still require the native room anchors.
+
+Use `status.visionAttemptedThisVisit` and `status.reminderShownThisVisit` to
+inspect visit deduplication. A confirmed exit followed by reentry permits a new
+judgment subject to the global 60-second intervals. Product changes and temporary
+unreadable windows preserve the visit.
+
+XMax needs the separate fal matting credential. Read only `mattingKeyConfigured`,
+`status.code` and `diagnostics`; `reference_matting_failed` and
+`reference_matting_timeout` are pre-camera errors. A recognized XMax business
+rejection can include `rtc.providerApiCode` alongside `providerStep` and
+`providerHttpStatus`. Code `46017` means insufficient balance.
+
+See the [Observer setup and device checks](../../../../shopping-observer/README.md).
 
 ## Location arrival events
 
@@ -1834,3 +1905,15 @@ the state, ask the user to verify it. After preparing the ride, call
 `taku_phone.handoff_for_review({title,summary})` to keep the same Uber
 screen and draft for user control. The user verifies the live quote and
 performs the final reservation and any payment in Uber.
+
+## Shared card access boundary
+
+`panels/*`, `card-view/*`, `matter/*` and `reply/read` on Assistant open access,
+all `feed/*` calls and `/events` streams on `org.agentos.agent.home-feed`, and
+`navigation` on `org.agentos.agent.panel-navigation` are trusted-only. UID 0,
+1000, 2000 and platform-signed components retain the existing commands and shared
+GUI state. Ordinary third-party apps receive `PERMISSION_DENIED` even with
+`taku.control` or `taku.root`: these resources have no per-UID ownership model.
+The denial occurs before parsing the request or clearing Binder identity.
+
+Home Assistant (`org.agentos.agent.home-assistant`) methods require UID 0/1000/2000 or platform-signature trust. Ordinary app scope grants do not authorize shared Home session reads or actions. Character confirmation requires the visible user action; its API returns `USER_CONFIRMATION_REQUIRED`.

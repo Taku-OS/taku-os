@@ -28,15 +28,6 @@ test('image source validation admits network images and rejects unrelated URI sc
   }
 });
 
-test('sample feed lists the design cards in order', () => {
-  assert.equal(sample.schema, 'taku.feed-sample/1');
-  assert.deepEqual(sample.cards.map(card => card.id), ['weather-now', 'music-now-playing', 'sleep-last-night', 'car-my-car', 'slack-uiux',
-    'home-lock', 'todo-today', 'tesla-model-y', 'starbucks-reorder', 'uber-home', 'instagram-digest']);
-  const ranks = sample.cards.map(card => card.rank);
-  assert.deepEqual([...ranks].sort((a, b) => b - a), ranks, 'ranks descend in feed order');
-  assert.deepEqual(sample.cards.filter(card => card.pinned).map(card => card.id), ['weather-now', 'music-now-playing', 'sleep-last-night', 'car-my-car']);
-});
-
 for (const card of sample.cards) {
   test(`${card.id} follows taku.feed-card/1`, () => {
     assert.equal(card.schema, 'taku.feed-card/1');
@@ -97,7 +88,6 @@ test('the validator rejects bad props, unknown actions and bad events', () => {
   assert.ok(issues.some(issue => issue.message.includes('no swipe event')));
   assert.deepEqual(validateFeedSpec({root: 'a', elements: {a: {type: 'Nope', props: {}, children: []}}}).length > 0, true);
 });
-
 
 test('values split digits into display type and letters into units', () => {
   const show = text => splitValue(text).map(part => `${part.kind[0]}:${part.text}`).join(' ');

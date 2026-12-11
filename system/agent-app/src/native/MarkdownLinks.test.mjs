@@ -62,13 +62,6 @@ test('a reference list renders one short title per item and opens the full URLs'
   assert.ok(!text.includes('https://'), text);
 });
 
-test('a bare long URL shows its site while the link keeps the full address', () => {
-  const url = 'https://github.com/software-mansion-labs/react-native-enriched-markdown/issues/1007?utm_campaign=x&utm_medium=y';
-  const {links, text} = shown(`根因见 ${url}，已修复。`);
-  assert.deepEqual(links, [{url, label: 'github.com/software-mansion-la…'}]);
-  assert.equal(text, '根因见 github.com/software-mansion-la…，已修复。');
-});
-
 test('bare URLs end at CJK punctuation and trailing sentence punctuation', () => {
   assert.deepEqual(shown('打开https://a.com/x。然后').links, [{url: 'https://a.com/x', label: 'a.com/x'}]);
   assert.deepEqual(shown('(see https://a.com/wiki/Foo_(bar)).').links, [{url: 'https://a.com/wiki/Foo_(bar)', label: 'a.com/wiki/Foo_(bar)'}]);

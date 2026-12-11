@@ -3,12 +3,7 @@
 import argparse, hashlib, json, pathlib, subprocess, sys, tempfile, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-lock = json.loads((ROOT / 'image/runtime-assets.lock.json').read_text())
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--asset', action='append', choices=[item['path'] for item in lock['assets']])
-args = parser.parse_args()
-cache = ROOT / 'out/image-fetch'
-cache.mkdir(parents=True, exist_ok=True)
+
 
 def verified(path, item):
     if not path.is_file() or path.stat().st_size != item['bytes']:
@@ -19,13 +14,16 @@ def verified(path, item):
             digest.update(chunk)
     return digest.hexdigest() == item['sha256']
 
-for item in lock['assets']:
-    if args.asset and item['path'] not in args.asset:
-        continue
-    dest = ROOT / item['path']
-    if verified(dest, item):
-        print('Verified cached asset:', item['path'])
-        continue
+
+def fetch_asset(root, item, cache_roots=()):
+    dest = root / item['path']
+    for directory in (root, *cache_roots):
+        candidate = pathlib.Path(directory) / item['path']
+        if verified(candidate, item):
+            print('Verified cached asset:', item['path'])
+            return candidate
+    cache = root / 'out/image-fetch'
+    cache.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:
         temporary = pathlib.Path(tmp.name)
     try:
@@ -51,17 +49,50 @@ for item in lock['assets']:
     finally:
         temporary.unlink(missing_ok=True)
     print('Fetched and verified asset:', item['path'])
+    return dest
 
-# The preinstalled FlClash keeps its upstream signature; stage its JNI for a read-only install.
-flclash = ROOT / 'adapters/network-client/prepare-rom.py'
-if flclash.is_file() and any(item['path'].startswith('adapters/network-client/downloads/') and
-                             (not args.asset or item['path'] in args.asset) for item in lock['assets']):
-    subprocess.run([sys.executable, str(flclash)], check=True)
 
-if not args.asset:
-    # Imported here: `--asset` fetches run without the rest of the scripts directory.
-    from codex_prebuilt import stage
-    for name in stage(ROOT, lock['assets']):
-        print('Unpacked verified Codex binary:', name)
-    subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-markdown.py')], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(['node', str(ROOT / 'system/agent-app/scripts/export-reply-contract.ts')], check=True)
+def fetch_app_kit_archive(root, archive, cache_roots=()):
+    release = archive['githubRelease']
+    name = release['asset']
+    item = {**archive, 'path': 'out/app-kit/' + name,
+            'url': f"https://github.com/{release['repo']}/releases/download/{release['tag']}/{name}"}
+    try:
+        return fetch_asset(root, item, cache_roots)
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"Could not fetch {release['tag']}/{name}. ARM64 snapshots require this release "
+                         "or a matching local archive (TAKU_APP_KIT_ARCHIVE).") from error
+
+
+def main():
+    lock = json.loads((ROOT / 'image/runtime-assets.lock.json').read_text())
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--asset', action='append', choices=[item['path'] for item in lock['assets']])
+    group.add_argument('--app-kit-archive', action='store_true',
+                       help='Prepare only the pinned ARM64 App Kit archive')
+    args = parser.parse_args()
+    if args.app_kit_archive:
+        toolchain = json.loads((ROOT / 'tooling/app-kit/toolchain.lock.json').read_text())
+        fetch_app_kit_archive(ROOT, toolchain['archive'])
+        return
+    for item in lock['assets']:
+        if not args.asset or item['path'] in args.asset:
+            fetch_asset(ROOT, item)
+
+    # The preinstalled FlClash keeps its upstream signature; stage its JNI for a read-only install.
+    flclash = ROOT / 'adapters/network-client/prepare-rom.py'
+    if flclash.is_file() and any(item['path'].startswith('adapters/network-client/downloads/') and
+                                 (not args.asset or item['path'] in args.asset) for item in lock['assets']):
+        subprocess.run([sys.executable, str(flclash)], check=True)
+
+    if not args.asset:
+        from codex_prebuilt import stage
+        for name in stage(ROOT, lock['assets']):
+            print('Unpacked verified Codex binary:', name)
+        subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-markdown.py')], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['node', str(ROOT / 'system/agent-app/scripts/export-reply-contract.ts')], check=True)
+
+
+if __name__ == '__main__':
+    main()

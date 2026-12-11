@@ -34,6 +34,7 @@ class HomeLayoutProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw FeedException("UNAVAILABLE", "provider not attached")
+      val music by lazy { org.agentos.agent.home.widgets.MusicWidgetClient(ctx, org.agentos.agent.home.TakuCallerAccess.isTrusted(ctx, callerUid)) }
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       if (method == "gestures/get") {
         val result = onMain { org.agentos.agent.home.ui.HomeGestureSession.snapshot() }
@@ -93,13 +94,14 @@ class HomeLayoutProvider : ContentProvider() {
         "widgets/content" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).content(p.getInt("appWidgetId")) }
         "widgets/action" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).action(p.getInt("appWidgetId"), p.getString("path")) }
         "widgets/list" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).instancesJson() }
-        "widgets/add" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).add(p.getString("provider"), p.optInt("page", 0), if (p.has("index")) p.getInt("index") else null, if (p.has("spanX")) p.getInt("spanX") else null, if (p.has("spanY")) p.getInt("spanY") else null) }
+        "widgets/add" -> music.execute { it.add(p.getString("provider"), p.optInt("page", 0), if (p.has("index")) p.getInt("index") else null, if (p.has("spanX")) p.getInt("spanX") else null, if (p.has("spanY")) p.getInt("spanY") else null, music, p) }
         "widgets/move" -> layout.move(null, null, p.getInt("page"), if (p.has("index")) p.getInt("index") else null, false, ORIGIN, p.getInt("appWidgetId"))
         "widgets/resize" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).resize(p.getInt("appWidgetId"), p.getInt("spanX"), p.getInt("spanY")) }
         "widgets/remove" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).remove(p.getInt("appWidgetId")) }
-        "widgets/configure" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).configure(p.getInt("appWidgetId")) }
+        "widgets/configure" -> music.execute { it.configure(p.getInt("appWidgetId"), music, p) }
+        "widgets/link-mv" -> music.call("link-mv", p)
         "widgets/cancel" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).cancel(p.getInt("appWidgetId")) }
-        "widgets/resume" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).resume(p.getInt("appWidgetId")) }
+        "widgets/resume" -> music.execute { it.resume(p.getInt("appWidgetId"), music) }
         "widgets/get" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).instancesJson() }
         "widgets/media" -> clockCommand(ctx, p.optString("command"))
         "widgets/alarms" -> clockCommand(ctx, "alarms")
@@ -139,7 +141,7 @@ class HomeLayoutProvider : ContentProvider() {
   }
 
   private fun onMain(block: () -> JSONObject): JSONObject =
-    org.agentos.agent.home.MainThread.call(onTimeout = { FeedException("TIMEOUT", "main thread busy") }, block = block)
+    org.agentos.agent.home.MainThread.mutate(block = block)
 
   override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
     throw UnsupportedOperationException("Use content call; see apps/list")

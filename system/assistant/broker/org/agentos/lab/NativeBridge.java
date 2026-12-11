@@ -120,6 +120,7 @@ final class NativeBridge {
   revokeTurnSwipe(thread, turn);
   state.computeIfAbsent(thread, key -> new JSONObject()).put("phoneStoppedTurnId", turn);
  }
+ private static final Map<JSONObject,ShortcutEngine.PreparedModelRun> shortcutCalls=new WeakHashMap<>();
  /** A policy change belongs to this running turn, never a later turn of the same thread. */
  static CompletableFuture<String> phonePolicyChanged(String thread){ try (CleanupWork.Held held2 = lock()) {
   JSONObject current=state.get(thread);String turn=current==null?"":current.optString("activeTurnId");
@@ -146,7 +147,7 @@ final class NativeBridge {
   try (CleanupWork.Held held5 = lock()) {
   if(started)return;
   PhoneNativeTools.clearActionReceipts();
-  WorkspaceExecutionRuntime.initialize();LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
+  WorkspaceExecutionRuntime.initialize();try{ShortcutEngineOnDevice.initialize();}catch(Exception unavailable){System.err.println("shortcut engine unavailable: "+unavailable.getMessage());}LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
   try{AudioConfigBridge.start();}catch(Exception unavailable){System.err.println("audio config bridge unavailable");}
   // Root and system keep a thread per connection (session streams stay open). Shell and apps,
   // which may only reach plugin operations, share small bounded pools so they can't exhaust the broker.
@@ -206,6 +207,8 @@ final class NativeBridge {
    case "pendingPhoneQuestions":answer=pendingPhoneQuestions();break;
    case "workspaces":answer=WorkspaceControl.control(input);break;
    case "workspaceLaunch":answer=WorkspaceLaunch.launch(input);break;
+   case "shortcuts":
+   case "recordings":answer=ShortcutEngineOnDevice.control(input);break;
    case "appPermissions":answer=AppPermissionPolicy.control(input,uid);break;
    case "sessionRemovals":answer=SessionRemovalRuntime.control(input);break;
    case "dedicatedScreensDebug":answer=dedicatedScreensDebug(uid,input);break;
@@ -263,6 +266,13 @@ final class NativeBridge {
     String code=failure instanceof IOException?failure.getMessage():null;
     if(code==null||!code.matches("[A-Z_]+"))code="UI_INSPECT_UNAVAILABLE";
     error.put("code",code).put("message",code);
+   }else if("shortcuts".equals(input.optString("op")) || "recordings".equals(input.optString("op"))){
+    String code=ShortcutEngine.normalizeErrorCode(failure);
+    error.put("code",code).put("message",code);
+    if(failure instanceof ShortcutFailure reasoned)error.put("reason",reasoned.getReason()).put("message",reasoned.getDetail());
+    if(failure instanceof ShortcutEngine.AmbiguousSelectorException ambiguous){
+     error.put("candidates",ShortcutMatcher.INSTANCE.candidatesToJson(ambiguous.getCandidates()));
+    }
    }else{
     error.put("message",publicError(failure));
     Throwable cause=failure;
@@ -532,6 +542,18 @@ final class NativeBridge {
     try{params=new JSONObject(params.toString());surf=PhoneSurf.prepare(params);surfCalls.put(params,surf);}
     catch(Exception invalid){server.nativeReply(event.get("id"),PhoneSurf.failure(invalid));return;}
    }
+   ShortcutEngine.PreparedModelRun preparedShortcut=null;
+   if(matchesTool(tool,"run_shortcut")){
+    try{
+     params=new JSONObject(params.toString());
+     JSONObject sargs=params.optJSONObject("arguments");
+     if(sargs==null)throw new IOException("INVALID_ARGUMENT");
+     preparedShortcut=ShortcutEngineOnDevice.shared().prepareModelRun(params.optString("threadId"),params.optString("turnId"),sargs);
+     shortcutCalls.put(params,preparedShortcut);
+    }catch(Exception invalid){
+     server.nativeReply(event.get("id"),ShortcutEngineOnDevice.modelToolFailure(ShortcutEngine.normalizeErrorCode(invalid)));return;
+    }
+   }
    boolean confirmation=matchesTool(tool,"confirm_action");
    if(matchesTool(tool,"ask_user") || confirmation) {
     PhoneGestures.releaseTurn(params.optString("threadId"),params.optString("turnId"));
@@ -545,10 +567,17 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||tool.endsWith("device_info")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(surf!=null)observation=!surf.request().action().write;
-   if(!observation&&mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;}
-   if(!observation&&hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),surf==null?PhoneNativeTools.rejected(params,"Wait for the user to handle the current confirmation before continuing phone operations"):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;}
+   if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(!observation&&mode.equals("readOnly")){
+    if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
+    server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
+   }
+   if(!observation&&hasPhoneQuestion(params.optString("threadId"))){
+    if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
+    server.nativeReply(event.get("id"),surf==null?(preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"Wait for the user to handle the current confirmation before continuing phone operations")):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;
+   }
    if(PhoneNativeTools.observedAction(params)){
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
@@ -556,6 +585,11 @@ final class NativeBridge {
    if(!observation&&mode.equals("ask")){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     if(surf!=null)surfCalls.put(visible,surf);
+    if(preparedShortcut!=null){
+     String boundAllocation=DedicatedScreensOnDevice.shared().describe(params.optString("threadId")).optString("allocationId");
+     visible.put("shortcutId",preparedShortcut.getShortcutId()).put("shortcutRevision",preparedShortcut.getRevision()).put("shortcutRequestId",preparedShortcut.getRequestId()).put("shortcutAllocationId",boundAllocation);
+     shortcutCalls.put(visible,preparedShortcut);
+    }
     queuePhoneCard(event.get("id"),"phone/action/requestApproval",visible);return;
    }
    executePhone(server,event.get("id"),params,false,inspectionDeadline);return;
@@ -565,6 +599,7 @@ final class NativeBridge {
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
+  if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
@@ -603,18 +638,41 @@ final class NativeBridge {
   if(!phoneTurnActive(params)){try{server.nativeReply(id,inactivePhoneTool(params,"This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
   boolean inspectTool=matchesTool(tool,"inspect_ui");
+  if(inspectTool&&phonePolicyChanges.containsKey(owner)){
+   try{server.nativeReply(id,WorkspaceInspection.toolFailure("PERMISSION_DENIED"));}catch(Exception ignored){}
+   return;
+  }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
   PhoneSurf.Prepared surf=surfCalls.remove(params);
-  boolean surfTool=matchesTool(params.optString("tool"),"surf");
-  boolean turnBound = surfTool || inspectTool || PhoneNativeTools.observedAction(params);
+  boolean surfTool=matchesTool(tool,"surf");
+  ShortcutEngine.PreparedModelRun preparedShortcut=shortcutCalls.remove(params);
+  boolean shortcutTool=matchesTool(tool,"run_shortcut");
+  boolean turnBound = surfTool || inspectTool || shortcutTool || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{
-    if(Thread.currentThread().isInterrupted())return;
-    if(inspectTool&&changes.isEmpty()){publishInspection(server,id,params,owner,inspectionDeadline);return;}
+    if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
+    if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
-    if(changes.isEmpty())result=surf==null?dispatch.run():PhoneSurf.execute(surf,approved);
-    else {StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):inspectTool?WorkspaceInspection.toolFailure("PERMISSION_DENIED",text.toString()):PhoneNativeTools.rejected(params,text.toString());}
+    if(changes.isEmpty()){
+     if(surf!=null)result=PhoneSurf.execute(surf,approved);
+     else if(preparedShortcut!=null){
+      if(approved){
+       String expectedAlloc=params.optString("shortcutAllocationId");
+       String liveAlloc=DedicatedScreensOnDevice.shared().describe(params.optString("threadId")).optString("allocationId");
+       if(!expectedAlloc.isEmpty()&&!expectedAlloc.equals(liveAlloc))throw new IOException("SCREEN_CHANGED");
+      }
+      JSONObject receipt=ShortcutEngineOnDevice.shared().executeModelRun(preparedShortcut,()->{
+       try(CleanupWork.Held held=lock()){if(!phoneTurnActive(params))throw new RuntimeException(new IOException("TURN_NOT_ACTIVE"));}
+       return kotlin.Unit.INSTANCE;
+      });
+      result=PhoneNativeTools.text(new JSONObject().put("ok",true).put("result",receipt).toString());
+     }else result=dispatch.run();
+    }else {
+     if(preparedShortcut!=null)preparedShortcut.clearInputs();
+     StringJoiner text=new StringJoiner("\n");for(CompletableFuture<String> change:changes)text.add(change.get());
+     result=surfTool?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED",text.toString())):shortcutTool?ShortcutEngineOnDevice.modelToolFailure("PERMISSION_DENIED"):PhoneNativeTools.rejected(params,text.toString());
+    }
     if(!Thread.currentThread().isInterrupted()){
      try (CleanupWork.Held held23 = lock()){
       if(turnBound&&!phoneTurnActive(params))return;
@@ -624,33 +682,50 @@ final class NativeBridge {
     }
    }catch(Exception error){if(!Thread.currentThread().isInterrupted() && !(error instanceof InterruptedException))try{
      try(CleanupWork.Held held=lock()){
-      if(turnBound&&(!phoneTurnActive(params)||Thread.currentThread().isInterrupted()))return;
-      server.nativeReply(id,inspectTool?WorkspaceInspection.toolFailure("UI_INSPECT_UNAVAILABLE"):surfTool?PhoneSurf.failure(error):PhoneNativeTools.failure(publicError(error)));
+      if(turnBound&&!phoneTurnActive(params))return;
+      if((surfTool||inspectTool||shortcutTool)&&Thread.currentThread().isInterrupted())return;
+      server.nativeReply(id,inspectTool?WorkspaceInspection.toolFailure("UI_INSPECT_UNAVAILABLE"):surfTool?PhoneSurf.failure(error):shortcutTool?ShortcutEngineOnDevice.modelToolFailure(ShortcutEngine.normalizeErrorCode(error)):PhoneNativeTools.failure(publicError(error)));
      }
     }catch(Exception ignored){}
-   }finally{try (CleanupWork.Held held24 = lock()){Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}}
+   }finally{if(preparedShortcut!=null)preparedShortcut.clearInputs();try (CleanupWork.Held held24 = lock()){Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}}
   },"phone-native-tool");
   phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);worker.start();
  } }
  private static JSONObject inactivePhoneTool(JSONObject params,String fallback)throws Exception {
   String tool=params.optString("tool");
   if(matchesTool(tool,"inspect_ui"))return WorkspaceInspection.toolFailure("TURN_NOT_ACTIVE");
+  if(matchesTool(tool,"run_shortcut"))return ShortcutEngineOnDevice.modelToolFailure("TURN_NOT_ACTIVE");
   if(matchesTool(tool,"surf"))return PhoneSurf.toolResult(PhoneSurf.error("TURN_NOT_ACTIVE","The execution turn has stopped"));
   return PhoneNativeTools.rejected(params,fallback);
  }
+ /** Invalidates pending model-tool approval cards when a Shortcut is deleted or modelAllowed turns off. */
+ static void invalidateShortcutApprovals(String shortcutId){ try (CleanupWork.Held held = lock()) {
+  CodexAppServer server=CodexAppServer.shared;
+  for(Iterator<JSONObject> it=requests.values().iterator();it.hasNext();){
+   JSONObject q=it.next();
+   if(!"phone/action/requestApproval".equals(q.optString("method")))continue;
+   JSONObject p=q.optJSONObject("params");
+   if(p!=null && shortcutId.equals(p.optString("shortcutId"))){
+    it.remove();
+    ShortcutEngine.PreparedModelRun prepared=shortcutCalls.remove(p);
+    if(prepared!=null)prepared.clearInputs();
+    if(server!=null)try{server.nativeReply(q.get("id"),ShortcutEngineOnDevice.modelToolFailure("MODEL_ACCESS_DISABLED"));}catch(Exception ignored){}
+   }
+  }
+ } }
  private static void publishInspection(CodexAppServer server,Object id,JSONObject call,String owner,long deadlineNanos)throws Exception {
-  // The ledger lease check waits on the DedicatedScreens lock, so it runs before this bridge's
-  // lock is held; the fence below still rechecks the turn and any policy change under it.
-  JSONObject reply=WorkspaceInspection.prepareTool(call,deadlineNanos).reply();
+  WorkspaceInspection.ToolResult captured=WorkspaceInspection.prepareTool(call,deadlineNanos);
   long remaining=Math.max(0,deadlineNanos-System.nanoTime());
   if(!stateLock.tryLock(remaining,TimeUnit.NANOSECONDS)){
-   reply=WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT");
+   captured=null;
    // A timeout reply still belongs to the original turn and must pass the cancellation fence.
    stateLock.lockInterruptibly();
   }
   try(CleanupWork.Held held=new CleanupWork.Held(stateLock)){
    if(Thread.currentThread().isInterrupted()||!phoneTurnActive(call))return;
-   if(phonePolicyChanges.containsKey(owner))reply=WorkspaceInspection.toolFailure("SCREEN_CHANGED");
+   JSONObject reply=captured==null?WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT")
+           :phonePolicyChanges.containsKey(owner)?WorkspaceInspection.toolFailure("SCREEN_CHANGED"):captured.reply();
+   if(Thread.currentThread().isInterrupted()||!phoneTurnActive(call))return;
    if(reply.optBoolean("success")&&deadlineNanos-System.nanoTime()<=0)
     reply=WorkspaceInspection.toolFailure("UI_INSPECT_TIMEOUT");
    server.nativeReply(id,reply);
@@ -660,6 +735,7 @@ final class NativeBridge {
   revokeTurnSwipe(thread,turn);
   for(Map.Entry<String,Set<Thread>> entry:phoneWorkers.entrySet())if(entry.getKey().equals(thread+"\n"+turn) || (turn.isEmpty()&&entry.getKey().startsWith(thread+"\n")))for(Thread worker:entry.getValue())worker.interrupt();
   PhoneSurf.turnEnded(thread,turn);
+  ShortcutEngineOnDevice.shared().cancelTurnRuns(thread,turn);
  } }
  static void stopPhoneTurn(String thread,String turn)throws Exception{ try (CleanupWork.Held held18 = lock()) {
   markPhoneTurnStopped(thread,turn);
@@ -691,7 +767,8 @@ final class NativeBridge {
    Object decision=payload.get("decision");
    if(!(decision instanceof String)||!Set.of("accept","decline","cancel").contains(decision))throw new IOException("Select an action that is actually displayed");
    executePhoneApproved=decision.equals("accept");reply=executePhoneApproved?null:
-     matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","The user cancelled this Surf operation")):PhoneNativeTools.rejected(params,"The user cancelled this phone operation");
+     matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","The user cancelled this Surf operation")):matchesTool(params.optString("tool"),"run_shortcut")?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"The user cancelled this phone operation");
+   if(!executePhoneApproved){ShortcutEngine.PreparedModelRun declined=shortcutCalls.remove(params);if(declined!=null)declined.clearInputs();}
   }else if(method.equals("phone/confirmAction")) {
    JSONObject answer=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload)
      .put("confirmationId",key).put("threadId",params.optString("threadId")).put("turnId",params.optString("turnId"));
@@ -709,8 +786,10 @@ final class NativeBridge {
  static void closed(){ try (CleanupWork.Held held21 = lock()) {
   swipeGrants.clear();
   AgentViews.runtimeClosed();admissions.clear();PhoneGestures.cancelAll();
-  for(String thread:new ArrayList<>(state.keySet()))PhoneSurf.turnEnded(thread,"");
+  for(String thread:new ArrayList<>(state.keySet())){PhoneSurf.turnEnded(thread,"");ShortcutEngineOnDevice.shared().cancelTurnRuns(thread,"");}
   surfCalls.clear();
+  for(ShortcutEngine.PreparedModelRun prepared:shortcutCalls.values())prepared.clearInputs();
+  shortcutCalls.clear();
   // No turn running now ever ends, so nothing else would free the dedicated screens.
   DedicatedScreensOnDevice.shared().codexGone();
   for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();

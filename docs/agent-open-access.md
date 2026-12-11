@@ -7,8 +7,12 @@ the same Memory store and management operations. Arguments are JSON passed in
 `content call --arg`, and the returned Bundle's `result` is JSON with an `ok`
 field. The full commands ship with the assistant in the
 [skill documentation](../system/assistant/assets/skills/taku-open-access/SKILL.md).
-These interfaces let device-local callers read and change personal data. That
-is a deliberate product choice.
+Trusted device-local callers can read and change owner data. A third-party scope
+grant is not resource ownership: the shared Panel, Matter, card-view and reply
+interfaces are trusted-only, even with `taku.root`. The same applies to Home Feed
+calls/event streams and Panel navigation. They return `PERMISSION_DENIED` before
+parsing or dispatch for ordinary third-party UIDs. Trusted callers are UID 0, 1000,
+2000 and platform-signed components; the signed GUI gateway remains unchanged.
 
 There is no persistent Case data model or cost ledger, so Case lists and
 monetary totals cannot be returned from an authoritative GUI source. Token usage

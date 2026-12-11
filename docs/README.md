@@ -75,3 +75,13 @@ These are the engineering docs for this repository. For user-facing installation
 - [Archived notes & pre-launch records](archive/README.md): dated milestone investigations and pre-launch checklists
 - [OS versioning research](research/os-versioning-2026-10-25.md): historical research notes on ROM versioning strategy
 - [Review & acceptance logs](reviews/HISTORICAL-LANGUAGE.md): historical verification records
+
+- [PR #185 merged-main verification](reviews/gui-polish-pr185-2026-12-09/README.md): card access boundaries, isolated emulator evidence and APK pin
+
+- [PR #192 merged-main verification](reviews/shortcut-engine-pr192-2026-12-09/README.md): Shortcut boundaries, component builds and isolated emulator checks
+
+- [PR #193 merged-main verification](reviews/efficient-ci-pr193-2026-12-09/README.md): CI security review, restored negative tests, Feed regression and published APK pin
+
+- [PR #139 merged-main review](reviews/live-tryon-pr139-2026-12-10/README.md): CR resolution, LIVE access boundaries, manual tests and isolated emulator evidence
+
+- [PR #140 merged-main verification](reviews/character-tryon-pr140-2026-12-10/README.md): Character CR fixes, Home session ownership, device probes and APK pin
