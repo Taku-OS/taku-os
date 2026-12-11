@@ -736,7 +736,21 @@ class MirrorActivity : Activity() {
                     if (!isDestroyed && !isFinishing) applyConnection()
                 }
                 return
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                android.util.Log.w("MirrorActivity", "watch stream interrupted: ${error.javaClass.simpleName}: ${error.message}")
+                if (lease != null && error is IOException && watching(token)) {
+                    try {
+                        watchViaBroker(token)
+                        return
+                    } catch (_: LeaseGone) {
+                        if (transitionConnection(Connection.LEASE_GONE)) main.post {
+                            if (!isDestroyed && !isFinishing) applyConnection()
+                        }
+                        return
+                    } catch (brokerError: Exception) {
+                        android.util.Log.w("MirrorActivity", "broker frame stream interrupted: ${brokerError.javaClass.simpleName}: ${brokerError.message}")
+                    }
+                }
                 main.post {
                     if (watching(token) && !isFinishing && !isDestroyed) updateConnection(Connection.INTERRUPTED)
                 }
@@ -745,6 +759,47 @@ class MirrorActivity : Activity() {
             } finally {
                 if (token == watchGeneration) frames = null
             }
+        }
+    }
+
+    private fun watchViaBroker(token: Int) {
+        val origin = lease ?: return
+        var binding = verifyLease()
+        var checked = SystemClock.elapsedRealtime()
+        if (!watching(token)) return
+        owner(binding, token, checked)
+        main.post {
+            if (watching(token) && !isFinishing && !isDestroyed && connection != Connection.CONNECTED) {
+                updateConnection(Connection.WAITING_FOR_FRAME)
+            }
+        }
+        while (watching(token)) {
+            if (SystemClock.elapsedRealtime() - checked > 1500) {
+                binding = verifyLease()
+                checked = SystemClock.elapsedRealtime()
+                owner(binding, token, checked)
+            }
+            val request = JSONObject(origin.toString())
+            allocationId?.let { request.put("allocationId", it) }
+            val reply = WorkspaceCommands.call(this, "workspaces/frame", request, Process.myUid())
+            val x = reply.optInt("width", width)
+            val y = reply.optInt("height", height)
+            if (x in 1..4096 && y in 1..4096) {
+                width = x
+                height = y
+            }
+            val encoded = reply.optString("frameBase64", "")
+            if (encoded.isNotEmpty()) {
+                val jpeg = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                if (bitmap != null) main.post {
+                    if (watching(token) && !isFinishing && !isDestroyed) {
+                        preview.setImageBitmap(bitmap)
+                        if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
+                    } else bitmap.recycle()
+                }
+            }
+            Thread.sleep(200)
         }
     }
 

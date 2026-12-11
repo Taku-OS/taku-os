@@ -20,6 +20,7 @@ internal object WorkspaceCommands {
         "workspaces/configure" to setOf("patch"),
         "workspaces/release" to leaseFields + setOf("returnToThread", "allocationId", "controlRevision"),
         "workspaces/preview" to leaseFields + "allocationId",
+        "workspaces/frame" to leaseFields + "allocationId",
         INSPECT_UI to leaseFields + "allocationId",
         "workspaces/open" to leaseFields,
         "workspaces/pause" to leaseFields + setOf("allocationId", "controlRevision"),
