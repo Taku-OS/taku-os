@@ -151,6 +151,11 @@ final class TakuProxyRelay {
         }
     }
 
+    /** Access tokens of the signed-in Taku account, from the assistant's UID-restricted token socket. */
+    static TokenSupplier socketTokens() {
+        return new SocketTokenSupplier();
+    }
+
     static JSONObject control(JSONObject input) throws Exception {
         String action = input.getString("action");
         switch (action) {

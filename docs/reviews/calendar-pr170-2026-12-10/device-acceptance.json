@@ -1,0 +1,199 @@
+{
+  "syntheticCalendarId": 1,
+  "calendars": {
+    "calendars": [
+      {
+        "id": 1,
+        "displayName": "PR170 synthetic",
+        "accountName": "pr170@example.invalid",
+        "accountType": "com.google",
+        "isPrimary": true,
+        "writable": true,
+        "visible": true,
+        "syncEvents": true,
+        "ownerAccount": "pr170@example.invalid"
+      }
+    ]
+  },
+  "created": {
+    "eventId": 1,
+    "calendarId": 1,
+    "title": "[PR170] synthetic meeting",
+    "start": 1796883130173,
+    "end": 1796884330173,
+    "timezone": "UTC",
+    "allDay": false,
+    "location": "",
+    "description": "Synthetic notes https://meet.google.com/abc-defg-hij",
+    "organizer": "pr170@example.invalid",
+    "selfAttendeeStatus": 0,
+    "syncState": {
+      "dirty": true,
+      "hasSyncId": false
+    },
+    "recurring": false,
+    "availability": 0,
+    "startIso": "2026-12-10T06:12:10.173Z",
+    "endIso": "2026-12-10T06:32:10.173Z",
+    "meetingLinks": [
+      {
+        "provider": "google_meet",
+        "url": "https://meet.google.com/abc-defg-hij"
+      }
+    ],
+    "attendees": [],
+    "meetingLink": "https://meet.google.com/abc-defg-hij"
+  },
+  "rawEvents": "Row: 0 _id=1, title=[PR170] synthetic meeting, dtstart=1796883130173, description=Synthetic notes https://meet.google.com/abc-defg-hij",
+  "conflicts": {
+    "conflicts": [
+      {
+        "eventId": 2,
+        "title": "[PR170] synthetic meeting",
+        "start": 1796883190173,
+        "end": 1796884390173
+      }
+    ],
+    "conflictCount": 1
+  },
+  "updated": {
+    "event": {
+      "eventId": 1,
+      "calendarId": 1,
+      "title": "[PR170] updated",
+      "start": 1796883130173,
+      "end": 1796884330173,
+      "timezone": "UTC",
+      "allDay": false,
+      "location": "",
+      "description": "Synthetic notes https://meet.google.com/abc-defg-hij",
+      "organizer": "pr170@example.invalid",
+      "selfAttendeeStatus": 0,
+      "syncState": {
+        "dirty": true,
+        "hasSyncId": false
+      },
+      "recurring": false,
+      "availability": 0,
+      "startIso": "2026-12-10T06:12:10.173Z",
+      "endIso": "2026-12-10T06:32:10.173Z",
+      "meetingLinks": [
+        {
+          "provider": "google_meet",
+          "url": "https://meet.google.com/abc-defg-hij"
+        }
+      ],
+      "attendees": [],
+      "meetingLink": "https://meet.google.com/abc-defg-hij"
+    },
+    "verified": true,
+    "conflicts": {
+      "conflictCount": 1,
+      "conflictTitles": [
+        "[PR170] synthetic meeting"
+      ]
+    },
+    "syncRequested": true
+  },
+  "instances": {
+    "instances": [
+      {
+        "eventId": 1,
+        "calendarId": 1,
+        "title": "[PR170] updated",
+        "start": 1796883130173,
+        "end": 1796884330173,
+        "timezone": "UTC",
+        "allDay": false,
+        "location": "",
+        "description": "Synthetic notes https://meet.google.com/abc-defg-hij",
+        "organizer": "pr170@example.invalid",
+        "selfAttendeeStatus": 0,
+        "syncState": {
+          "dirty": true,
+          "hasSyncId": false
+        },
+        "recurring": false,
+        "availability": 0,
+        "startIso": "2026-12-10T06:12:10.173Z",
+        "endIso": "2026-12-10T06:32:10.173Z",
+        "meetingLinks": [
+          {
+            "provider": "google_meet",
+            "url": "https://meet.google.com/abc-defg-hij"
+          }
+        ],
+        "attendees": [],
+        "meetingLink": "https://meet.google.com/abc-defg-hij"
+      },
+      {
+        "eventId": 2,
+        "calendarId": 1,
+        "title": "[PR170] synthetic meeting",
+        "start": 1796883190173,
+        "end": 1796884390173,
+        "timezone": "UTC",
+        "allDay": false,
+        "location": "",
+        "description": "Synthetic notes https://meet.google.com/abc-defg-hij",
+        "organizer": "pr170@example.invalid",
+        "selfAttendeeStatus": 0,
+        "syncState": {
+          "dirty": true,
+          "hasSyncId": false
+        },
+        "recurring": false,
+        "availability": 0,
+        "startIso": "2026-12-10T06:13:10.173Z",
+        "endIso": "2026-12-10T06:33:10.173Z",
+        "meetingLinks": [
+          {
+            "provider": "google_meet",
+            "url": "https://meet.google.com/abc-defg-hij"
+          }
+        ],
+        "attendees": [],
+        "meetingLink": "https://meet.google.com/abc-defg-hij"
+      }
+    ],
+    "total": 2,
+    "nextOffset": null
+  },
+  "freeSlots": {
+    "freeSlots": [
+      {
+        "start": 1796884390173,
+        "end": 1796886730173,
+        "startIso": "2026-12-10T06:33:10.173Z",
+        "endIso": "2026-12-10T07:12:10.173Z"
+      }
+    ],
+    "scope": "on_device_calendars_only"
+  },
+  "invalidRange": {
+    "ok": false,
+    "code": "CALENDAR_RANGE_INVALID"
+  },
+  "oauthBefore": {
+    "configured": false,
+    "authorized": false,
+    "accountVerified": false
+  },
+  "oauthConfigured": {
+    "configured": true,
+    "authorized": false,
+    "accountVerified": false,
+    "accountEmail": "pr170@example.invalid"
+  },
+  "pkceStarted": true,
+  "invalidOAuthState": {
+    "ok": false,
+    "code": "CALENDAR_OAUTH_STATE_INVALID"
+  },
+  "oauthCleared": {
+    "configured": false,
+    "authorized": false,
+    "accountVerified": false
+  },
+  "cleanedUp": true
+}

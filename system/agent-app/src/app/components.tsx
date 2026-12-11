@@ -8,6 +8,9 @@ import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
+import {createFixtureConnectorGateway, type FixtureConnectorVariant} from '../connectors/fixtureGateway';
+import {AgentGatewayError} from '../native/agent';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -40,7 +43,25 @@ export default function ComponentsPage() {
     return proactive === 'chat' ? <ProactiveChatShot language={sample} interface={languageFor(navigator.language)}/>
       : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
   }
+  const connectors = params.get('connectors');
+  if (connectors !== null) return <ConnectorsShot variant={connectors} sheet={params.get('sheet') ?? ''} fail={params.get('fail') ?? ''}/>;
   return <ComponentGallery assetBase={assetBase}/>;
+}
+
+/**
+ * `?connectors=connected|single|many|signed-out|new|unavailable[&sheet=<app id>][&fail=connect|permit]`: the Connector page on a deterministic
+ * fixture (never on-device), optionally with one app's sheet open, and with connecting or saving a permission failing as it does offline.
+ */
+function ConnectorsShot({variant, sheet, fail}: {variant: string; sheet: string; fail: string}) {
+  const [gateway] = useState(() => {
+    const offline = () => new AgentGatewayError('offline', 'OFFLINE');
+    const known: readonly FixtureConnectorVariant[] = ['single', 'many', 'signed-out', 'new', 'unavailable'];
+    return createFixtureConnectorGateway(known.find(name => name === variant) ?? 'connected',
+      fail === 'connect' ? {connect: offline} : fail === 'permit' ? {permit: offline} : {});
+  });
+  // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
+  // `connected` also shows Discord as it is while its sign-in is being opened, so all four buttons are on one page.
+  return <View style={styles.dark}><ConnectorsScreen gateway={gateway} authorizing={variant === 'connected' ? 'discord' : ''} sheet={sheet}/></View>;
 }
 
 /** `?permissions=deny|manual|auto|yolo`: the App permissions screen on the deterministic fixture (never on-device). */
@@ -49,4 +70,4 @@ function PermissionsShot({mode}: {mode: string}) {
   return <AppPermissionsScreen repository={repository} pollMs={0} now={() => FIXTURE_NOW}/>;
 }
 
-const styles = StyleSheet.create({loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});
+const styles = StyleSheet.create({dark: {flex: 1, backgroundColor: '#121212'}, loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});

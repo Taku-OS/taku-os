@@ -166,14 +166,7 @@ final class NativeBridge {
  }
  private static void closeQuietly(LocalSocket socket){try{socket.close();}catch(IOException ignored){}}
  static String read(InputStream in,int limit)throws IOException {
-  ByteArrayOutputStream out=new ByteArrayOutputStream();
-  byte[] buffer=new byte[4096];
-  int count;
-  while((count=in.read(buffer,0,Math.min(buffer.length,limit-out.size()+1)))!=-1){
-   if(count>limit-out.size())throw new IOException("Message exceeds the limit");
-   out.write(buffer,0,count);
-  }
-  return out.toString("UTF-8");
+  return BoundedUtf8.read(in,limit);
  }
  static boolean pluginClient(JSONObject input) {
   if("pluginCatalogAdd".equals(input.optString("op")))return true;
@@ -225,10 +218,19 @@ final class NativeBridge {
    case "proactiveEvents":if(uid!=0&&uid!=1000&&uid!=2000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().control(input);break;
    // First-party event producers: only the Assistant's signature-checked event-source provider (UID 1000) or root names a producer.
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;
+   case "proactiveAlbumPhotoEnabled":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().albumPhotoEnabled();break;
    case "imeReplies":answer=ImeReplies.control(input,uid);break;
+   case "videoProviderStatus":
+   case "videoProviderConfigure":
+    if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");
+    answer="videoProviderConfigure".equals(input.getString("op"))
+        ? VideoUnderstandClient.configure(VideoUnderstandClient.CONFIG_FILE.toPath(),input.getJSONObject("patch"))
+        : VideoUnderstandClient.configStatus();break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
    case "takuAccount":answer=TakuProxyRelay.control(input);break;
+   // Only a card the user confirmed (connectorConfirmed) vouches for a change; no caller of this socket can.
+   case "connectors":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");input.remove("confirmed");answer=Connectors.shared().control(input);break;
    case "ui":answer=SystemAi.ui(input);break;
    case "matter":answer=MatterBridge.control(input);break;
    case "matterAudio":answer=AudioBridge.control(input);break;
@@ -278,6 +280,7 @@ final class NativeBridge {
     Throwable cause=failure;
     while(cause.getCause()!=null)cause=cause.getCause();
     if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
+    if(cause instanceof Connectors.Failure connector)error.put("code",connector.code);
     if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
             && "rate_limited".equals(ai.code))error.put("code",ai.code);
    }
@@ -354,7 +357,7 @@ final class NativeBridge {
  }
  static String publicError(Throwable e){Throwable value=e;while(value.getCause()!=null)value=value.getCause();String text=value.getMessage();if(text==null||text.isEmpty())text="The native interface cannot complete this operation right now";return redact(text).substring(0,Math.min(500,redact(text).length()));}
  static String redact(String s){return s.replaceAll("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+","[Authorization information hidden]").replaceAll("(?i)(Bearer\\s+|(?:token|secret|password|api_key)=)[^\\s&\"']+","$1[hidden]").replaceAll("sk-[A-Za-z0-9_-]{20,}","[Key hidden]").replaceAll("apikey_[A-Za-z0-9_-]{8,}","[Key hidden]");}
- static JSONArray toolDefinitions()throws Exception {return PhoneNativeTools.definitions();}
+ static JSONArray toolDefinitions()throws Exception {return PhoneNativeTools.definitions().put(ConnectorTools.definition());}
  /** Inbox calls run one at a time. A blocking call made while handling one (liveTask's goal read,
   * workspace preflight) still pumps provider events but never starts another inbox call. */
  static void tick()throws Exception {if(initializing||CodexAppServer.booting||draining)return;draining=true;try{drainInbox();}finally{draining=false;}}
@@ -533,6 +536,7 @@ final class NativeBridge {
   try (CleanupWork.Held held13 = lock()) {
   if(method.equals("currentTime/read")){server.nativeReply(event.get("id"),new JSONObject().put("currentTimeAt",System.currentTimeMillis()/1000));return;}
   if(method.equals("item/tool/call")&&retiredPanelTool(params)){server.nativeReply(event.get("id"),PhoneNativeTools.failure("Scenario panel tools have been retired. Answer directly or use existing native capabilities."));return;}
+  if(method.equals("item/tool/call")&&ConnectorTools.handles(params)){connectorTool(server,event.get("id"),params);return;}
   if(phoneTool){
    if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),inactivePhoneTool(params,"This execution turn has stopped; the late phone operation was not performed"));return;}
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params,false,inspectionDeadline);return;}
@@ -567,12 +571,20 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
+   boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
+   if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
+   }
+   // A read-only conversation that has read from a connected app may hold the user's mail or files:
+   // it does not then contact a web address of the model's choosing, which could carry them away.
+   if(mode.equals("readOnly")&&matchesTool(tool,"fetch_card_image")&&Connectors.shared().usedIn(params.optString("threadId"))){
+    server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This read-only conversation has read from a connected app, so it cannot fetch a web address"));return;
    }
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
@@ -582,8 +594,14 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&mode.equals("ask")){
+   if(!observation&&(mode.equals("ask")||calendarApproval)){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
+    // Details are generated from the very arguments that will run on acceptance.
+    visible.remove("approvalDetails");
+    if(calendarApproval) {
+     try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
+     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
     if(surf!=null)surfCalls.put(visible,surf);
     if(preparedShortcut!=null){
      String boundAllocation=DedicatedScreensOnDevice.shared().describe(params.optString("threadId")).optString("allocationId");
@@ -597,10 +615,13 @@ final class NativeBridge {
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
+  if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
+  if(matchesTool(tool,"understand_video"))return "Allow sending this public video link to the configured cloud video analysis service to answer your question?";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
       : "Allow opening this Notebook item on the main screen?";
@@ -615,6 +636,73 @@ final class NativeBridge {
   swipeGrants.remove(params.getString("threadId"));
   String key = UUID.randomUUID().toString();
   requests.put(key,new JSONObject().put("key",key).put("id",id).put("method",method).put("params",params));
+ }
+ /**
+  * A taku_connectors call (caller holds the lock). The work is network I/O, so it runs on its own
+  * thread. A tool that changes something does not run here: it becomes a confirmation card and
+  * runs from respond() once the user confirms.
+  */
+ static void connectorTool(CodexAppServer server,Object id,JSONObject params)throws Exception {
+  if(!phoneTurnActive(params)){server.nativeReply(id,PhoneNativeTools.failure("This turn has stopped; the connector call was not made"));return;}
+  String name=ConnectorTools.name(params),mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+  JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
+  connectorWorker(server,id,params,()->{
+   if(name.equals("execute")){
+    Connectors.App app=Connectors.find(input.optString("app"));
+    if(app==null)throw new Connectors.Failure("UNKNOWN_CONNECTOR","This app is not in the connector list");
+    String tool=input.optString("tool"),risk=Connectors.shared().riskOf(app.id,tool);
+    // The thread's permission mode holds for outside accounts as it does for the phone.
+    String refusal=ConnectorTools.refusal(mode,risk,app);
+    if(refusal!=null)return PhoneNativeTools.failure(refusal);
+    // What comes back may be the user's mail or files; the conversation is remembered as holding them (see fetch_card_image).
+    Connectors.shared().recordUse(params.optString("threadId"));
+    // The user's permission for this kind of tool: ask shows the card, allow runs at once (a blocked kind failed above).
+    // A conversation that asks before every change asks before this one too, whatever the app's permission.
+    if(mode.equals("ask")&&!risk.equals("read")||Connectors.shared().asks(app.id,risk)){
+     JSONObject toolArguments=ConnectorTools.toolArguments(input);
+     // The confirmation is for this account and this connection; connectorConfirmed runs it for no other.
+     Connectors.Target target=Connectors.shared().target(app.id);
+     JSONObject card=PhoneConfirmation.validate(ConnectorTools.card(app,tool,risk,toolArguments,target.label));
+     try(CleanupWork.Held held=lock()){
+      if(!phoneTurnActive(params))return null;
+      if(hasPhoneQuestion(params.optString("threadId")))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
+      JSONObject snapshot=new JSONObject(params.toString()).put("arguments",card)
+        .put("connector",new JSONObject().put("app",app.id).put("tool",tool).put("arguments",toolArguments).put("target",target.pin));
+      DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),card.getString("title"),"");
+      queuePhoneCard(id,"phone/confirmAction",snapshot);
+     }
+     // Answered from respond(), with the result or the user's refusal.
+     return null;
+    }
+   }
+   // Reading the app's state above took time on the network: a turn the user stopped meanwhile sends nothing.
+   try(CleanupWork.Held held=lock()){if(!phoneTurnActive(params))return null;}
+   return PhoneNativeTools.text(ConnectorTools.run(Connectors.shared(),name,input,false).toString());
+  });
+ }
+ /** The user confirmed a connector card: run exactly the tool and arguments the card showed. */
+ static void connectorConfirmed(CodexAppServer server,Object id,JSONObject params,JSONObject connector) {
+  JSONObject note=connector.optJSONObject("handedOver");
+  connectorWorker(server,id,params,()->{
+   try{
+    JSONObject result=Connectors.shared().control(new JSONObject().put("action","execute")
+      .put("id",connector.getString("app")).put("tool",connector.getString("tool"))
+      .put("arguments",connector.getJSONObject("arguments")).put("confirmed",true).put("target",connector.optString("target")));
+    return PhoneNativeTools.text((note==null?result:result.put("handedOver",note)).toString());
+   }catch(Exception error){return PhoneNativeTools.failure(ConnectorTools.handedOver(ConnectorTools.failure(error),note));}
+  });
+ }
+ /** Runs connector work off the bridge lock; a null result means the reply comes later. A reply to a stopped turn is dropped. */
+ private static void connectorWorker(CodexAppServer server,Object id,JSONObject params,java.util.concurrent.Callable<JSONObject> work) {
+  Thread worker=new Thread(()->{
+   JSONObject result;
+   try{result=work.call();}
+   catch(Exception error){try{result=PhoneNativeTools.failure(ConnectorTools.failure(error));}catch(Exception impossible){return;}}
+   if(result==null)return;
+   try(CleanupWork.Held held=lock()){if(phoneTurnActive(params))server.nativeReply(id,result);}
+   catch(Exception ignored){}
+  },"connector-tool");
+  worker.setDaemon(true);worker.start();
  }
  static boolean matchesTool(String tool,String name){return tool.equals(name)||tool.endsWith("."+name)||tool.endsWith("/"+name)||tool.endsWith("__"+name);}
  /** A frozen thread can still call the retired namespace; answer it with a real failure, never an approval card. */
@@ -643,6 +731,11 @@ final class NativeBridge {
    return;
   }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
+  if(changes.isEmpty()&&matchesTool(params.optString("tool"),"calendar")&&CalendarBridge.requiresApproval(params.optJSONObject("arguments"))
+      &&(!approved||"readOnly".equals(phonePermissions.get(params.optString("threadId"))))) {
+   try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This calendar operation requires approval in a writable conversation"));}catch(Exception ignored){}
+   return;
+  }
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(tool,"surf");
   ShortcutEngine.PreparedModelRun preparedShortcut=shortcutCalls.remove(params);
@@ -762,7 +855,7 @@ final class NativeBridge {
   }
   if(payload==null)throw new IOException("Invalid response format");
   CodexAppServer server=CodexAppServer.shared;if(server==null)throw new IOException("The runtime is temporarily unavailable. Check the latest task status");
-  JSONObject reply;boolean executePhoneApproved=false;
+  JSONObject reply;boolean executePhoneApproved=false;JSONObject connectorApproved=null;
   if(method.equals("phone/action/requestApproval")) {
    Object decision=payload.get("decision");
    if(!(decision instanceof String)||!Set.of("accept","decline","cancel").contains(decision))throw new IOException("Select an action that is actually displayed");
@@ -772,14 +865,23 @@ final class NativeBridge {
   }else if(method.equals("phone/confirmAction")) {
    JSONObject answer=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload)
      .put("confirmationId",key).put("threadId",params.optString("threadId")).put("turnId",params.optString("turnId"));
-   reply=PhoneNativeTools.text(handedOver(params,answer).toString());
+   JSONObject connector=params.optJSONObject("connector");
+   if(connector==null)reply=PhoneNativeTools.text(handedOver(params,answer).toString());
+   else {
+    // A connector card: confirm runs the tool it showed; anything else leaves the user's account untouched.
+    // The note that the session's Apps were handed over meanwhile is given once: it goes back with whatever the model is told.
+    JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(params.optString("threadId"));
+    String decision=answer.getString("decision");
+    if(decision.equals("confirm")){connectorApproved=new JSONObject(connector.toString());if(note!=null)connectorApproved.put("handedOver",note);reply=null;}
+    else reply=PhoneNativeTools.failure(ConnectorTools.handedOver(decision.equals("modify")?"The user wants changes before this runs. Nothing was done; ask what to change":"The user declined. Nothing was done; do not retry unchanged",note));
+   }
   }else if(method.equals("phone/askUser")) {
    reply=PhoneNativeTools.text(handedOver(params,PhoneAskUser.answer(params.getJSONObject("arguments"),payload)).toString());
   }else reply=new JSONObject(payload.toString());
   // Consume only a fully validated response, before publishing it or starting its action.
   // Delivery can be uncertain after a write failure: never restore a replayable approval.
   requests.remove(key);
-  try { if(executePhoneApproved)executePhone(server,id,params,true);else server.nativeReply(id,reply); }
+  try { if(executePhoneApproved)executePhone(server,id,params,true);else if(connectorApproved!=null)connectorConfirmed(server,id,params,connectorApproved);else server.nativeReply(id,reply); }
   catch(Exception error){IOException uncertain=new IOException("Response delivery has not been confirmed. Check the latest task status and do not confirm again.");uncertain.addSuppressed(error);throw uncertain;}
   return new JSONObject();
  } }

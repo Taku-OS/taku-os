@@ -1,0 +1,41 @@
+# Short-lived accessibility reader. Ordinary apps return ViewRootImpl callbacks
+# here, never to the credential-bearing broker. No service or socket is published.
+type taku_ui_inspect, domain, coredomain, mlstrustedsubject;
+domain_auto_trans(taku_broker, taku_ui_inspect_exec, taku_ui_inspect)
+binder_use(taku_ui_inspect)
+userfaultfd_use(taku_ui_inspect)
+binder_call(taku_ui_inspect, system_server)
+binder_call(system_server, taku_ui_inspect)
+# The FLAG_SECURE check returns its HardwareBuffer through a direct
+# SurfaceFlinger callback. The helper immediately closes the buffer.
+binder_call(surfaceflinger, taku_ui_inspect)
+allow taku_ui_inspect surfaceflinger:fd use;
+# Importing the returned HardwareBuffer also consults the graphics allocator.
+hal_client_domain(taku_ui_inspect, hal_graphics_allocator)
+gpu_sphal_use(taku_ui_inspect)
+allow appdomain taku_ui_inspect:binder { call transfer };
+allow taku_ui_inspect appdomain:binder transfer;
+allow taku_ui_inspect { accessibility_service display_service input_service }:service_manager find;
+
+allow taku_ui_inspect { zygote_exec shell_exec system_file }:file { rx_file_perms execute_no_trans };
+allow taku_ui_inspect system_file:dir r_dir_perms;
+allow taku_ui_inspect system_file:lnk_file r_file_perms;
+allow taku_ui_inspect system_file:file lock;
+allow taku_ui_inspect apex_info_file:file r_file_perms;
+allow taku_ui_inspect apex_module_data_file:dir search;
+get_prop(taku_ui_inspect, { device_config_runtime_native_prop device_config_runtime_native_boot_prop odsign_prop })
+r_dir_file(taku_ui_inspect, { dalvikcache_data_file apex_art_data_file })
+allow taku_ui_inspect dalvikcache_data_file:lnk_file r_file_perms;
+dontaudit taku_ui_inspect { dalvikcache_data_file apex_art_data_file }:file execute;
+allow taku_ui_inspect self:memfd_file { create read write getattr map execute };
+allow taku_ui_inspect self:process execmem;
+allow taku_ui_inspect proc_meminfo:file r_file_perms;
+allow taku_ui_inspect tmpfs:file rw_file_perms;
+dontaudit taku_ui_inspect tmpfs:file execute;
+
+# Request/result pipes only; parent retains the deadline and can kill the helper.
+allow taku_ui_inspect taku_broker:fd use;
+allow taku_ui_inspect taku_broker:fifo_file rw_file_perms;
+allow taku_broker taku_ui_inspect:process { sigkill signal signull };
+neverallow taku_ui_inspect { taku_secret_file taku_data_file }:{ dir file lnk_file sock_file fifo_file } *;
+neverallow taku_ui_inspect { taku_broker taku_system_app }:unix_stream_socket connectto;

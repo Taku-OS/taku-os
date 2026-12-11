@@ -142,6 +142,24 @@ returns `PERMISSION_DENIED`; local agent/root/system/shell and the signed gatewa
 retain access. `account/login/start` and `jev/connect` also retain their trusted-caller
 credential restriction. `account/status` remains a redacted `taku.control` read.
 
+## Connectors
+
+Connectors link the signed-in Taku account to outside apps (Gmail, Slack, Notion, Google Calendar and others) through the Composio gateway in Taku Workers. The Connector page, the open-access `connectors/*` methods and the model's `taku_connectors` tools all go through one broker class (`Connectors`), so they read and change the same state. No Composio key is stored on the device: each request carries the account's short-lived access token.
+
+Every `connectors/*` method serves trusted callers only (root, system, shell, platform-signed). They reach the phone owner's mail, files and calendar in other services, so no grant of the Permission Center extends to them: a third-party app gets `PERMISSION_DENIED`.
+
+| Method | Notes |
+| --- | --- |
+| `connectors/list` | Every app and its state: `connected`, `authorizing`, `available` |
+| `connectors/connect`, `connectors/disconnect` | Changes which outside accounts the Agent can act in |
+| `connectors/detail` | One app's tool permissions and, once connected, its tools |
+| `connectors/permit` | Sets whether an app's read, write or high-risk tools run unasked, ask first or are blocked |
+| `connectors/tools`, `connectors/execute` | Runs a tool whose permission is `allow`. No caller can confirm for the user: a tool that asks runs only from a conversation, where the broker shows the confirmation card |
+
+The card is answered by trusted callers only as well (`requests/read` and `requests/respond` give a third-party app `SECURE_INPUT_REQUIRED`), and its confirmation holds for the Taku account and the connection it was shown for. A conversation in ask mode shows the card for every change, whatever the app's permission. A read-only conversation that has run a connector tool can no longer use `fetch_card_image`, which contacts a web address of the model's choosing.
+
+Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Connectors](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors)). Host regression: `bash system/assistant/test-connectors-host.sh`.
+
 ## Taku Relay
 
 The owner’s Relay account and computer bindings are shared with My projects.

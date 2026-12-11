@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries>
         <package android:name="org.agentos.agent" />
+        <!-- Receives Taku's return links (taku-account://auth|composio/callback) at the end of a sign-in. -->
+        <package android:name="org.agentos.assistant" />
         <provider android:authorities="org.agentos.agent.home-layout" />
         <provider android:authorities="org.agentos.assistant.permissions" />
     </queries>

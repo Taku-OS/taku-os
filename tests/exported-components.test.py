@@ -70,6 +70,17 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
     },
+    # Device-account data and operations require trusted system/shell or platform-signed callers.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CalendarProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CalendarProvider.java',
+    },
+    # Media delivery enforces taku.control by Binder UID. The native submit/cancel
+    # aliases additionally require root, system, or shell before accepting an internal thread/ID.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.MediaDeliveryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/MediaDeliveryProvider.java',
+    },
     ('system/assistant/AndroidManifest.xml', 'provider', '.EventSourceProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/EventSourceProvider.java',
@@ -273,7 +284,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 31)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 33)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
