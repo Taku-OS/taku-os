@@ -1,0 +1,1 @@
+package org.taku.musicwidgets; public final class Vinyl extends Widget {}
