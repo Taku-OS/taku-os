@@ -18,6 +18,8 @@
     "SYSTEM_EXT/framework/agentos-virtual-display.jar",
     "SYSTEM_EXT/framework/agentos-resolver-bridge.jar",
     "SYSTEM_EXT/bin/phone-display",
+    "SYSTEM_EXT/bin/taku-ui-inspect",
+    "SYSTEM_EXT/bin/taku-display-host",
     "SYSTEM_EXT/bin/taku-display-lock",
     "SYSTEM_EXT/bin/taku-display-migrate",
     "SYSTEM_EXT/bin/taku-device",
