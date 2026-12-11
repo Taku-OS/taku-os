@@ -195,11 +195,29 @@ if rc:
         repo = KIT.parents[1]
         source = self.work / 'checkout'
         # Exercise the real snapshot CLI and App Kit stager. Other components have their own ROM tests.
+        codex_assets = []
+        for archive_name, member_name in (
+            ('codex.tar.gz', 'codex-aarch64-unknown-linux-musl'),
+            ('code-mode-host.tar.gz', 'codex-code-mode-host-aarch64-unknown-linux-musl'),
+        ):
+            rel = 'adapters/codex-runtime/downloads/' + archive_name
+            archive_file = source / rel
+            archive_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = member_name.encode()
+            with tarfile.open(archive_file, 'w:gz') as tar:
+                info = tarfile.TarInfo(member_name)
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+            codex_assets.append({
+                'path': rel,
+                'sha256': pack['digest'](archive_file),
+                'executableSha256': hashlib.sha256(payload).hexdigest(),
+            })
         ime = 'system/inputmethod/ime.apk'
         files = {
             'image/app-kit-files.txt': '',
             'image/agent_ui.py': 'def source_inputs(root): return {}\ndef apk_identity(*args): return {}\n',
-            'image/runtime-assets.lock.json': '{"assets":[]}',
+            'image/runtime-assets.lock.json': json.dumps({'assets': codex_assets}),
             'system/assistant/markdown-dependencies.json': '{"assets":[]}',
             'system/audio-engine/rom-input-lock.json': '{"assets":[]}',
             'system/memory/vector-dependencies.json': '{"assets":[]}',
@@ -390,7 +408,7 @@ if rc:
 import shutil, sys
 args = sys.argv[1:]
 assert args[-1] == ('https://github.com/Taku-OS/taku-os/releases/download/'
-                    'app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz')
+                    'app-kit-toolchain-v1.0.1/taku-app-kit-toolchain-v1.0.1-arm64-v8a.tar.gz')
 assert args[0] == '-q' and '--location' in args
 assert args[args.index('--proto') + 1] == args[args.index('--proto-redir') + 1] == '=https'
 assert args[args.index('--write-out') + 1] == '%{{http_code}}'
