@@ -1,6 +1,7 @@
 package org.taku.surf
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.http.SslError
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -19,6 +20,8 @@ internal class SurfTarget(
     val sessionId: String,
     val host: SurfActivity,
     val appliedUserAgent: String,
+    val appliedDesktopMode: Boolean,
+    initialTextZoom: Int,
     private val browser: SurfBrowser,
 ) {
     val id = newSurfId()
@@ -31,6 +34,8 @@ internal class SurfTarget(
     var status = "loading"
         private set
     var failure: String? = null
+        private set
+    var loadProgress = 0
         private set
     var lastUsed = 0L
     private var pendingGet: String? = null
@@ -52,6 +57,12 @@ internal class SurfTarget(
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             safeBrowsingEnabled = true
             userAgentString = appliedUserAgent
+            useWideViewPort = appliedDesktopMode
+            loadWithOverviewMode = appliedDesktopMode
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            textZoom = initialTextZoom.coerceIn(75, 175)
         }
         page = SurfPage(view)
         view.webViewClient = Client()
@@ -59,8 +70,50 @@ internal class SurfTarget(
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (alive && status == "ready") browser.pageUpdated(this@SurfTarget, title?.take(512))
             }
+
+            override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+                if (!alive || icon == null) return
+                SurfFavicons.get(host).storeFromPage(url ?: view.url, icon)
+            }
+
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (!alive) return
+                loadProgress = newProgress.coerceIn(0, 100)
+                browser.targetChanged(this@SurfTarget)
+            }
         }
         accessibilityManager?.addAccessibilityStateChangeListener(accessibilityStateListener)
+    }
+
+    fun applyTextZoom(zoom: Int) {
+        if (!alive) return
+        view.settings.textZoom = zoom.coerceIn(75, 175)
+    }
+
+    fun stopLoading() {
+        if (!alive) return
+        view.stopLoading()
+        if (status == "loading") {
+            loadProgress = 100
+            status = if (url != null) "ready" else "ready"
+            browser.targetChanged(this)
+        }
+    }
+
+    fun capturePreview(): Bitmap? {
+        if (!alive || url == null || view.width <= 0 || view.height <= 0) return null
+        return runCatching {
+            val targetWidth = 540
+            val scale = targetWidth.toFloat() / view.width.toFloat()
+            val targetHeight = (view.height * scale).toInt().coerceIn(320, 720)
+            val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            canvas.scale(scale, scale)
+            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            view.draw(canvas)
+            bitmap
+        }.getOrNull()
     }
 
     private fun flushWebViewAccessibility() {
@@ -128,6 +181,7 @@ internal class SurfTarget(
         documentId = null
         status = "loading"
         failure = null
+        loadProgress = 10
         currentGet = null
         pendingGet = null
         loadingUrl = requested
@@ -144,6 +198,7 @@ internal class SurfTarget(
         documentId = null
         status = "failed"
         failure = message
+        loadProgress = 0
         pendingGet = null
         currentGet = null
         page.onPageStarted()
@@ -201,8 +256,15 @@ internal class SurfTarget(
 
         override fun onPageFinished(view: WebView, url: String?) {
             if (!alive) return
+            loadProgress = 100
+            browser.targetChanged(this@SurfTarget)
             flushWebViewAccessibility()
-            view.postDelayed({ if (alive) flushWebViewAccessibility() }, 150L)
+            view.postDelayed({
+                if (alive) {
+                    flushWebViewAccessibility()
+                    browser.capturePreview(this@SurfTarget)
+                }
+            }, 200L)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {

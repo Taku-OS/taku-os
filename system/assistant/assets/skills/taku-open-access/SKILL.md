@@ -111,9 +111,15 @@ Android Settings owns the default browser. Read `cmd role get-role-holders --use
 taku_call "$S" capabilities '{}'
 taku_call "$S" settings/read '{}'
 taku_call "$S" settings/set '{"userAgentOverride":"Taku Surf QA"}'
-taku_call "$S" settings/set '{"userAgentOverride":null}'
+taku_call "$S" settings/set '{"userAgentOverride":null,"searchEngine":"duckduckgo","desktopMode":true,"textZoom":110}'
+taku_call "$S" bookmarks/list '{}'
+taku_call "$S" bookmarks/add '{"url":"https://example.org/","title":"Example"}'
+taku_call "$S" bookmarks/remove '{"url":"https://example.org/"}'
+taku_call "$S" history/list '{"limit":20}'
+taku_call "$S" history/clear '{}'
 taku_call "$S" sessions/create '{"url":"https://example.org/"}'
 taku_call "$S" sessions/show '{"sessionId":"SESSION_ID"}'
+taku_call "$S" sessions/stop '{"sessionId":"SESSION_ID"}'
 taku_call "$S" sessions/list '{}'
 taku_call "$S" sessions/closeAll '{}'
 taku_call "$S" cdp/send '{"request":{"id":1,"method":"Target.getTargets"}}'
@@ -125,7 +131,9 @@ taku_call "$L" layout/get '{}'
 taku_call "$L" layout/move '{"key":"pwa:WEBAPP_ID","page":1,"index":0}'
 ```
 
-The **Tabs** sheet shows the sessions in `sessions/list` and their count. The current tab appears first if the browser window has a selected session. Tap a row to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Tab actions > Close all tabs** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
+`settings/read` returns `userAgentOverride`, `effectiveUserAgent`, `defaultUserAgent`, `searchEngine` (`google`, `duckduckgo`, `bing`, `kagi`), `desktopMode` (boolean), and `textZoom` (`75`..`175`). `settings/set` accepts any non-empty subset of those fields. `bookmarks/add` normalizes `url` and updates an existing entry if already bookmarked (returns `BOOKMARK_LIMIT` above 200); `bookmarks/remove` accepts `bookmarkId` or `url`. `history/list` accepts optional `query` and `limit`; `history/clear` clears all recorded visits. `bookmarks/*`, `history/*`, and `sessions/stop` require `taku.root` for third-party callers.
+
+The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid and their count. The current tab appears first if the browser window has a selected session. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Close all** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
 
 The error card uses `sessions/reload`. Read `status` and `error` from the session after navigation. **More options > Developer tools > Diagnostics** shows `capabilities {}`. In a standalone web app, **Open in browser** uses `sessions/showBrowserChrome`.
 
