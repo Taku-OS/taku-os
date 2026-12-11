@@ -67,7 +67,7 @@ flowchart LR
 - **Permission mode.** An event job never runs with `full` permission. `readOnly` blocks every phone write; `ask` sends each write through the existing approval card. `confirm_action` is still required for consequential actions, exactly as in any other turn.
 - **Emit** (source `thread`) never reaches the emitting conversation, is limited to 30 per conversation per hour and goes through the normal phone-operation permission gate. All other tool actions only touch the conversation's own bindings and buffer and are allowed in read-only conversations.
 - **System producers** may not use the reserved sources `cron`, `timer`, `thread` nor any first-party source; each source is limited to 120 events per minute (first-party sources too).
-- **First-party sources** (`notification`, `location_arrival`, `calendar`, `subagent`, `memory_nudge`, and the Android device sources `album_photo`, `screenshot`, `file_download`, `sms`, `device_context`, `missed_call`) accept only their registered producer (`EVENT_PRODUCER_NOT_AUTHORIZED` otherwise), and every one except `subagent` is private: only the user surface can bind it. An agent's `subscribe` or `wait` on a private source, silent buffers included, returns `EVENT_SOURCE_USER_GRANT_REQUIRED`. See [First-party sources](#first-party-p0-sources) and [Android device sources](#android-device-sources).
+- **First-party sources** (`notification`, `location_arrival`, `calendar`, `subagent`, `memory_nudge`, the Android device sources `album_photo`, `screenshot`, `file_download`, `sms`, `device_context`, `missed_call`, and `connector`) accept only their registered producer (`EVENT_PRODUCER_NOT_AUTHORIZED` otherwise), and every one except `subagent` is private: only the user surface can bind it. An agent's `subscribe` or `wait` on a private source, silent buffers included, returns `EVENT_SOURCE_USER_GRANT_REQUIRED`. See [First-party sources](#first-party-p0-sources) and [Android device sources](#android-device-sources).
 - **Removal.** Deleting or archiving a conversation removes its bindings, buffer and open proposals.
 
 ## First-party (P0) sources
@@ -147,6 +147,27 @@ flowchart LR
 
 **Observation.** Screenshots, downloads and missed calls use JobScheduler content-trigger jobs (the platform's `ContentObserver`, so no Assistant process stays resident). Each run reads only rows newer than its persisted watermark, holds the watermark at a row that is still being written (`IS_PENDING`, up to 10 minutes for images and 6 hours for downloads), and re-arms itself. The first run after install records where each collection ends, so history is never announced. The receivers for SMS and device state are manifest receivers of protected system broadcasts; the Assistant's system UID exempts it from background broadcast limits and from runtime grant prompts (the permissions are declared and listed in `default-permissions.xml` for clarity). The `sms` receiver requires the sender to hold `BROADCAST_SMS`. Bluetooth hardware addresses are hashed before they leave the app.
 
+## Connected apps
+
+The `connector` source carries what an app the user connected on the Connector page reports: a new email, a direct message, a page created. Its producer is the task service itself (`broker`), and it is private: only the user surface can bind it.
+
+```mermaid
+flowchart LR
+    App["Outside app (Gmail, Slack, ...)"] -->|"trigger the user switched on"| Gateway["Taku Workers gateway<br/>per-account queue, 7 days"]
+    Gateway -->|"GET v1/events?after=<seq> (every 3 min while bound)"| Reader["ConnectorEvents<br/>(own thread)"]
+    Reader -->|"Connectors.pull"| Sources["ProactiveEventSources.publish(broker, connector)"]
+    Sources --> Bus["ProactiveEventBus.publish"]
+    Reader -->|"POST v1/events/ack {upToSeq}"| Gateway
+```
+
+- **Triggers.** Nothing is reported until the user switches a trigger on (the app's sheet on the Connector page, or `connectors/trigger`); the gateway then queues that app's events for the account. See the [open-access skill](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors).
+- **Reading.** Nothing pushes to the phone. [`ConnectorEvents`](../system/assistant/broker/org/agentos/lab/ConnectorEvents.java) reads the queue on its own thread, only while a switched-on binding listens to `connector`: every three minutes when the account has a trigger on as far as the device knows, hourly otherwise (which is how a trigger switched on from another device is noticed). A failed read is retried further apart each time, up to 30 minutes. At most 200 events are read at a time.
+- **Position.** How far the device has read is kept per Taku account (`connectors/events.json`, owner-only), stored after each page and then acknowledged to the gateway. An event is offered again only if the bus refused it (rate limit, full store) or the device stopped in between; the dedupe key `conn:<eventId>` makes a repeat a no-op. Another account signing in starts from the beginning of its own queue.
+- **What is dropped.** Events of an app outside the catalog or of a connection that is no longer the app's present one; events older than 24 hours when they are read (`stale`: the phone was off or nothing listened); events with a one-time code or credential in any text field (`one_time_code`, the same filter as text messages).
+- **Payload.** `matchKey` is the app id. The app's own data has no schema Taku controls, so it is copied within fixed bounds instead: text clipped to 600 characters, at most 24 keys and 8 list items a level, 4 levels, about 5,000 bytes, with `dataTruncated` when anything was left out. As with every source, the bus never reads it to decide anything.
+
+Publishing a Feed card from such an event is not part of this: a woken conversation works with the tools it has.
+
 ## Sender selectors
 
 Bindings on `notification`, `sms` and `missed_call` take four optional lists, so a busy chat app can wake a conversation for chosen people or groups only:
@@ -218,6 +239,7 @@ Taku Agent (`system/agent-app`) reaches the bus through the Assistant gateway's 
 | **Quiet hours** | `set {id, doNotDisturb}` on every standing binding, `doNotDisturb:null` to switch them off. The bus keeps one window per binding: the page shows one window only while all of them carry the same one, and otherwise says how many differ |
 | **New schedule** | `set {threadId, cron:{expr}, label?, instructions}` for every day, weekdays or chosen weekdays at a time |
 | **Delete subscription** | `delete {id}` |
+| An event's switch in an app's sheet on the **Connector** page | The `connectors` action's `trigger {id, trigger, enabled}`; switching one on first makes sure a `connector` binding covers the app, creating `set {threadId: TAKU's conversation, source:"connector", matchKey: app id, cadence:"batch"` of 5 minutes or 1 minute of silence`, authorization:"proposal", permissionMode:"readOnly"}` when none does. The binding shows on this page under other subscriptions |
 | A proposal card's **Confirm** / **Dismiss** (in the chat and under "Waiting for you") | `confirm {taskId}` / `decline {taskId}`; after a confirm the card follows the queued job with `readTaskDetail` until it ends |
 | A proposal card's **Later** | Nothing: the card folds on that device for up to an hour and unfolds again. The proposal stays `proposed`, keeps its 24-hour expiry and is still listed by `proposals` |
 

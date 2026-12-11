@@ -179,6 +179,44 @@ export function parseConnectorDetail(value: unknown): ConnectorDetail {
 }
 
 /**
+ * Something a connected app can report to Taku when it happens there (`Connectors.triggers`): a
+ * new email, a direct message. One that `needsSetup` asks for settings the sheet has no fields
+ * for; an Agent can still switch it on through the open-access interface.
+ */
+export type ConnectorTrigger = {trigger: string; name: string; recommended: boolean; enabled: boolean; needsSetup: boolean};
+
+/** Reads the broker's trigger list for one app; malformed entries are dropped. */
+export function parseConnectorTriggers(value: unknown): ConnectorTrigger[] {
+  const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  return (Array.isArray(record.triggers) ? record.triggers : []).flatMap((entry): ConnectorTrigger[] => {
+    const item = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+    if (typeof item.trigger !== 'string' || !item.trigger) return [];
+    return [{trigger: item.trigger, name: typeof item.name === 'string' && item.name ? item.name : connectorToolLabel(item.trigger),
+      recommended: item.recommended === true, enabled: item.enabled === true, needsSetup: Array.isArray(item.requires) && item.requires.length > 0}];
+  });
+}
+
+/**
+ * The triggers an app's sheet has switches for: every one a switch alone can turn on, and any
+ * that is on. The service's recommended ones stand first; the rest wait behind Show more, which
+ * starts open when one of them is on or nothing is recommended.
+ */
+export function connectorTriggerRows(triggers: readonly ConnectorTrigger[]): {main: ConnectorTrigger[]; more: ConnectorTrigger[]; open: boolean} {
+  const offered = triggers.filter(item => item.enabled || !item.needsSetup);
+  const main = offered.filter(item => item.recommended), more = offered.filter(item => !item.recommended);
+  return main.length ? {main, more, open: more.some(item => item.enabled)} : {main: more, more: [], open: false};
+}
+
+/** The message key for a trigger whose switch did not take. */
+export function connectorTriggerErrorKey(code: string): 'connectorEventLimit' | 'connectorEventNoChat' | 'connectorOffline' | 'connectorBusy' | 'connectorEventFailed' {
+  if (code === 'TRIGGER_LIMIT') return 'connectorEventLimit';
+  if (code === 'NO_CONVERSATION') return 'connectorEventNoChat';
+  if (code === 'OFFLINE') return 'connectorOffline';
+  if (code === 'RATE_LIMITED') return 'connectorBusy';
+  return 'connectorEventFailed';
+}
+
+/**
  * The button at the foot of an app's sheet: `connect`; `connecting` while the sign-in is being
  * opened; `authorize` when a sign-in was started and not finished; `connected` (disabled).
  */

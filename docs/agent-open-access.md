@@ -153,6 +153,7 @@ Every `connectors/*` method serves trusted callers only (root, system, shell, pl
 | `connectors/connect`, `connectors/disconnect` | Changes which outside accounts the Agent can act in |
 | `connectors/detail` | One app's tool permissions and, once connected, its tools |
 | `connectors/permit` | Sets whether an app's read, write or high-risk tools run unasked, ask first or are blocked |
+| `connectors/triggers`, `connectors/trigger` | Lists what a connected app can report when something happens there, and switches one trigger on or off. Its events reach conversations only through a `connector` binding on the proactive event bus, which only the user surface can create |
 | `connectors/tools`, `connectors/execute` | Runs a tool whose permission is `allow`. No caller can confirm for the user: a tool that asks runs only from a conversation, where the broker shows the confirmation card |
 
 The card is answered by trusted callers only as well (`requests/read` and `requests/respond` give a third-party app `SECURE_INPUT_REQUIRED`), and its confirmation holds for the Taku account and the connection it was shown for. A conversation in ask mode shows the card for every change, whatever the app's permission. A read-only conversation that has run a connector tool can no longer use `fetch_card_image`, which contacts a web address of the model's choosing.

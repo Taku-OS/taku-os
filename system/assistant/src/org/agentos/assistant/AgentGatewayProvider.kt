@@ -363,7 +363,7 @@ class AgentGatewayProvider : ContentProvider() {
             "connectors" -> {
                 val operation = input.getString("operation")
                 val params = JSONObject()
-                for (key in arrayOf("id", "risk", "policy")) if (input.has(key)) params.put(key, input.get(key))
+                for (key in arrayOf("id", "risk", "policy", "trigger", "enabled")) if (input.has(key)) params.put(key, input.get(key))
                 return ConnectorsBridge.execute(context!!, operation, params)
             }
             "decide" -> {

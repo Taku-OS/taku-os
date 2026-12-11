@@ -31,9 +31,11 @@ final class ProactiveEventSources {
     /** Android device sources, observed by the Assistant app (system UID) and published in process order. */
     static final String ALBUM_PHOTO = "album_photo", SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
             MISSED_CALL = "missed_call";
+    /** What an app the user connected on the Connector page reported (a new email, a direct message), read by the task service from the account's queue. */
+    static final String CONNECTOR = "connector";
     /** Every first-party source, in the order `events/status` lists them. */
     static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
-            ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL};
+            ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, CONNECTOR};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
@@ -51,7 +53,8 @@ final class ProactiveEventSources {
             Map.entry(FILE_DOWNLOAD, Set.of(ASSISTANT_APP)),
             Map.entry(SMS, Set.of(ASSISTANT_APP)),
             Map.entry(DEVICE_CONTEXT, Set.of(ASSISTANT_APP)),
-            Map.entry(MISSED_CALL, Set.of(ASSISTANT_APP)));
+            Map.entry(MISSED_CALL, Set.of(ASSISTANT_APP)),
+            Map.entry(CONNECTOR, Set.of(BROKER)));
 
     /**
      * Sources that carry other apps' messages or the user's whereabouts, schedule and memory. Only the
@@ -59,7 +62,7 @@ final class ProactiveEventSources {
      * user's notifications. `subagent` reports the assistant's own tasks and stays open to agents.
      */
     static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
-            ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL);
+            ALBUM_PHOTO, SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, CONNECTOR);
 
     /**
      * Sources whose bindings may carry sender selectors ({@code allowSenders}, {@code allowPatterns},
@@ -91,6 +94,10 @@ final class ProactiveEventSources {
 
     static final int MAX_TITLE = 200, MAX_TEXT = 1000, MAX_NAME = 120, MAX_SUMMARY = 1000, MAX_ATTENDEES = 10;
     static final long CALENDAR_LEAD_MS = 15 * 60_000L;
+    /** A connected app's event older than this when it is read (the phone was off, or nothing listened) is not announced. */
+    static final long CONNECTOR_MAX_AGE_MS = 24 * 3_600_000L;
+    /** The room an outside app's own data gets in an event, well inside the bus's 8 KiB. */
+    static final int CONNECTOR_DATA_BYTES = 5000, CONNECTOR_TEXT = 600, CONNECTOR_KEYS = 24, CONNECTOR_ITEMS = 8, CONNECTOR_DEPTH = 4;
 
     private ProactiveEventSources() {}
 
@@ -155,6 +162,7 @@ final class ProactiveEventSources {
             case FILE_DOWNLOAD: event = download(in); break;
             case SMS: event = sms(in); break;
             case MISSED_CALL: event = missedCall(in); break;
+            case CONNECTOR: event = connector(in, now); break;
             case DEVICE_CONTEXT: return deviceContext(gate, producer, in, now);
             default: event = subagent(in); break;
         }
@@ -291,6 +299,93 @@ final class ProactiveEventSources {
         if (in.optString("summary").length() > MAX_SUMMARY) payload.put("summaryTruncated", true);
         // The finishing conversation never hears about itself.
         return new Normalized(normalized.replace('-', '_'), "task:" + taskId + ":" + normalized, payload, thread.matches("[a-f0-9-]{36}") ? thread : null, null);
+    }
+
+    // ---------------------------------------------------------------- connected app
+
+    /**
+     * An event of an app the user connected. The app's own data is whatever that service sends, so
+     * it is copied within fixed bounds rather than by a schema: text clipped, lists and objects cut
+     * short, nesting limited, {@code dataTruncated} when anything was left out. An agent that needs
+     * the whole item reads it with the app's connector tools.
+     *
+     * Like text messages, an event that carries a one-time code or a credential is dropped whole.
+     */
+    static Normalized connector(JSONObject in, long now) throws Exception {
+        String app = in.optString("app"), id = in.optString("eventId");
+        if (!app.matches("[a-z][a-z0-9-]{1,39}") || id.isEmpty() || id.length() > 256) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        long received = in.optLong("receivedAt");
+        if (received > 0 && now - received > CONNECTOR_MAX_AGE_MS) return Normalized.skip("stale");
+        int[] room = {CONNECTOR_DATA_BYTES};
+        boolean[] flags = new boolean[2];
+        Object data = bounded(in.opt("payload"), 0, room, flags);
+        if (flags[1]) return Normalized.skip("one_time_code");
+        JSONObject payload = new JSONObject().put("app", app).put("appName", clip(in.optString("appName"), MAX_NAME, false))
+                .put("trigger", clip(in.optString("trigger"), MAX_NAME, false)).put("eventType", clip(in.optString("eventType"), MAX_NAME, false))
+                .put("occurredAt", in.optLong("occurredAt")).put("receivedAt", received)
+                .put("data", data == null ? new JSONObject() : data);
+        // Escaping can still swell a copy that fits the count; the event is announced without its data rather than lost.
+        if (ProactiveEventContext.canonical(payload).getBytes(StandardCharsets.UTF_8).length > ProactiveEventBus.MAX_PAYLOAD_BYTES - 512) {
+            payload.put("data", new JSONObject());
+            flags[0] = true;
+        }
+        if (flags[0]) payload.put("dataTruncated", true);
+        return new Normalized(app, "conn:" + printable(id), payload, null, null);
+    }
+
+    /**
+     * A copy of {@code value} within the connector bounds. {@code room} is the bytes still free;
+     * {@code flags[0]} is set when something was cut or left out, {@code flags[1]} when a text is a
+     * one-time code. Null when the value has no place left or no JSON form.
+     */
+    private static Object bounded(Object value, int level, int[] room, boolean[] flags) throws Exception {
+        if (value instanceof String text) {
+            if (OneTimeCodeFilter.matches(text)) flags[1] = true;
+            String kept = clip(text, CONNECTOR_TEXT, true);
+            if (kept.length() < text.trim().length()) flags[0] = true;
+            return take(room, flags, kept.getBytes(StandardCharsets.UTF_8).length + 2) ? kept : null;
+        }
+        if (value instanceof Boolean || value instanceof Integer || value instanceof Long)
+            return take(room, flags, 20) ? value : null;
+        if (value instanceof Number number) {
+            double amount = number.doubleValue();
+            return !Double.isNaN(amount) && !Double.isInfinite(amount) && take(room, flags, 24) ? value : null;
+        }
+        if (value instanceof JSONObject object) {
+            if (level >= CONNECTOR_DEPTH) { flags[0] = true; return null; }
+            JSONObject copy = new JSONObject();
+            List<String> keys = new ArrayList<>();
+            for (java.util.Iterator<String> it = object.keys(); it.hasNext(); ) keys.add(it.next());
+            java.util.Collections.sort(keys);
+            // Plain values before nested ones, so a large nested part cannot crowd out a subject or a sender.
+            for (int pass = 0; pass < 2; pass++) for (String key : keys) {
+                Object item = object.opt(key);
+                if ((item instanceof JSONObject || item instanceof JSONArray) != (pass == 1)) continue;
+                if (copy.length() >= CONNECTOR_KEYS || room[0] <= 0) { flags[0] = true; break; }
+                String name = clip(key, 60, false);
+                if (name.isEmpty() || copy.has(name) || !take(room, flags, name.getBytes(StandardCharsets.UTF_8).length + 4)) continue;
+                Object kept = bounded(item, level + 1, room, flags);
+                if (kept != null) copy.put(name, kept);
+            }
+            return copy;
+        }
+        if (value instanceof JSONArray array) {
+            if (level >= CONNECTOR_DEPTH) { flags[0] = true; return null; }
+            JSONArray copy = new JSONArray();
+            for (int index = 0; index < array.length(); index++) {
+                if (copy.length() >= CONNECTOR_ITEMS || room[0] <= 0) { flags[0] = true; break; }
+                Object kept = bounded(array.opt(index), level + 1, room, flags);
+                if (kept != null) copy.put(kept);
+            }
+            return copy;
+        }
+        return null;
+    }
+
+    private static boolean take(int[] room, boolean[] flags, int bytes) {
+        if (room[0] < bytes) { flags[0] = true; return false; }
+        room[0] -= bytes;
+        return true;
     }
 
     // ---------------------------------------------------------------- screenshot

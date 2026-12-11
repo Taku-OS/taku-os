@@ -8,8 +8,11 @@ import org.json.JSONObject
  * action and the open-access `connectors/…` methods. No Android access here.
  */
 internal object ConnectorsRequest {
-    /** What the Connector page does: the list, connecting, and one app's sheet with its tool permissions. */
-    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit")
+    /**
+     * What the Connector page does: the list, connecting, one app's sheet with its tool permissions,
+     * and the app's triggers (what it reports to Taku when it happens there) with their switches.
+     */
+    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger")
     /**
      * What an Agent can also do: find a connected app's tools and run one. A caller cannot say the
      * user confirmed: a tool whose permission is `ask` runs only from a conversation, where the
@@ -28,7 +31,8 @@ internal object ConnectorsRequest {
         if (operation !in OPERATIONS) throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
         val allowed = when (operation) {
             "list" -> emptySet()
-            "connect", "disconnect", "detail" -> setOf("id")
+            "connect", "disconnect", "detail", "triggers" -> setOf("id")
+            "trigger" -> setOf("id", "trigger", "enabled", "config")
             "permit" -> setOf("id", "risk", "policy")
             "tools" -> setOf("id", "query", "limit")
             else -> setOf("id", "tool", "arguments")
@@ -45,6 +49,18 @@ internal object ConnectorsRequest {
             val policy = input.opt("policy") as? String ?: throw IOException("INVALID_ARGUMENT")
             if (risk !in RISKS || policy !in POLICIES) throw IOException("INVALID_ARGUMENT")
             request.put("risk", risk).put("policy", policy)
+        }
+        if (operation == "trigger") {
+            val trigger = input.opt("trigger") as? String ?: throw IOException("INVALID_ARGUMENT")
+            if (!TOOL.matches(trigger)) throw IOException("INVALID_ARGUMENT")
+            val enabled = input.opt("enabled") as? Boolean ?: throw IOException("INVALID_ARGUMENT")
+            request.put("trigger", trigger).put("enabled", enabled)
+            if (input.has("config")) {
+                // The settings a trigger asks for; which ones is the service's to say. They mean nothing when switching off.
+                val config = input.opt("config") as? JSONObject ?: throw IOException("INVALID_ARGUMENT")
+                if (!enabled || config.toString().length > 8_000) throw IOException("INVALID_ARGUMENT")
+                request.put("config", config)
+            }
         }
         if (operation == "tools") {
             if (input.has("query")) {

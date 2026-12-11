@@ -316,7 +316,7 @@ export type P0Source = typeof P0_SOURCES[number];
 export type SourceRow = P0Source | 'cron';
 export const SOURCE_ROWS: readonly SourceRow[] = [...P0_SOURCES, 'cron'];
 /** What the bus calls private when its registry cannot be read: only the user may bind these. */
-const USER_GRANT: readonly string[] = ['notification', 'location_arrival', 'calendar', 'memory_nudge'];
+const USER_GRANT: readonly string[] = ['notification', 'location_arrival', 'calendar', 'memory_nudge', 'connector'];
 
 export const isSourceRow = (source: string): source is SourceRow => (SOURCE_ROWS as readonly string[]).includes(source);
 
@@ -519,6 +519,7 @@ export type EventDigest =
   | {kind: 'task'; status: string; summary: string}
   | {kind: 'memory'; title: string; summary: string}
   | {kind: 'hint'; app: string; records: number}
+  | {kind: 'connector'; app: string; title: string; text: string; from: string}
   | {kind: 'schedule'; scheduledFor: string}
   | {kind: 'wait'; source: string}
   | {kind: 'thread'; topic: string; facts: string[]}
@@ -547,6 +548,13 @@ export function eventDigest(event: EventRecord): EventDigest {
       return payload.origin === 'proactivity'
         ? {kind: 'hint', app: clip(payload.sourcePackage, 60), records: count(payload.recordCount)}
         : {kind: 'memory', title: clip(payload.title, 120), summary: clip(payload.summary, 240)};
+    case 'connector': {
+      // The app's own data has no schema of ours: the page words the few fields services commonly name this way.
+      const data = fields(payload.data) ?? {};
+      const first = (...keys: string[]) => keys.map(key => data[key]).find(value => typeof value === 'string' && value.trim()) as string | undefined;
+      return {kind: 'connector', app: clip(payload.appName, 40) || event.matchKey, title: clip(first('subject', 'title', 'summary', 'name'), 120),
+        text: clip(first('message_text', 'text', 'snippet', 'preview', 'body', 'description'), 240), from: clip(first('sender', 'from', 'user_name', 'author'), 80)};
+    }
     case 'cron':
       return {kind: 'schedule', scheduledFor: clip(payload.scheduledFor, 40)};
     case 'timer':

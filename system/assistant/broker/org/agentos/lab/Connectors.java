@@ -32,7 +32,8 @@ import org.json.JSONObject;
  * What is stored here ({@code state.json}, owner-only) is the authorization page of a connection
  * the user started but has not finished, and the permissions the user chose for an app's tools.
  * It belongs to one Taku account: another account signing in starts from nothing. Beside it,
- * {@code threads.json} lists the conversations that ran a connected app's tool ({@link #recordUse}).
+ * {@code threads.json} lists the conversations that ran a connected app's tool ({@link #recordUse}),
+ * and {@code events.json} holds how far this device has read the account's event queue ({@link #pull}).
  *
  * Gateway contract (Taku Workers, Composio gateway v1):
  * <ul>
@@ -44,6 +45,14 @@ import org.json.JSONObject;
  * <li>{@code GET v1/tools?toolkit=}: {@code data.tools[]} of {@code slug, name, description, toolkit,
  *     risk (read, write, high_risk), inputParameters}; every tool of the toolkit, already filtered.</li>
  * <li>{@code POST v1/tools/execute {toolkit, toolSlug, connectionRef, arguments, confirm}}: {@code data} is the tool's answer.</li>
+ * <li>{@code GET v1/triggers/types?toolkit=}: {@code data.triggers[]} of {@code slug, name, description, toolkit, config, recommended}:
+ *     what the app can report. {@code GET v1/triggers}: {@code data.triggers[]} of {@code triggerId, triggerSlug,
+ *     connectionRef, status, config}, the account's switched-on ones. {@code POST v1/triggers {connectionRef, triggerSlug, config}}
+ *     switches one on (at most twenty an account); {@code DELETE v1/triggers/<triggerId>} switches it off.
+ *     Disconnecting an app removes its triggers at the gateway.</li>
+ * <li>{@code GET v1/events?after=<seq>&limit=}: {@code data.events[]} of {@code seq, eventId, connectionRef, toolkit, triggerSlug,
+ *     eventType, payload, occurredAt, receivedAt}, oldest first, with {@code data.hasMore}; kept seven days.
+ *     {@code POST v1/events/ack {upToSeq}} marks them read.</li>
  * </ul>
  * Answers other than the projection are enveloped: {@code {ok, kind, data}} or {@code {ok: false, kind, error: {message, hint}}}.
  */
@@ -153,6 +162,7 @@ final class Connectors {
     private final File directory;
     private final Clock clock;
     private final Map<String, Cached> toolCache = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, Cached> triggerCache = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
     /** Guards {@code state.json}; never held across a network request, so a slow tool does not block the page. */
     private final Object stateLock = new Object();
     private volatile Checked checked;
@@ -183,7 +193,8 @@ final class Connectors {
 
     /**
      * {@code list [refresh]}, {@code connect id}, {@code disconnect id}, {@code tools id [query] [limit]},
-     * {@code execute id tool arguments [confirmed] [target]}. Failures are {@link Failure} with a code.
+     * {@code execute id tool arguments [confirmed] [target]}, {@code triggers id}, {@code trigger id trigger enabled [config]}.
+     * Failures are {@link Failure} with a code.
      */
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
@@ -194,6 +205,8 @@ final class Connectors {
             case "detail": return detail(find(input));
             case "permit": return permit(find(input), input.optString("risk"), input.optString("policy"));
             case "tools": return tools(find(input), input.optString("query"), input.optInt("limit", 20));
+            case "triggers": return triggers(find(input));
+            case "trigger": return trigger(find(input), text(input, "trigger", 160), input.optBoolean("enabled"), input.optJSONObject("config"));
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
                 return execute(find(input), text(input, "tool", 160), arguments == null ? new JSONObject() : arguments,
@@ -557,6 +570,266 @@ final class Connectors {
         return result;
     }
 
+    /** The gateway switches on at most this many triggers for one account. */
+    static final int MAX_TRIGGERS = 20;
+
+    /**
+     * What a connected app can report to Taku when it happens there (a new email, a direct message):
+     * each trigger with its name, whether it is switched on for the app's connection, and
+     * {@code recommended} for the few the gateway suggests. {@code requires} names the settings a
+     * trigger cannot be switched on without; {@code config} is what a switched-on one was given.
+     * {@code enabledTotal} counts the account's switched-on triggers across apps, out of {@code limit}.
+     */
+    private JSONObject triggers(App app) throws Exception {
+        String account = requireAccount(), connection = requireConnected(app);
+        JSONArray types = triggerTypes(app), active = activeTriggers(account);
+        List<JSONObject> rows = new ArrayList<>();
+        int recommended = 0;
+        for (int index = 0; index < types.length(); index++) {
+            JSONObject type = types.getJSONObject(index);
+            String slug = type.optString("slug");
+            JSONObject row = new JSONObject().put("trigger", slug).put("name", clipped(type.optString("name", slug), 120))
+                    .put("description", clipped(type.optString("description"), 400)).put("recommended", type.optBoolean("recommended"));
+            JSONObject on = null;
+            for (int at = 0; at < active.length() && on == null; at++) if (matches(active.getJSONObject(at), connection, slug)) on = active.getJSONObject(at);
+            row.put("enabled", on != null);
+            if (on != null && on.optJSONObject("config") != null && on.optJSONObject("config").length() > 0) row.put("config", on.optJSONObject("config"));
+            JSONObject config = type.optJSONObject("config");
+            JSONArray required = config == null ? null : config.optJSONArray("required");
+            if (required != null && required.length() > 0) row.put("requires", required);
+            // The gateway's suggestions first, each group in the gateway's order.
+            if (type.optBoolean("recommended")) rows.add(recommended++, row);
+            else rows.add(row);
+        }
+        return new JSONObject().put("id", app.id).put("triggers", new JSONArray(rows)).put("enabledTotal", active.length()).put("limit", MAX_TRIGGERS);
+    }
+
+    /**
+     * Switches one trigger of a connected app on or off for the account. On, the gateway starts
+     * queueing the app's events of that kind, which {@link #pull} reads; {@code config} carries the
+     * settings the trigger asks for, when it asks for any. Off removes it at the gateway, and
+     * switching off one that is not on changes nothing.
+     */
+    private JSONObject trigger(App app, String slug, boolean enabled, JSONObject config) throws Exception {
+        if (!slug.matches("[A-Za-z0-9_]{2,160}")) throw new Failure("INVALID_ARGUMENT", "Invalid trigger");
+        String account = requireAccount(), connection = requireConnected(app);
+        String trigger = triggerType(app, slug).getString("slug");
+        if (enabled) {
+            JSONObject body = new JSONObject().put("connectionRef", connection).put("triggerSlug", trigger);
+            if (config != null && config.length() > 0) body.put("config", config);
+            try {
+                request("POST", "/v1/triggers", body, READ_TIMEOUT_MS);
+            } catch (Failure failure) {
+                if (failure.code.equals("NOT_CONNECTED")) checked = null;
+                throw failure;
+            }
+            expect(account, 1);
+        } else {
+            JSONArray active = activeTriggers(account);
+            int left = active.length();
+            for (int index = 0; index < active.length(); index++) {
+                JSONObject instance = active.getJSONObject(index);
+                if (!matches(instance, connection, trigger)) continue;
+                try {
+                    request("DELETE", "/v1/triggers/" + encode(instance.optString("triggerId")), null, READ_TIMEOUT_MS);
+                } catch (Failure failure) {
+                    // Already gone: another device, or the app's own settings, removed it first.
+                    if (!failure.code.equals("TRIGGER_NOT_FOUND")) throw failure;
+                }
+                left--;
+            }
+            expect(account, left);
+        }
+        return new JSONObject().put("id", app.id).put("trigger", trigger).put("enabled", enabled);
+    }
+
+    private static boolean matches(JSONObject instance, String connection, String slug) {
+        return connection.equals(instance.optString("connectionRef")) && slug.equalsIgnoreCase(instance.optString("triggerSlug"));
+    }
+
+    /** The account's switched-on triggers across its apps, as the gateway lists them now. */
+    private JSONArray activeTriggers(String account) throws Exception {
+        JSONArray listed = data(request("GET", "/v1/triggers", null, READ_TIMEOUT_MS)).optJSONArray("triggers");
+        JSONArray active = new JSONArray();
+        for (int index = 0; listed != null && index < listed.length(); index++) {
+            JSONObject instance = listed.optJSONObject(index);
+            if (instance != null && !instance.optString("triggerId").isEmpty() && !instance.optString("status").equals("disabled")) active.put(instance);
+        }
+        expect(account, active.length());
+        return active;
+    }
+
+    /** The app's triggers as the gateway lists them for its toolkit; kept for ten minutes, as the gateway keeps them. */
+    private JSONArray triggerTypes(App app) throws Exception {
+        Cached cached = triggerCache.get(app.toolkit);
+        if (cached != null && clock.now() - cached.at < TOOL_CACHE_MS) return cached.tools;
+        JSONArray listed = data(request("GET", "/v1/triggers/types?toolkit=" + encode(app.toolkit), null, READ_TIMEOUT_MS)).optJSONArray("triggers");
+        JSONArray types = new JSONArray();
+        for (int index = 0; listed != null && index < listed.length(); index++) {
+            JSONObject type = listed.optJSONObject(index);
+            if (type == null || !type.optString("slug").matches("[A-Za-z0-9_]{2,160}") || !app.toolkit.equals(type.optString("toolkit", app.toolkit).toLowerCase(Locale.ROOT))) continue;
+            types.put(type);
+        }
+        triggerCache.put(app.toolkit, new Cached(types, clock.now()));
+        return types;
+    }
+
+    /** A trigger belongs to an app when the gateway lists it for the app's toolkit. */
+    private JSONObject triggerType(App app, String slug) throws Exception {
+        JSONArray types = triggerTypes(app);
+        for (int index = 0; index < types.length(); index++)
+            if (types.getJSONObject(index).optString("slug").equalsIgnoreCase(slug)) return types.getJSONObject(index);
+        throw new Failure("TRIGGER_NOT_FOUND", app.name + " has no trigger named " + slug.toUpperCase(Locale.ROOT) + ". List its triggers first");
+    }
+
+    private static String clipped(String value, int max) {
+        String plain = value.replaceAll("\\p{Cntrl}+", " ").trim();
+        return plain.length() <= max ? plain : plain.substring(0, max - 1) + "…";
+    }
+
+    /** Takes one event of the account's queue. Returning means it is dealt with; throwing has it offered again later. */
+    interface EventSink {
+        void accept(JSONObject event) throws Exception;
+    }
+
+    private static final int EVENT_PAGE = 50, EVENT_PAGES = 4;
+
+    /**
+     * Reads the events the gateway queued for the account since this device last read, oldest
+     * first, and hands each to {@code sink} as {@code app, appName, trigger, eventId, eventType,
+     * occurredAt, receivedAt} (times in milliseconds) and the app's own {@code payload}. How far
+     * the device has read is stored after every page, then acknowledged to the gateway, so an event
+     * is handed on again only when the sink refused it or the device stopped in between; the sink
+     * tells repeats apart by {@code eventId}. An event of an app that is no longer connected, or of
+     * a connection other than the app's present one, is passed over.
+     *
+     * At most {@value #EVENT_PAGES} pages are read at a time; the rest waits for the next call.
+     *
+     * @return how many events were handed on
+     */
+    int pull(EventSink sink) throws Exception {
+        String account = account();
+        if (account == null) return 0;
+        long cursor, acked;
+        synchronized (stateLock) {
+            JSONObject state = readEvents(account);
+            cursor = state.optLong("cursor");
+            acked = state.optLong("acked");
+        }
+        Map<String, String> connections = null;
+        Exception refused = null;
+        int handed = 0;
+        for (int page = 0; page < EVENT_PAGES && refused == null; page++) {
+            JSONObject data = data(request("GET", "/v1/events?after=" + cursor + "&limit=" + EVENT_PAGE, null, READ_TIMEOUT_MS));
+            // The answer is for whoever is signed in now; a position is never carried from one account to another.
+            if (!account.equals(account())) return handed;
+            JSONArray events = data.optJSONArray("events");
+            long reached = cursor;
+            for (int index = 0; events != null && index < events.length() && refused == null; index++) {
+                JSONObject event = events.optJSONObject(index);
+                long seq = event == null ? 0 : event.optLong("seq");
+                if (seq <= reached) continue;
+                App app = byToolkit(event.optString("toolkit"));
+                if (app != null && !event.optString("eventId").isEmpty()) {
+                    if (connections == null) connections = connections();
+                    if (event.optString("connectionRef").equals(connections.get(app.id))) try {
+                        sink.accept(new JSONObject().put("app", app.id).put("appName", app.name)
+                                .put("trigger", bounded(event.optString("triggerSlug"))).put("eventId", event.optString("eventId"))
+                                .put("eventType", bounded(event.optString("eventType")))
+                                .put("occurredAt", millis(event.optString("occurredAt"))).put("receivedAt", millis(event.optString("receivedAt")))
+                                .put("payload", event.opt("payload")));
+                        handed++;
+                    } catch (Exception later) {
+                        refused = later;
+                        break;
+                    }
+                }
+                reached = seq;
+            }
+            if (reached == cursor) break;
+            cursor = reached;
+            storeEvents(account, cursor, acked);
+            if (!data.optBoolean("hasMore")) break;
+        }
+        if (handed > 0) expect(account, 1);
+        if (cursor > acked) {
+            request("POST", "/v1/events/ack", new JSONObject().put("upToSeq", cursor), READ_TIMEOUT_MS);
+            storeEvents(account, cursor, cursor);
+        }
+        if (refused != null) throw refused;
+        return handed;
+    }
+
+    /**
+     * Whether the account has a trigger switched on, as far as this device has seen: the last time
+     * it listed or changed them, or received an event. One switched on from another device shows
+     * here only then, so a reader should still look now and again when this says no.
+     */
+    boolean expectsEvents() {
+        try {
+            String account = account();
+            if (account == null) return false;
+            synchronized (stateLock) {
+                return readEvents(account).optInt("triggers") > 0;
+            }
+        } catch (Exception unknown) {
+            return false;
+        }
+    }
+
+    private void expect(String account, int triggers) {
+        synchronized (stateLock) {
+            try {
+                JSONObject state = readEvents(account);
+                if (state.optInt("triggers", -1) == triggers) return;
+                write("events.json", state.put("triggers", Math.max(0, triggers)).toString());
+            } catch (Exception unwritable) {
+                // Only how often the queue is read depends on it.
+            }
+        }
+    }
+
+    private void storeEvents(String account, long cursor, long acked) throws Exception {
+        synchronized (stateLock) {
+            write("events.json", readEvents(account).put("cursor", cursor).put("acked", acked).toString());
+        }
+    }
+
+    /** How far {@code account} has read its event queue; from the start for another account's file or a damaged one. */
+    private JSONObject readEvents(String account) throws org.json.JSONException {
+        JSONObject state = null;
+        try {
+            File file = new File(directory, "events.json");
+            if (file.isFile()) state = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (Exception unreadable) {
+            // Read from the start again: the sink tells repeats apart.
+        }
+        if (state == null || !state.optString("account").equals(account)) state = new JSONObject().put("account", account);
+        return state;
+    }
+
+    /** Each connected app's present connection. */
+    private Map<String, String> connections() throws Exception {
+        Checked recent = checked;
+        if (recent != null && clock.now() - recent.at < CONNECTED_CHECK_MS && recent.account.equals(account())) return recent.connections;
+        Listing listing = list();
+        if (!listing.known) throw listing.failure;
+        return listing.connections;
+    }
+
+    private static App byToolkit(String toolkit) {
+        for (App app : CATALOG) if (app.toolkit.equals(toolkit.toLowerCase(Locale.ROOT))) return app;
+        return null;
+    }
+
+    private static long millis(String instant) {
+        try {
+            return java.time.Instant.parse(instant).toEpochMilli();
+        } catch (Exception unreadable) {
+            return 0;
+        }
+    }
+
     /**
      * {@code read}, {@code write} or {@code high_risk} for a tool about to run, without running it.
      * Fails as {@link #execute} would for an app that is not connected, a foreign tool, or a change
@@ -850,6 +1123,8 @@ final class Connectors {
         if (kind.equals("confirmation_required")) return new Failure("CONFIRMATION_REQUIRED", "This action needs the user's confirmation first");
         if (status == 401) return new Failure("SIGN_IN_REQUIRED", "Sign in to your Taku account to use connectors");
         if (status == 428) return new Failure("ACCOUNT_SETUP_REQUIRED", "Finish setting up your Taku account in the browser first");
+        if (hint.equals("trigger_quota_exceeded")) return new Failure("TRIGGER_LIMIT", "At most " + MAX_TRIGGERS + " triggers can be switched on for one account. Switch one off first");
+        if (hint.equals("trigger_not_found")) return new Failure("TRIGGER_NOT_FOUND", "This trigger is not switched on");
         if (status == 429 || kind.equals("rate_limited")) return new Failure("RATE_LIMITED", "Too many connector requests. Try again later");
         if (status == 409 && code.equals("stale_revision")) return new Failure("STALE", "The connection list changed");
         if (hint.equals("unsupported_toolkit")) return new Failure("UNKNOWN_CONNECTOR", "The connector service does not offer this app");

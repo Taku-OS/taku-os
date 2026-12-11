@@ -279,6 +279,8 @@ public final class TaskBroker {
         // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
+        // Reads the connected apps' event queue into the bus on its own thread; it only starts a timer here.
+        ConnectorEvents.install();
         recoverInterrupted();
         retirePanelCapabilities();
         AccountBridge.start();

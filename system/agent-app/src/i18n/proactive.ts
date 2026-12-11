@@ -29,7 +29,7 @@ const en = {
 
   'source.notification': 'Notifications', 'source.location_arrival': 'Arrivals', 'source.calendar': 'Calendar',
   'source.subagent': 'Finished tasks', 'source.memory_nudge': 'Memory nudges', 'source.cron': 'Schedules', 'source.thread': 'Conversation events',
-  'source.timer': 'Timed waits',
+  'source.timer': 'Timed waits', 'source.connector': 'Connected apps',
   'body.notification': 'Other apps’ notifications as they arrive.', 'body.location_arrival': 'Arrival at a place Taku watches for you.',
   'body.calendar': 'Meetings, 15 minutes before they start.', 'body.subagent': 'A task in another conversation ends.',
   'body.memory_nudge': 'Due reminders from Taku Memory and hints you accepted.', 'body.cron': 'Wake Taku at times you set.',
@@ -40,6 +40,7 @@ const en = {
   'receives.subagent': 'Taku receives the task’s outcome and a short summary of its result.',
   'receives.memory_nudge': 'Taku receives the reminder’s title and summary.',
   'receives.cron': 'Taku receives the time it was scheduled for, and the note you wrote.',
+  'receives.connector': 'Taku receives what the connected app reports with each event, such as who wrote and the subject. One-time codes are left out.',
   'receives.other': 'Taku receives what the producer sends with each event.',
   'needs.notification': 'Needs notification access for Taku Memory.', 'needs.location_arrival': 'Only places the Agent set a watch for.',
   'needs.memory_nudge': 'Needs Taku Memory switched on.',
@@ -115,7 +116,7 @@ const zh: Record<ProactiveTextKey, string> = {
 
   'source.notification': '通知', 'source.location_arrival': '位置到达', 'source.calendar': '日程',
   'source.subagent': '任务完成', 'source.memory_nudge': 'Memory 轻推', 'source.cron': '定时任务', 'source.thread': '对话事件',
-  'source.timer': '定时等待',
+  'source.timer': '定时等待', 'source.connector': '已连接的应用',
   'body.notification': '其他应用发来的通知。', 'body.location_arrival': '到达 Taku 为你关注的地点。',
   'body.calendar': '会议开始前 15 分钟。', 'body.subagent': '其他对话里的任务结束时。',
   'body.memory_nudge': 'Taku Memory 的到期提醒和你接受的提示。', 'body.cron': '在你设定的时间唤醒 Taku。',
@@ -126,6 +127,7 @@ const zh: Record<ProactiveTextKey, string> = {
   'receives.subagent': 'Taku 会收到任务的结果状态与结果摘要。',
   'receives.memory_nudge': 'Taku 会收到提醒的标题与摘要。',
   'receives.cron': 'Taku 会收到计划的触发时间，以及你写下的说明。',
+  'receives.connector': 'Taku 会收到已连接应用随每个事件报告的内容，例如发件人与主题，不含一次性验证码。',
   'receives.other': 'Taku 会收到发送方随每个事件附带的内容。',
   'needs.notification': '需要先为 Taku Memory 开启通知使用权。', 'needs.location_arrival': '仅限 Agent 设置了关注的地点。',
   'needs.memory_nudge': '需要先开启 Taku Memory。',
@@ -254,6 +256,7 @@ export function proactiveTextFor(language: Language): ProactiveText {
       case 'task': return digest.summary || taskTitle(digest.status);
       case 'memory': return digest.title || digest.summary || t('memoryNudge');
       case 'hint': return [t('acceptedHint'), digest.app].filter(Boolean).join(' · ');
+      case 'connector': return [digest.app, digest.title || digest.text].filter(Boolean).join(' · ');
       case 'schedule': return t('scheduledRun');
       case 'wait': return t('waitTimedOut');
       case 'thread': return [digest.topic, ...digest.facts].join(' · ');
@@ -292,6 +295,8 @@ export function proactiveTextFor(language: Language): ProactiveText {
         return {title: digest.title || t('memoryNudge'), lines: digest.summary ? [digest.summary] : [], facts: []};
       case 'hint':
         return {title: t('acceptedHint'), lines: [], facts: [digest.app].filter(Boolean)};
+      case 'connector':
+        return {title: digest.title || digest.app, lines: digest.text ? [digest.text] : [], facts: [digest.title ? digest.app : '', digest.from].filter(Boolean)};
       case 'schedule': {
         const at = Date.parse(digest.scheduledFor);
         return {title: binding.label || t('scheduledRun'), lines: binding.instructions ? [clip(binding.instructions, 240)] : [],

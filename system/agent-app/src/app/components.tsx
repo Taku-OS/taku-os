@@ -49,15 +49,15 @@ export default function ComponentsPage() {
 }
 
 /**
- * `?connectors=connected|single|many|signed-out|new|unavailable[&sheet=<app id>][&fail=connect|permit]`: the Connector page on a deterministic
- * fixture (never on-device), optionally with one app's sheet open, and with connecting or saving a permission failing as it does offline.
+ * `?connectors=connected|single|many|signed-out|new|unavailable[&sheet=<app id>][&fail=connect|permit|trigger]`: the Connector page on a deterministic
+ * fixture (never on-device), optionally with one app's sheet open, and with connecting, saving a permission or an event's switch failing as it does offline.
  */
 function ConnectorsShot({variant, sheet, fail}: {variant: string; sheet: string; fail: string}) {
   const [gateway] = useState(() => {
     const offline = () => new AgentGatewayError('offline', 'OFFLINE');
     const known: readonly FixtureConnectorVariant[] = ['single', 'many', 'signed-out', 'new', 'unavailable'];
     return createFixtureConnectorGateway(known.find(name => name === variant) ?? 'connected',
-      fail === 'connect' ? {connect: offline} : fail === 'permit' ? {permit: offline} : {});
+      fail === 'connect' ? {connect: offline} : fail === 'permit' ? {permit: offline} : fail === 'trigger' ? {trigger: offline} : {});
   });
   // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
   // `connected` also shows Discord as it is while its sign-in is being opened, so all four buttons are on one page.

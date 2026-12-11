@@ -6,12 +6,12 @@
  * is being opened); a sign-in that could not be started says why above that button, which tries
  * again. The button stays at the foot of the sheet: the content scrolls behind it, blurring and
  * fading away as it nears the sheet's end. Connected, it shows the account, the permission chosen for each kind of tool
- * with a menu to change it, every tool the app offers, and what the permissions mean; More holds
- * Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
+ * with a menu to change it, every tool the app offers, and what the permissions mean; then the
+ * events the app can report to Taku, each with its switch; More holds Disconnect. Both menus are the shared glass menu (Figma Popup Menu, 2004:11947), blurring the
  * sheet's content under them.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions} from 'react-native';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {GlassMenu, RoundButton, type MenuItem} from '../chat/ChatOverlays';
@@ -21,9 +21,9 @@ import {chatText} from '../chat/chatText';
 import {containsChinese} from '../theme';
 import {ConnectorLogo} from './ConnectorLogo';
 import {Spinner} from './Spinner';
-import {connectorDescription, connectorErrorKey, connectorRisks, connectorSheetButton, connectorTileColor, connectorToolLabel,
-  type ConnectorApp, type ConnectorPolicy, type ConnectorRisk} from './model';
-import {useConnectorDetail, type ConnectorGateway} from './repository';
+import {connectorDescription, connectorErrorKey, connectorRisks, connectorSheetButton, connectorTileColor, connectorToolLabel, connectorTriggerErrorKey, connectorTriggerRows,
+  type ConnectorApp, type ConnectorPolicy, type ConnectorRisk, type ConnectorTrigger} from './model';
+import {useConnectorDetail, useConnectorTriggers, type ConnectorGateway} from './repository';
 
 type Language = 'en' | 'zh';
 type ViewHandle = React.ComponentRef<typeof View>;
@@ -32,7 +32,7 @@ type Menu = {risk: ConnectorRisk | null; top: number; right: number};
 
 const riskKeys = {read: 'connectorRiskRead', write: 'connectorRiskWrite', high_risk: 'connectorRiskHigh'} as const;
 const policyKeys = {allow: 'connectorPolicyAllow', ask: 'connectorPolicyAsk', block: 'connectorPolicyBlock'} as const;
-/** Actions/Attention foreground: dark in both themes. */
+/** Actions/Attention foreground: dark in both themes. Also the thumb of a switch that is on. */
 const ATTENTION_INK = '#1B1B1B';
 
 export function ConnectorSheet({app, gateway, language, busy, connectError = '', height, topInset, bottomInset, still = false, onClose, onConnect, onDisconnect}: {
@@ -50,6 +50,11 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
   const {detail, loading, error, saveError, permit} = useConnectorDetail(gateway, app.id, connected);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const events = useConnectorTriggers(gateway, app.id, connected);
+  const eventRows = connectorTriggerRows(events.triggers);
+  // Show more follows the list until the user opens or closes it themselves.
+  const [eventsOpened, setEventsOpened] = useState<boolean | null>(null);
+  const eventsOpen = eventsOpened ?? eventRows.open;
   const half = Math.round(height * 0.5), full = Math.max(half, height - topInset - 8);
   // A connected app has an account, permissions and tools to show: it opens tall.
   const opening = connected ? full : half;
@@ -198,6 +203,25 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                 {t(app.readOnly ? 'connectorReadOnlyNote' : 'connectorPermissionsNote')}
               </Text>
             </View>
+            {(eventRows.main.length > 0 || !!events.error) && <View style={styles.group}>
+              <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.label]}>{t('connectorEvents')}</Text>
+              <View style={styles.card}>
+                {eventRows.main.map((item, index) => <EventRow key={item.trigger} item={item} first={index === 0} busy={events.saving !== ''}
+                  onToggle={() => { void events.toggle(item.trigger, !item.enabled); }}/>)}
+                {eventRows.more.length > 0 && <Pressable testID="connector-events-toggle" accessibilityRole="button" accessibilityState={{expanded: eventsOpen}} onPress={() => setEventsOpened(!eventsOpen)}
+                  style={({pressed}) => [styles.cardRow, styles.between, styles.rule, pressed && styles.pressed]}>
+                  <Text style={[chatType.bodyLg(language === 'zh'), styles.secondary]}>{eventsOpen ? t('connectorHideEvents') : t('connectorShowEvents').replace('{n}', String(eventRows.more.length))}</Text>
+                  <View style={{transform: [{rotate: eventsOpen ? '-90deg' : '90deg'}]}}><ChromeIcon name="chevronRight" size={18} color={chatColors.textTertiary}/></View>
+                </Pressable>}
+                {eventsOpen && eventRows.more.map(item => <EventRow key={item.trigger} item={item} first={false} busy={events.saving !== ''}
+                  onToggle={() => { void events.toggle(item.trigger, !item.enabled); }}/>)}
+                {!!events.error && <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.cardRow, eventRows.main.length > 0 && styles.rule]}>{t('connectorEventsUnavailable')}</Text>}
+              </View>
+              {!!events.saveError && <Text testID="connector-event-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.label]}>
+                {t(connectorTriggerErrorKey(events.saveError))}
+              </Text>}
+              <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>{t('connectorEventsNote')}</Text>
+            </View>}
           </>}
           {!!error && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{t(connectorErrorKey(error))}</Text>}
         </ScrollView>
@@ -240,6 +264,23 @@ function SheetBody({foot, children}: {foot: number; children: React.ReactNode}) 
   </GlassBackdropHost>;
 }
 
+/**
+ * One event the app can report, named as the service names it, and its switch (the DS switch
+ * drawing: brand track with a dark thumb on, a quiet track with a white thumb off). The whole row
+ * is the control; while another switch is being saved it waits.
+ */
+function EventRow({item, first, busy, onToggle}: {item: ConnectorTrigger; first: boolean; busy: boolean; onToggle: () => void}) {
+  return <Pressable testID={`connector-event-${item.trigger}`} accessibilityRole="switch" accessibilityLabel={item.name} accessibilityState={{checked: item.enabled, disabled: busy}}
+    disabled={busy} onPress={onToggle} style={({pressed}) => [styles.cardRow, styles.between, styles.eventRow, !first && styles.rule, pressed && styles.pressed]}>
+    <Text numberOfLines={2} style={[chatType.bodyLg(containsChinese(item.name)), styles.primary, styles.grow]}>{item.name}</Text>
+    <View pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+      <Switch value={item.enabled} disabled={busy} trackColor={{false: chatColors.iconDisabled, true: chatColors.brand}}
+        thumbColor={item.enabled ? ATTENTION_INK : '#FFFFFF'} ios_backgroundColor={chatColors.iconDisabled}
+        {...(Platform.OS === 'web' ? {activeThumbColor: ATTENTION_INK} : {})}/>
+    </View>
+  </Pressable>;
+}
+
 /** One kind of tool: its name and how many there are, and the permission in force as the menu's button. */
 function PolicyRow({label, count, value, choosable, first, language, testID, onPress}: {
   label: string; count?: number; value: string; choosable: boolean; first: boolean; language: Language; testID: string; onPress: (anchor: ViewHandle | null) => void;
@@ -275,6 +316,7 @@ const styles = themedStyles(() => StyleSheet.create({
   card: {borderRadius: 24, backgroundColor: chatColors.fillControl, overflow: 'hidden'},
   cardRow: {minHeight: 52, paddingHorizontal: 16, paddingVertical: 14},
   toolRow: {minHeight: 44, paddingVertical: 10, paddingLeft: 28, gap: 12},
+  eventRow: {paddingVertical: 10, gap: 12},
   rule: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chatColors.hairline},
   between: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   inline: {flexDirection: 'row', alignItems: 'center', gap: 8},
