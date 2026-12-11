@@ -72,13 +72,16 @@ final class PhoneNativeTools {
     new JSONObject().put("title",string(120)).put("summary",string(300))));
   tools.put(tool("hand_over_screen",
     "When the user must act in an App on your background screen themselves (log in, enter a phone number or"
-      + " verification code, pay, solve a captcha): call this last, once the screen shows the page they need, then"
-      + " end your turn. After a successful turn the screen stays open and the conversation shows it as a card the"
-      + " user opens to take over; tell them to open that card and to tell you when they are done. Do not only tell"
-      + " the user to go to the App: without this the screen closes when your turn ends. Any later screen action"
-      + " cancels it. Never ask for the codes or passwords yourself, and never use it for work you can do.",
+      + " verification code, pay, solve a captcha, select album photos, upload a file, or decide an App permission):"
+      + " call this last, once the screen shows the page they need, then end your turn. Never grant an Android"
+      + " runtime permission, Allow all photos, or special access for an App yourself. Hand over that dialog"
+      + " immediately so the user can decide. After a successful turn the screen stays open and the conversation"
+      + " shows it as a card the user opens to take over; tell them to open that card and reply when done."
+      + " Any later screen action cancels it. Never ask for the codes or passwords yourself. If two targeted"
+      + " attempts or two minutes make no progress on an ordinary picker or upload, hand over or ask_user for"
+      + " missing information. Handoff never authorizes payment.",
     new JSONObject()));
-  tools.put(tool("observe_background","Observe this thread's assigned Android execution screen. Returns its real screenshot and screen/frame identity. mode compact returns a same-size JPEG; full (default) returns PNG.",new JSONObject().put("mode",observationMode()),new String[0]));
+  tools.put(tool("observe_background","Observe this thread's assigned Android execution screen. Returns its real screenshot and screen/frame identity. mode compact returns a same-size JPEG; full (default) returns PNG. Reuse a fresh_frame returned by an action with after=observe; do not immediately observe again unless the page is visibly loading or the state is uncertain.",new JSONObject().put("mode",observationMode()),new String[0]));
   tools.put(tool("show_background",
     "When the user asks to watch, first observe_background to verify this thread's existing App screen, then open that exact screen in Taku's live viewer."
       + " This does not acquire Apps or grant input control. A successfully completed turn keeps the preview for the remaining requested duration"
@@ -203,7 +206,7 @@ final class PhoneNativeTools {
  private static JSONObject observableTool(String name,String description,JSONObject properties,String... required)throws Exception {
   properties.put("after",new JSONObject().put("type","string").put("enum",new JSONArray().put("observe")))
     .put("mode",observationMode().put("description","Image format for after=observe. Default full."));
-  return tool(name,description+" Set after to observe for a post-input frame. If the frame or acknowledgment is missing, use observe_background before further input.",properties,required);
+  return tool(name,description+" Set after to observe for a post-input frame. observationState=fresh_frame already contains the latest screen: inspect it and do not immediately call observe_background again unless visibly loading. If the frame or acknowledgment is missing, use observe_background before further input.",properties,required);
  }
  static JSONObject coordinate(int bound)throws Exception{return new JSONObject().put("type","integer").put("minimum",0).put("maximum",bound-1);}
  static JSONObject tool(String name,String description,JSONObject properties)throws Exception {
@@ -215,6 +218,9 @@ final class PhoneNativeTools {
   return new JSONObject().put("type","function").put("name",name).put("description",description)
     .put("inputSchema",new JSONObject().put("type","object").put("properties",properties)
       .put("required",new JSONArray(java.util.Arrays.asList(required))).put("additionalProperties",false));
+ }
+ static JSONObject screenImage(JSONObject result,String mime,byte[] image)throws Exception {
+  return image(result.put("takuScreenshot","background-v1"),mime,image);
  }
  static JSONObject image(JSONObject result,String mime,byte[] image)throws Exception {
   JSONObject response=text(result.toString());
@@ -507,11 +513,11 @@ final class PhoneNativeTools {
    case "observe_background":
     if(mode.equals("compact")){
      PhoneExecutionScreens.Frame captured=PhoneGestures.capture(screen,mode,-1,0);
-     return image(screen.json().put("frame",captured.metadata()),captured.metadata().getString("mime"),captured.image());
+     return screenImage(screen.json().put("frame",captured.metadata()),captured.metadata().getString("mime"),captured.image());
     }
     try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}JSONObject frame=new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json")));screen.validateCapture(frame);
     File file=new File(screen.directory(),"screen.png");try(InputStream in=new FileInputStream(file)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);if(out.size()>3000000)throw new IOException("Screen image is too large");}
-     return image(screen.json().put("frame",frame),"image/png",out.toByteArray());}
+     return screenImage(screen.json().put("frame",frame),"image/png",out.toByteArray());}
    case "crop_card_image":{
     // A fresh full frame: the picture the agent just observed, cut and re-encoded (CardMedia).
     try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}

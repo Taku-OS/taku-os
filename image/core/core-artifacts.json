@@ -25,6 +25,7 @@
     "SYSTEM_EXT/bin/taku-device",
     "SYSTEM_EXT/bin/device-probe.sh",
     "SYSTEM_EXT/bin/taku-runtime-start",
+    "SYSTEM_EXT/bin/taku-web-input",
     "SYSTEM_EXT/bin/taku-netguard",
     "SYSTEM_EXT/bin/taku-data-owner",
     "SYSTEM_EXT/bin/codex-aarch64-unknown-linux-musl",

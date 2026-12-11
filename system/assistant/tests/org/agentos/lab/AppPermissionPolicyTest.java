@@ -120,6 +120,14 @@ public final class AppPermissionPolicyTest {
             try { return store.check(catalog.getJSONObject(0), scope).getBoolean("allowed"); }
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");
+        check(store.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
+                "fixture must have the root scope");
+        check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", false)),
+                "an app's root scope cannot use the owner's MCP credentials");
+        check(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", true) == null,
+                "trusted callers can reach MCP tool authorization");
+        check(AgentOpenAccessPolicy.managementDenial("plugin/list", false) == null,
+                "ordinary management operations still use their existing scope");
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).

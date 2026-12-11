@@ -11,6 +11,7 @@
  <uses-permission android:name="android.permission.READ_CALL_LOG"/>
  <uses-permission android:name="android.permission.READ_CONTACTS"/>
  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+ <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND"/>
  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
  <uses-permission android:name="org.agentos.permission.PUBLISH_SURFACES"/>
  <uses-permission android:name="org.agentos.memory.ACCESS_MEMORY"/>
@@ -41,6 +42,8 @@
   </receiver>
   <provider android:name=".AgentOpenAccessProvider" android:authorities="org.agentos.assistant.open-access" android:exported="true"/>
   <provider android:name=".AppPermissionProvider" android:authorities="org.agentos.assistant.permissions" android:exported="true"/>
+  <!-- Bounded read-only images; code admits only root/system/shell and platform-signed callers. -->
+  <provider android:name=".PhotoLibraryProvider" android:authorities="org.agentos.assistant.photos" android:exported="true" android:grantUriPermissions="false"/>
   <!-- First-party proactive event producers (platform-signed Taku APKs); the provider verifies the caller's signature in code. -->
   <provider android:name=".CalendarProvider" android:authorities="org.agentos.assistant.calendar" android:exported="true"/>
   <provider android:name=".MediaDeliveryProvider" android:authorities="org.agentos.assistant.media-delivery" android:exported="true"/>

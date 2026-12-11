@@ -100,6 +100,11 @@ endpoints, Feed calls/event streams and Panel navigation are denied. `trusted-ca
 callers through. Restore deny mode afterwards. Mutations use malformed JSON so
 no real task, model request, Feed reset or external action can run.
 
+These probes also check that a third-party app granted `taku.root` cannot invoke
+`manageAssistant` MCP tool calls with the phone owner's account. The signed probe
+reaches argument validation. Both probes omit required arguments to avoid any
+remote request.
+
 ## Shortcut boundary
 
 After `cards-setup`, run modes `shortcuts` (control APK) and `trusted-shortcuts`

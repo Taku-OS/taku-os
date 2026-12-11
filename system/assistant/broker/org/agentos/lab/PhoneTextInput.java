@@ -38,9 +38,14 @@ public final class PhoneTextInput {
         finally {AUTOMATION_LOCK.unlock();}
     }
     private static void enterLocked(int display, int webUser, String text) throws Exception {
-        ProcessBuilder builder = new ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneTextInput.class.getName());
-        builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
-        if (webUser >= 0) builder.command().add("web");
+        ProcessBuilder builder;
+        if (webUser >= 0) {
+            // Only the isolated helper domain receives callbacks from untrusted apps.
+            builder = new ProcessBuilder("/system_ext/bin/taku-web-input");
+        } else {
+            builder = new ProcessBuilder("/system/bin/app_process", "/system/bin", PhoneTextInput.class.getName());
+            builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
+        }
         java.lang.Process helper = builder.redirectErrorStream(true).start();
         OutputStream input = helper.getOutputStream();
         try {
@@ -185,6 +190,8 @@ public final class PhoneTextInput {
             if (window.getDisplayId() != display || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
             AccessibilityNodeInfo root = window.getRoot();
             // Do not guess a unique editor when another application window cannot be inspected.
+            // A denied or unavailable callback may leave even the focused root null.
+            // Skipping unknown roots or pasting globally would break display isolation.
             if (root == null) throw new IOException("BACKGROUND_WINDOW_UNAVAILABLE");
             queue.add(root);
         }
@@ -298,7 +305,10 @@ public final class PhoneTextInput {
         Clipboard(int user) throws Exception {
             this.user = user;
             callingPackage = switch (Process.myUid()) {
-                case Process.SYSTEM_UID -> "android";
+                // "android" does not request READ_CLIPBOARD_IN_BACKGROUND. Attribute
+                // this system-UID helper to our signed assistant, which does; retain
+                // all permission/app-op/unlock and clipboard restoration checks below.
+                case Process.SYSTEM_UID -> "org.agentos.assistant";
                 case Process.SHELL_UID -> "com.android.shell";
                 default -> throw new IOException("WEB_CLIPBOARD_CALLER_UNSUPPORTED");
             };

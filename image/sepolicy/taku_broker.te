@@ -80,6 +80,8 @@ dontaudit taku_broker tmpfs:file execute;
 
 binder_call(system_server, taku_broker)
 binder_call({ platform_app_all taku_system_app priv_app }, taku_broker)
+# Browser accessibility callbacks terminate in the short-lived web-input helper.
+neverallow untrusted_app_all taku_broker:binder call;
 allow system_server taku_broker:fifo_file { getattr read write };
 allow surfaceflinger taku_broker:fifo_file { getattr read write };
 
