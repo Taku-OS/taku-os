@@ -22,6 +22,7 @@ _taku_core_packages := \
     TakuNotebook \
     TakuSurf \
     TakuSurfBrowserOverlay \
+    TakuVault \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \

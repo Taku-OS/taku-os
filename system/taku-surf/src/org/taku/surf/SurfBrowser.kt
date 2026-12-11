@@ -493,6 +493,54 @@ internal class SurfBrowser private constructor(private val context: Context) {
                     }
                 }
             }
+            "vault/pageInfo" -> {
+                if (access.lease == null) surfFail("PERMISSION_DENIED", "Broker lease required")
+                args.fields("sessionId", "documentId")
+                val sid = args.string("sessionId")
+                scopedSession(sid, access)
+                val target = targets[sid] ?: surfFail("TARGET_GONE", "Page target is gone")
+                val requestedDoc = if (args.has("documentId")) args.string("documentId") else target.documentId
+                if (requestedDoc != null) requireDocument(target, requestedDoc)
+                val origin = target.url?.let(::surfOrigin)
+                reply.ok(JSONObject()
+                    .put("sessionId", sid)
+                    .put("targetId", target.id)
+                    .putNullable("documentId", target.documentId)
+                    .putNullable("url", target.url)
+                    .putNullable("origin", origin)
+                    .put("status", target.status)
+                    .put("secretTainted", target.page.isSecretTainted(target.documentId)))
+            }
+            "vault/fill" -> {
+                if (access.lease == null) surfFail("PERMISSION_DENIED", "Broker lease required")
+                args.fields("sessionId", "documentId", "expectedOrigin", "entries", "submit", "maskVisual")
+                val sid = args.string("sessionId")
+                scopedSession(sid, access)
+                val target = targets[sid] ?: surfFail("TARGET_GONE", "Page target is gone")
+                val docId = args.string("documentId")
+                requireDocument(target, docId)
+                val expectedOrigin = args.string("expectedOrigin")
+                val liveOrigin = target.url?.let(::surfOrigin)
+                if (liveOrigin == null || liveOrigin != expectedOrigin) {
+                    surfFail("ORIGIN_MISMATCH", "Live document origin does not match expected origin")
+                }
+                val entries = args.optJSONArray("entries") ?: surfInvalid("entries array is required")
+                val submit = args.optBoolean("submit", false)
+                val maskVisual = args.optBoolean("maskVisual", true)
+                target.page.vaultFill(
+                    documentId = docId,
+                    expectedOrigin = expectedOrigin,
+                    entries = entries,
+                    submit = submit,
+                    maskVisual = maskVisual,
+                    allocationId = registerPageOwner(access.lease),
+                    guard = {
+                        access.guard()
+                        requireDocument(target, docId)
+                    },
+                    callback = reply,
+                )
+            }
             else -> surfFail("UNKNOWN_METHOD", "Unknown Surf method")
         }
     }
@@ -899,7 +947,8 @@ internal class SurfBrowser private constructor(private val context: Context) {
             "Runtime.evaluate", "Page.addScriptToEvaluateOnNewDocument", "Page.removeScriptToEvaluateOnNewDocument")
         private val scopedMethods = setOf("sessions/list", "sessions/create", "sessions/show", "sessions/close", "sessions/closeAll",
             "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload", "sessions/stop",
-            "sessions/showBrowserChrome", "cdp/send", "scripts/list", "webapps/inspect", "webapps/install", "webapps/open")
+            "sessions/showBrowserChrome", "cdp/send", "scripts/list", "webapps/inspect", "webapps/install", "webapps/open",
+            "vault/pageInfo", "vault/fill")
         private var instance: SurfBrowser? = null
 
         fun get(context: Context): SurfBrowser {

@@ -215,3 +215,162 @@ internal fun surfEvaluationScript(marker: String, token: String, expression: Str
       }
     })()
 """.trimIndent()
+
+internal fun surfVaultFillScript(
+    marker: String,
+    token: String?,
+    expectedOrigin: String,
+    payloadJson: String,
+): String = """
+    (() => {
+      if (window !== window.top || location.origin !== ${JSONObject.quote(expectedOrigin)}) return {status:'stale'};
+      ${if (token != null) "if (globalThis[${JSONObject.quote(marker)}] !== ${JSONObject.quote(token)}) return {status:'stale'};" else ""}
+      const payload = $payloadJson;
+      const isVisible = el => {
+        if (!el || el.disabled || el.readOnly) return false;
+        const r = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return r.width > 1 && r.height > 1 && style.visibility !== 'hidden' && style.display !== 'none';
+      };
+      const isEditable = el => {
+        if (!el) return false;
+        const tag = (el.tagName || '').toUpperCase();
+        if (tag === 'INPUT') {
+          const t = (el.type || 'text').toLowerCase();
+          return !['hidden','submit','button','checkbox','radio','file','image','reset'].includes(t);
+        }
+        return tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+      };
+      const labelText = el => {
+        const parts = [
+          el.getAttribute('autocomplete') || '',
+          el.getAttribute('name') || '',
+          el.getAttribute('id') || '',
+          el.getAttribute('placeholder') || '',
+          el.getAttribute('aria-label') || '',
+          el.type || ''
+        ];
+        if (el.id) {
+          const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          if (lbl) parts.push(lbl.textContent || '');
+        }
+        const parentLbl = el.closest('label');
+        if (parentLbl) parts.push(parentLbl.textContent || '');
+        return parts.join(' ').toLowerCase();
+      };
+      const matchHeuristics = {
+        username: ['username', 'email', 'login', 'user', 'account', 'identifier'],
+        email: ['email', 'e-mail'],
+        password: ['current-password', 'new-password', 'password', 'passwd', 'pass'],
+        number: ['cc-number', 'cardnumber', 'card-number', 'card number', 'pan', 'ccnum'],
+        exp_mmyy: ['cc-exp', 'expir', 'exp-date', 'mm/yy', 'mmyy'],
+        exp_mmyyyy: ['cc-exp', 'expir', 'mm/yyyy'],
+        exp_month: ['cc-exp-month', 'exp-month', 'expmonth', 'month'],
+        exp_year: ['cc-exp-year', 'exp-year', 'expyear', 'year'],
+        cvv: ['cc-csc', 'cvv', 'cvc', 'csc', 'security code', 'security-code'],
+        holder: ['cc-name', 'cardholder', 'name on card', 'card-name'],
+        billing_zip: ['postal-code', 'zip', 'postcode'],
+        code: ['one-time-code', 'otp', 'totp', '2fa', 'verification', 'code', 'token'],
+        phone: ['tel', 'phone', 'mobile'],
+      };
+      const used = new Set();
+      const findElement = (field, selector) => {
+        if (selector && typeof selector === 'string') {
+          let el = null;
+          try { el = document.querySelector(selector); } catch (_) { el = null; }
+          if (el && isEditable(el) && !el.disabled && !el.readOnly) return el;
+          return null;
+        }
+        const candidates = Array.from(document.querySelectorAll('input, textarea, select')).filter(el => !used.has(el) && isEditable(el) && isVisible(el));
+        if (field === 'password') {
+          const pw = candidates.find(el => (el.type || '').toLowerCase() === 'password');
+          if (pw) return pw;
+        }
+        const hints = matchHeuristics[field] || [field];
+        let best = null;
+        let bestScore = 0;
+        for (const el of candidates) {
+          const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+          const txt = labelText(el);
+          let score = 0;
+          for (let i = 0; i < hints.length; i++) {
+            const h = hints[i];
+            if (ac === h) score += 20;
+            else if (ac.includes(h)) score += 10;
+            if (txt.includes(h)) score += (hints.length - i);
+          }
+          if (field === 'username' && (el.type || '').toLowerCase() === 'password') score = 0;
+          if (score > bestScore) { bestScore = score; best = el; }
+        }
+        return best;
+      };
+      const setNativeValue = (el, val) => {
+        const tag = (el.tagName || '').toUpperCase();
+        const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+                    : tag === 'SELECT' ? HTMLSelectElement.prototype
+                    : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        el.focus();
+        if (desc && typeof desc.set === 'function') {
+          desc.set.call(el, val);
+        } else if (el.isContentEditable) {
+          el.textContent = val;
+        } else {
+          el.value = val;
+        }
+        el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
+        el.dispatchEvent(new Event('blur', {bubbles: true}));
+      };
+
+      const filledFields = [];
+      const missingFields = [];
+      const redactedRects = [];
+      let lastForm = null;
+      const dpr = window.devicePixelRatio || 1;
+      for (const entry of (payload.entries || [])) {
+        const el = findElement(entry.field, entry.selector || null);
+        if (!el) {
+          missingFields.push(entry.field);
+          continue;
+        }
+        used.add(el);
+        setNativeValue(el, String(entry.value ?? ''));
+        filledFields.push(entry.field);
+        if (el.form) lastForm = el.form;
+        if (entry.isSecret) {
+          el.setAttribute('data-taku-vault-masked', '1');
+          const t = (el.type || '').toLowerCase();
+          if (t !== 'password' && payload.maskVisual) {
+            try { el.style.webkitTextSecurity = 'disc'; } catch (_) {}
+          }
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            redactedRects.push({
+              field: entry.field,
+              x: Math.round(r.left * dpr),
+              y: Math.round(r.top * dpr),
+              width: Math.round(r.width * dpr),
+              height: Math.round(r.height * dpr),
+            });
+          }
+        }
+      }
+      let submitted = false;
+      if (payload.submit && filledFields.length > 0) {
+        const scope = lastForm || document;
+        const btn = scope.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+        if (btn && typeof btn.click === 'function') {
+          btn.click();
+          submitted = true;
+        } else if (lastForm) {
+          try {
+            if (typeof lastForm.requestSubmit === 'function') lastForm.requestSubmit();
+            else lastForm.submit();
+            submitted = true;
+          } catch (_) {}
+        }
+      }
+      return {status: 'ok', filledFields, missingFields, redactedRects, submitted, dpr};
+    })()
+""".trimIndent()

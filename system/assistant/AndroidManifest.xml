@@ -26,7 +26,7 @@
  <uses-permission android:name="org.agentos.audio.USE_AUDIO"/>
  <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING"/>
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
- <queries><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+ <queries><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><package android:name="org.taku.vault"/><provider android:authorities="org.taku.vault.open-access"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
  <application android:label="Taku System Assistant" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
   <service android:name=".MagpieSettingsObserverService" android:exported="true" android:permission="android.permission.DUMP"/>
   <service android:name=".ConversationQuestionCardsService" android:exported="true" android:permission="org.agentos.permission.AGENT_CLIENT"/>

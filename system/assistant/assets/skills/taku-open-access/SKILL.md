@@ -2024,3 +2024,44 @@ GUI state. Ordinary third-party apps receive `PERMISSION_DENIED` even with
 The denial occurs before parsing the request or clearing Binder identity.
 
 Home Assistant (`org.agentos.agent.home-assistant`) methods require UID 0/1000/2000 or platform-signature trust. Ordinary app scope grants do not authorize shared Home session reads or actions. Character confirmation requires the visible user action; its API returns `USER_CONFIRMATION_REQUIRED`.
+
+## Taku Agent Vault (Zero-Disclosure Secret Use)
+
+`TakuVault` (`org.taku.vault`) stores logins, credit cards, TOTP 2FA seeds, API keys, identity fields, and opt-in ephemeral SMS OTPs (120 s RAM-only) encrypted with Android Keystore AES-256-GCM. Agents can discover safe metadata and perform **blind fills** without plaintext secrets ever entering the LLM context, worker process, screenshots, UI snapshots, clipboard, or logs.
+
+### Native agent tools (`taku_phone`)
+- `taku_phone.vault_list({kind?, domain?, packageName?, query?})`: Read-only discovery returning opaque `vaultId`, `kind`, `label`, `maskedHint` (e.g. `"Visa •••• 4242 · 08/29"`), `username`, `fields[]`, and `policy.mode`. Never returns plaintext secrets.
+- `taku_phone.vault_fill({vaultId, target: "web"|"native", sessionId?, documentId?, mappings: [{field, selector?, nodeId?, resourceId?}], submit?})`: Blindly fills verified Taku Surf webpages (`target: "web"`) or native BScreen apps (`target: "native"` via `UiAutomation` `ACTION_SET_TEXT`). Omit `selector` / `nodeId` to use built-in semantic field matching. After a web fill, the Surf `documentId` is **secret-tainted** (`Runtime.evaluate` returns `DOCUMENT_SECRET_TAINTED` until navigation), and filled non-password fields are redacted on subsequent BScreen screenshots.
+- `taku_phone.vault_generate_login({label, username, origin, length?})`: Generates a strong random password inside `TakuVault` bound to an HTTPS origin and returns only `{vaultId, label, username}` so the agent can complete sign-up forms blindly with `vault_fill`.
+- **Shortcut Engine v2 HTTP binding:** `http` steps may use `{{vault:<vaultId>.<field>}}` in headers, URL, or body. Requires HTTPS (`HTTPS_REQUIRED`) and a host listed in `bindings.allowedHttpHosts` (`HOST_NOT_ALLOWED`, enforced across redirects). Resolved secrets are scrubbed from HTTP step outputs.
+
+### Device open-access provider (`content://org.taku.vault.open-access`)
+
+```sh
+V=content://org.taku.vault.open-access
+U=$(am get-current-user)
+content call --user "$U" --uri "$V" --method capabilities --arg '{}'
+content call --user "$U" --uri "$V" --method items/list --arg '{"kind":"card"}'
+content call --user "$U" --uri "$V" --method items/get --arg '{"vaultId":"VLT_ID"}'
+content call --user "$U" --uri "$V" --method items/generate --arg '{"label":"Example","username":"alice@example.com","origins":["https://example.com"]}'
+content call --user "$U" --uri "$V" --method settings/read --arg '{}'
+content call --user "$U" --uri "$V" --method settings/set --arg '{"agentAccessEnabled":true,"maskFilledFieldsInScreenshots":true}'
+content call --user "$U" --uri "$V" --method audit/list --arg '{"limit":20}'
+```
+
+| Method | Parameters | Result / Notes |
+| --- | --- | --- |
+| `capabilities` | `{}` | `protocol` (`taku.vault/1`), `keystoreBackend` (`strongbox`\|`tee`), `biometricEnrolled`, `autofillEnabled`, `kinds[]`, `itemCount`, `agentAccessEnabled`. |
+| `items/list` | `{kind?, domain?, packageName?, query?}` | Safe metadata array only (items with policy `never_agent` are omitted). |
+| `items/get` | `{vaultId}` | Safe metadata, policy, bindings, and field specs (names & sensitivity only). |
+| `items/generate` | `{label, username, origins[], length?, policy?}` | Creates a login with an internally generated password; never returns the password. |
+| `items/updatePolicy` | `{vaultId, policy?, bindings?, agentVisible?}` | Updates non-secret policy/bindings. Weakening `confirm_always` to `auto_for_bound_origin` requires GUI confirmation (`USER_CONFIRMATION_REQUIRED`). |
+| `items/revokeOrigin` | `{vaultId, origin}` | Revokes a previously saved `"Always allow for this site"` origin grant and any active fill nonce for that origin. |
+| `health/summary` | `{}` | Zero-disclosure Vault Security Health score (`0–100`) and non-secret counts/IDs for weak passwords, reused passwords, expiring cards, and unbound logins. |
+| `items/delete` | `{vaultId, userConfirmed?}` | Deletes item when confirmed. |
+| `settings/read`, `settings/set` | `{agentAccessEnabled?, defaultCardPolicy?, defaultLoginPolicy?, captureSmsOtp?, maskFilledFieldsInScreenshots?, autoLockTimeoutSec?}` | Shared authoritative Vault settings for GUI and Agent. |
+| `audit/list` | `{vaultId?, limit?}` | Immutable chronological log of every Vault fill/deny/block/lifecycle event. |
+
+**Intentional security boundary (`SECRET_READ_DISALLOWED`):** Plaintext secret values (`password`, `number`, `cvv`, `secretSeed`, `token`, `code`) are **genuinely unavailable** through `content://org.taku.vault.open-access`, `taku_phone` tools, and ADB shell. Plaintext inspection is strictly an interactive GUI action inside `TakuVault` on a `FLAG_SECURE` window. Third-party apps (`UID >= 10000`) are governed by `content://org.agentos.assistant.permissions` (`taku.control` for `capabilities`/`settings/read`; `taku.root` for other metadata methods).
+
+**Error codes:** `VAULT_LOCKED`, `VAULT_DISABLED`, `VAULT_ITEM_NOT_FOUND`, `VAULT_FIELD_NOT_FOUND`, `ORIGIN_MISMATCH`, `UNTRUSTED_FRAME_ORIGIN`, `FIELD_TYPE_MISMATCH`, `USER_DENIED`, `APPROVAL_EXPIRED`, `STALE_TARGET`, `SECRET_READ_DISALLOWED`, `SECRET_EXFILTRATION_BLOCKED`, `DOCUMENT_SECRET_TAINTED`, `HTTPS_REQUIRED`, `HOST_NOT_ALLOWED`, `OTP_EXPIRED`, `USER_CONFIRMATION_REQUIRED`, `PERMISSION_DENIED`.

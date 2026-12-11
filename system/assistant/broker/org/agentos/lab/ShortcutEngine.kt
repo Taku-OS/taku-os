@@ -48,7 +48,30 @@ internal class ShortcutEngine(
             "WORKSPACE_LAUNCH_CLEANUP_FAILED", "ANDROID_USER_CHANGED",
             "AI_UNAVAILABLE", "TRIGGER_NOT_FOUND", "CYCLE_DETECTED", "SETTING_NOT_ALLOWED",
             "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE", "STORAGE_FULL", "COMPILE_FAILED",
+            "HTTPS_REQUIRED", "HOST_NOT_ALLOWED", "VAULT_UNAVAILABLE", "VAULT_DISABLED",
+            "VAULT_ITEM_NOT_FOUND", "VAULT_FIELD_NOT_FOUND", "VAULT_LOCKED",
         )
+
+        private val VAULT_HTTP_PLACEHOLDER = java.util.regex.Pattern.compile(
+            "\\{\\{\\s*vault:([a-zA-Z0-9_-]+)\\.([a-zA-Z0-9_]+)\\s*\\}\\}"
+        )
+
+        private fun scrubHttpResponse(resp: JSONObject, secrets: List<String>): JSONObject {
+            val copy = JSONObject(resp.toString())
+            val rawBody = copy.optString("body", "")
+            val scrubbedBody = VaultSecretScrubber.scrubWithExplicitSecrets(secrets, rawBody)
+            copy.put("body", scrubbedBody)
+            copy.remove("json")
+            val trimmed = scrubbedBody.trim()
+            try {
+                when {
+                    trimmed.startsWith("{") -> copy.put("json", JSONObject(trimmed))
+                    trimmed.startsWith("[") -> copy.put("json", JSONArray(trimmed))
+                }
+            } catch (_: Exception) {
+            }
+            return copy
+        }
 
         @JvmStatic
         fun normalizeErrorCode(failure: Throwable?): String {
@@ -196,6 +219,21 @@ internal class ShortcutEngine(
             timeoutMs: Int,
             deadlineNanos: Long,
         ): JSONObject = throw IOException("HTTP_FAILED")
+
+        @Throws(IOException::class)
+        fun httpFetchWithAllowedHosts(
+            method: String,
+            url: String,
+            headers: Map<String, String>,
+            body: String?,
+            timeoutMs: Int,
+            deadlineNanos: Long,
+            allowedRedirectHosts: Set<String>?,
+        ): JSONObject = httpFetch(method, url, headers, body, timeoutMs, deadlineNanos)
+
+        @Throws(IOException::class)
+        fun resolveVaultHttpSecret(url: String, vaultId: String, field: String): PhoneVault.ResolvedHttpSecret =
+            throw IOException("VAULT_UNAVAILABLE")
 
         fun listLaunchableApps(): List<JSONObject> = emptyList()
 
@@ -1783,13 +1821,57 @@ internal class ShortcutEngine(
                     resolvedHeaders[k] = ShortcutFlow.interpolate(v, varsSnapshot)
                 }
                 val resolvedBody = step.body?.let { ShortcutFlow.interpolate(it, varsSnapshot) }
+                val vaultSecrets = ArrayList<String>()
+                var allowedHosts: MutableSet<String>? = null
+                fun bindVault(text: String): String {
+                    val m = VAULT_HTTP_PLACEHOLDER.matcher(text)
+                    if (!m.find()) return text
+                    val uri = try { java.net.URI(resolvedUrl) } catch (_: Exception) { throw IOException("INVALID_ARGUMENT") }
+                    val scheme = uri.scheme?.lowercase(java.util.Locale.US).orEmpty()
+                    val host = uri.host?.lowercase(java.util.Locale.US).orEmpty()
+                    if (scheme != "https" && !(scheme == "http" && (host == "127.0.0.1" || host == "localhost"))) {
+                        throw IOException("HTTPS_REQUIRED")
+                    }
+                    m.reset()
+                    val out = StringBuffer()
+                    while (m.find()) {
+                        val vaultId = m.group(1) ?: throw IOException("INVALID_ARGUMENT")
+                        val field = m.group(2) ?: throw IOException("INVALID_ARGUMENT")
+                        val resolved = env.resolveVaultHttpSecret(resolvedUrl, vaultId, field)
+                        vaultSecrets.add(resolved.value)
+                        val currentAllowed = allowedHosts
+                        if (currentAllowed == null) {
+                            allowedHosts = HashSet(resolved.allowedHosts)
+                        } else {
+                            currentAllowed.retainAll(resolved.allowedHosts)
+                        }
+                        val effectiveAllowed = allowedHosts ?: emptySet()
+                        if (effectiveAllowed.isEmpty() || host !in effectiveAllowed) {
+                            throw IOException("HOST_NOT_ALLOWED")
+                        }
+                        m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(resolved.value))
+                    }
+                    m.appendTail(out)
+                    return out.toString()
+                }
+                val finalUrl = bindVault(resolvedUrl)
+                val finalHeaders = LinkedHashMap<String, String>(resolvedHeaders.size)
+                for ((k, v) in resolvedHeaders) {
+                    finalHeaders[k] = bindVault(v)
+                }
+                val finalBody = resolvedBody?.let { bindVault(it) }
                 val stepDeadline = minOf(
                     env.nanoTime() + TimeUnit.MILLISECONDS.toNanos(step.timeoutMs.toLong()),
                     ctx.runDeadlineNanos,
                 )
                 // A POST/PUT that fails may still have reached the server, so it is never retried.
                 if (step.method != "GET") ctx.appInputDispatches.incrementAndGet()
-                val resp = env.httpFetch(step.method, resolvedUrl, resolvedHeaders, resolvedBody, step.timeoutMs, stepDeadline)
+                val rawResp = if (allowedHosts != null) {
+                    env.httpFetchWithAllowedHosts(step.method, finalUrl, finalHeaders, finalBody, step.timeoutMs, stepDeadline, allowedHosts)
+                } else {
+                    env.httpFetch(step.method, finalUrl, finalHeaders, finalBody, step.timeoutMs, stepDeadline)
+                }
+                val resp = if (vaultSecrets.isNotEmpty()) scrubHttpResponse(rawResp, vaultSecrets) else rawResp
                 if (step.method != "GET") ctx.interactionStatus = ShortcutStore.INTERACTION_ACKNOWLEDGED
                 recordOutput(ctx, step.output, resp, outputPrefix)
                 "${step.method} ${resp.optInt("status", 0)}"

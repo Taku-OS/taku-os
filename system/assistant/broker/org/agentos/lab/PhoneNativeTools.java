@@ -185,6 +185,7 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
+  for(JSONObject vaultTool:PhoneVault.definitions())tools.put(vaultTool);
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
@@ -209,9 +210,18 @@ final class PhoneNativeTools {
       .put("required",new JSONArray(java.util.Arrays.asList(required))).put("additionalProperties",false));
  }
  static JSONObject image(JSONObject result,String mime,byte[] image)throws Exception {
+  int displayId=result.optInt("displayId",-1);
+  byte[] safeImage=displayId>0?VaultSecretScrubber.redactImage(displayId,mime,image):image;
   JSONObject response=text(result.toString());
   response.getJSONArray("contentItems").put(new JSONObject().put("type","inputImage")
-    .put("imageUrl","data:"+mime+";base64,"+Base64.getEncoder().encodeToString(image)));
+    .put("imageUrl","data:"+mime+";base64,"+Base64.getEncoder().encodeToString(safeImage)));
+  return response;
+ }
+ static JSONObject image(int displayId,JSONObject result,String mime,byte[] image)throws Exception {
+  byte[] safeImage=displayId>0?VaultSecretScrubber.redactImage(displayId,mime,image):image;
+  JSONObject response=text(result.toString());
+  response.getJSONArray("contentItems").put(new JSONObject().put("type","inputImage")
+    .put("imageUrl","data:"+mime+";base64,"+Base64.getEncoder().encodeToString(safeImage)));
   return response;
  }
  static JSONObject text(String value)throws Exception{return new JSONObject().put("success",true).put("contentItems",new JSONArray().put(new JSONObject().put("type","inputText").put("text",value)));}
@@ -289,6 +299,21 @@ final class PhoneNativeTools {
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
+  if(name.equals("vault_list")){
+   try{return PhoneVault.executeList(p);}
+   catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
+  }
+  if(name.equals("vault_generate_login")){
+   try{return PhoneVault.executeGenerateLogin(p);}
+   catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
+  }
+  if(name.equals("vault_fill")){
+   try{
+    PhoneVault.PreparedFill prepared=PhoneVault.prepareFill(p);
+    if(prepared.getRequiresConfirmation())return PhoneVault.errorToolResult("USER_DENIED","User confirmation is required for this Vault fill");
+    return PhoneVault.executeFill(prepared,false,false);
+   }catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
+  }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
   if(name.equals("card_layout_guide")){
    try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}
@@ -465,11 +490,13 @@ final class PhoneNativeTools {
   if(!name.equals("observe_background")&&!name.equals("device_info")&&!name.equals("crop_card_image"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
    DiningPollInput.requireAutomationAvailable();
+   VaultSecretScrubber.clearDisplay(screen.displayId);
    return PhoneAppLaunch.open(screen,args.getString("packageName"),null);
   }
   if(name.equals("open_url")){
    DiningPollInput.requireAutomationAvailable();
    if(!(args.opt("url") instanceof String url))throw new IOException("INVALID_WEB_URL");
+   VaultSecretScrubber.clearDisplay(screen.displayId);
    return PhoneAppLaunch.openUrl(screen,args.getString("packageName"),url);
   }
   PhoneGestures.prepare(screen);
@@ -493,11 +520,11 @@ final class PhoneNativeTools {
    case "observe_background":
     if(mode.equals("compact")){
      PhoneExecutionScreens.Frame captured=PhoneGestures.capture(screen,mode,-1,0);
-     return image(screen.json().put("frame",captured.metadata()),captured.metadata().getString("mime"),captured.image());
+     return image(screen.displayId,screen.json().put("frame",captured.metadata()),captured.metadata().getString("mime"),captured.image());
     }
     try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}JSONObject frame=new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json")));screen.validateCapture(frame);
     File file=new File(screen.directory(),"screen.png");try(InputStream in=new FileInputStream(file)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);if(out.size()>3000000)throw new IOException("Screen image is too large");}
-     return image(screen.json().put("frame",frame),"image/png",out.toByteArray());}
+     return image(screen.displayId,screen.json().put("frame",frame),"image/png",out.toByteArray());}
    case "crop_card_image":{
     // A fresh full frame: the picture the agent just observed, cut and re-encoded (CardMedia).
     try{screen.command("capture");}catch(IOException refused){throw PhoneExecutionScreens.captureFailure(refused);}

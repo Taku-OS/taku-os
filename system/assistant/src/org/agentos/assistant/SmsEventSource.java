@@ -39,11 +39,24 @@ public final class SmsEventSource extends BroadcastReceiver {
             try {
                 for (Map.Entry<String, StringBuilder> message : bodies.entrySet()) {
                     String body = message.getValue().toString();
-                    // Security red line: a one-time code is discarded here, silently and completely.
-                    if (OneTimeCodeFilter.matches(body)) continue;
                     String sender = message.getKey();
+                    long receivedAt = times.getOrDefault(sender, System.currentTimeMillis());
+                    // Security red line: a one-time code is NEVER published to the event bus.
+                    // Optionally forward to TakuVault's RAM-only 120s ephemeral slot (strictly opt-in inside Vault).
+                    if (OneTimeCodeFilter.matches(body)) {
+                        try {
+                            app.getContentResolver().call(
+                                    android.net.Uri.parse("content://org.taku.vault.open-access"),
+                                    "internal/captureSmsOtp",
+                                    new JSONObject().put("sender", sender).put("body", body).put("receivedAt", receivedAt).toString(),
+                                    null);
+                        } catch (Exception ignored) {
+                            // Vault unavailable or disabled; code stays dropped silently.
+                        }
+                        continue;
+                    }
                     DeviceEventSources.publish("sms", new JSONObject().put("sender", sender).put("body", body)
-                            .put("receivedAt", times.getOrDefault(sender, System.currentTimeMillis()))
+                            .put("receivedAt", receivedAt)
                             .put("contactName", DeviceEventSources.contactName(app, sender)));
                 }
             } catch (Exception failure) {

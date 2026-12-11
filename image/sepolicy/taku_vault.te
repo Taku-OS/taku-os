@@ -1,0 +1,19 @@
+# Isolated domain for TakuVault (org.taku.vault), owning encrypted credential storage
+# (taku_vault_file) and Android Keystore envelope keys for blind execution.
+type taku_vault_app, domain, coredomain;
+app_domain(taku_vault_app)
+
+allow taku_vault_app taku_vault_file:dir create_dir_perms;
+allow taku_vault_app taku_vault_file:{ file lnk_file } create_file_perms;
+
+allow taku_vault_app app_api_service:service_manager find;
+allow taku_vault_app keystore_service:service_manager find;
+allow taku_vault_app biometric_service:service_manager find;
+allow taku_vault_app autofill_service:service_manager find;
+
+binder_call(taku_vault_app, { taku_broker taku_system_app platform_app_all })
+binder_call({ taku_broker taku_system_app platform_app_all }, taku_vault_app)
+
+# Compile-time guarantees: agent worker, ADB shell, and third-party apps must never
+# touch TakuVault's on-disk storage directly.
+neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:{ dir file lnk_file sock_file fifo_file } *;

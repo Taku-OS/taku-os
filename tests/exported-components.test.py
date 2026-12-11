@@ -164,6 +164,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/tryon/app/src/org/taku/tryon/api/TryOnApiProvider.java',
     },
+    ('system/vault/AndroidManifest.xml', 'provider', '.VaultProvider'): {
+        'kind': 'provider',
+        'source': 'system/vault/src/org/taku/vault/VaultProvider.kt',
+    },
 }
 
 
@@ -283,7 +287,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 33)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 34)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
