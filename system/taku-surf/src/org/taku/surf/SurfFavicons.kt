@@ -9,19 +9,29 @@ import android.util.LruCache
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
+import java.io.IOException
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 
 internal class SurfFavicons private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val cacheDir = File(appContext.cacheDir, "favicons").apply { mkdirs() }
-    private val memory = LruCache<String, Bitmap>(96)
+    private val memory = object : LruCache<String, Bitmap>(MEMORY_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    // Guards the stored icons against a clear: anything begun before one may not be kept after it.
+    private val storeLock = Any()
+    private var generation = 0
     private val negative = ConcurrentHashMap.newKeySet<String>()
     private val inflight = mutableMapOf<String, MutableList<(Bitmap?) -> Unit>>()
     private val worker = Executors.newFixedThreadPool(4)
@@ -34,12 +44,19 @@ internal class SurfFavicons private constructor(context: Context) {
     fun storeFromPage(url: String?, icon: Bitmap?) {
         val host = normalizeHost(url) ?: return
         if (icon == null || icon.isRecycled || icon.width < 16 || icon.height < 16) return
-        val copy = icon.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        // A page chooses its own icon, so it is held to the same size as a downloaded one.
+        val copy = runCatching {
+            if (icon.width > MAX_KEPT_SIDE || icon.height > MAX_KEPT_SIDE) Bitmap.createScaledBitmap(icon, SCALED_SIDE, SCALED_SIDE, true)
+            else icon.copy(Bitmap.Config.ARGB_8888, false)
+        }.getOrNull() ?: return
         val existing = memory.get(host)
         if (existing != null && existing.width >= copy.width) return
-        memory.put(host, copy)
+        val started = synchronized(storeLock) {
+            memory.put(host, copy)
+            generation
+        }
         negative.remove(host)
-        worker.execute { saveToDisk(host, copy) }
+        worker.execute { keep(started, host, copy, cache = false) }
     }
 
     fun load(urlOrHost: String?, callback: (Bitmap?) -> Unit) {
@@ -69,10 +86,12 @@ internal class SurfFavicons private constructor(context: Context) {
         }
         if (!shouldFetch) return
 
+        val started = synchronized(storeLock) { generation }
         worker.execute {
-            val bitmap = loadFromDisk(host) ?: fetchForHost(host)?.also { saveToDisk(host, it) }
+            val stored = loadFromDisk(host)
+            val bitmap = stored ?: fetchForHost(host)
             if (bitmap != null) {
-                memory.put(host, bitmap)
+                keep(started, host, bitmap, cache = true, save = stored == null)
             } else {
                 negative.add(host)
             }
@@ -85,9 +104,26 @@ internal class SurfFavicons private constructor(context: Context) {
 
     /** Forgets every stored icon. The file names are derived from the sites the user opened. */
     fun clear() {
-        memory.evictAll()
+        synchronized(storeLock) {
+            generation++
+            memory.evictAll()
+        }
         negative.clear()
-        worker.execute { cacheDir.listFiles()?.forEach { it.delete() } }
+        worker.execute { synchronized(storeLock) { cacheDir.listFiles()?.forEach { it.delete() } } }
+    }
+
+    /** Stores an icon obtained while [started] was the generation, unless a clear ran since. */
+    private fun keep(started: Int, host: String, bitmap: Bitmap, cache: Boolean, save: Boolean = true) {
+        synchronized(storeLock) {
+            if (started != generation) return
+            if (cache) memory.put(host, bitmap)
+            if (!save) return
+            saveToDisk(host, bitmap)
+            val files = cacheDir.listFiles { file -> file.name.endsWith(".png") } ?: return
+            if (files.size > MAX_ICON_FILES) {
+                files.sortedBy { it.lastModified() }.take(files.size - MAX_ICON_FILES).forEach { it.delete() }
+            }
+        }
     }
 
     private fun loadFromDisk(host: String): Bitmap? {
@@ -128,19 +164,45 @@ internal class SurfFavicons private constructor(context: Context) {
     }
 
     private fun downloadBitmap(endpoint: String): Bitmap? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        var next = endpoint
+        // A redirect is a new destination chosen by the site, so each one is checked like the first.
+        repeat(MAX_REDIRECTS + 1) {
+            val url = runCatching { URL(next) }.getOrNull() ?: return null
+            if (url.protocol != "https" || !resolvesToPublic(url.host)) return null
+            when (val result = request(url)) {
+                is Fetched.Redirect -> next = result.location
+                is Fetched.Icon -> return result.bitmap
+            }
+        }
+        return null
+    }
+
+    private sealed interface Fetched {
+        class Redirect(val location: String) : Fetched
+        class Icon(val bitmap: Bitmap?) : Fetched
+    }
+
+    private fun request(url: URL): Fetched {
+        var conn: HttpsURLConnection? = null
+        return Fetched.Icon(try {
+            // No proxy: the connection must end at the address that is checked.
+            conn = (url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection).apply {
+                sslSocketFactory = PublicSockets
                 connectTimeout = 3500
                 readTimeout = 3500
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
                 setRequestProperty("Accept", "image/png,image/webp,image/jpeg,image/x-icon,image/*;q=0.8")
             }
-            if (conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location") ?: return Fetched.Icon(null)
+                return Fetched.Redirect(URL(url, location).toString())
+            }
+            if (code !in 200..299) return Fetched.Icon(null)
             val contentType = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
             if (contentType.contains("text/html") || contentType.contains("text/plain") || contentType.contains("svg")) {
-                return null
+                return Fetched.Icon(null)
             }
             val bytes = conn.inputStream.use { input ->
                 val out = ByteArrayOutputStream()
@@ -150,19 +212,19 @@ internal class SurfFavicons private constructor(context: Context) {
                     val n = input.read(buf)
                     if (n <= 0) break
                     total += n
-                    if (total > MAX_ICON_BYTES) return null
+                    if (total > MAX_ICON_BYTES) return Fetched.Icon(null)
                     out.write(buf, 0, n)
                 }
                 out.toByteArray()
             }
-            if (bytes.isEmpty()) return null
+            if (bytes.isEmpty()) return Fetched.Icon(null)
             // A small file can still declare a huge picture; check the size before decoding it.
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth !in 1..MAX_ICON_SIDE || bounds.outHeight !in 1..MAX_ICON_SIDE) return null
-            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            if (raw.width > 192 || raw.height > 192) {
-                Bitmap.createScaledBitmap(raw, 128, 128, true).also { raw.recycle() }
+            if (bounds.outWidth !in 1..MAX_ICON_SIDE || bounds.outHeight !in 1..MAX_ICON_SIDE) return Fetched.Icon(null)
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return Fetched.Icon(null)
+            if (raw.width > MAX_KEPT_SIDE || raw.height > MAX_KEPT_SIDE) {
+                Bitmap.createScaledBitmap(raw, SCALED_SIDE, SCALED_SIDE, true).also { raw.recycle() }
             } else {
                 raw
             }
@@ -170,7 +232,35 @@ internal class SurfFavicons private constructor(context: Context) {
             null
         } finally {
             conn?.disconnect()
+        })
+    }
+
+    private fun resolvesToPublic(host: String): Boolean {
+        val addresses = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+        return addresses.isNotEmpty() && addresses.all { isPublic(it) }
+    }
+
+    /**
+     * Refuses a connection that reached anything but a public address. The name was resolved and
+     * checked a moment earlier, but this is the address the request would actually be sent to.
+     */
+    private object PublicSockets : SSLSocketFactory() {
+        private val base = HttpsURLConnection.getDefaultSSLSocketFactory()
+        private fun checked(socket: Socket): Socket {
+            if (isPublic(socket.inetAddress)) return socket
+            runCatching { socket.close() }
+            throw IOException("Icon host is not a public address")
         }
+        override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
+        override fun createSocket(socket: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            base.createSocket(checked(socket), host, port, autoClose)
+        override fun createSocket(host: String, port: Int): Socket = checked(base.createSocket(host, port))
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            checked(base.createSocket(host, port, localHost, localPort))
+        override fun createSocket(host: InetAddress, port: Int): Socket = checked(base.createSocket(host, port))
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            checked(base.createSocket(address, port, localAddress, localPort))
     }
 
     private fun diskFile(host: String): File = File(cacheDir, "${hashHost(host)}.png")
@@ -198,6 +288,21 @@ internal class SurfFavicons private constructor(context: Context) {
     companion object {
         private const val MAX_ICON_BYTES = 512 * 1024
         private const val MAX_ICON_SIDE = 1024
+        private const val MAX_KEPT_SIDE = 192
+        private const val SCALED_SIDE = 128
+        private const val MAX_REDIRECTS = 3
+        private const val MAX_ICON_FILES = 512
+        private const val MEMORY_BYTES = 8 * 1024 * 1024
+
+        /** Loopback, private, link-local, shared (100.64/10), multicast and unspecified addresses are not public. */
+        private fun isPublic(address: InetAddress?): Boolean {
+            if (address == null || address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+                address.isSiteLocalAddress || address.isMulticastAddress) return false
+            val bytes = address.address
+            val first = bytes[0].toInt() and 0xff
+            return if (bytes.size == 4) first != 0 && !(first == 100 && (bytes[1].toInt() and 0xc0) == 64)
+            else (first and 0xfe) != 0xfc
+        }
         @Volatile
         private var instance: SurfFavicons? = null
 

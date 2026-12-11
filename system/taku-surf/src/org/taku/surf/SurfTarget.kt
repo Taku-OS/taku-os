@@ -75,7 +75,10 @@ internal class SurfTarget(
 
             override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
                 if (!alive || icon == null) return
-                SurfFavicons.get(host).storeFromPage(url ?: view.url, icon)
+                // An icon belongs to the document the WebView last committed. `url` still names the
+                // page before it until the new one is visible, and `view.url` can name a page that
+                // has only begun to load, so neither says whose icon this is.
+                SurfFavicons.get(host).storeFromPage(view.copyBackForwardList().currentItem?.url, icon)
             }
 
             override fun onProgressChanged(view: WebView, newProgress: Int) {
