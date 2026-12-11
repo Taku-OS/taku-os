@@ -6,6 +6,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 import shlex
 import socketserver
 import struct
@@ -43,6 +44,27 @@ def content_call(method, arg_obj=None, as_root=False):
     return json.loads(raw)
 
 
+def answer_in_vault(pending, approve=True):
+    """Answer a Taku Vault confirmation on screen like the user would; returns its id."""
+    assert pending['ok'] is True and pending['result']['status'] == 'pending_user_confirmation', pending
+    label = 'Approve' if approve else 'Deny'
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        adb('shell', 'uiautomator', 'dump', '/sdcard/taku-vault-ui.xml', check=False)
+        xml = adb('shell', 'cat', '/sdcard/taku-vault-ui.xml', check=False)
+        m = re.search(r'text="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % label, xml)
+        if m and 'org.taku.vault' in xml:
+            x1, y1, x2, y2 = map(int, m.groups())
+            adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+            return pending['result']['confirmationId']
+        time.sleep(0.5)
+    raise AssertionError('Taku Vault confirmation did not appear on screen')
+
+
+def await_confirmation(confirmation_id, as_root=False):
+    return content_call('confirmations/await', {'confirmationId': confirmation_id, 'waitMs': 8000}, as_root=as_root)
+
+
 def rfc6238_totp(secret_b32, t=None, digits=6, period=30):
     if t is None:
         t = int(time.time())
@@ -66,9 +88,16 @@ def main():
     print(f"[PASS] capabilities: backend={res['keystoreBackend']}, biometric={res['biometricEnrolled']}")
 
     st0 = content_call('settings/read')['result']
-    st1 = content_call('settings/set', {'captureSmsOtp': True, 'maskFilledFieldsInScreenshots': True})['result']
-    assert st1['captureSmsOtp'] is True and st1['maskFilledFieldsInScreenshots'] is True, st1
-    print("[PASS] settings/read & settings/set round-trip")
+    # Turning SMS capture on loosens protection: the shell's request waits for the user in Vault.
+    content_call('settings/set', {'captureSmsOtp': False})
+    pending = content_call('settings/set', {'captureSmsOtp': True, 'maskFilledFieldsInScreenshots': True})
+    assert content_call('settings/read')['result']['captureSmsOtp'] is False, "Relaxation applied before approval"
+    st1 = await_confirmation(answer_in_vault(pending))
+    assert st1['ok'] is True and st1['result']['status'] == 'approved', st1
+    assert st1['result']['result']['captureSmsOtp'] is True, st1
+    tighten = content_call('settings/set', {'maskFilledFieldsInScreenshots': True})
+    assert tighten['ok'] is True and tighten['result']['maskFilledFieldsInScreenshots'] is True, tighten
+    print("[PASS] settings/read, immediate tightening & user-confirmed loosening via settings/set")
 
     # 2. Provision items as device owner (root) & test Zero-Disclosure invariants
     secrets = {
@@ -111,7 +140,7 @@ def main():
         'label': 'Local Test API',
         'publicFields': {'service': 'LocalTest'},
         'secretFields': {'token': secrets['api']},
-        'allowedHttpHosts': ['127.0.0.1'],
+        'allowedHttpHosts': ['api.good.test'],
         'policy': {'mode': 'auto_for_bound_origin', 'requireBiometric': False},
     }, as_root=True)['result']['vaultId']
 
@@ -194,7 +223,7 @@ def main():
         'vaultId': card_id, 'targetType': 'web', 'targetKey': 'doc2',
         'originOrPkg': 'https://shop.example.com', 'threadId': 't1', 'turnId': 'u1',
         'allocationId': 'a1', 'controlRevision': 1, 'fields': ['number', 'cvv'],
-        'approved': True, 'approvalMethod': 'surface_confirm',
+        'approved': True,
     }, as_root=True)
     nonce = auth_res['result']['grantNonce']
     stale = content_call('internal/resolveFill', {
@@ -257,11 +286,33 @@ def main():
         'url': 'https://evil.example.com/steal', 'vaultId': api_id, 'field': 'token',
     }, as_root=True)
     assert bad_host['ok'] is False and bad_host['code'] == 'HOST_NOT_ALLOWED', bad_host
-    ok_host = content_call('internal/resolveHttpVault', {
+    loopback = content_call('internal/resolveHttpVault', {
         'url': 'http://127.0.0.1:8080/api', 'vaultId': api_id, 'field': 'token',
     }, as_root=True)
+    assert loopback['ok'] is False and loopback['code'] == 'HTTPS_REQUIRED', loopback
+    confirm_only = content_call('internal/resolveHttpVault', {
+        'url': 'https://api.good.test/v1', 'vaultId': card_id, 'field': 'number',
+    }, as_root=True)
+    assert confirm_only['ok'] is False and confirm_only['code'] == 'USER_CONFIRMATION_REQUIRED', confirm_only
+    ok_host = content_call('internal/resolveHttpVault', {
+        'url': 'https://api.good.test/v1', 'vaultId': api_id, 'field': 'token',
+    }, as_root=True)
     assert ok_host['ok'] is True and ok_host['result']['value'] == secrets['api'], ok_host
-    print("[PASS] Shortcut HTTP allowedHttpHosts enforcement")
+    print("[PASS] Shortcut HTTP: allowedHttpHosts, HTTPS-only, auto_for_bound_origin policy")
+
+    # 5a. Loosening an item's bindings waits for the user; denial leaves it unchanged.
+    widen = content_call('items/updatePolicy', {
+        'vaultId': api_id,
+        'bindings': {'allowedHttpHosts': ['api.good.test', 'evil.example.com']},
+    })
+    answer_in_vault(widen, approve=False)
+    denied = await_confirmation(widen['result']['confirmationId'])
+    assert denied['ok'] is False and denied['code'] == 'USER_DENIED', denied
+    still = content_call('items/get', {'vaultId': api_id})['result']
+    assert still['bindings']['allowedHttpHosts'] == ['api.good.test'], still
+    narrow = content_call('items/updatePolicy', {'vaultId': api_id, 'policy': {'mode': 'confirm_always'}})
+    assert narrow['ok'] is True and narrow['result']['policy']['mode'] == 'confirm_always', narrow
+    print("[PASS] items/updatePolicy: tightening applies, loosening needs the user (denied here)")
 
     # 5b. Vault Health Summary (zero-disclosure weak/reused/expiring checks) & origin revoke
     weak_id = content_call('internal/upsertItem', {
@@ -276,17 +327,28 @@ def main():
     assert 'password123' not in json.dumps(hres) and secrets['pw'] not in json.dumps(hres), "Secret leaked in health/summary!"
     assert hidden_id not in json.dumps(hres), "never_agent item leaked in health/summary!"
     assert hres['weakCount'] >= 1 and hres['unboundLoginsCount'] >= 1 and hres['score'] < 100, hres
-    content_call('items/delete', {'vaultId': weak_id, 'userConfirmed': True}, as_root=True)
+    # A self-asserted userConfirmed no longer deletes: the user confirms in Vault.
+    del_req = content_call('items/delete', {'vaultId': weak_id, 'userConfirmed': True})
+    deleted = await_confirmation(answer_in_vault(del_req))
+    assert deleted['ok'] is True and deleted['result']['result']['deleted'] is True, deleted
     # Test alwaysAllow + revokeOrigin
-    content_call('internal/authorizeFill', {
+    # auto_for_bound_origin items refuse other origins even when approved
+    auto_other = content_call('internal/authorizeFill', {
         'vaultId': login_id, 'targetType': 'web', 'targetKey': 'doc_rev',
         'originOrPkg': 'https://extra.good.test', 'threadId': 't3', 'turnId': 'u3',
         'allocationId': 'a3', 'controlRevision': 1, 'fields': ['password'],
         'approved': True, 'alwaysAllowForOrigin': True,
     }, as_root=True)
-    after_allow = content_call('items/get', {'vaultId': login_id})['result']
+    assert auto_other['ok'] is False and auto_other['code'] == 'ORIGIN_MISMATCH', auto_other
+    content_call('internal/authorizeFill', {
+        'vaultId': gen_id, 'targetType': 'web', 'targetKey': 'doc_rev',
+        'originOrPkg': 'https://extra.good.test', 'threadId': 't3', 'turnId': 'u3',
+        'allocationId': 'a3', 'controlRevision': 1, 'fields': ['password'],
+        'approved': True, 'alwaysAllowForOrigin': True,
+    }, as_root=True)
+    after_allow = content_call('items/get', {'vaultId': gen_id})['result']
     assert any(o['origin'] == 'https://extra.good.test' for o in after_allow['bindings']['approvedOrigins']), after_allow
-    after_revoke = content_call('items/revokeOrigin', {'vaultId': login_id, 'origin': 'https://extra.good.test'})['result']
+    after_revoke = content_call('items/revokeOrigin', {'vaultId': gen_id, 'origin': 'https://extra.good.test'})['result']
     assert not any(o['origin'] == 'https://extra.good.test' for o in after_revoke['bindings']['approvedOrigins']), after_revoke
     print(f"[PASS] Zero-disclosure health/summary (score={hres['score']}) & items/revokeOrigin")
 
@@ -311,8 +373,10 @@ def main():
 
     # Clean up test items
     for vid in (login_id, card_id, totp_id, api_id, hidden_id, gen_id):
-        content_call('items/delete', {'vaultId': vid, 'userConfirmed': True}, as_root=True)
-    content_call('settings/set', {'captureSmsOtp': st0['captureSmsOtp']})
+        content_call('internal/deleteItem', {'vaultId': vid}, as_root=True)
+    restore = content_call('settings/set', {'captureSmsOtp': st0['captureSmsOtp']})
+    if restore['ok'] and restore['result'].get('status') == 'pending_user_confirmation':
+        await_confirmation(answer_in_vault(restore))
     print("=== ALL TAKU AGENT VAULT EMULATOR CHECKS PASSED ===")
 
 
@@ -457,7 +521,7 @@ def verify_surf_blind_checkout(card_id, secrets):
             'vaultId': card_id, 'targetType': 'web', 'targetKey': doc_id,
             'originOrPkg': live_origin, 'threadId': lease['threadId'], 'turnId': lease['turnId'],
             'allocationId': lease['allocationId'], 'controlRevision': lease['controlRevision'],
-            'fields': fields, 'approved': True, 'approvalMethod': 'surface_confirm',
+            'fields': fields, 'approved': True,
         }, as_root=True)
         resolved = content_call('internal/resolveFill', {
             'grantNonce': auth['result']['grantNonce'], 'threadId': lease['threadId'], 'turnId': lease['turnId'],

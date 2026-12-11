@@ -118,6 +118,18 @@ internal data class VaultPolicy(
                 maxUsesPerTurn = obj.optInt("maxUsesPerTurn", 2).coerceIn(1, 10),
             )
         }
+
+        /** A partial policy update: omitted keys keep [prev]'s values. */
+        fun merge(obj: JSONObject?, prev: VaultPolicy): VaultPolicy {
+            if (obj == null) return prev
+            return VaultPolicy(
+                mode = obj.optString("mode", prev.mode).takeIf { it in VaultPolicyMode.ALL } ?: prev.mode,
+                requireBiometric = obj.optBoolean("requireBiometric", prev.requireBiometric),
+                allowSubdomains = obj.optBoolean("allowSubdomains", prev.allowSubdomains),
+                allowPaymentIframes = obj.optBoolean("allowPaymentIframes", prev.allowPaymentIframes),
+                maxUsesPerTurn = obj.optInt("maxUsesPerTurn", prev.maxUsesPerTurn).coerceIn(1, 10),
+            )
+        }
     }
 }
 

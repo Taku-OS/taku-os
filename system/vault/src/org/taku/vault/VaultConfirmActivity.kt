@@ -10,26 +10,34 @@ import android.os.CancellationSignal
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowManager
-import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * FLAG_SECURE native bottom-card confirmation + BiometricPrompt activity for high-trust
- * Vault fills (`requireBiometric = true`).
+ * FLAG_SECURE confirmation for requests only the user may approve: fills of items that require
+ * biometric verification, and agent or shell requests that loosen protection, add an item or
+ * delete one. It shows only what [VaultStore] holds for the confirmation id, so nothing the
+ * caller puts in an Intent can change what the user sees. With `requireBiometric` it approves
+ * only after BiometricPrompt (strong biometric or device credential) succeeds; leaving the
+ * screen without approving declines.
  */
 class VaultConfirmActivity : Activity() {
+    private var decided = false
+    private var confirmationId: String = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
+        val store = VaultStore.get(this)
+        confirmationId = intent.getStringExtra(EXTRA_CONFIRMATION_ID).orEmpty()
+        val pending = store.pendingConfirmation(confirmationId)
+        if (pending == null) {
+            decided = true
+            finish()
+            return
+        }
         val style = VaultStyle(this)
-        val label = intent.getStringExtra("label").orEmpty()
-        val hint = intent.getStringExtra("maskedHint").orEmpty()
-        val target = intent.getStringExtra("targetOriginOrPkg").orEmpty()
-        val fields = intent.getStringArrayExtra("fields")?.toList().orEmpty()
-        val requireBiometric = intent.getBooleanExtra("requireBiometric", false)
-        val canAlwaysAllow = intent.getBooleanExtra("canAlwaysAllow", false)
 
         val backdrop = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -39,38 +47,25 @@ class VaultConfirmActivity : Activity() {
 
         val card = style.cardContainer(20)
         card.addView(TextView(this).apply {
-            text = getString(R.string.vault_confirm_title)
+            text = pending.title
             setTextColor(style.ink)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             typeface = style.headingFont
+            setPadding(0, 0, 0, style.dp(10))
         })
-        card.addView(TextView(this).apply {
-            text = "Destination: $target"
-            setTextColor(style.accent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = style.mediumFont
-            setPadding(0, style.dp(6), 0, style.dp(10))
-        })
-        card.addView(TextView(this).apply {
-            text = "$label · $hint"
-            setTextColor(style.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = style.mediumFont
-        })
-        card.addView(TextView(this).apply {
-            text = "Fields: ${fields.joinToString(", ")}"
-            setTextColor(style.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, style.dp(4), 0, style.dp(12))
-        })
-
-        var alwaysAllowCheck: CheckBox? = null
-        if (canAlwaysAllow) {
-            alwaysAllowCheck = CheckBox(this).apply {
-                text = getString(R.string.vault_confirm_always_site)
+        for ((label, value) in pending.lines) {
+            card.addView(TextView(this).apply {
+                text = label
+                setTextColor(style.muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = style.mediumFont
+            })
+            card.addView(TextView(this).apply {
+                text = value
                 setTextColor(style.ink)
-            }
-            card.addView(alwaysAllowCheck)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setPadding(0, style.dp(2), 0, style.dp(8))
+            })
         }
 
         val actions = LinearLayout(this).apply {
@@ -81,47 +76,39 @@ class VaultConfirmActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = style.dp(10)
             }
-            setOnClickListener {
-                setResult(RESULT_CANCELED)
-                finish()
-            }
+            setOnClickListener { decide(false) }
         }
         val approve = style.pill(getString(R.string.vault_confirm_approve), style.accent, Color.WHITE, textSizeSp = 14f, padH = 16, padV = 11).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
             setOnClickListener {
-                val finishApproved = {
-                    val data = android.content.Intent()
-                        .putExtra("approved", true)
-                        .putExtra("alwaysAllowForOrigin", alwaysAllowCheck?.isChecked == true)
-                        .putExtra("approvalMethod", if (requireBiometric) "biometric" else "surface_confirm")
-                    setResult(RESULT_OK, data)
-                    finish()
+                if (!pending.requireBiometric) {
+                    decide(true)
+                    return@setOnClickListener
                 }
                 val km = getSystemService(KeyguardManager::class.java)
-                if (requireBiometric && km?.isDeviceSecure == true) {
-                    val prompt = BiometricPrompt.Builder(this@VaultConfirmActivity)
-                        .setTitle("Verify to fill $label")
-                        .setSubtitle("Into $target")
-                        .setAllowedAuthenticators(
-                            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                        )
-                        .build()
-                    prompt.authenticate(
+                if (km?.isDeviceSecure != true) {
+                    // Fail closed: a check that cannot run is not a passed check.
+                    decide(false)
+                    return@setOnClickListener
+                }
+                BiometricPrompt.Builder(this@VaultConfirmActivity)
+                    .setTitle(pending.title)
+                    .setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                    .build()
+                    .authenticate(
                         CancellationSignal(),
                         mainExecutor,
                         object : BiometricPrompt.AuthenticationCallback() {
                             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                finishApproved()
+                                decide(true)
                             }
                             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                                setResult(RESULT_CANCELED)
-                                finish()
+                                decide(false)
                             }
                         },
                     )
-                } else {
-                    finishApproved()
-                }
             }
         }
         actions.addView(deny)
@@ -129,5 +116,22 @@ class VaultConfirmActivity : Activity() {
         card.addView(actions)
         backdrop.addView(card)
         setContentView(backdrop)
+    }
+
+    private fun decide(approved: Boolean) {
+        if (decided) return
+        decided = true
+        VaultStore.get(this).decideConfirmation(confirmationId, approved)
+        finish()
+    }
+
+    override fun onDestroy() {
+        // Leaving the screen any other way is a refusal.
+        if (!decided && isFinishing) decide(false)
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_CONFIRMATION_ID = "confirmationId"
     }
 }

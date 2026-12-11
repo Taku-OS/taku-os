@@ -48,6 +48,39 @@ class TakuVaultContractTests(unittest.TestCase):
         self.assertIn('internal/', src)
         self.assertIn('Process.ROOT_UID', src)
 
+    def test_apps_see_only_their_own_items_and_changes_need_the_user(self):
+        provider = (ROOT / 'system/vault/src/org/taku/vault/VaultProvider.kt').read_text(encoding='utf-8')
+        apps = re.search(r'APP_METHODS = setOf\(([^)]*)\)', provider)
+        self.assertIsNotNone(apps)
+        allowed = set(re.findall(r'"([^"]+)"', apps.group(1)))
+        self.assertEqual(allowed, {'capabilities', 'settings/read', 'health/summary', 'items/list',
+                                   'items/get', 'audit/list', 'items/revokeOrigin'})
+        self.assertIn('ownerPackages = app', provider)
+        # A caller-supplied flag must never stand in for the user's confirmation.
+        self.assertNotIn('userConfirmed', provider)
+        for request in ('requestPolicyUpdate', 'requestDelete', 'requestSettingsUpdate', 'requestUpsert'):
+            self.assertIn(request, provider)
+        store = (ROOT / 'system/vault/src/org/taku/vault/VaultStore.kt').read_text(encoding='utf-8')
+        self.assertNotIn('Thread.sleep', store, 'No sleeping while the store lock is held')
+        self.assertIn('BIOMETRIC_UNAVAILABLE', store)
+        self.assertIn('"biometric")', store, 'Only the Vault confirmation issues biometric grants')
+        http = store[store.index('fun resolveHttpVault'):store.index('fun findForAutofill')]
+        self.assertIn('AUTO_FOR_BOUND_ORIGIN', http)
+        self.assertIn('requireBiometric', http)
+        manifest = (ROOT / 'system/vault/AndroidManifest.xml').read_text(encoding='utf-8')
+        self.assertIn('android.permission.START_ACTIVITIES_FROM_BACKGROUND', manifest)
+        broker = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneVault.kt').read_text(encoding='utf-8')
+        self.assertNotIn('"approvalMethod"', broker, 'The broker must not claim how the user approved')
+
+    def test_web_and_native_fills_refuse_agent_prepared_targets(self):
+        page = (ROOT / 'system/taku-surf/src/org/taku/surf/SurfPage.kt').read_text(encoding='utf-8')
+        self.assertIn('DOCUMENT_AGENT_SCRIPTED', page)
+        self.assertIn('selected.agentScripted = true', page)
+        native = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneVaultNativeFill.java').read_text(encoding='utf-8')
+        self.assertIn('fitsSecretField(target, field)', native)
+        bridge = (ROOT / 'system/assistant/broker/org/agentos/lab/NativeBridge.java').read_text(encoding='utf-8')
+        self.assertIn('prepareVaultFill(server', bridge, 'vault_fill must be prepared off the broker lock')
+
     def test_native_fill_never_uses_clipboard_or_shell_input_text(self):
         raw = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneVaultNativeFill.java').read_text(encoding='utf-8')
         code = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*', '', raw)
@@ -113,6 +146,9 @@ class TakuVaultContractTests(unittest.TestCase):
             'SECRET_READ_DISALLOWED',
             'DOCUMENT_SECRET_TAINTED',
             'HOST_NOT_ALLOWED',
+            'confirmations/await',
+            'pending_user_confirmation',
+            'DOCUMENT_AGENT_SCRIPTED',
         ):
             self.assertIn(token, skill)
 

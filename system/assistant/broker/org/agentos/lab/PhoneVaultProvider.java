@@ -38,6 +38,7 @@ public final class PhoneVaultProvider {
         "settings/read",
         "settings/set",
         "audit/list",
+        "confirmations/await",
         "internal/prepareFill",
         "internal/authorizeFill",
         "internal/resolveFill",

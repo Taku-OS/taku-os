@@ -285,13 +285,15 @@ object PhoneVault {
                 .put("controlRevision", prepared.controlRevision)
                 .put("fields", JSONArray(prepared.mappings.map { it.field }))
                 .put("approved", true)
-                .put("alwaysAllowForOrigin", alwaysAllow)
-                .put("approvalMethod", if (prepared.requireBiometric) "biometric" else "surface_confirm")
+                .put("alwaysAllowForOrigin", alwaysAllow && prepared.canAlwaysAllow)
             val authEnv = PhoneVaultProvider.call(prepared.userId, "internal/authorizeFill", authArgs, null)
             if (!authEnv.optBoolean("ok", false)) {
                 return errorToolResult(authEnv.optString("code", "USER_DENIED"), authEnv.optString("message", "Authorization failed"))
             }
-            grantNonce = authEnv.getJSONObject("result").getString("grantNonce")
+            val auth = authEnv.getJSONObject("result")
+            grantNonce = auth.optString("grantNonce", "").takeIf { it.isNotEmpty() }
+                ?: awaitVaultConfirmation(prepared.userId, auth.optString("confirmationId", ""))
+                    .getJSONObject("result").getString("grantNonce")
         }
 
         // Re-verify live target right before consuming the single-use grant (TOCTOU defense)
@@ -403,6 +405,29 @@ object PhoneVault {
         }
     }
 
+    /**
+     * Waits for the user's answer on Taku Vault's own confirmation screen (biometric fills).
+     * Each provider call waits at most 10 s, so turn cancellation interrupts this between calls.
+     */
+    @Throws(Exception::class)
+    private fun awaitVaultConfirmation(userId: Int, confirmationId: String): JSONObject {
+        if (confirmationId.isEmpty()) throw IOException("VAULT_UNAVAILABLE")
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(CONFIRMATION_WAIT_SECONDS)
+        while (System.nanoTime() < deadline) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val env = PhoneVaultProvider.call(
+                userId, "confirmations/await",
+                JSONObject().put("confirmationId", confirmationId).put("waitMs", 10_000), null,
+            )
+            if (!env.optBoolean("ok", false)) throw IOException(env.optString("code", "USER_DENIED"))
+            val res = env.getJSONObject("result")
+            if (res.optString("status") == "approved") return res
+        }
+        throw IOException("APPROVAL_EXPIRED")
+    }
+
+    private const val CONFIRMATION_WAIT_SECONDS = 130L
+
     /** Record explicit user denial in Vault's immutable audit log. */
     @JvmStatic
     fun recordDenied(prepared: PreparedFill) {
@@ -418,7 +443,6 @@ object PhoneVault {
                 .put("controlRevision", prepared.controlRevision)
                 .put("fields", JSONArray(prepared.mappings.map { it.field }))
                 .put("approved", false)
-                .put("approvalMethod", "surface_confirm")
             PhoneVaultProvider.call(prepared.userId, "internal/authorizeFill", authArgs, null)
         }
     }
@@ -426,10 +450,10 @@ object PhoneVault {
     /** Resolves one `{{vault:<vaultId>.<field>}}` placeholder for Shortcut Engine v2 HTTPS requests. */
     data class ResolvedHttpSecret(val value: String, val allowedHosts: Set<String>)
 
+    /** [user] is the Android user that owns the Shortcut run, never whoever is in the foreground. */
     @JvmStatic
     @Throws(IOException::class)
-    fun resolveHttpSecret(url: String, vaultId: String, field: String, caller: String = "shortcut"): ResolvedHttpSecret {
-        val user = try { PhoneSurf.currentUser() } catch (_: Exception) { 0 }
+    fun resolveHttpSecret(user: Int, url: String, vaultId: String, field: String, caller: String = "shortcut"): ResolvedHttpSecret {
         val args = JSONObject()
             .put("url", url)
             .put("vaultId", vaultId)
@@ -469,15 +493,26 @@ object PhoneVault {
         if (env.optBoolean("ok", false)) PhoneNativeTools.text(env.toString())
         else PhoneNativeTools.failure(env.toString())
 
-    private fun topPackageOnDisplay(displayId: Int): String? = try {
-        val dump = TaskBroker.command("/system/bin/dumpsys", "activity", "activities")
-        val displayMarker = "displayId=$displayId"
+    private val DISPLAY_HEADER = Regex("Display #(\\d+)\\b")
+    private val DISPLAY_ID = Regex("\\bdisplayId=(\\d+)\\b")
+
+    /** The resumed app on exactly [displayId]; `displayId=1` must not match display 10 or 12. */
+    @JvmStatic
+    fun topPackageOnDisplay(displayId: Int): String? = try {
+        topPackageIn(TaskBroker.command("/system/bin/dumpsys", "activity", "activities"), displayId)
+    } catch (_: Exception) {
+        null
+    }
+
+    @JvmStatic
+    fun topPackageIn(dump: String, displayId: Int): String? {
         var inDisplay = false
         for (line in dump.lineSequence()) {
-            if (line.contains("Display #")) {
-                inDisplay = line.contains("Display #$displayId ")
-            } else if (line.contains(displayMarker)) {
-                inDisplay = true
+            val header = DISPLAY_HEADER.find(line)
+            if (header != null) {
+                inDisplay = header.groupValues[1] == displayId.toString()
+            } else {
+                DISPLAY_ID.find(line)?.let { inDisplay = it.groupValues[1] == displayId.toString() }
             }
             if (inDisplay && line.contains("topResumedActivity=")) {
                 val m = Regex("([a-zA-Z0-9_.]+)/[a-zA-Z0-9_.$]+").find(line.substringAfter("topResumedActivity="))
@@ -488,8 +523,6 @@ object PhoneVault {
                 if (m != null) return m.groupValues[1]
             }
         }
-        null
-    } catch (_: Exception) {
-        null
+        return null
     }
 }

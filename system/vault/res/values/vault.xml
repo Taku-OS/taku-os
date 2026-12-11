@@ -61,8 +61,6 @@
     <string name="vault_policy_auto_desc">Agent never sees the secret. Blind-fills automatically only on the exact saved site or app.</string>
     <string name="vault_policy_guide_title">How Agent Policies Work</string>
     <string name="vault_policy_guide_intro">Agents can never read your plaintext passwords, card numbers, CVVs, or codes in any mode. Policies control whether and when the agent may blind-fill them.</string>
-    <string name="vault_confirm_title">Approve Vault Fill</string>
-    <string name="vault_confirm_approve">Verify &amp; Fill</string>
-    <string name="vault_confirm_always_site">Always allow for this site</string>
+    <string name="vault_confirm_approve">Approve</string>
     <string name="vault_confirm_deny">Deny</string>
 </resources>

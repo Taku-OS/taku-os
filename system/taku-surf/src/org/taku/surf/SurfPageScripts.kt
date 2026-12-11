@@ -328,6 +328,15 @@ internal fun surfVaultFillScript(
       const redactedRects = [];
       let lastForm = null;
       const dpr = window.devicePixelRatio || 1;
+      // A form declared GET puts its fields in the next URL, where the agent can read them.
+      // (Forms without a method are usually submitted by the page's own script.)
+      const getForm = el => {
+        const form = el.form;
+        if (!form) return false;
+        if ((form.getAttribute('method') || '').toLowerCase() === 'get') return true;
+        return Array.from(form.elements).some(c => (c.getAttribute('formmethod') || '').toLowerCase() === 'get');
+      };
+      const targets = [];
       for (const entry of (payload.entries || [])) {
         const el = findElement(entry.field, entry.selector || null);
         if (!el) {
@@ -335,6 +344,10 @@ internal fun surfVaultFillScript(
           continue;
         }
         used.add(el);
+        if (entry.isSecret && getForm(el)) return {status:'unsafe_form'};
+        targets.push([entry, el]);
+      }
+      for (const [entry, el] of targets) {
         setNativeValue(el, String(entry.value ?? ''));
         filledFields.push(entry.field);
         if (el.form) lastForm = el.form;

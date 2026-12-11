@@ -435,7 +435,8 @@ internal object ShortcutEngineOnDevice {
         }
 
         override fun resolveVaultHttpSecret(url: String, vaultId: String, field: String): PhoneVault.ResolvedHttpSecret =
-            PhoneVault.resolveHttpSecret(url, vaultId, field, "shortcut")
+            // Shortcut runs belong to the owner user (requireOwnerUnlocked), so its Vault is the one used.
+            PhoneVault.resolveHttpSecret(OWNER_USER, url, vaultId, field, "shortcut")
 
         override fun httpFetch(
             method: String,

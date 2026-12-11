@@ -152,6 +152,11 @@ public final class PhoneVaultNativeFill {
                 if (!target.isEditable()) {
                     throw new IOException("FIELD_TYPE_MISMATCH");
                 }
+                // The agent can pick the node. A secret must go into a field that is plainly that
+                // field, never into a search box or message composer the agent could then send.
+                if (isSecret && !fitsSecretField(target, field)) {
+                    throw new IOException("FIELD_TYPE_MISMATCH");
+                }
                 used.add(target);
                 Bundle args = new Bundle();
                 args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
@@ -197,6 +202,25 @@ public final class PhoneVaultNativeFill {
         for (int i = 0; i < node.getChildCount(); i++) {
             collectNodes(node.getChild(i), all, editable);
         }
+    }
+
+    /** Passwords need a password field; other secrets a password field or one labelled as that field. */
+    static boolean fitsSecretField(AccessibilityNodeInfo node, String field) {
+        if (node.isPassword()) return true;
+        if ("password".equals(field)) return false;
+        return hintScore(node, field) > 0;
+    }
+
+    private static int hintScore(AccessibilityNodeInfo n, String field) {
+        String meta = ((n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName()) + " "
+                + (n.getHintText() == null ? "" : n.getHintText()) + " "
+                + (n.getContentDescription() == null ? "" : n.getContentDescription())).toLowerCase(Locale.ROOT);
+        String[] hints = hintsFor(field);
+        int score = 0;
+        for (int i = 0; i < hints.length; i++) {
+            if (meta.contains(hints[i])) score += (hints.length - i);
+        }
+        return score;
     }
 
     private static AccessibilityNodeInfo findTargetNode(

@@ -26,8 +26,6 @@
     <string name="vault_policy_auto_desc">Agent 永远看不到明文。仅在已绑定的精确站点或应用上自动盲填。</string>
     <string name="vault_policy_guide_title">Agent 权限标签说明</string>
     <string name="vault_policy_guide_intro">无论选择哪种模式，Agent 都永远无法读取密码、卡号、CVV 或验证码明文。标签仅控制是否允许由系统代为盲填，以及何时向你确认。</string>
-    <string name="vault_confirm_title">批准盲填凭据</string>
-    <string name="vault_confirm_approve">验证并填充</string>
-    <string name="vault_confirm_always_site">始终允许此站点</string>
+    <string name="vault_confirm_approve">批准</string>
     <string name="vault_confirm_deny">拒绝</string>
 </resources>

@@ -556,15 +556,11 @@ final class NativeBridge {
      server.nativeReply(event.get("id"),ShortcutEngineOnDevice.modelToolFailure(ShortcutEngine.normalizeErrorCode(invalid)));return;
     }
    }
-   PhoneVault.PreparedFill preparedVault=null;
    if(matchesTool(tool,"vault_fill")){
-    try{
-     params=new JSONObject(params.toString());
-     preparedVault=PhoneVault.prepareFill(params);
-     vaultCalls.put(params,preparedVault);
-    }catch(Exception invalid){
-     server.nativeReply(event.get("id"),PhoneVault.failure(invalid));return;
-    }
+    // Preparing a fill asks Surf and the Vault (up to ~30 s): never while holding the broker lock.
+    if(mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneVault.errorToolResult("PERMISSION_DENIED","This conversation is read-only; Vault fill was blocked"));return;}
+    if(hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),PhoneVault.errorToolResult("PERMISSION_DENIED","Wait for the current confirmation before another Vault fill"));return;}
+    prepareVaultFill(server,event.get("id"),new JSONObject(params.toString()));return;
    }
    boolean confirmation=matchesTool(tool,"confirm_action");
    if(matchesTool(tool,"ask_user") || confirmation) {
@@ -584,26 +580,19 @@ final class NativeBridge {
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
-    if(preparedVault!=null)vaultCalls.remove(params);
-    server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):preparedVault!=null?PhoneVault.errorToolResult("PERMISSION_DENIED","This conversation is read-only; Vault fill was blocked"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
+    server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
    }
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
-    if(preparedVault!=null)vaultCalls.remove(params);
-    server.nativeReply(event.get("id"),surf==null?(preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):preparedVault!=null?PhoneVault.errorToolResult("PERMISSION_DENIED","Wait for the current confirmation before another Vault fill"):PhoneNativeTools.rejected(params,"Wait for the user to handle the current confirmation before continuing phone operations")):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;
+    server.nativeReply(event.get("id"),surf==null?(preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"Wait for the user to handle the current confirmation before continuing phone operations")):PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","Wait for the current confirmation before another Surf write")));return;
    }
    if(PhoneNativeTools.observedAction(params)){
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if((!observation&&mode.equals("ask")) || (preparedVault!=null && preparedVault.getRequiresConfirmation())){
-    JSONObject visible=new JSONObject(params.toString()).put("reason",preparedVault!=null?preparedVault.approvalReason():phoneApprovalReason(tool,params.optJSONObject("arguments")));
+   if(!observation&&mode.equals("ask")){
+    JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     if(surf!=null)surfCalls.put(visible,surf);
-    if(preparedVault!=null){
-     visible.put("vaultApproval",preparedVault.approvalDetails());
-     vaultCalls.remove(params);
-     vaultCalls.put(visible,preparedVault);
-    }
     if(preparedShortcut!=null){
      String boundAllocation=DedicatedScreensOnDevice.shared().describe(params.optString("threadId")).optString("allocationId");
      visible.put("shortcutId",preparedShortcut.getShortcutId()).put("shortcutRevision",preparedShortcut.getRevision()).put("shortcutRequestId",preparedShortcut.getRequestId()).put("shortcutAllocationId",boundAllocation);
@@ -615,6 +604,39 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ /**
+  * Prepares a vault_fill on its own thread, then re-checks the turn, permissions and pending
+  * cards under the lock before asking the user or filling, since they may have changed meanwhile.
+  */
+ private static void prepareVaultFill(CodexAppServer server,Object id,JSONObject params){
+  String owner=params.optString("threadId")+"\n"+params.optString("turnId");
+  Thread worker=new Thread(()->{
+   PhoneVault.PreparedFill prepared=null;JSONObject failure=null;
+   try{prepared=PhoneVault.prepareFill(params);}
+   catch(Exception invalid){if(invalid instanceof InterruptedException||Thread.currentThread().isInterrupted())return;failure=PhoneVault.failure(invalid);}
+   try(CleanupWork.Held held=lock()){
+    if(Thread.currentThread().isInterrupted())return;
+    if(!phoneTurnActive(params)){server.nativeReply(id,inactivePhoneTool(params,"This execution turn has stopped; the late phone operation was not performed"));return;}
+    if(failure!=null){server.nativeReply(id,failure);return;}
+    String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+    if(mode.equals("readOnly")){server.nativeReply(id,PhoneVault.errorToolResult("PERMISSION_DENIED","This conversation is read-only; Vault fill was blocked"));return;}
+    if(phonePolicyChanges.containsKey(owner)){executePhone(server,id,params,false);return;}
+    if(hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(id,PhoneVault.errorToolResult("PERMISSION_DENIED","Wait for the current confirmation before another Vault fill"));return;}
+    if(mode.equals("ask")||prepared.getRequiresConfirmation()){
+     JSONObject visible=new JSONObject(params.toString()).put("reason",prepared.approvalReason()).put("vaultApproval",prepared.approvalDetails());
+     vaultCalls.put(visible,prepared);
+     queuePhoneCard(id,"phone/action/requestApproval",visible);return;
+    }
+    vaultCalls.put(params,prepared);
+    executePhone(server,id,params,false);
+   }catch(Exception error){
+    if(!Thread.currentThread().isInterrupted())try{server.nativeReply(id,PhoneVault.failure(error));}catch(Exception ignored){}
+   }finally{
+    try(CleanupWork.Held held=lock()){Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}
+   }
+  },"vault-fill-prepare");
+  phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);worker.start();
+ }
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
@@ -796,7 +818,12 @@ final class NativeBridge {
    Object decision=payload.get("decision");
    if(!(decision instanceof String)||!Set.of("accept","accept_always","decline","cancel").contains(decision))throw new IOException("Select an action that is actually displayed");
    executePhoneApproved=decision.equals("accept")||decision.equals("accept_always");
-   if(decision.equals("accept_always"))params.put("_vaultAlwaysAllow",true);
+   if(decision.equals("accept_always")){
+    // Only a Vault fill card that offered "Always allow site" accepts it.
+    PhoneVault.PreparedFill offered=vaultCalls.get(params);
+    if(offered==null||!offered.getCanAlwaysAllow())throw new IOException("Select an action that is actually displayed");
+    params.put("_vaultAlwaysAllow",true);
+   }
    boolean isVaultFill=matchesTool(params.optString("tool"),"vault_fill");
    reply=executePhoneApproved?null:
      matchesTool(params.optString("tool"),"surf")?PhoneSurf.toolResult(PhoneSurf.error("PERMISSION_DENIED","The user cancelled this Surf operation")):matchesTool(params.optString("tool"),"run_shortcut")?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):isVaultFill?PhoneVault.errorToolResult("USER_DENIED","The user declined this Vault fill"):PhoneNativeTools.rejected(params,"The user cancelled this phone operation");
@@ -826,6 +853,7 @@ final class NativeBridge {
   for(ShortcutEngine.PreparedModelRun prepared:shortcutCalls.values())prepared.clearInputs();
   shortcutCalls.clear();
   vaultCalls.clear();
+  VaultSecretScrubber.clearAll();
   // No turn running now ever ends, so nothing else would free the dedicated screens.
   DedicatedScreensOnDevice.shared().codexGone();
   for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();

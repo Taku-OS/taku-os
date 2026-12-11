@@ -5,6 +5,8 @@
     android:versionName="1.0">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="37" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Platform-signed: shows VaultConfirmActivity when an agent or shell request needs the user. -->
+    <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
     <queries>
         <package android:name="org.agentos.assistant" />
         <package android:name="org.taku.surf" />

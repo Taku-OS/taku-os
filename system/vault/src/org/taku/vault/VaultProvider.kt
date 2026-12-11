@@ -21,16 +21,24 @@ import org.json.JSONObject
  * Plaintext secret reading is NEVER exposed on any open-access method (always returns
  * `SECRET_READ_DISALLOWED`). Internal execution methods require UID 0 (taku_broker) or
  * platform-signed `org.agentos.assistant`.
+ *
+ * Trusted callers (UID 0, 1000, 2000 and platform-signed components) see every item, but any
+ * change that loosens protection, adds an item or deletes one waits for the user in
+ * [VaultConfirmActivity]. An ordinary app (UID >= 10000 with a Permission Center grant) is
+ * limited to reading the items bound to its own packages and revoking their approved origins.
  */
 class VaultProvider : ContentProvider() {
     override fun onCreate() = true
+
+    /** [appPackages] is null for a trusted caller, otherwise the packages of the calling app. */
+    private class Caller(val uid: Int, val tag: String, val appPackages: Set<String>?)
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val context = requireNotNull(context)
         val uid = Binder.getCallingUid()
         val callerPkg = callingPackage
         return try {
-            authorize(context, uid, callerPkg, method)
+            val appPackages = authorize(context, uid, callerPkg, method)
             if (!context.getSystemService(UserManager::class.java).isUserUnlocked) {
                 vaultFail("VAULT_LOCKED", "Unlock this Android user to access Taku Vault")
             }
@@ -49,7 +57,7 @@ class VaultProvider : ContentProvider() {
             val token = Binder.clearCallingIdentity()
             try {
                 val store = VaultStore.get(context)
-                val result = dispatch(store, method, args, uid, callerTag)
+                val result = dispatch(store, method, args, Caller(uid, callerTag, appPackages))
                 response(JSONObject().put("ok", true).put("result", result))
             } finally {
                 Binder.restoreCallingIdentity(token)
@@ -65,8 +73,7 @@ class VaultProvider : ContentProvider() {
         store: VaultStore,
         method: String,
         args: JSONObject,
-        uid: Int,
-        callerTag: String,
+        caller: Caller,
     ): JSONObject {
         // Hard security invariant: plaintext secret reads are always disallowed over open-access
         if (method in DISALLOWED_SECRET_READ_METHODS || method.contains("secret", ignoreCase = true) ||
@@ -75,6 +82,12 @@ class VaultProvider : ContentProvider() {
             vaultFail("SECRET_READ_DISALLOWED", "Plaintext secret reads are disallowed on the open-access interface")
         }
 
+        val uid = caller.uid
+        val callerTag = caller.tag
+        val app = caller.appPackages
+        if (app != null && method !in APP_METHODS) {
+            vaultFail("PERMISSION_DENIED", "Apps can only read Vault items bound to their own package")
+        }
         val isSelfGui = uid == Process.myUid()
         return when (method) {
             "capabilities" -> store.capabilities()
@@ -86,82 +99,83 @@ class VaultProvider : ContentProvider() {
                     packageName = args.optString("packageName", "").takeIf { it.isNotEmpty() },
                     query = args.optString("query", "").takeIf { it.isNotEmpty() },
                     includeHidden = includeHidden,
+                    ownerPackages = app,
                 )
                 JSONObject()
                     .put("count", list.size)
-                    .put("items", JSONArray().apply { list.forEach { put(it.toJson()) } })
+                    .put("items", JSONArray().apply { list.forEach { put(view(it, app)) } })
             }
             "items/get" -> {
                 val id = args.optString("vaultId", "").trim()
                 if (id.isEmpty()) vaultFail("INVALID_ARGUMENT", "vaultId is required")
-                store.getItem(id, includeHidden = isSelfGui).toJson()
+                view(store.getItem(id, includeHidden = isSelfGui, ownerPackages = app), app)
             }
             "items/generate" -> store.generateLogin(args, callerTag).toJson()
-            "items/updatePolicy" -> store.updatePolicy(args, callerTag).toJson()
+            "items/upsert" -> if (isSelfGui) store.upsertFromArgs(args, "gui").toJson()
+                else store.requestUpsert(args, callerTag, uid)
+            "items/updatePolicy" -> if (isSelfGui) store.updatePolicy(args, "gui").toJson()
+                else store.requestPolicyUpdate(args, callerTag, uid)
             "items/revokeOrigin" -> {
                 val id = args.optString("vaultId", "").trim()
                 val origin = args.optString("origin", "").trim()
                 if (id.isEmpty() || origin.isEmpty()) vaultFail("INVALID_ARGUMENT", "vaultId and origin are required")
-                store.revokeApprovedOrigin(id, origin, callerTag).toJson()
+                if (app != null) store.getItem(id, ownerPackages = app)
+                view(store.revokeApprovedOrigin(id, origin, callerTag), app)
             }
-            "health/summary" -> store.healthSummary(includeHidden = isSelfGui)
+            "health/summary" -> store.healthSummary(includeHidden = isSelfGui, ownerPackages = app)
             "items/delete" -> {
                 val id = args.optString("vaultId", "").trim()
                 if (id.isEmpty()) vaultFail("INVALID_ARGUMENT", "vaultId is required")
-                if (!isSelfGui && !args.optBoolean("userConfirmed", false)) {
-                    vaultFail("USER_CONFIRMATION_REQUIRED", "Deleting a Vault item requires user confirmation")
-                }
-                JSONObject().put("deleted", store.deleteItem(id, callerTag)).put("vaultId", id)
+                if (isSelfGui) JSONObject().put("deleted", store.deleteItem(id, "gui")).put("vaultId", id)
+                else store.requestDelete(id, callerTag, uid)
             }
             "settings/read" -> store.readSettings().toJson()
-            "settings/set" -> store.updateSettings(args, callerTag).toJson()
+            "settings/set" -> if (isSelfGui) store.updateSettings(args, "gui").toJson()
+                else store.requestSettingsUpdate(args, callerTag, uid)
             "audit/list" -> {
                 val vaultId = args.optString("vaultId", "").takeIf { it.isNotEmpty() }
                 val limit = args.optInt("limit", 50)
-                val entries = store.listAudit(vaultId, limit)
+                val entries = store.listAudit(vaultId, limit, app)
                 JSONObject()
                     .put("count", entries.size)
                     .put("entries", JSONArray().apply { entries.forEach { put(it.toJson()) } })
             }
+            "confirmations/await" -> {
+                val id = args.optString("confirmationId", "").trim()
+                if (id.isEmpty()) vaultFail("INVALID_ARGUMENT", "confirmationId is required")
+                store.awaitConfirmation(id, uid, args.optLong("waitMs", 0L))
+            }
 
             // Strictly broker-only / platform-assistant internal methods
             "internal/prepareFill" -> store.prepareFill(args)
-            "internal/authorizeFill" -> store.authorizeFill(args)
+            "internal/authorizeFill" -> store.authorizeFill(args, uid)
             "internal/resolveFill" -> store.resolveFill(args)
             "internal/captureSmsOtp" -> store.captureSmsOtp(args)
             "internal/resolveHttpVault" -> store.resolveHttpVault(args)
             // Device-owner provisioning helper (root / self only, used for automated verification & GUI backup restore)
-            "internal/upsertItem" -> {
-                val kind = args.optString("kind", "").trim()
-                val label = args.optString("label", "").trim()
-                val existingId = args.optString("vaultId", "").takeIf { it.isNotEmpty() }
-                val pub = jsonMap(args.optJSONObject("publicFields"))
-                val sec = jsonMap(args.optJSONObject("secretFields"))
-                val origins = stringList(args.optJSONArray("origins"))
-                val packages = stringList(args.optJSONArray("packages"))
-                val hosts = stringList(args.optJSONArray("allowedHttpHosts"))
-                val settings = store.readSettings()
-                val defaultMode = VaultPolicyMode.defaultFor(kind, settings)
-                val policy = VaultPolicy.fromJson(args.optJSONObject("policy"), defaultMode, kind == VaultKind.CARD)
-                store.saveItemFromGui(
-                    existingId = existingId,
-                    kind = kind,
-                    label = label,
-                    publicFields = pub,
-                    secretFields = sec,
-                    origins = origins,
-                    packages = packages,
-                    allowedHttpHosts = hosts,
-                    policy = policy,
-                    agentVisible = args.optBoolean("agentVisible", policy.mode != VaultPolicyMode.NEVER_AGENT),
-                    caller = callerTag,
-                ).toJson()
+            "internal/upsertItem" -> store.upsertFromArgs(args, callerTag).toJson()
+            "internal/deleteItem" -> {
+                val id = args.optString("vaultId", "").trim()
+                if (id.isEmpty()) vaultFail("INVALID_ARGUMENT", "vaultId is required")
+                JSONObject().put("deleted", store.deleteItem(id, callerTag)).put("vaultId", id)
             }
             else -> vaultFail("UNKNOWN_METHOD", "Unknown Vault method: $method")
         }
     }
 
-    private fun authorize(context: Context, uid: Int, pkg: String?, method: String) {
+    /** An app sees only its own package among an item's bindings, and no approvals or hosts. */
+    private fun view(meta: VaultMeta, app: Set<String>?): JSONObject =
+        if (app == null) meta.toJson()
+        else meta.copy(
+            bindings = meta.bindings.copy(
+                packages = meta.bindings.packages.filter { it in app },
+                approvedOrigins = emptyList(),
+                allowedHttpHosts = emptyList(),
+            ),
+        ).toJson()
+
+    /** Returns null for a trusted caller, or the calling app's packages; throws when denied. */
+    private fun authorize(context: Context, uid: Int, pkg: String?, method: String): Set<String>? {
         if (method in DISALLOWED_SECRET_READ_METHODS || method.contains("secret", ignoreCase = true) ||
             method.contains("plaintext", ignoreCase = true) || method.contains("export", ignoreCase = true)
         ) {
@@ -169,20 +183,28 @@ class VaultProvider : ContentProvider() {
         }
 
         if (method.startsWith("internal/")) {
-            if (uid == Process.ROOT_UID || uid == Process.myUid()) return
-            if (method == "internal/captureSmsOtp" && isPlatformAssistant(context, uid, pkg)) return
-            if (isPlatformAssistant(context, uid, pkg) && (method == "internal/prepareFill" || method == "internal/authorizeFill")) return
+            if (uid == Process.ROOT_UID || uid == Process.myUid()) return null
+            if (method == "internal/captureSmsOtp" && isPlatformAssistant(context, uid, pkg)) return null
+            if (isPlatformAssistant(context, uid, pkg) && (method == "internal/prepareFill" || method == "internal/authorizeFill")) return null
             vaultFail("PERMISSION_DENIED", "Internal Vault execution requires trusted broker identity")
         }
 
-        if (uid == Process.ROOT_UID || uid == Process.SHELL_UID || uid == Process.SYSTEM_UID || uid == Process.myUid()) return
+        if (uid == Process.ROOT_UID || uid == Process.SHELL_UID || uid == Process.SYSTEM_UID || uid == Process.myUid()) return null
         if (UserHandle.getUserHandleForUid(uid) != Process.myUserHandle()) {
             vaultFail("PERMISSION_DENIED", "Android user mismatch")
         }
-        if (isPlatformAssistant(context, uid, pkg)) return
-        if (uid >= Process.FIRST_APPLICATION_UID && permissionCenterAllows(context, uid, scopeFor(method))) return
+        if (isPlatformSigned(context, uid)) return null
+        if (uid >= Process.FIRST_APPLICATION_UID && method in APP_METHODS &&
+            permissionCenterAllows(context, uid, scopeFor(method))
+        ) {
+            val packages = context.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
+            if (packages.isNotEmpty()) return packages
+        }
         vaultFail("PERMISSION_DENIED", "Caller is not authorized for Taku Vault")
     }
+
+    private fun isPlatformSigned(context: Context, uid: Int): Boolean =
+        context.packageManager.checkSignatures(uid, Process.SYSTEM_UID) == PackageManager.SIGNATURE_MATCH
 
     private fun isPlatformAssistant(context: Context, uid: Int, pkg: String?): Boolean {
         if (pkg != ASSISTANT_PACKAGE) return false
@@ -215,18 +237,6 @@ class VaultProvider : ContentProvider() {
         }
     }
 
-    private fun jsonMap(obj: JSONObject?): Map<String, String> {
-        val out = LinkedHashMap<String, String>()
-        if (obj == null) return out
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = obj.optString(k, "")
-            if (v.isNotEmpty()) out[k] = v
-        }
-        return out
-    }
-
     private fun response(envelope: JSONObject): Bundle {
         val json = envelope.toString()
         val bounded = if (json.length <= MAX_WIRE_CHARS) json else JSONObject()
@@ -250,6 +260,11 @@ class VaultProvider : ContentProvider() {
         private const val ASSISTANT_PACKAGE = "org.agentos.assistant"
         private val PERMISSION_CENTER = Uri.parse("content://org.agentos.assistant.permissions")
         private val CONTROL_METHODS = setOf("capabilities", "settings/read", "health/summary")
+
+        /** All an ordinary app may call; every result is limited to its own packages' items. */
+        private val APP_METHODS = setOf(
+            "capabilities", "settings/read", "health/summary", "items/list", "items/get", "audit/list", "items/revokeOrigin",
+        )
         private val DISALLOWED_SECRET_READ_METHODS = setOf(
             "items/secret", "items/secrets", "items/reveal", "secrets/read", "secrets/get", "items/export",
         )

@@ -15,9 +15,14 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Turn-scoped in-memory Secret Scrubber and display-scoped screenshot bounding-box redactor.
- * Guarantees that secrets injected during blind execution can never leak back to the model
- * through tool responses, inspect_ui snapshots, HTTP responses, or observe_background screenshots.
+ * In-memory Secret Scrubber and display-scoped screenshot bounding-box redactor. Guarantees that
+ * secrets injected during blind execution can never leak back to the model through tool
+ * responses, inspect_ui snapshots, HTTP responses, or observe_background screenshots.
+ *
+ * A filled value stays on screen after the turn that filled it, so both protections belong to
+ * the conversation (thread), not the turn: they last until the thread ends or the runtime
+ * restarts (secrets) and until its screen is released (screenshot masks). Neither expires on a
+ * timer while the value may still be visible.
  */
 object VaultSecretScrubber {
     data class RedactionRect(val x: Int, val y: Int, val width: Int, val height: Int)
@@ -30,7 +35,8 @@ object VaultSecretScrubber {
     }
 
     private const val REDACTED_TOKEN = "[VAULT_REDACTED]"
-    private const val MAX_DISPLAY_RECT_AGE_MS = 180_000L
+    private const val MAX_SECRETS_PER_THREAD = 64
+    private const val MAX_MASK_RECTS = 48
 
     private data class DisplayMask(
         val owner: String,
@@ -38,6 +44,7 @@ object VaultSecretScrubber {
         val createdAtMs: Long,
     )
 
+    /** Keyed by thread id. */
     private val turnSecrets = ConcurrentHashMap<String, MutableList<TurnEntry>>()
     private val displayMasks = ConcurrentHashMap<Int, DisplayMask>()
 
@@ -45,10 +52,14 @@ object VaultSecretScrubber {
     fun ownerKey(threadId: String?, turnId: String?): String =
         "${threadId.orEmpty()}\n${turnId.orEmpty()}"
 
+    /** Secrets and masks are kept per conversation: the thread part of an owner key. */
+    private fun threadOf(owner: String): String = owner.substringBefore('\n')
+
     @JvmStatic
     fun registerSecrets(owner: String, values: Collection<String>) {
-        if (owner.isBlank() || values.isEmpty()) return
-        val list = turnSecrets.computeIfAbsent(owner) { java.util.Collections.synchronizedList(ArrayList()) }
+        val thread = threadOf(owner)
+        if (thread.isBlank() || values.isEmpty()) return
+        val list = turnSecrets.computeIfAbsent(thread) { java.util.Collections.synchronizedList(ArrayList()) }
         for (raw in values) {
             if (raw.length < 4) continue
             val variants = LinkedHashSet<String>()
@@ -71,20 +82,25 @@ object VaultSecretScrubber {
                 val b64 = Base64.getEncoder().encodeToString(raw.toByteArray(StandardCharsets.UTF_8))
                 if (b64.length >= 6) variants.add(b64)
             }
-            list.add(TurnEntry(raw.toCharArray(), ArrayList(variants)))
+            synchronized(list) {
+                list.add(TurnEntry(raw.toCharArray(), ArrayList(variants)))
+                while (list.size > MAX_SECRETS_PER_THREAD) list.removeAt(0).zeroize()
+            }
         }
     }
 
     @JvmStatic
     fun registerDisplayMask(displayId: Int, owner: String, rects: List<RedactionRect>) {
         if (displayId <= 0 || rects.isEmpty()) return
-        val existing = displayMasks[displayId]
-        val merged = if (existing != null && existing.owner == owner) {
-            (existing.rects + rects).takeLast(32)
-        } else {
-            rects.takeLast(32)
+        val thread = threadOf(owner)
+        displayMasks.compute(displayId) { _, existing ->
+            val merged = if (existing != null && existing.owner == thread) {
+                (existing.rects + rects).distinct().takeLast(MAX_MASK_RECTS)
+            } else {
+                rects.takeLast(MAX_MASK_RECTS)
+            }
+            DisplayMask(thread, merged, System.currentTimeMillis())
         }
-        displayMasks[displayId] = DisplayMask(owner, merged, System.currentTimeMillis())
     }
 
     @JvmStatic
@@ -92,36 +108,36 @@ object VaultSecretScrubber {
         displayMasks.remove(displayId)
     }
 
+    /**
+     * A turn ending keeps the thread's protections: what it filled may still be on screen for the
+     * next turn. Only the end of the whole thread (empty [turnId]) drops them.
+     */
     @JvmStatic
     fun clearTurn(threadId: String?, turnId: String?) {
         val thread = threadId.orEmpty()
-        val turn = turnId.orEmpty()
-        val exact = ownerKey(thread, turn)
-        val iter = turnSecrets.entries.iterator()
-        while (iter.hasNext()) {
-            val e = iter.next()
-            if (e.key == exact || (turn.isEmpty() && e.key.startsWith("$thread\n"))) {
-                synchronized(e.value) {
-                    e.value.forEach { it.zeroize() }
-                    e.value.clear()
-                }
-                iter.remove()
+        if (thread.isEmpty() || !turnId.isNullOrEmpty()) return
+        turnSecrets.remove(thread)?.let { list ->
+            synchronized(list) {
+                list.forEach { it.zeroize() }
+                list.clear()
             }
         }
-        val dIter = displayMasks.entries.iterator()
-        while (dIter.hasNext()) {
-            val e = dIter.next()
-            if (e.value.owner == exact || (turn.isEmpty() && e.value.owner.startsWith("$thread\n"))) {
-                dIter.remove()
-            }
-        }
+        displayMasks.values.removeIf { it.owner == thread }
+    }
+
+    /** The runtime restarted: no thread from before it continues. */
+    @JvmStatic
+    fun clearAll() {
+        for (list in turnSecrets.values) synchronized(list) { list.forEach { it.zeroize() }; list.clear() }
+        turnSecrets.clear()
+        displayMasks.clear()
     }
 
     /** Scrubs any secret from a plain text string (for tool outputs, HTTP responses, errors). */
     @JvmStatic
     fun scrubText(owner: String, text: String?): Pair<String, Boolean> {
         if (text.isNullOrEmpty()) return (text ?: "") to false
-        val entries = turnSecrets[owner] ?: return text to false
+        val entries = turnSecrets[threadOf(owner)] ?: return text to false
         var current: String = text
         var leaked = false
         synchronized(entries) {
@@ -166,7 +182,7 @@ object VaultSecretScrubber {
     @JvmStatic
     fun scrubToolReply(owner: String, reply: JSONObject?): JSONObject? {
         if (reply == null) return null
-        val entries = turnSecrets[owner]
+        val entries = turnSecrets[threadOf(owner)]
         if (entries == null || entries.isEmpty()) return reply
         val items = reply.optJSONArray("contentItems") ?: return reply
         var anyLeaked = false
@@ -191,10 +207,6 @@ object VaultSecretScrubber {
     @JvmStatic
     fun redactImage(displayId: Int, mime: String, imageBytes: ByteArray): ByteArray {
         val mask = displayMasks[displayId] ?: return imageBytes
-        if (System.currentTimeMillis() - mask.createdAtMs > MAX_DISPLAY_RECT_AGE_MS) {
-            displayMasks.remove(displayId)
-            return imageBytes
-        }
         if (mask.rects.isEmpty() || imageBytes.isEmpty()) return imageBytes
         return try {
             val opts = BitmapFactory.Options().apply { inMutable = true }
@@ -246,12 +258,11 @@ object VaultSecretScrubber {
     @JvmStatic
     fun redactUiSnapshot(displayId: Int, owner: String?, snapshot: JSONObject): JSONObject {
         val nodes = snapshot.optJSONArray("nodes") ?: return snapshot
-        val mask = displayMasks[displayId]?.takeIf {
-            System.currentTimeMillis() - it.createdAtMs <= MAX_DISPLAY_RECT_AGE_MS
-        }
+        val mask = displayMasks[displayId]
         val activeRects = mask?.rects.orEmpty()
-        val effectiveOwner = owner?.takeIf { it.isNotBlank() } ?: mask?.owner.orEmpty()
+        val effectiveOwner = owner?.let(::threadOf)?.takeIf { it.isNotBlank() } ?: mask?.owner.orEmpty()
         val hasTurnSecrets = effectiveOwner.isNotEmpty() && !turnSecrets[effectiveOwner].isNullOrEmpty()
+        val movedRects = ArrayList<RedactionRect>()
         if (activeRects.isEmpty() && !hasTurnSecrets) return snapshot
 
         var redactedCount = 0
@@ -295,6 +306,14 @@ object VaultSecretScrubber {
                         }
                     }
                 }
+                // The value moved (scroll, relayout): mask its current place in screenshots too.
+                if (nodeRedacted && bounds != null) {
+                    val left = bounds.optInt("left", 0)
+                    val top = bounds.optInt("top", 0)
+                    val right = bounds.optInt("right", 0)
+                    val bottom = bounds.optInt("bottom", 0)
+                    if (right > left && bottom > top) movedRects.add(RedactionRect(left, top, right - left, bottom - top))
+                }
             }
             if (nodeRedacted) {
                 node.put("vaultRedacted", true)
@@ -303,6 +322,9 @@ object VaultSecretScrubber {
         }
         if (redactedCount > 0) {
             snapshot.put("vaultRedactedNodes", redactedCount)
+        }
+        if (movedRects.isNotEmpty() && effectiveOwner.isNotEmpty()) {
+            registerDisplayMask(displayId, effectiveOwner, movedRects)
         }
         return snapshot
     }

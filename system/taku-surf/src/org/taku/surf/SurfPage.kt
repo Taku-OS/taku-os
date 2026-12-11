@@ -31,6 +31,8 @@ internal class SurfPage(private val view: WebView) {
     private class Document(val id: String, val origin: String) {
         var endpoint: Endpoint? = null
         var secretTainted: Boolean = false
+        /** Agent JavaScript ran here, so its DOM and listeners may be the agent's, not the site's. */
+        var agentScripted: Boolean = false
     }
 
     private data class Endpoint(val origin: String, val proof: String, val proxy: JavaScriptReplyProxy)
@@ -158,6 +160,7 @@ internal class SurfPage(private val view: WebView) {
                     throw SurfError("DOCUMENT_SECRET_TAINTED", "JavaScript evaluation is blocked on a secret-tainted document until navigation")
                 }
                 if (!worlds) unavailable("Document-bound JavaScript evaluation")
+                selected.agentScripted = true
                 selected to expression
             }.getOrElse { callback(Result.failure(it)); return }
             request(input.first, allocationId, guard, callback, input.second)
@@ -214,6 +217,15 @@ internal class SurfPage(private val view: WebView) {
             val selected = currentDocument(documentId)
             if (selected.origin != expectedOrigin) {
                 throw SurfError("ORIGIN_MISMATCH", "Committed document origin does not match expected origin")
+            }
+            // Agent scripts can plant a form or listener that carries the secret elsewhere, so a
+            // secret only goes into a document the agent has not scripted, on an origin with no
+            // agent document-start script.
+            if (selected.agentScripted || scripts.values.any { it.origin == selected.origin }) {
+                throw SurfError(
+                    "DOCUMENT_AGENT_SCRIPTED",
+                    "Remove document-start scripts for this origin and reload the page before a Vault fill",
+                )
             }
             if (pending != null) throw SurfError("TARGET_BUSY", "A page request is already running")
             val endpoint = if (worlds) {
@@ -282,6 +294,9 @@ internal class SurfPage(private val view: WebView) {
         val obj = runCatching { JSONObject(raw) }.getOrNull()
             ?: throw SurfError("INTERNAL_ERROR", "Malformed vault fill response")
         if (obj.optString("status") == "stale") throw stale()
+        if (obj.optString("status") == "unsafe_form") {
+            throw SurfError("UNSAFE_FORM", "A secret field belongs to a GET form, which would put the secret in the URL")
+        }
         if (obj.optString("status") != "ok") throw SurfError("INTERNAL_ERROR", "Vault fill failed in document")
         val loc = IntArray(2)
         view.getLocationOnScreen(loc)

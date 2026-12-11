@@ -1,6 +1,7 @@
 package org.taku.vault
 
 import android.content.Context
+import android.content.Intent
 import android.system.Os
 import android.view.autofill.AutofillManager
 import org.json.JSONArray
@@ -9,6 +10,8 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
 internal class VaultStore private constructor(private val context: Context) {
@@ -83,9 +86,33 @@ internal class VaultStore private constructor(private val context: Context) {
         val expiresAtMs: Long,
     )
 
+    /**
+     * A change only the user can approve, in [VaultConfirmActivity] (FLAG_SECURE, with
+     * BiometricPrompt when [requireBiometric]). [apply] runs under the store lock after approval
+     * and must re-check everything it depends on, because the item may have changed meanwhile.
+     */
+    internal class Confirmation(
+        val id: String,
+        val ownerUid: Int,
+        val title: String,
+        val lines: List<Pair<String, String>>,
+        val requireBiometric: Boolean,
+        val expiresAtMs: Long,
+        var apply: (() -> JSONObject)?,
+    ) {
+        val done = CountDownLatch(1)
+        var state: String = "pending" // pending | approved | denied | expired | failed
+        var result: JSONObject? = null
+        var errorCode: String = ""
+        var errorMessage: String = ""
+    }
+
+    private class TurnUse(var used: Int, var touchedAtMs: Long)
+
     private val ephemeralOtps = LinkedHashMap<String, EphemeralOtpSlot>()
     private val grants = LinkedHashMap<String, FillGrant>()
-    private val turnUseCounts = HashMap<String, Int>()
+    private val turnUses = LinkedHashMap<String, TurnUse>()
+    private val confirmations = LinkedHashMap<String, Confirmation>()
     private val listeners = mutableSetOf<() -> Unit>()
 
     init {
@@ -123,29 +150,58 @@ internal class VaultStore private constructor(private val context: Context) {
 
     fun readSettings(): VaultSettings = synchronized(lock) { settings }
 
+    /** GUI path: the user is changing settings in the Vault window itself. */
     fun updateSettings(patch: JSONObject, caller: String): VaultSettings = synchronized(lock) {
-        val next = VaultSettings(
-            agentAccessEnabled = if (patch.has("agentAccessEnabled")) patch.getBoolean("agentAccessEnabled") else settings.agentAccessEnabled,
-            defaultCardPolicy = if (patch.has("defaultCardPolicy")) {
-                val p = patch.getString("defaultCardPolicy")
-                if (p != VaultPolicyMode.CONFIRM_ALWAYS && p != VaultPolicyMode.NEVER_AGENT) {
-                    vaultFail("INVALID_ARGUMENT", "Card default policy must be confirm_always or never_agent")
-                }
-                p
-            } else settings.defaultCardPolicy,
-            defaultLoginPolicy = if (patch.has("defaultLoginPolicy")) {
-                val p = patch.getString("defaultLoginPolicy")
-                if (p !in VaultPolicyMode.ALL) vaultFail("INVALID_ARGUMENT", "Unsupported login policy")
-                p
-            } else settings.defaultLoginPolicy,
-            captureSmsOtp = if (patch.has("captureSmsOtp")) patch.getBoolean("captureSmsOtp") else settings.captureSmsOtp,
-            maskFilledFieldsInScreenshots = if (patch.has("maskFilledFieldsInScreenshots")) {
-                patch.getBoolean("maskFilledFieldsInScreenshots")
-            } else settings.maskFilledFieldsInScreenshots,
-            autoLockTimeoutSec = if (patch.has("autoLockTimeoutSec")) {
-                patch.getInt("autoLockTimeoutSec").coerceIn(30, 3600)
-            } else settings.autoLockTimeoutSec,
-        )
+        commitSettingsLocked(parseSettingsLocked(patch), caller, if (caller == "gui") "gui" else "none")
+    }
+
+    /**
+     * Provider path for every caller other than the Vault window: a tightening applies at once,
+     * anything that loosens protection waits for the user in [VaultConfirmActivity].
+     */
+    fun requestSettingsUpdate(patch: JSONObject, caller: String, ownerUid: Int): JSONObject {
+        var launch: Confirmation? = null
+        val out = synchronized(lock) {
+            val before = settings
+            val next = parseSettingsLocked(patch)
+            if (!settingsRelaxed(before, next)) return@synchronized commitSettingsLocked(next, caller, "none").toJson()
+            val c = requestConfirmationLocked(
+                ownerUid, "Loosen Taku Vault settings?", settingsChanges(before, next), crypto.isDeviceSecure(),
+            ) {
+                if (settings != before) vaultFail("STALE_TARGET", "Vault settings changed since this request")
+                commitSettingsLocked(next, caller, "user_confirm").toJson()
+            }
+            launch = c
+            pendingJson(c)
+        }
+        launch?.let(::launchConfirmation)
+        return out
+    }
+
+    private fun parseSettingsLocked(patch: JSONObject): VaultSettings = VaultSettings(
+        agentAccessEnabled = if (patch.has("agentAccessEnabled")) patch.getBoolean("agentAccessEnabled") else settings.agentAccessEnabled,
+        defaultCardPolicy = if (patch.has("defaultCardPolicy")) {
+            val p = patch.getString("defaultCardPolicy")
+            if (p != VaultPolicyMode.CONFIRM_ALWAYS && p != VaultPolicyMode.NEVER_AGENT) {
+                vaultFail("INVALID_ARGUMENT", "Card default policy must be confirm_always or never_agent")
+            }
+            p
+        } else settings.defaultCardPolicy,
+        defaultLoginPolicy = if (patch.has("defaultLoginPolicy")) {
+            val p = patch.getString("defaultLoginPolicy")
+            if (p !in VaultPolicyMode.ALL) vaultFail("INVALID_ARGUMENT", "Unsupported login policy")
+            p
+        } else settings.defaultLoginPolicy,
+        captureSmsOtp = if (patch.has("captureSmsOtp")) patch.getBoolean("captureSmsOtp") else settings.captureSmsOtp,
+        maskFilledFieldsInScreenshots = if (patch.has("maskFilledFieldsInScreenshots")) {
+            patch.getBoolean("maskFilledFieldsInScreenshots")
+        } else settings.maskFilledFieldsInScreenshots,
+        autoLockTimeoutSec = if (patch.has("autoLockTimeoutSec")) {
+            patch.getInt("autoLockTimeoutSec").coerceIn(30, 3600)
+        } else settings.autoLockTimeoutSec,
+    )
+
+    private fun commitSettingsLocked(next: VaultSettings, caller: String, approvalMethod: String): VaultSettings {
         settings = next
         if (!next.agentAccessEnabled) {
             grants.clear()
@@ -159,10 +215,28 @@ internal class VaultStore private constructor(private val context: Context) {
             targetOriginOrPkg = "",
             fieldsUsed = emptyList(),
             outcome = "updated",
-            approvalMethod = if (caller == "gui") "gui" else "none",
+            approvalMethod = approvalMethod,
         )
         notifyChanged()
-        next
+        return next
+    }
+
+    private fun settingsRelaxed(before: VaultSettings, next: VaultSettings): Boolean =
+        (!before.agentAccessEnabled && next.agentAccessEnabled) ||
+            strictness(next.defaultCardPolicy) < strictness(before.defaultCardPolicy) ||
+            strictness(next.defaultLoginPolicy) < strictness(before.defaultLoginPolicy) ||
+            (!before.captureSmsOtp && next.captureSmsOtp) ||
+            (before.maskFilledFieldsInScreenshots && !next.maskFilledFieldsInScreenshots) ||
+            next.autoLockTimeoutSec > before.autoLockTimeoutSec
+
+    private fun settingsChanges(before: VaultSettings, next: VaultSettings): List<Pair<String, String>> {
+        val a = before.toJson()
+        val b = next.toJson()
+        val out = ArrayList<Pair<String, String>>()
+        for (key in b.keys()) {
+            if (a.opt(key)?.toString() != b.opt(key)?.toString()) out.add(key to "${a.opt(key)} → ${b.opt(key)}")
+        }
+        return out
     }
 
     fun listItems(
@@ -171,6 +245,7 @@ internal class VaultStore private constructor(private val context: Context) {
         packageName: String? = null,
         query: String? = null,
         includeHidden: Boolean = false,
+        ownerPackages: Set<String>? = null,
     ): List<VaultMeta> = synchronized(lock) {
         purgeExpiredOtpsLocked()
         val normDomain = domain?.trim()?.takeIf { it.isNotEmpty() }?.let(::extractHost)
@@ -185,6 +260,7 @@ internal class VaultStore private constructor(private val context: Context) {
             if (!includeHidden && (!meta.agentVisible || meta.policy.mode == VaultPolicyMode.NEVER_AGENT)) {
                 return@filter false
             }
+            if (ownerPackages != null && !ownedBy(meta, ownerPackages)) return@filter false
             if (!kind.isNullOrEmpty() && meta.kind != kind) return@filter false
             if (normDomain != null) {
                 val domainMatch = meta.bindings.origins.any { bound ->
@@ -216,15 +292,24 @@ internal class VaultStore private constructor(private val context: Context) {
         }.sortedByDescending { it.updatedAtMs }
     }
 
-    fun getItem(vaultId: String, includeHidden: Boolean = false): VaultMeta = synchronized(lock) {
+    fun getItem(vaultId: String, includeHidden: Boolean = false, ownerPackages: Set<String>? = null): VaultMeta = synchronized(lock) {
         purgeExpiredOtpsLocked()
-        ephemeralOtps[vaultId]?.takeIf { !it.consumed }?.let { return it.toMeta() }
+        if (ownerPackages == null) ephemeralOtps[vaultId]?.takeIf { !it.consumed }?.let { return it.toMeta() }
         val meta = items[vaultId] ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
         if (!includeHidden && (!meta.agentVisible || meta.policy.mode == VaultPolicyMode.NEVER_AGENT)) {
             vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
         }
+        if (ownerPackages != null && !ownedBy(meta, ownerPackages)) vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
         meta
     }
+
+    /** Whether [current] is still [snapshot], ignoring the last-used time a fill updates. */
+    private fun sameItem(current: VaultMeta?, snapshot: VaultMeta): Boolean =
+        current != null && current.copy(lastUsedAtMs = null) == snapshot.copy(lastUsedAtMs = null)
+
+    /** An ordinary app owns exactly the items bound to one of its packages. */
+    fun ownedBy(meta: VaultMeta, ownerPackages: Set<String>): Boolean =
+        meta.bindings.packages.any { it in ownerPackages }
 
     fun saveItemFromGui(
         existingId: String?,
@@ -375,17 +460,124 @@ internal class VaultStore private constructor(private val context: Context) {
         )
     }
 
+    /** Provisioning path (`internal/upsertItem`, root and the Vault itself): saves at once. */
+    fun upsertFromArgs(args: JSONObject, caller: String): VaultMeta = synchronized(lock) {
+        val u = parseUpsertLocked(args)
+        saveItemFromGui(
+            existingId = u.existingId, kind = u.kind, label = u.label, publicFields = u.publicFields,
+            secretFields = u.secretFields, origins = u.origins, packages = u.packages,
+            allowedHttpHosts = u.allowedHttpHosts, policy = u.policy, agentVisible = u.agentVisible, caller = caller,
+        )
+    }
+
+    /**
+     * `items/upsert` for trusted callers: the same create/edit the Vault window performs, applied
+     * only after the user approves it in [VaultConfirmActivity]. Secret values wait in memory
+     * until then and are dropped when the request is denied or expires.
+     */
+    fun requestUpsert(args: JSONObject, caller: String, ownerUid: Int): JSONObject {
+        var launch: Confirmation? = null
+        val out = synchronized(lock) {
+            val u = parseUpsertLocked(args)
+            if (!VaultKind.isPersistent(u.kind)) vaultFail("INVALID_ARGUMENT", "Unsupported vault item kind")
+            if (u.label.isEmpty()) vaultFail("INVALID_ARGUMENT", "Label is required")
+            val prev = u.existingId?.let { items[it] ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found") }
+            val lines = listOfNotNull(
+                "Item" to (if (prev == null) "New ${u.kind}: ${u.label}" else "Edit ${prev.label} → ${u.label}"),
+                u.origins.takeIf { it.isNotEmpty() }?.let { "Sites" to it.joinToString(", ") },
+                u.packages.takeIf { it.isNotEmpty() }?.let { "Apps" to it.joinToString(", ") },
+                u.allowedHttpHosts.takeIf { it.isNotEmpty() }?.let { "Shortcut HTTPS hosts" to it.joinToString(", ") },
+                "Agent policy" to (if (u.agentVisible) u.policy.mode else VaultPolicyMode.NEVER_AGENT) +
+                    (if (u.policy.requireBiometric) " · biometric" else ""),
+                u.secretFields.keys.takeIf { it.isNotEmpty() }?.let { "Secret fields" to it.joinToString(", ") },
+            )
+            val c = requestConfirmationLocked(
+                ownerUid, if (prev == null) "Save a new Vault item?" else "Change this Vault item?", lines, crypto.isDeviceSecure(),
+            ) {
+                if (prev != null && !sameItem(items[prev.vaultId], prev)) vaultFail("STALE_TARGET", "The item changed since this request")
+                saveItemFromGui(
+                    existingId = u.existingId, kind = u.kind, label = u.label, publicFields = u.publicFields,
+                    secretFields = u.secretFields, origins = u.origins, packages = u.packages,
+                    allowedHttpHosts = u.allowedHttpHosts, policy = u.policy, agentVisible = u.agentVisible,
+                    caller = caller,
+                ).toJson()
+            }
+            launch = c
+            pendingJson(c)
+        }
+        launch?.let(::launchConfirmation)
+        return out
+    }
+
+    private class Upsert(
+        val existingId: String?,
+        val kind: String,
+        val label: String,
+        val publicFields: Map<String, String>,
+        val secretFields: Map<String, String>,
+        val origins: List<String>,
+        val packages: List<String>,
+        val allowedHttpHosts: List<String>,
+        val policy: VaultPolicy,
+        val agentVisible: Boolean,
+    )
+
+    private fun parseUpsertLocked(args: JSONObject): Upsert {
+        val kind = args.optString("kind", "").trim()
+        val policy = VaultPolicy.fromJson(
+            args.optJSONObject("policy"), VaultPolicyMode.defaultFor(kind, settings), kind == VaultKind.CARD,
+        )
+        return Upsert(
+            existingId = args.optString("vaultId", "").trim().takeIf { it.isNotEmpty() },
+            kind = kind,
+            label = args.optString("label", "").trim(),
+            publicFields = jsonStringMap(args.optJSONObject("publicFields")),
+            secretFields = jsonStringMap(args.optJSONObject("secretFields")),
+            origins = stringList(args.optJSONArray("origins")),
+            packages = stringList(args.optJSONArray("packages")),
+            allowedHttpHosts = stringList(args.optJSONArray("allowedHttpHosts")),
+            policy = policy,
+            agentVisible = args.optBoolean("agentVisible", policy.mode != VaultPolicyMode.NEVER_AGENT),
+        )
+    }
+
+    /** GUI path: the user is editing the policy in the Vault window itself. */
     fun updatePolicy(args: JSONObject, caller: String): VaultMeta = synchronized(lock) {
+        commitPolicyLocked(nextPolicyLocked(args), caller, if (caller == "gui") "gui" else "none")
+    }
+
+    /**
+     * Provider path for every caller other than the Vault window. Removing a binding or making
+     * the policy stricter applies at once; adding a site, app, approved origin or HTTPS host,
+     * or loosening the policy, waits for the user in [VaultConfirmActivity].
+     */
+    fun requestPolicyUpdate(args: JSONObject, caller: String, ownerUid: Int): JSONObject {
+        var launch: Confirmation? = null
+        val out = synchronized(lock) {
+            val next = nextPolicyLocked(args)
+            val prev = items.getValue(next.vaultId)
+            val changes = policyRelaxations(prev, next)
+            if (changes.isEmpty()) return@synchronized commitPolicyLocked(next, caller, "none").toJson()
+            val c = requestConfirmationLocked(
+                ownerUid, "Loosen protection for ${prev.label}?", changes, crypto.isDeviceSecure(),
+            ) {
+                if (!sameItem(items[prev.vaultId], prev)) vaultFail("STALE_TARGET", "The item changed since this request")
+                commitPolicyLocked(next, caller, "user_confirm").toJson()
+            }
+            launch = c
+            pendingJson(c)
+        }
+        launch?.let(::launchConfirmation)
+        return out
+    }
+
+    private fun nextPolicyLocked(args: JSONObject): VaultMeta {
         val vaultId = args.optString("vaultId", "").trim()
         val prev = items[vaultId] ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
         val nextPolicy = if (args.has("policy")) {
-            val parsed = VaultPolicy.fromJson(args.optJSONObject("policy"), prev.policy.mode, prev.policy.requireBiometric)
+            val parsed = VaultPolicy.merge(args.optJSONObject("policy"), prev.policy)
             if (prev.kind == VaultKind.CARD && parsed.mode == VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN) {
                 vaultFail("INVALID_ARGUMENT", "Cards cannot use auto_for_bound_origin")
-            }
-            // Non-GUI callers cannot weaken policy from confirm_always to auto_for_bound_origin
-            if (caller != "gui" && prev.policy.mode == VaultPolicyMode.CONFIRM_ALWAYS && parsed.mode == VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN) {
-                vaultFail("USER_CONFIRMATION_REQUIRED", "Relaxing policy requires interactive user confirmation in Taku Vault")
             }
             parsed
         } else prev.policy
@@ -394,19 +586,25 @@ internal class VaultStore private constructor(private val context: Context) {
             VaultBindings.fromJson(args.optJSONObject("bindings"))
         } else prev.bindings
 
-        val nextVisible = if (args.has("agentVisible")) {
-            args.getBoolean("agentVisible") && nextPolicy.mode != VaultPolicyMode.NEVER_AGENT
-        } else {
-            nextPolicy.mode != VaultPolicyMode.NEVER_AGENT
+        // Omitting agentVisible keeps it; leaving never_agent makes the item visible again.
+        val nextVisible = nextPolicy.mode != VaultPolicyMode.NEVER_AGENT && when {
+            args.has("agentVisible") -> args.getBoolean("agentVisible")
+            prev.policy.mode == VaultPolicyMode.NEVER_AGENT -> true
+            else -> prev.agentVisible
         }
-
-        val updated = prev.copy(
+        return prev.copy(
             agentVisible = nextVisible,
             policy = nextPolicy,
             bindings = nextBindings,
             updatedAtMs = System.currentTimeMillis(),
         )
+    }
+
+    private fun commitPolicyLocked(updated: VaultMeta, caller: String, approvalMethod: String): VaultMeta {
+        val vaultId = updated.vaultId
         items[vaultId] = updated
+        // Grants issued under the old bindings must not outlive them.
+        grants.values.removeAll { it.vaultId == vaultId }
         saveMetaLocked()
         appendAuditLocked(
             vaultId = vaultId,
@@ -416,13 +614,63 @@ internal class VaultStore private constructor(private val context: Context) {
             targetOriginOrPkg = "",
             fieldsUsed = emptyList(),
             outcome = "updated",
-            approvalMethod = if (caller == "gui") "gui" else "none",
+            approvalMethod = approvalMethod,
         )
         notifyChanged()
-        updated
+        return updated
     }
 
+    /** Each way [next] protects the item less than [prev], as label/value lines for the user. */
+    private fun policyRelaxations(prev: VaultMeta, next: VaultMeta): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        val a = prev.policy
+        val b = next.policy
+        if (strictness(b.mode) < strictness(a.mode)) out.add("Agent policy" to "${a.mode} → ${b.mode}")
+        if (a.requireBiometric && !b.requireBiometric) out.add("Biometric" to "required → not required")
+        if (b.maxUsesPerTurn > a.maxUsesPerTurn) out.add("Uses per turn" to "${a.maxUsesPerTurn} → ${b.maxUsesPerTurn}")
+        if (!a.allowSubdomains && b.allowSubdomains) out.add("Subdomains" to "allowed")
+        if (!a.allowPaymentIframes && b.allowPaymentIframes) out.add("Payment frames" to "allowed")
+        if (!prev.agentVisible && next.agentVisible) out.add("Agent access" to "hidden → visible")
+        fun added(label: String, before: List<String>, after: List<String>) {
+            val extra = after.filter { it !in before }
+            if (extra.isNotEmpty()) out.add(label to "+ " + extra.joinToString(", "))
+        }
+        added("Sites", prev.bindings.origins, next.bindings.origins)
+        added("Apps", prev.bindings.packages, next.bindings.packages)
+        added("Shortcut HTTPS hosts", prev.bindings.allowedHttpHosts, next.bindings.allowedHttpHosts)
+        val approvedBefore = prev.bindings.approvedOrigins.associateBy { it.origin }
+        val approvedExtra = next.bindings.approvedOrigins.filter { n ->
+            val old = approvedBefore[n.origin]
+            old == null || (old.expiresAtMs != null && (n.expiresAtMs == null || n.expiresAtMs > old.expiresAtMs))
+        }
+        if (approvedExtra.isNotEmpty()) out.add("Always-allowed sites" to "+ " + approvedExtra.joinToString(", ") { it.origin })
+        return out
+    }
+
+    /** GUI path: the user tapped Delete in the Vault window. */
     fun deleteItem(vaultId: String, caller: String): Boolean = synchronized(lock) {
+        deleteItemLocked(vaultId, caller, if (caller == "gui") "gui" else "none")
+    }
+
+    /** `items/delete` for every caller other than the Vault window: the user confirms in Vault. */
+    fun requestDelete(vaultId: String, caller: String, ownerUid: Int): JSONObject {
+        var launch: Confirmation? = null
+        val out = synchronized(lock) {
+            val prev = items[vaultId] ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
+            val c = requestConfirmationLocked(
+                ownerUid, "Delete ${prev.label}?", listOf("Item" to "${prev.label} · ${prev.maskedHint}"), crypto.isDeviceSecure(),
+            ) {
+                if (!sameItem(items[vaultId], prev)) vaultFail("STALE_TARGET", "The item changed since this request")
+                JSONObject().put("deleted", deleteItemLocked(vaultId, caller, "user_confirm")).put("vaultId", vaultId)
+            }
+            launch = c
+            pendingJson(c)
+        }
+        launch?.let(::launchConfirmation)
+        return out
+    }
+
+    private fun deleteItemLocked(vaultId: String, caller: String, approvalMethod: String): Boolean {
         val prev = items.remove(vaultId) ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
         File(secretsDir, "$vaultId.enc").delete()
         grants.values.removeAll { it.vaultId == vaultId }
@@ -435,10 +683,10 @@ internal class VaultStore private constructor(private val context: Context) {
             targetOriginOrPkg = "",
             fieldsUsed = emptyList(),
             outcome = "deleted",
-            approvalMethod = if (caller == "gui") "gui" else "none",
+            approvalMethod = approvalMethod,
         )
         notifyChanged()
-        true
+        return true
     }
 
     /** Strictly GUI-only interactive reveal (never exposed over ContentProvider). */
@@ -460,10 +708,16 @@ internal class VaultStore private constructor(private val context: Context) {
         secrets
     }
 
-    fun listAudit(vaultId: String? = null, limit: Int = 50): List<VaultAuditEntry> = synchronized(lock) {
+    fun listAudit(vaultId: String? = null, limit: Int = 50, ownerPackages: Set<String>? = null): List<VaultAuditEntry> = synchronized(lock) {
         val bounded = limit.coerceIn(1, 200)
+        // An ordinary app sees only the entries of visible items bound to its own packages.
+        val owned = ownerPackages?.let { pkgs ->
+            items.values.filter { it.agentVisible && it.policy.mode != VaultPolicyMode.NEVER_AGENT && ownedBy(it, pkgs) }
+                .map { it.vaultId }.toSet()
+        }
         audit.asReversed()
             .filter { vaultId.isNullOrEmpty() || it.vaultId == vaultId }
+            .filter { owned == null || it.vaultId in owned }
             .take(bounded)
     }
 
@@ -505,7 +759,14 @@ internal class VaultStore private constructor(private val context: Context) {
     }
 
     /** Zero-disclosure Vault Health Check computed inside VaultStore (never exposes secrets). */
-    fun healthSummary(includeHidden: Boolean = false): JSONObject = synchronized(lock) {
+    fun healthSummary(includeHidden: Boolean = false, ownerPackages: Set<String>? = null): JSONObject {
+        // Decrypt outside the store lock so fills and GUI edits are not held up by a full scan.
+        val snapshot = synchronized(lock) {
+            items.values.filter { meta ->
+                (includeHidden || (meta.agentVisible && meta.policy.mode != VaultPolicyMode.NEVER_AGENT)) &&
+                    (ownerPackages == null || ownedBy(meta, ownerPackages))
+            }
+        }
         val weakItems = JSONArray()
         val reusedItems = JSONArray()
         val expiringCards = JSONArray()
@@ -520,14 +781,10 @@ internal class VaultStore private constructor(private val context: Context) {
         val soonYm = cal.get(java.util.Calendar.YEAR) * 100 + (cal.get(java.util.Calendar.MONTH) + 1)
 
         var totalChecked = 0
-        var visibleCount = 0
+        val visibleCount = snapshot.size
         val unlocked = runCatching { crypto.ensureDeviceUnlocked() }.isSuccess
 
-        for (meta in items.values) {
-            if (!includeHidden && (!meta.agentVisible || meta.policy.mode == VaultPolicyMode.NEVER_AGENT)) {
-                continue
-            }
-            visibleCount++
+        for (meta in snapshot) {
             when (meta.kind) {
                 VaultKind.LOGIN -> {
                     totalChecked++
@@ -536,7 +793,7 @@ internal class VaultStore private constructor(private val context: Context) {
                     }
                     if (unlocked) {
                         runCatching {
-                            val sec = loadSecretsLocked(meta)
+                            val sec = readSecrets(meta)
                             val pw = sec["password"].orEmpty()
                             if (pw.isNotEmpty()) {
                                 val strength = evaluatePasswordStrength(pw)
@@ -587,7 +844,7 @@ internal class VaultStore private constructor(private val context: Context) {
         val penalty = (weakItems.length() * 14) + (reusedItems.length() * 16) +
             (expiringCards.length() * 10) + (unboundLogins.length() * 4)
         val score = (100 - penalty).coerceIn(20, 100)
-        JSONObject()
+        return JSONObject()
             .put("score", score)
             .put("totalItems", visibleCount)
             .put("checkedItems", totalChecked)
@@ -605,75 +862,101 @@ internal class VaultStore private constructor(private val context: Context) {
     // Broker-only Blind Execution Protocol
     // -------------------------------------------------------------------------
 
-    fun prepareFill(args: JSONObject): JSONObject = synchronized(lock) {
+    private class FillTarget(
+        val vaultId: String,
+        val targetType: String,
+        val targetKey: String,
+        val originOrPkg: String,
+        val frameOrigin: String?,
+        val threadId: String,
+        val turnId: String,
+        val allocationId: String,
+        val controlRevision: Long,
+        val fields: List<String>,
+    )
+
+    private fun parseFillTarget(args: JSONObject): FillTarget {
+        val t = FillTarget(
+            vaultId = args.optString("vaultId", "").trim(),
+            targetType = args.optString("targetType", "").trim(),
+            targetKey = args.optString("targetKey", "").trim(),
+            originOrPkg = args.optString("originOrPkg", "").trim(),
+            frameOrigin = args.optString("frameOrigin", "").trim().takeIf { it.isNotEmpty() },
+            threadId = args.optString("threadId", "").trim(),
+            turnId = args.optString("turnId", "").trim(),
+            allocationId = args.optString("allocationId", "").trim(),
+            controlRevision = args.optLong("controlRevision", -1L),
+            fields = stringList(args.optJSONArray("fields")).distinct(),
+        )
+        if (t.vaultId.isEmpty() || t.targetType !in setOf("web", "native") || t.originOrPkg.isEmpty() ||
+            t.fields.isEmpty() || t.threadId.isEmpty() || t.turnId.isEmpty()
+        ) {
+            vaultFail("INVALID_ARGUMENT", "Missing required fill target parameters")
+        }
+        return t
+    }
+
+    /**
+     * Every check a fill must pass. It runs again at each step (prepare, approval, biometric
+     * confirmation) because settings, the item and the per-turn quota can change in between.
+     * Outstanding grants count against the quota, so parallel fills cannot overrun it.
+     * Returns the normalized destination.
+     */
+    private fun checkFillLocked(meta: VaultMeta, t: FillTarget): String {
         crypto.ensureDeviceUnlocked()
         if (!settings.agentAccessEnabled) {
             vaultFail("VAULT_DISABLED", "Agent access to Taku Vault is disabled in settings")
         }
-        purgeExpiredOtpsLocked()
-        purgeExpiredGrantsLocked()
-
-        val vaultId = args.optString("vaultId", "").trim()
-        val targetType = args.optString("targetType", "").trim()
-        val targetKey = args.optString("targetKey", "").trim()
-        val originOrPkg = args.optString("originOrPkg", "").trim()
-        val frameOrigin = args.optString("frameOrigin", "").trim().takeIf { it.isNotEmpty() }
-        val threadId = args.optString("threadId", "").trim()
-        val turnId = args.optString("turnId", "").trim()
-        val allocationId = args.optString("allocationId", "").trim()
-        val controlRevision = args.optLong("controlRevision", -1L)
-        val requestedFields = stringList(args.optJSONArray("fields"))
-
-        if (vaultId.isEmpty() || targetType !in setOf("web", "native") || originOrPkg.isEmpty() || requestedFields.isEmpty()) {
-            vaultFail("INVALID_ARGUMENT", "Missing required fill target parameters")
-        }
-
-        val meta = lookupAgentItemLocked(vaultId)
-
-        // Validate requested fields exist on this item
         val supportedNames = meta.fields.map { it.name }.toSet()
-        for (f in requestedFields) {
+        for (f in t.fields) {
             if (f !in supportedNames) {
-                vaultFail("VAULT_FIELD_NOT_FOUND", "Field '$f' does not exist on vault item $vaultId")
+                vaultFail("VAULT_FIELD_NOT_FOUND", "Field '$f' does not exist on vault item ${meta.vaultId}")
             }
         }
-
-        // Enforce per-turn usage quota
-        val turnKey = "$threadId|$turnId|$vaultId"
-        val usedThisTurn = turnUseCounts[turnKey] ?: 0
-        if (usedThisTurn >= meta.policy.maxUsesPerTurn) {
-            appendAuditLocked(vaultId, meta.label, "vault_fill", "agent", originOrPkg, requestedFields, "blocked", "none", "MAX_USES_EXCEEDED")
+        val key = turnKey(t.threadId, t.turnId, meta.vaultId)
+        val reserved = (turnUses[key]?.used ?: 0) +
+            grants.values.count { turnKey(it.threadId, it.turnId, it.vaultId) == key }
+        if (reserved >= meta.policy.maxUsesPerTurn) {
+            appendAuditLocked(meta.vaultId, meta.label, "vault_fill", "agent", t.originOrPkg, t.fields, "blocked", "none", "MAX_USES_EXCEEDED")
             vaultFail("PERMISSION_DENIED", "Maximum Vault uses per turn reached for this item")
         }
-
-        // Verify target transport security & origin/frame rules
-        val normalizedTarget = if (targetType == "web") {
-            val normOrigin = normalizeOrigin(originOrPkg) ?: vaultFail("ORIGIN_MISMATCH", "Invalid target web origin")
+        val normalizedTarget = if (t.targetType == "web") {
+            val normOrigin = normalizeOrigin(t.originOrPkg) ?: vaultFail("ORIGIN_MISMATCH", "Invalid target web origin")
             if (!isSecureOriginOrLoopback(normOrigin)) {
-                appendAuditLocked(vaultId, meta.label, "vault_fill", "agent", normOrigin, requestedFields, "blocked", "none", "HTTPS_REQUIRED")
+                appendAuditLocked(meta.vaultId, meta.label, "vault_fill", "agent", normOrigin, t.fields, "blocked", "none", "HTTPS_REQUIRED")
                 vaultFail("HTTPS_REQUIRED", "Vault refuses to fill credentials over cleartext HTTP")
             }
+            val frameOrigin = t.frameOrigin
             if (frameOrigin != null && normalizeOrigin(frameOrigin) != normOrigin) {
                 if (!meta.policy.allowPaymentIframes || !VaultPaymentIframes.isTrustedPaymentFrame(frameOrigin)) {
-                    appendAuditLocked(vaultId, meta.label, "vault_fill", "agent", "$normOrigin (frame: $frameOrigin)", requestedFields, "blocked", "none", "UNTRUSTED_FRAME_ORIGIN")
+                    appendAuditLocked(meta.vaultId, meta.label, "vault_fill", "agent", "$normOrigin (frame: $frameOrigin)", t.fields, "blocked", "none", "UNTRUSTED_FRAME_ORIGIN")
                     vaultFail("UNTRUSTED_FRAME_ORIGIN", "Target input is inside an untrusted cross-origin iframe")
                 }
             }
             normOrigin
         } else {
-            originOrPkg
+            t.originOrPkg
         }
-
-        val isBound = isTargetBoundLocked(meta, targetType, normalizedTarget)
-        val isApprovedOrigin = isTargetApprovedLocked(meta, normalizedTarget)
-
-        // If item has explicit bindings and policy is auto_for_bound_origin, mismatch is a hard error
-        val hasExplicitBindings = if (targetType == "web") meta.bindings.origins.isNotEmpty() else meta.bindings.packages.isNotEmpty()
-        if (meta.policy.mode == VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN && !isBound) {
-            appendAuditLocked(vaultId, meta.label, "vault_fill", "agent", normalizedTarget, requestedFields, "blocked", "none", "ORIGIN_MISMATCH")
+        if (meta.policy.mode == VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN && !isTargetBoundLocked(meta, t.targetType, normalizedTarget)) {
+            appendAuditLocked(meta.vaultId, meta.label, "vault_fill", "agent", normalizedTarget, t.fields, "blocked", "none", "ORIGIN_MISMATCH")
             vaultFail("ORIGIN_MISMATCH", "Target '$normalizedTarget' does not match bound origin/package for '${meta.label}'")
         }
-        // For login/totp with explicit bindings on a mismatched domain, warn clearly (or block if strict mismatch)
+        return normalizedTarget
+    }
+
+    private fun canAlwaysAllow(meta: VaultMeta): Boolean =
+        meta.kind != VaultKind.CARD && meta.kind != VaultKind.EPHEMERAL_OTP && meta.kind != VaultKind.IDENTITY
+
+    fun prepareFill(args: JSONObject): JSONObject = synchronized(lock) {
+        purgeExpiredOtpsLocked()
+        purgeExpiredGrantsLocked()
+        val t = parseFillTarget(args)
+        val meta = lookupAgentItemLocked(t.vaultId)
+        val normalizedTarget = checkFillLocked(meta, t)
+
+        val isBound = isTargetBoundLocked(meta, t.targetType, normalizedTarget)
+        val isApprovedOrigin = isTargetApprovedLocked(meta, normalizedTarget)
+        val hasExplicitBindings = if (t.targetType == "web") meta.bindings.origins.isNotEmpty() else meta.bindings.packages.isNotEmpty()
         val originMismatchWarning = hasExplicitBindings && !isBound && !isApprovedOrigin
 
         val autoAllowed = when (meta.policy.mode) {
@@ -685,97 +968,92 @@ internal class VaultStore private constructor(private val context: Context) {
         }
 
         val response = JSONObject()
-            .put("vaultId", vaultId)
+            .put("vaultId", t.vaultId)
             .put("kind", meta.kind)
             .put("label", meta.label)
             .put("maskedHint", meta.maskedHint)
-            .put("targetType", targetType)
+            .put("targetType", t.targetType)
             .put("targetOriginOrPkg", normalizedTarget)
-            .put("frameOrigin", frameOrigin ?: JSONObject.NULL)
-            .put("fields", JSONArray(requestedFields))
+            .put("frameOrigin", t.frameOrigin ?: JSONObject.NULL)
+            .put("fields", JSONArray(t.fields))
             .put("requireBiometric", meta.policy.requireBiometric)
-            .put("canAlwaysAllow", meta.kind != VaultKind.CARD && meta.kind != VaultKind.EPHEMERAL_OTP && meta.kind != VaultKind.IDENTITY)
+            .put("canAlwaysAllow", canAlwaysAllow(meta))
             .put("originMismatchWarning", originMismatchWarning)
             .put("maskFilledFieldsInScreenshots", settings.maskFilledFieldsInScreenshots)
 
         if (autoAllowed) {
-            val nonce = issueGrantLocked(
-                vaultId = vaultId,
-                threadId = threadId,
-                turnId = turnId,
-                allocationId = allocationId,
-                controlRevision = controlRevision,
-                targetType = targetType,
-                targetKey = targetKey,
-                originOrPkg = normalizedTarget,
-                frameOrigin = frameOrigin,
-                fields = requestedFields,
-                approvalMethod = "auto_bound",
-            )
-            response.put("decision", "allow").put("grantNonce", nonce)
+            response.put("decision", "allow").put("grantNonce", issueGrantLocked(t, normalizedTarget, "auto_bound"))
         } else {
             response.put("decision", "confirm")
         }
         response
     }
 
-    fun authorizeFill(args: JSONObject): JSONObject = synchronized(lock) {
-        crypto.ensureDeviceUnlocked()
-        purgeExpiredOtpsLocked()
-        purgeExpiredGrantsLocked()
-
-        val vaultId = args.optString("vaultId", "").trim()
-        val targetType = args.optString("targetType", "").trim()
-        val targetKey = args.optString("targetKey", "").trim()
-        val originOrPkg = args.optString("originOrPkg", "").trim()
-        val frameOrigin = args.optString("frameOrigin", "").trim().takeIf { it.isNotEmpty() }
-        val threadId = args.optString("threadId", "").trim()
-        val turnId = args.optString("turnId", "").trim()
-        val allocationId = args.optString("allocationId", "").trim()
-        val controlRevision = args.optLong("controlRevision", -1L)
-        val requestedFields = stringList(args.optJSONArray("fields"))
-        val approved = args.optBoolean("approved", false)
-        val alwaysAllow = args.optBoolean("alwaysAllowForOrigin", false)
-        val approvalMethod = args.optString("approvalMethod", "surface_confirm")
-
-        val meta = lookupAgentItemLocked(vaultId)
-        val normalizedTarget = if (targetType == "web") {
-            normalizeOrigin(originOrPkg) ?: vaultFail("ORIGIN_MISMATCH", "Invalid target web origin")
-        } else originOrPkg
-
-        if (!approved) {
-            appendAuditLocked(vaultId, meta.label, "vault_fill", "agent", normalizedTarget, requestedFields, "denied", approvalMethod, "USER_DENIED")
-            vaultFail("USER_DENIED", "User declined Vault fill request")
-        }
-
-        if (alwaysAllow && meta.kind != VaultKind.CARD && meta.kind != VaultKind.EPHEMERAL_OTP && meta.kind != VaultKind.IDENTITY) {
-            val existing = items[vaultId]
-            if (existing != null) {
-                val updatedApproved = (existing.bindings.approvedOrigins.filterNot { it.origin == normalizedTarget }) +
-                    VaultApprovedOrigin(normalizedTarget, System.currentTimeMillis(), null)
-                items[vaultId] = existing.copy(
-                    bindings = existing.bindings.copy(approvedOrigins = updatedApproved),
-                    updatedAtMs = System.currentTimeMillis(),
-                )
-                saveMetaLocked()
+    /**
+     * Records the user's answer to the broker's approval card. Items that require biometric
+     * verification get no grant here: the Vault shows its own confirmation with BiometricPrompt
+     * and issues the grant itself, so `approvalMethod: biometric` only ever means the Vault saw a
+     * successful biometric or device-credential check. The caller polls `confirmations/await`.
+     */
+    fun authorizeFill(args: JSONObject, ownerUid: Int): JSONObject {
+        var launch: Confirmation? = null
+        val out = synchronized(lock) {
+            purgeExpiredOtpsLocked()
+            purgeExpiredGrantsLocked()
+            val t = parseFillTarget(args)
+            val meta = lookupAgentItemLocked(t.vaultId)
+            if (!args.optBoolean("approved", false)) {
+                val shown = if (t.targetType == "web") normalizeOrigin(t.originOrPkg) ?: t.originOrPkg else t.originOrPkg
+                appendAuditLocked(t.vaultId, meta.label, "vault_fill", "agent", shown, t.fields, "denied", "surface_confirm", "USER_DENIED")
+                vaultFail("USER_DENIED", "User declined Vault fill request")
             }
+            val normalizedTarget = checkFillLocked(meta, t)
+            val alwaysAllow = args.optBoolean("alwaysAllowForOrigin", false) && canAlwaysAllow(meta)
+            if (meta.policy.requireBiometric) {
+                if (!crypto.isDeviceSecure()) {
+                    appendAuditLocked(t.vaultId, meta.label, "vault_fill", "agent", normalizedTarget, t.fields, "blocked", "none", "BIOMETRIC_UNAVAILABLE")
+                    vaultFail("BIOMETRIC_UNAVAILABLE", "This item requires biometric verification, but the device has no screen lock")
+                }
+                val c = requestConfirmationLocked(
+                    ownerUid,
+                    "Verify to fill ${meta.label}",
+                    listOf(
+                        "Destination" to normalizedTarget,
+                        "Credential" to listOf(meta.label, meta.maskedHint).filter { it.isNotEmpty() }.joinToString(" · "),
+                        "Fields" to t.fields.joinToString(", "),
+                    ),
+                    requireBiometric = true,
+                ) {
+                    val current = lookupAgentItemLocked(t.vaultId)
+                    if (checkFillLocked(current, t) != normalizedTarget) {
+                        vaultFail("STALE_TARGET", "Target changed before verification")
+                    }
+                    if (alwaysAllow) rememberApprovedOriginLocked(t.vaultId, normalizedTarget)
+                    grantJson(issueGrantLocked(t, normalizedTarget, "biometric"))
+                }
+                launch = c
+                return@synchronized pendingJson(c)
+            }
+            if (alwaysAllow) rememberApprovedOriginLocked(t.vaultId, normalizedTarget)
+            grantJson(issueGrantLocked(t, normalizedTarget, "surface_confirm")).put("status", "approved")
         }
-
-        val nonce = issueGrantLocked(
-            vaultId = vaultId,
-            threadId = threadId,
-            turnId = turnId,
-            allocationId = allocationId,
-            controlRevision = controlRevision,
-            targetType = targetType,
-            targetKey = targetKey,
-            originOrPkg = normalizedTarget,
-            frameOrigin = frameOrigin,
-            fields = requestedFields,
-            approvalMethod = approvalMethod,
-        )
-        JSONObject().put("grantNonce", nonce).put("expiresInSec", GRANT_TTL_MS / 1000L)
+        launch?.let(::launchConfirmation)
+        return out
     }
+
+    private fun rememberApprovedOriginLocked(vaultId: String, target: String) {
+        val existing = items[vaultId] ?: return
+        val updatedApproved = existing.bindings.approvedOrigins.filterNot { it.origin == target } +
+            VaultApprovedOrigin(target, System.currentTimeMillis(), null)
+        items[vaultId] = existing.copy(
+            bindings = existing.bindings.copy(approvedOrigins = updatedApproved),
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        saveMetaLocked()
+    }
+
+    private fun grantJson(nonce: String): JSONObject =
+        JSONObject().put("grantNonce", nonce).put("expiresInSec", GRANT_TTL_MS / 1000L)
 
     fun resolveFill(args: JSONObject): JSONObject = synchronized(lock) {
         crypto.ensureDeviceUnlocked()
@@ -786,6 +1064,9 @@ internal class VaultStore private constructor(private val context: Context) {
         val grant = grants.remove(nonce) ?: vaultFail("APPROVAL_EXPIRED", "Vault fill approval expired or was already consumed")
         if (System.currentTimeMillis() > grant.expiresAtMs) {
             vaultFail("APPROVAL_EXPIRED", "Vault fill approval expired")
+        }
+        if (!settings.agentAccessEnabled) {
+            vaultFail("VAULT_DISABLED", "Agent access to Taku Vault is disabled in settings")
         }
 
         // Strict TOCTOU verification against bound turn/lease/target
@@ -827,6 +1108,9 @@ internal class VaultStore private constructor(private val context: Context) {
             secretFields.put("code")
         } else {
             val meta = items[grant.vaultId] ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
+            if (!meta.agentVisible || meta.policy.mode == VaultPolicyMode.NEVER_AGENT) {
+                vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
+            }
             label = meta.label
             val decrypted = loadSecretsLocked(meta)
             val resolvedMap = resolveFieldsForItem(meta, decrypted)
@@ -842,8 +1126,10 @@ internal class VaultStore private constructor(private val context: Context) {
             saveMetaLocked()
         }
 
-        val turnKey = "${grant.threadId}|${grant.turnId}|${grant.vaultId}"
-        turnUseCounts[turnKey] = (turnUseCounts[turnKey] ?: 0) + 1
+        purgeTurnUsesLocked(now)
+        val use = turnUses.getOrPut(turnKey(grant.threadId, grant.turnId, grant.vaultId)) { TurnUse(0, now) }
+        use.used++
+        use.touchedAtMs = now
 
         appendAuditLocked(
             vaultId = grant.vaultId,
@@ -906,7 +1192,12 @@ internal class VaultStore private constructor(private val context: Context) {
         JSONObject().put("captured", true).put("vaultId", id).put("expiresAtMs", slot.expiresAtMs)
     }
 
-    /** Resolves `{{vault:<vaultId>.<field>}}` for Shortcut Engine v2 HTTPS requests. */
+    /**
+     * Resolves `{{vault:<vaultId>.<field>}}` for Shortcut Engine HTTPS requests. A Shortcut runs
+     * unattended, so it may only send items the user set to `auto_for_bound_origin` without
+     * biometric, and only to hosts in `bindings.allowedHttpHosts`. Loopback is refused: any app
+     * on the device can listen there.
+     */
     fun resolveHttpVault(args: JSONObject): JSONObject = synchronized(lock) {
         crypto.ensureDeviceUnlocked()
         if (!settings.agentAccessEnabled) {
@@ -922,11 +1213,22 @@ internal class VaultStore private constructor(private val context: Context) {
         val uri = try { java.net.URI(url) } catch (_: Exception) { vaultFail("INVALID_ARGUMENT", "Malformed URL") }
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        if (scheme != "https" && !(scheme == "http" && (host == "127.0.0.1" || host == "localhost"))) {
-            appendAuditLocked(vaultId, vaultId, "shortcut_http", caller, url, listOf(field), "blocked", "none", "HTTPS_REQUIRED")
-            vaultFail("HTTPS_REQUIRED", "Vault HTTP credentials require HTTPS")
+        if (scheme != "https" || host.isEmpty() || host == "localhost" || host.endsWith(".localhost") ||
+            host.startsWith("127.") || host == "[::1]" || host == "::1"
+        ) {
+            appendAuditLocked(vaultId, vaultId, "shortcut_http", caller, host.ifEmpty { url.take(120) }, listOf(field), "blocked", "none", "HTTPS_REQUIRED")
+            vaultFail("HTTPS_REQUIRED", "Vault HTTP credentials require HTTPS to a non-loopback host")
         }
+        if (ephemeralOtps.containsKey(vaultId)) vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
         val meta = lookupAgentItemLocked(vaultId)
+        if (meta.policy.mode != VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN || meta.policy.requireBiometric) {
+            appendAuditLocked(vaultId, meta.label, "shortcut_http", caller, host, listOf(field), "blocked", "none", "USER_CONFIRMATION_REQUIRED")
+            vaultFail(
+                "USER_CONFIRMATION_REQUIRED",
+                "Shortcut HTTP use needs '${meta.label}' set to auto_for_bound_origin without biometric in Taku Vault",
+            )
+        }
+        if (meta.fields.none { it.name == field }) vaultFail("VAULT_FIELD_NOT_FOUND", "Field '$field' not found")
         val allowedHosts = meta.bindings.allowedHttpHosts
         if (allowedHosts.isEmpty() || !allowedHosts.any { it.equals(host, ignoreCase = true) }) {
             appendAuditLocked(vaultId, meta.label, "shortcut_http", caller, host, listOf(field), "blocked", "none", "HOST_NOT_ALLOWED")
@@ -1014,36 +1316,160 @@ internal class VaultStore private constructor(private val context: Context) {
         }
     }
 
-    private fun issueGrantLocked(
-        vaultId: String,
-        threadId: String,
-        turnId: String,
-        allocationId: String,
-        controlRevision: Long,
-        targetType: String,
-        targetKey: String,
-        originOrPkg: String,
-        frameOrigin: String?,
-        fields: List<String>,
-        approvalMethod: String,
-    ): String {
+    private fun issueGrantLocked(t: FillTarget, normalizedTarget: String, approvalMethod: String): String {
         val nonce = "vgrant_" + UUID.randomUUID().toString().replace("-", "")
         grants[nonce] = FillGrant(
             nonce = nonce,
-            vaultId = vaultId,
-            threadId = threadId,
-            turnId = turnId,
-            allocationId = allocationId,
-            controlRevision = controlRevision,
-            targetType = targetType,
-            targetKey = targetKey,
-            originOrPkg = originOrPkg,
-            frameOrigin = frameOrigin,
-            fields = fields,
+            vaultId = t.vaultId,
+            threadId = t.threadId,
+            turnId = t.turnId,
+            allocationId = t.allocationId,
+            controlRevision = t.controlRevision,
+            targetType = t.targetType,
+            targetKey = t.targetKey,
+            originOrPkg = normalizedTarget,
+            frameOrigin = t.frameOrigin,
+            fields = t.fields,
             approvalMethod = approvalMethod,
             expiresAtMs = System.currentTimeMillis() + GRANT_TTL_MS,
         )
         return nonce
+    }
+
+    private fun turnKey(threadId: String, turnId: String, vaultId: String) = "$threadId|$turnId|$vaultId"
+
+    /** Turns end without telling the Vault, so use counts expire instead of piling up. */
+    private fun purgeTurnUsesLocked(now: Long) {
+        turnUses.values.removeAll { now - it.touchedAtMs > TURN_USE_TTL_MS }
+        while (turnUses.size > MAX_TURN_USES) turnUses.remove(turnUses.keys.first())
+    }
+
+    // -------------------------------------------------------------------------
+    // User confirmations (VaultConfirmActivity)
+    // -------------------------------------------------------------------------
+
+    private fun requestConfirmationLocked(
+        ownerUid: Int,
+        title: String,
+        lines: List<Pair<String, String>>,
+        requireBiometric: Boolean,
+        apply: () -> JSONObject,
+    ): Confirmation {
+        purgeConfirmationsLocked()
+        if (confirmations.values.count { it.ownerUid == ownerUid && it.state == "pending" } >= MAX_PENDING_CONFIRMATIONS_PER_CALLER) {
+            vaultFail("RATE_LIMITED", "Too many Vault requests are already waiting for the user")
+        }
+        val c = Confirmation(
+            id = "vconf_" + UUID.randomUUID().toString().replace("-", ""),
+            ownerUid = ownerUid,
+            title = title.take(120),
+            lines = lines.take(12).map { it.first.take(40) to it.second.take(300) },
+            requireBiometric = requireBiometric,
+            expiresAtMs = System.currentTimeMillis() + CONFIRMATION_TTL_MS,
+            apply = apply,
+        )
+        confirmations[c.id] = c
+        return c
+    }
+
+    /** Shows the confirmation; call without the lock held. */
+    private fun launchConfirmation(c: Confirmation) {
+        val started = runCatching {
+            context.startActivity(
+                Intent(context, VaultConfirmActivity::class.java)
+                    .putExtra(VaultConfirmActivity.EXTRA_CONFIRMATION_ID, c.id)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+            )
+        }.isSuccess
+        if (!started) {
+            synchronized(lock) {
+                if (c.state == "pending") {
+                    finishConfirmationLocked(c, "failed", "CONFIRMATION_UNAVAILABLE", "Taku Vault could not show the confirmation")
+                }
+            }
+        }
+    }
+
+    private fun pendingJson(c: Confirmation): JSONObject = JSONObject()
+        .put("status", "pending_user_confirmation")
+        .put("confirmationId", c.id)
+        .put("expiresInSec", ((c.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L))
+
+    /** For [VaultConfirmActivity] in this process only; null once decided or expired. */
+    fun pendingConfirmation(id: String): Confirmation? = synchronized(lock) {
+        purgeConfirmationsLocked()
+        confirmations[id]?.takeIf { it.state == "pending" }
+    }
+
+    /** Called by [VaultConfirmActivity] after the user answers (and passed BiometricPrompt if required). */
+    fun decideConfirmation(id: String, approved: Boolean) {
+        synchronized(lock) {
+            purgeConfirmationsLocked()
+            val c = confirmations[id]?.takeIf { it.state == "pending" } ?: return
+            if (!approved) {
+                finishConfirmationLocked(c, "denied", "USER_DENIED", "The user declined in Taku Vault")
+                return
+            }
+            try {
+                c.result = (c.apply ?: vaultFail("APPROVAL_EXPIRED", "Confirmation expired")).invoke()
+                finishConfirmationLocked(c, "approved", "", "")
+            } catch (e: VaultError) {
+                finishConfirmationLocked(c, "failed", e.code, e.message)
+            } catch (_: Exception) {
+                finishConfirmationLocked(c, "failed", "INTERNAL_ERROR", "Vault operation failed")
+            }
+        }
+    }
+
+    /**
+     * `confirmations/await`: waits up to [waitMs] for the user's answer to a request this caller
+     * made. Returns the pending state again on timeout, the approved result once, or the failure.
+     * Waits on the confirmation itself, never while holding the store lock.
+     */
+    fun awaitConfirmation(id: String, ownerUid: Int, waitMs: Long): JSONObject {
+        val c = synchronized(lock) {
+            purgeConfirmationsLocked()
+            confirmations[id]?.takeIf { it.ownerUid == ownerUid }
+        } ?: vaultFail("CONFIRMATION_NOT_FOUND", "No such Vault confirmation for this caller")
+        val left = (c.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        val wait = waitMs.coerceIn(0L, MAX_CONFIRMATION_WAIT_MS).coerceAtMost(left)
+        if (wait > 0) c.done.await(wait, TimeUnit.MILLISECONDS)
+        synchronized(lock) {
+            purgeConfirmationsLocked()
+            return when (c.state) {
+                "pending" -> pendingJson(c)
+                "approved" -> {
+                    confirmations.remove(id)
+                    JSONObject().put("status", "approved").put("confirmationId", id).put("result", c.result ?: JSONObject())
+                }
+                else -> {
+                    confirmations.remove(id)
+                    vaultFail(c.errorCode, c.errorMessage)
+                }
+            }
+        }
+    }
+
+    private fun finishConfirmationLocked(c: Confirmation, state: String, code: String, message: String) {
+        c.state = state
+        c.errorCode = code
+        c.errorMessage = message
+        c.apply = null // drop captured values (e.g. secrets waiting in an upsert)
+        c.done.countDown()
+        if (state != "approved") {
+            appendAuditLocked("_confirmation", c.title, "confirmation", "uid:${c.ownerUid}", "", emptyList(), state, "none", code)
+        }
+    }
+
+    private fun purgeConfirmationsLocked() {
+        val now = System.currentTimeMillis()
+        for (c in confirmations.values.toList()) {
+            if (c.state == "pending" && now > c.expiresAtMs) {
+                finishConfirmationLocked(c, "expired", "APPROVAL_EXPIRED", "The user did not answer in time")
+            }
+        }
+        // A caller that never collects its answer leaves the entry behind for one more minute.
+        confirmations.values.removeAll { it.state != "pending" && now > it.expiresAtMs + 60_000L }
     }
 
     private fun resolveFieldsForItem(meta: VaultMeta, decrypted: Map<String, String>): Map<String, String> {
@@ -1067,11 +1493,12 @@ internal class VaultStore private constructor(private val context: Context) {
             if (seed.isNotEmpty()) {
                 val digits = meta.publicFields["digits"]?.toIntOrNull() ?: 6
                 val period = meta.publicFields["periodSec"]?.toIntOrNull() ?: 30
-                var code = VaultTotp.generate(seed, digits = digits, periodSec = period)
+                val now = System.currentTimeMillis()
+                var code = VaultTotp.generate(seed, timeMs = now, digits = digits, periodSec = period)
                 if (code.remainingSec <= 2) {
-                    // Wait briefly for next TOTP window so the code doesn't expire mid-submit
-                    runCatching { Thread.sleep((code.remainingSec + 1) * 1000L) }
-                    code = VaultTotp.generate(seed, digits = digits, periodSec = period)
+                    // About to roll over: use the next window's code (valid in ≤2 s) instead of
+                    // sleeping while the store lock is held.
+                    code = VaultTotp.generate(seed, timeMs = now + code.remainingSec * 1000L, digits = digits, periodSec = period)
                 }
                 out["code"] = code.code
             }
@@ -1166,6 +1593,9 @@ internal class VaultStore private constructor(private val context: Context) {
         val now = System.currentTimeMillis()
         grants.values.removeAll { now > it.expiresAtMs }
     }
+
+    /** File read and Keystore decrypt only; safe without the lock for a metadata snapshot. */
+    private fun readSecrets(meta: VaultMeta): LinkedHashMap<String, String> = loadSecretsLocked(meta)
 
     private fun loadSecretsLocked(meta: VaultMeta): LinkedHashMap<String, String> {
         val file = File(secretsDir, "${meta.vaultId}.enc")
@@ -1290,6 +1720,29 @@ internal class VaultStore private constructor(private val context: Context) {
         private const val EPHEMERAL_OTP_TTL_MS = 120_000L
         private const val MAX_EPHEMERAL_OTPS = 8
         private const val MAX_AUDIT_ENTRIES = 500
+        private const val CONFIRMATION_TTL_MS = 120_000L
+        private const val MAX_CONFIRMATION_WAIT_MS = 10_000L
+        private const val MAX_PENDING_CONFIRMATIONS_PER_CALLER = 4
+        private const val TURN_USE_TTL_MS = 6 * 60 * 60 * 1000L
+        private const val MAX_TURN_USES = 1024
+
+        /** never_agent is the strictest mode, auto_for_bound_origin the loosest. */
+        fun strictness(mode: String): Int = when (mode) {
+            VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN -> 0
+            VaultPolicyMode.CONFIRM_PER_ORIGIN -> 1
+            VaultPolicyMode.CONFIRM_ALWAYS -> 2
+            else -> 3
+        }
+
+        fun jsonStringMap(obj: JSONObject?): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            if (obj == null) return out
+            for (k in obj.keys()) {
+                val v = obj.optString(k, "")
+                if (v.isNotEmpty()) out[k] = v
+            }
+            return out
+        }
         private val OTP_CODE_PATTERN = Pattern.compile("(?<!\\d)(\\d{4,8})(?!\\d)")
         private val DOMAIN_PATTERN = Pattern.compile("\\b([a-zA-Z0-9-]+\\.(?:com|org|net|io|ai|co|dev|app|gov|edu|cn))\\b")
 

@@ -49,7 +49,7 @@ internal class ShortcutEngine(
             "AI_UNAVAILABLE", "TRIGGER_NOT_FOUND", "CYCLE_DETECTED", "SETTING_NOT_ALLOWED",
             "HTTP_FAILED", "CLIPBOARD_UNAVAILABLE", "STORAGE_FULL", "COMPILE_FAILED",
             "HTTPS_REQUIRED", "HOST_NOT_ALLOWED", "VAULT_UNAVAILABLE", "VAULT_DISABLED",
-            "VAULT_ITEM_NOT_FOUND", "VAULT_FIELD_NOT_FOUND", "VAULT_LOCKED",
+            "VAULT_ITEM_NOT_FOUND", "VAULT_FIELD_NOT_FOUND", "VAULT_LOCKED", "USER_CONFIRMATION_REQUIRED",
         )
 
         private val VAULT_HTTP_PLACEHOLDER = java.util.regex.Pattern.compile(
@@ -1814,45 +1814,65 @@ internal class ShortcutEngine(
                 step.action
             }
             is ShortcutDefinition.Step.HttpFetch -> {
-                val resolvedUrl = ShortcutFlow.interpolate(step.url, varsSnapshot).trim()
-                if (!ShortcutFlow.isAllowedHttpUrl(resolvedUrl)) throw IOException("INVALID_ARGUMENT")
-                val resolvedHeaders = LinkedHashMap<String, String>(step.headers.size)
-                for ((k, v) in step.headers) {
-                    resolvedHeaders[k] = ShortcutFlow.interpolate(v, varsSnapshot)
-                }
-                val resolvedBody = step.body?.let { ShortcutFlow.interpolate(it, varsSnapshot) }
-                val vaultSecrets = ArrayList<String>()
-                var allowedHosts: MutableSet<String>? = null
-                fun bindVault(text: String): String {
-                    val m = VAULT_HTTP_PLACEHOLDER.matcher(text)
-                    if (!m.find()) return text
-                    val uri = try { java.net.URI(resolvedUrl) } catch (_: Exception) { throw IOException("INVALID_ARGUMENT") }
-                    val scheme = uri.scheme?.lowercase(java.util.Locale.US).orEmpty()
-                    val host = uri.host?.lowercase(java.util.Locale.US).orEmpty()
-                    if (scheme != "https" && !(scheme == "http" && (host == "127.0.0.1" || host == "localhost"))) {
-                        throw IOException("HTTPS_REQUIRED")
-                    }
-                    m.reset()
+                // Vault placeholders count only where the Shortcut's author wrote them. They are
+                // swapped for unguessable markers before runtime variables are interpolated, so
+                // text from an SMS, notification or earlier response that contains
+                // `{{vault:...}}` stays literal and is never resolved to a secret.
+                val vaultMarkers = LinkedHashMap<String, Pair<String, String>>()
+                val markerPrefix = "vaultref" + java.util.UUID.randomUUID().toString().replace("-", "")
+                fun markVault(template: String): String {
+                    val m = VAULT_HTTP_PLACEHOLDER.matcher(template)
                     val out = StringBuffer()
                     while (m.find()) {
-                        val vaultId = m.group(1) ?: throw IOException("INVALID_ARGUMENT")
-                        val field = m.group(2) ?: throw IOException("INVALID_ARGUMENT")
-                        val resolved = env.resolveVaultHttpSecret(resolvedUrl, vaultId, field)
-                        vaultSecrets.add(resolved.value)
-                        val currentAllowed = allowedHosts
-                        if (currentAllowed == null) {
-                            allowedHosts = HashSet(resolved.allowedHosts)
-                        } else {
-                            currentAllowed.retainAll(resolved.allowedHosts)
-                        }
-                        val effectiveAllowed = allowedHosts ?: emptySet()
-                        if (effectiveAllowed.isEmpty() || host !in effectiveAllowed) {
-                            throw IOException("HOST_NOT_ALLOWED")
-                        }
-                        m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(resolved.value))
+                        val ref = (m.group(1) ?: throw IOException("INVALID_ARGUMENT")) to
+                            (m.group(2) ?: throw IOException("INVALID_ARGUMENT"))
+                        val marker = markerPrefix + "x" + vaultMarkers.size + "x"
+                        vaultMarkers[marker] = ref
+                        m.appendReplacement(out, marker)
                     }
                     m.appendTail(out)
                     return out.toString()
+                }
+                val resolvedUrl = ShortcutFlow.interpolate(markVault(step.url), varsSnapshot).trim()
+                if (!ShortcutFlow.isAllowedHttpUrl(resolvedUrl)) throw IOException("INVALID_ARGUMENT")
+                val resolvedHeaders = LinkedHashMap<String, String>(step.headers.size)
+                for ((k, v) in step.headers) {
+                    resolvedHeaders[k] = ShortcutFlow.interpolate(markVault(v), varsSnapshot)
+                }
+                val resolvedBody = step.body?.let { ShortcutFlow.interpolate(markVault(it), varsSnapshot) }
+                val vaultSecrets = ArrayList<String>()
+                var allowedHosts: MutableSet<String>? = null
+                val resolvedSecrets = HashMap<String, String>()
+                fun bindVault(text: String): String {
+                    if (vaultMarkers.isEmpty() || !text.contains(markerPrefix)) return text
+                    val uri = try { java.net.URI(resolvedUrl) } catch (_: Exception) { throw IOException("INVALID_ARGUMENT") }
+                    val scheme = uri.scheme?.lowercase(java.util.Locale.US).orEmpty()
+                    val host = uri.host?.lowercase(java.util.Locale.US).orEmpty()
+                    if (scheme != "https" || host.isEmpty() || host.contains(markerPrefix)) {
+                        throw IOException(if (scheme != "https") "HTTPS_REQUIRED" else "HOST_NOT_ALLOWED")
+                    }
+                    var out = text
+                    for ((marker, ref) in vaultMarkers) {
+                        if (!out.contains(marker)) continue
+                        val value = resolvedSecrets[marker] ?: run {
+                            val resolved = env.resolveVaultHttpSecret(resolvedUrl, ref.first, ref.second)
+                            val currentAllowed = allowedHosts
+                            if (currentAllowed == null) {
+                                allowedHosts = HashSet(resolved.allowedHosts)
+                            } else {
+                                currentAllowed.retainAll(resolved.allowedHosts)
+                            }
+                            val effectiveAllowed = allowedHosts ?: emptySet()
+                            if (effectiveAllowed.isEmpty() || host !in effectiveAllowed) {
+                                throw IOException("HOST_NOT_ALLOWED")
+                            }
+                            vaultSecrets.add(resolved.value)
+                            resolvedSecrets[marker] = resolved.value
+                            resolved.value
+                        }
+                        out = out.replace(marker, value)
+                    }
+                    return out
                 }
                 val finalUrl = bindVault(resolvedUrl)
                 val finalHeaders = LinkedHashMap<String, String>(resolvedHeaders.size)
