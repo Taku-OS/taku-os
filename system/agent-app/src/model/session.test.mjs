@@ -171,7 +171,7 @@ test('menu context stays out of the user bubble and preview while keeping the ph
 });
 
 test('an installed menu app receipt stays out of reply text and appears only after the answer completes', () => {
-  const packageName = `org.agentos.generated.menu.m${'0123456789abcdef'.repeat(2)}`;
+  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
   const receipt = `taku-menu-app:${packageName}`;
   const input = (text, status) => ({thread: {id: 't', turns: [{id: '1', status, items: [
     {id: 'a', type: 'agentMessage', phase: 'final_answer', text},
@@ -192,8 +192,8 @@ test('an installed menu app receipt stays out of reply text and appears only aft
 });
 
 test('ordinary replies, plans, and user text do not create menu app cards', () => {
-  const receipt = `taku-menu-app:org.agentos.generated.menu.m${'ab'.repeat(16)}`;
-  const examples = [`See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
+  const receipt = `taku-menu-app:org.agentos.localapp.menu.m${'ab'.repeat(16)}`;
+  const examples = [receipt.replace('.localapp.', '.generated.'), `See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
     `${receipt}/MainActivity`, receipt.toUpperCase(), 'taku-menu-app:https://example.com', 'The menu is ready.'];
   const messages = examples.map((text, index) => ({id: `a${index}`, type: 'agentMessage', phase: 'final_answer', text}));
   const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
@@ -362,7 +362,7 @@ test('a failed menu task exposes the original speech and attachment presence for
 });
 
 test('stream reconciliation discards a stale menu App identity after failure and interruption', () => {
-  const packageName = 'org.agentos.generated.menu.m0123456789abcdef0123456789abcdef';
+  const packageName = 'org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef';
   const make = status => projectSession({thread: {id: 'menu', turns: [{id: '1', status, items: [
     {id: 'a', type: 'agentMessage', text: `Your menu is ready.\n\ntaku-menu-app:${packageName}`},
   ]}]}});

@@ -2,6 +2,7 @@
 """Exercise the production packager and installer without Android, a network or a release."""
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import hashlib
 import fcntl
 import io
 import json
@@ -16,6 +17,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 KIT = Path(__file__).resolve().parents[1] / 'tooling/app-kit'
@@ -34,16 +36,17 @@ class ToolchainTests(unittest.TestCase):
         for directory in (self.root, self.source, self.bin):
             directory.mkdir()
         self.script = self.work / 'install-toolchain.sh'
-        # The ROM embeds an absolute path. Use the host's true executable at that
-        # location in the fixture; the installed copy still executes from staging.
-        self.script.write_text((KIT / self.script.name).read_text().replace('/system/bin/toybox', shutil.which('true')))
-        for name in ('toolchain.sh', 'build-native.sh', 'build-environment.sh', 'native-project.sh'):
-            shutil.copy(KIT / name, self.work / name)
+        for name in ('install-toolchain.sh', 'toolchain.sh', 'build-native.sh', 'build-environment.sh', 'native-project.sh'):
+            source = (KIT / name).read_text().replace('root=/data/local/agentos', 'root="$TAKU_AGENTOS_ROOT"')
+            source = source.replace('export PATH=/apex/com.android.art/bin:/system/bin:/system_ext/bin', '')
+            source = source.replace('/system_ext/bin/taku-app-kit', '"$TAKU_AGENTOS_ROOT/../inputs/native"')
+            source = source.replace('/system_ext/lib64/taku-app-kit', '"$TAKU_AGENTOS_ROOT/../inputs/native/lib"')
+            (self.work / name).write_text(source)
         shutil.copytree(KIT / 'menu-app', self.work / 'menu-app')
         self.archive = self.work / 'release.tar.gz'
         self.lock = copy.deepcopy(LOCK)
         self.lock['files'] = []
-        names = pack['JAVA'] | pack['NATIVE'] | {'native/lib/libtest.so'}
+        names = pack['JAVA'] | pack['NATIVE'] | {'native/lib/libtest.so', 'notices/LICENSE.txt'}
         for name in sorted(names):
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,11 +63,14 @@ esac
 ''')
             else:
                 path.write_text(name)
+            if name in pack['NATIVE']:
+                path.chmod(0o755)
             self.lock['files'].append({'path': name, 'bytes': path.stat().st_size,
                                        'sha256': pack['digest'](path), 'sources': ['aapt']})
         pack['write_archive'](self.source, self.archive, self.lock['files'])
         self.pin_archive()
         self.env = {'PATH': str(self.bin) + os.pathsep + os.environ['PATH'], 'TAKU_AGENTOS_ROOT': str(self.root)}
+        self.command('app_process', '#!/bin/sh\n[ "$3" = --check ]')
         self.command('getprop', '#!/bin/sh\nprintf "%s\\n" "${TEST_ABI:-arm64-v8a}"')
         # Map the Android flock and Toybox rename/exchange commands to host syscalls.
         self.command('flock', f'''#!{sys.executable}
@@ -140,6 +146,105 @@ if rc:
         self.lock['files'][0]['path'] = '../escape'
         with self.assertRaises(ValueError):
             pack['validate_lock'](self.lock)
+
+    def test_arm64_snapshot_fetches_and_reuses_only_verified_archive(self):
+        repo = KIT.parents[1]
+        lock_path = self.work / 'tooling/app-kit/toolchain.lock.json'
+        lock_path.parent.mkdir(parents=True)
+        lock_path.write_text(json.dumps(self.lock))
+        scripts = self.work / 'scripts'
+        scripts.mkdir()
+        shutil.copy(repo / 'scripts/prepare-image-assets.py', scripts)
+        (self.work / 'image').mkdir()
+        (self.work / 'image/runtime-assets.lock.json').write_text('{"assets": []}')
+        stage = runpy.run_path(str(repo / 'image/app-kit-native.py'))['stage']
+        release = self.lock['archive']['githubRelease']
+        archive_path = Path('out/app-kit') / release['asset']
+        default_cache = self.work / archive_path
+        default_cache.parent.mkdir(parents=True)
+        default_cache.write_bytes(b'invalid cache')
+        snapshot = self.work / 'snapshot'
+        with patch.dict(os.environ, {'TAKU_APP_KIT_ARCHIVE': ''}), \
+                patch('urllib.request.urlopen', return_value=io.BytesIO(self.archive.read_bytes())) as download:
+            files = stage(self.work, snapshot)
+            download.assert_called_once_with(
+                f"https://github.com/{release['repo']}/releases/download/{release['tag']}/{release['asset']}", timeout=60)
+            self.assertEqual(default_cache.read_bytes(), self.archive.read_bytes())
+            prefetch = subprocess.run([sys.executable, scripts / 'prepare-image-assets.py', '--app-kit-archive'],
+                                      check=True, text=True, capture_output=True)
+            self.assertIn('Verified cached asset: ' + str(archive_path), prefetch.stdout)
+            prefix = 'system/localapp-installer/prebuilt/'
+            expected = {prefix + item['path']: item['sha256'] for item in self.lock['files']
+                        if item['path'].startswith(('native/', 'notices/'))}
+            self.assertEqual({name: pack['digest'](snapshot / name) for name in files}, expected)
+            extra = self.work / 'cache'
+            (extra / archive_path).parent.mkdir(parents=True)
+            default_cache.rename(extra / archive_path)
+            self.assertEqual(stage(self.work, snapshot, cache_roots=[extra]), files)
+            download.assert_called_once()
+        with patch.dict(os.environ, {'TAKU_APP_KIT_ARCHIVE': str(self.archive)}):
+            next(item for item in self.lock['files'] if item['path'] == 'notices/LICENSE.txt')['sha256'] = '0' * 64
+            lock_path.write_text(json.dumps(self.lock))
+            with self.assertRaisesRegex(ValueError, 'Invalid app-kit bytes: notices/LICENSE.txt'):
+                stage(self.work, snapshot)
+            self.archive.write_bytes(b'wrong archive')
+            with self.assertRaisesRegex(ValueError, 'App-kit archive digest mismatch'):
+                stage(self.work, snapshot)
+
+    def test_emulator_snapshot_stages_native_tools_only_for_arm64(self):
+        repo = KIT.parents[1]
+        source = self.work / 'checkout'
+        # Exercise the real snapshot CLI and App Kit stager. Other components have their own ROM tests.
+        ime = 'system/inputmethod/ime.apk'
+        files = {
+            'image/app-kit-files.txt': '',
+            'image/agent_ui.py': 'def source_inputs(root): return {}\ndef apk_identity(*args): return {}\n',
+            'image/runtime-assets.lock.json': '{"assets":[]}',
+            'system/assistant/markdown-dependencies.json': '{"assets":[]}',
+            'system/audio-engine/rom-input-lock.json': '{"assets":[]}',
+            'system/memory/vector-dependencies.json': '{"assets":[]}',
+            'system/inputmethod/rom-input-lock.json': json.dumps(
+                {'path': ime, 'sha256': hashlib.sha256(b'fixture IME').hexdigest(), 'jni': []}),
+            ime: 'fixture IME',
+            'system/inputmethod/prepare-rom.py': '',
+            'system/agent-app/out/TakuAgent.apk': 'fixture APK',
+            'system/agent-app/scripts/export-reply-contract.ts': '',
+            'scripts/prepare-memory-vectors.py': '',
+            'system/audio-engine/prebuilt/models/manifest.json': '{"files":[]}',
+            'system/audio-engine/models/rom-files.mk': '',
+            'system/audio-engine/prepare-rom.py': ('def model_makefile(names): return ""\n'
+                                                  'def voice_blueprint(names): return ""\n'
+                                                  'def validate_inputs(*args): pass\n'),
+            'tooling/app-kit/toolchain.lock.json': json.dumps(self.lock),
+        }
+        for name in ('image/app-kit-native.py', 'scripts/prepare-image-assets.py'):
+            files[name] = (repo / name).read_text()
+        for name, content in files.items():
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        subprocess.run(['git', 'init', '-q', source], check=True)
+        subprocess.run(['git', 'add', '--force', '.'], cwd=source, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
+                        'commit', '--no-gpg-sign', '-qm', 'fixture'], cwd=source, check=True)
+        cache = self.work / 'cache'
+        command = [sys.executable, repo / 'image/emulator/prepare-input.py', '--source', source,
+                   '--agent-build', source, '--tools', self.bin, '--cache', cache]
+        env = {**os.environ, 'TAKU_EMULATOR_ARCH': 'x86_64', 'TAKU_PREINSTALL_TRYON': 'false',
+               'TAKU_APP_KIT_ARCHIVE': str(self.work / 'missing')}
+        output = self.work / 'emulator-x86'
+        subprocess.run([*command, '--output', output], env=env, check=True, capture_output=True)
+        native = Path('system/localapp-installer/prebuilt/native/aapt2')
+        self.assertFalse((output / native).exists())
+        cached = cache / 'out/app-kit' / self.lock['archive']['githubRelease']['asset']
+        cached.parent.mkdir(parents=True)
+        shutil.copy(self.archive, cached)
+        output = self.work / 'emulator-arm'
+        subprocess.run([*command, '--arch', 'arm64', '--output', output],
+                       env={**env, 'TAKU_APP_KIT_ARCHIVE': ''}, check=True, capture_output=True)
+        records = json.loads((output / 'emulator-input.json').read_text())['files']
+        self.assertIn({'path': native.as_posix(), 'sha256': pack['digest'](self.source / 'native/aapt2')}, records)
+        self.assertEqual((output / native).read_bytes(), (self.source / 'native/aapt2').read_bytes())
 
     def test_reproducible_package_and_fail_closed_input(self):
         output = self.work / 'copy.tar.gz'
@@ -308,23 +413,10 @@ print(200, end='')
         return subprocess.run(['sh', self.work / script, arg], env=dict(self.env, **env),
                               text=True, capture_output=True, timeout=10)
 
-    def provision_identity(self):
-        identity = self.root / 'app-kit-signing'
-        identity.mkdir()
-        for name in ('debug.pk8', 'debug.x509.pem'):
-            (identity / name).write_text('fixture')
-        return identity
-
-    def test_builders_require_verified_tools_separate_identity_and_execution(self):
+    def test_builders_require_verified_tools_and_rom_execution(self):
         entries = [('menu-app/build.sh', '--check-env'), ('build-native.sh', '--check-env')]
         for entry in entries:
-            self.assertEqual(self.build(*entry).returncode, 78)
-        identity = self.provision_identity()
-        for entry in entries:
-            result = self.build(*entry)
-            self.assertEqual(result.returncode, 69)
-            for name in pack['JAVA'] | pack['NATIVE'] | {'native/lib'}:
-                self.assertIn(f'PATH={self.root / "toolchain" / name}\n', result.stderr)
+            self.assertEqual(self.build(*entry).returncode, 69)
         self.assertEqual(self.install().returncode, 0)
         for entry in entries:
             ready = self.build(*entry)
@@ -335,17 +427,17 @@ print(200, end='')
             self.assertEqual(denied.returncode, 77, denied)
             self.assertIn('APP_KIT_STATUS=native_exec_denied', denied.stderr)
 
-        key = identity / 'debug.pk8'
-        key.unlink()
-        key.symlink_to(self.source / 'ecj.jar')
-        self.assertEqual(self.build(*entries[0]).returncode, 78)
-        key.unlink()
-        os.link(self.source / 'ecj.jar', key)
-        self.assertEqual(self.build(*entries[0]).returncode, 78)
-        key.unlink()
-        key.touch()
-        self.assertEqual(self.build(*entries[0]).returncode, 78)
-        key.write_text('fixture')
+        for name in ('ecj.jar', 'd8.dex'):
+            jar = self.root / 'toolchain' / name
+            original = jar.read_bytes()
+            jar.write_bytes(b'changed')
+            for entry in entries:
+                self.assertEqual(self.build(*entry).returncode, 69)
+            jar.write_bytes(original)
+        self.command('app_process', '#!/bin/sh\nexit 1')
+        for entry in entries:
+            self.assertEqual(self.build(*entry).returncode, 78)
+        self.command('app_process', '#!/bin/sh\n[ "$3" = --check ]')
         (self.root / 'toolchain' / 'native/lib/libtest.so').write_text('changed')
         for entry in entries:
             invalid = self.build(*entry)
@@ -354,15 +446,11 @@ print(200, end='')
 
     def test_install_checks_native_execution_before_transfer(self):
         self.command('curl', '#!/bin/sh\ntouch "$TAKU_AGENTOS_ROOT/downloaded"\nexit 1')
-        self.command('chmod', '''#!/bin/sh
-case "$2" in */.toolchain-stage/toybox) exec /bin/chmod 600 "$2" ;; esac
-exec /bin/chmod "$@"
-''')
+        self.env['TEST_COMPILER_EXIT'] = '126'
         result = self.run_script('--install')
         self.assertEqual(result.returncode, 77, result.stderr)
         self.assertIn('APP_KIT_STATUS=native_exec_denied', result.stderr)
         self.assertFalse(any(self.root.iterdir()))
-        (self.bin / 'chmod').unlink()
         self.env['TEST_COMPILER_EXIT'] = '1'
         result = self.install()
         self.assertEqual(result.returncode, 70)
@@ -371,7 +459,6 @@ exec /bin/chmod "$@"
 
     def test_verify_and_build_share_a_slot_until_both_readers_finish(self):
         self.assertEqual(self.install().returncode, 0)
-        self.provision_identity()
         active = self.root / 'toolchain'
         old = active.resolve()
         # Two ROM revisions read the same data partition across an upgrade.
@@ -438,7 +525,7 @@ exec "{shutil.which('sha256sum')}" "$@"
         assert_reader_holds_lock()
         build = start([self.work / 'build-native.sh', '--install-only', project], TEST_BUILD_GATE=str(build_gate))
         await_file(build_gate, build)
-        self.assertEqual(build_gate.read_text().strip(), str(old / 'native/aapt2'))
+        self.assertEqual(str(Path(build_gate.read_text().strip()).resolve()), str(self.source / 'native/aapt2'))
         with hash_resume.open('w') as pipe:
             pipe.write('resume\n')
         self.assertEqual(verify.wait(timeout=5), 0)
@@ -492,8 +579,7 @@ exec sh "$INSTALLER" "$@"''')
         for name in ('debug.pk8', 'debug.x509.pem'):
             (old_tools / name).write_text('legacy fixture')
         for script in ('build-native.sh', 'menu-app/build.sh'):
-            self.assertEqual(self.build(script, '--check-env').returncode, 78)
-        self.provision_identity()
+            self.assertEqual(self.build(script, '--check-env').returncode, 69)
         self.assertEqual(self.build('menu-app/build.sh', '--check-env').returncode, 69)
         self.assertEqual(self.install().returncode, 0)
         for var in ('TOOLCHAIN_DIR', 'APP_KIT_TOOLCHAIN_DIR', 'APP_KIT_NATIVE_DIR', 'APP_KIT_SIGNING_DIR'):

@@ -1,5 +1,8 @@
 # Shared by the ROM installer and native builders. Keep fd 9 open until the last tool exits.
-root=${TAKU_AGENTOS_ROOT:-/data/local/agentos}
+export PATH=/apex/com.android.art/bin:/system/bin:/system_ext/bin
+root=/data/local/agentos
+native_dir=/system_ext/bin/taku-app-kit
+native_lib=/system_ext/lib64/taku-app-kit
 active=$root/toolchain
 export LC_ALL=C
 
@@ -56,5 +59,5 @@ probe_native() {
 }
 
 probe_compiler() {
-  LD_LIBRARY_PATH="$1/native/lib" probe_native "$1/native/aapt2" version
+  LD_LIBRARY_PATH="$native_lib" probe_native "$native_dir/aapt2" version
 }

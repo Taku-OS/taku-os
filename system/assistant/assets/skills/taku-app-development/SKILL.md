@@ -29,13 +29,12 @@ If no lightweight shell is available, use the native menu template when the user
 ruled out a native app and on-device compilation and signing are ready. If either condition
 fails, show the menu in Chat and update the total as the user chooses dishes.
 Check `capabilities.nativeCompilerPrepared` and run the template's preflight in the build
-shell before native source lookup or input preparation. A hardened worker cannot execute
-the downloaded tools. Use the available shell or Chat route when native setup is unavailable.
+shell before native source lookup or input preparation. The worker uses verified compiler jars and executes native tools from the ROM. Use the available shell or Chat route when native setup is unavailable.
 After preflight succeeds, start source lookup once the branch and dishes are confirmed
 and prepare dish details in parallel.
 
 For other native Android components and platform APIs, read [native.md](references/native.md).
-For an explicitly requested development setup, its installer tests native execution before downloading. APK signing requires the device's separate identity.
+Its first-use installer provisions the compiler. The system installer signs with the device key and presents an approval card.
 Doric and HapJS are historical alternatives. Use them only when their host is installed
 and suits the request.
 

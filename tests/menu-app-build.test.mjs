@@ -12,21 +12,17 @@ function fixture(t) {
   t.after(() => rmSync(root, {recursive: true, force: true}));
   writeFileSync(join(root, 'menu.json'), '{}');
   const run = arg => spawnSync('sh', [builder, arg], {
-    cwd: root, encoding: 'utf8', env: {PATH: process.env.PATH, TAKU_AGENTOS_ROOT: root},
+    cwd: root, encoding: 'utf8', env: {PATH: process.env.PATH, TOOLCHAIN_DIR: root},
   });
   return {root, run};
 }
 
-test('preflight and build report missing signing files before creating a project', t => {
+test('preflight and build reject a tool directory override before creating a project', t => {
   const {root, run} = fixture(t);
   for (const arg of ['--check-env', 'menu.json']) {
     const result = run(arg);
-    assert.equal(result.status, 78, result.stderr);
-    assert.equal(result.stdout, '');
-    for (const name of ['debug.pk8', 'debug.x509.pem']) {
-      assert.ok(result.stderr.includes('APP_KIT_MISSING=signing_file PATH=' + join(root, 'app-kit-signing', name)));
-    }
-    assert.match(result.stderr, /APP_KIT_STATUS=missing_signing_identity/);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /APP_KIT_STATUS=unsupported_directory/);
     assert.deepEqual(readdirSync(root), ['menu.json']);
   }
 });
@@ -62,7 +58,7 @@ cmd() { echo 22.00 > "$TMPDIR/uptime"; echo "$PACKAGE/.MainActivity"; }
 `;
   const script = readFileSync(builder, 'utf8')
     // The toolchain suite exercises the real lock, identity and executable probes.
-    .replace('check_build_environment "$KIT/.."\n', 'root=$TMPDIR; toolchain_dir=$TMPDIR/compiler; native_dir=$TMPDIR/native\n')
+    .replace('check_build_environment "$KIT/.."\n', 'root=$TMPDIR; toolchain_dir=$TMPDIR/compiler; native_dir=$TMPDIR/native; native_lib=$native_dir/lib\n')
     .replace('BUILDER="$KIT/../native-project.sh"', 'BUILDER="$TMPDIR/build-native.sh"')
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', commands)
     .replace('/proc/uptime', '"$TEST_UPTIME"');
@@ -70,7 +66,7 @@ cmd() { echo 22.00 > "$TMPDIR/uptime"; echo "$PACKAGE/.MainActivity"; }
     cwd: root, encoding: 'utf8',
     env: {PATH: process.env.PATH, TMPDIR: root, TAKU_AGENTOS_ROOT: root, TEST_UPTIME: clockPath},
   });
-  const receipt = /^taku-menu-app:org\.agentos\.generated\.menu\.m[0-9a-f]{32}\n$/;
+  const receipt = /^taku-menu-app:org\.agentos\.localapp\.menu\.m[0-9a-f]{32}\n$/;
   writeFileSync(clock, '10.00 0.00\n');
   const timed = run(clock);
   assert.equal(timed.status, 0, timed.stderr);

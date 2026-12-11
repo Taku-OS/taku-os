@@ -17,7 +17,7 @@ bash tooling/app-kit/bootstrap-dependencies.sh
 
 The device path remains `/data/local/agentos/light-app-lab/free-app-kit`. `generate.sh` calls on-phone Codex to generate arbitrary React/API code; `build.sh` bundles JSX and previews it; `package-app.sh` produces a real independent APK for the same app; `mini-app` calls its public interfaces. See [API.md](API.md), `api/example.mjs`, and `seed/`.
 
-The preview path requires the Android-native Node and esbuild runtimes and the WebView host. Its standalone WebView packager uses the legacy development layout and a locally provisioned identity.
+The preview path requires the Android-native Node and esbuild runtimes and the WebView host. Its standalone WebView packager uses the legacy development layout and the system local app installer.
 
 Bootstrap pins React 18.3.1, ReactDOM 18.3.1, and Android ARM64 esbuild 0.25.10. The API lockfile pins Ajv 6.14.0. Downloads, node_modules, apps/state, generation logs, and APKs are ignored; corresponding MIT licenses are retained. Dependency updates need separate compatibility acceptance.
 
@@ -25,7 +25,7 @@ The API service listens only on localhost:8765 and exposes business functions/st
 
 ## Java native APK path
 
-[`build-native.sh`](build-native.sh) targets an already prepared Android development environment. Starting from a generated project's `src/` Java files and `AndroidManifest.xml`, it runs ECJ, D8, aapt2/aapt, zipalign, and apksigner on the device, installs the APK, and launches it on an explicitly selected display. It uses neither a precompiled business shell nor web assets. Because it installs and launches an app, it is not a read-only check or a host-only compilation command.
+[`build-native.sh`](build-native.sh) targets an already prepared Android development environment. Starting from a generated project's `src/` Java files and `AndroidManifest.xml`, it runs ECJ, D8, aapt2/aapt, and zipalign on the device, submits the unsigned APK to the system installer, and launches it on an explicitly selected display. It uses neither a precompiled business shell nor web assets. Because it installs and launches an app, it is not a read-only check or a host-only compilation command.
 
 ### Install the compiler on demand
 
@@ -48,20 +48,61 @@ To prewarm a development device, select a serial whose adb shell can write the i
 sh tooling/app-kit/prewarm-toolchain.sh SERIAL out/app-kit/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz
 ```
 
-Run `sh "$kit/build-native.sh" --check-env` in the shell that will build the project. Both native builders use the ROM-locked toolchain at `/data/local/agentos/toolchain` and the separate identity at `/data/local/agentos/app-kit-signing/{debug.pk8,debug.x509.pem}`. Provision these as individual nonempty, readable regular files. The public build commands reject alternate compiler, native and signing directories, including the legacy `light-app-lab` paths. Key provisioning and controlled installation are separate work.
+Preflight returns 78 when the trusted installer cannot be reached by the current caller.
+The builders read Java compiler inputs from the verified installation. On ARM64 the three
+native executables live under `/system_ext/bin/taku-app-kit` and their libraries under
+`/system_ext/lib64/taku-app-kit`. ARM64 snapshot preparation reuses a size- and SHA-256-verified archive
+from the checkout or an emulator `--cache` root, then tries the pinned GitHub Release on a cache miss.
+To prefetch it, run `python3 scripts/prepare-image-assets.py --app-kit-archive`. Before publication,
+set `TAKU_APP_KIT_ARCHIVE` to a byte-identical local archive or supply a verified cache. The snapshot
+seals only the locked native tools, libraries and notices. The x86_64 snapshot skips this archive.
+The worker runs these ELF files from the read-only system partition with its existing SELinux permissions.
 
-Preflight checks the signing files, verifies the full SHA-256 inventory under a shared lock and executes the verified `aapt2 version` with its own libraries. Success prints `APP_KIT_TOOLCHAIN_SOURCE=verified`, the resolved directory and `APP_KIT_STATUS=ready`. Builds hold the same read lock through the last tool invocation. Pass the project and `TAKU_APP_DISPLAY` to the native builder.
+### Sign and install a local app
 
-| Exit | Next step |
-| --- | --- |
-| 2 | Remove unsupported path overrides or correct the arguments. |
-| 69 | Restore missing ROM files or install the locked compiler on a supported development image. |
-| 70 | Inspect the executable or loader diagnostic. |
-| 75 | Retry preflight after the installer releases its lock. |
-| 77 | The caller cannot execute native code from the data directory. Use an available Web, Mini-App or Chat route. |
-| 78 | Provision the device's signing identity. Downloading compiler tools cannot supply it. |
+Local app installation under `org.agentos.localapp.*` uses the same installer for root
+(UID 0), the system Agent (UID 1000), ADB shell (UID 2000), and platform-signed components.
+Each request still requires approval for the exact APK. Ordinary apps are denied with
+`SecurityException: Untrusted installer caller`; `LocalAppCli` exits 1 on rejection.
+Check access with `content call --uri content://org.agentos.localinstaller --method check`.
+Submit an aligned unsigned APK with
+`CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli /data/local/tmp/app.apk`.
+The framework rejects direct `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
+use the shared installer above to preserve signing, policy validation, and approval.
 
-The enforcing Agent worker policy denies execution from runtime data. Harness advertises `nativeCompilerPrepared` only on a known permissive development runtime after the native preflight succeeds. Run preflight again in the actual build shell before preparing inputs.
+Use a lowercase package under `org.agentos.localapp.` and target at least the current device SDK.
+The installer accepts standalone APKs with no permissions or with only INTERNET and ACCESS_NETWORK_STATE.
+It rejects shared UIDs, instrumentation, overlays, custom permission declarations and privileged component permissions.
+From the system Agent, submit an unsigned, aligned APK using the same entry point as the builders.
+
+```sh
+CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli build/aligned.apk
+```
+
+The platform-signed installer has a dedicated UID. It stages bounded Binder chunks in its
+private no-backup directory. Android Keystore generates a non-exportable RSA key on first use.
+The installer verifies the v2/v3 signature and checks the installed signer before replacement.
+The Taku approval card shows the application label, package, version, permissions and exact APK digest. Both first
+installs and updates require a fresh selection. Cancellation, dismissal and expiry discard the
+request. The installer hashes the bytes written to its PackageInstaller session and checks the
+approved digest before committing. A same-device update preserves app data. Clearing the signing
+identity prevents replacement of previously signed packages. The system image reserves the namespace
+at APK session validation for the dedicated installer UID.
+
+#### Approval input review
+
+The approval window hides non-system overlays. Actions require a new, unobscured touch
+starting at least 500 ms after the buttons appear. Accessibility clicks cannot confirm.
+The Agent CLI supplies `CODEX_THREAD_ID` at `begin`. Missing owner IDs default to `legacy`.
+Updates require a strictly increasing versionCode and show the existing label, versions and
+installation time. A different or unknown owner requires an explicit replacement confirmation.
+The owner is caller-supplied provenance. Same-UID system input injection requires separate
+platform isolation. Approval works on development devices without lock-screen credentials.
+
+Run `bash system/localapp-installer/tests/host.sh` for signature, caller, and version policy tests.
+With Android SDK 36 and Gradle 9.4.1, run `gradle -p tests/localapp-host --project-cache-dir "$PWD/out/localapp-gradle" testDebugUnitTest`
+for the approval view, parsed components and replacement warnings.
 
 ### Reproduce and publish a release
 
@@ -82,6 +123,6 @@ python3 tooling/app-kit/package-toolchain.py --print-device-lock > tooling/app-k
 
 The SDK packages carry the Android SDK agreement and component-specific notices. Confirm redistribution rights for these inputs before publishing. Upload the verified archive under the locked tag and asset name, then check its published size and SHA-256 against the lock.
 
-Once published, [the v1.0.0 archive](https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz) is available to ROMs built with this lock. The installer follows HTTPS redirects without credentials and rejects a replacement whose size or checksums differ. Before publication, or if the download fails, supply the same archive with `--archive FILE`. Keep the optional asset out of `image/runtime-assets.lock.json` so ROM preparation and its fetch checks stay independent of publication.
+Once published, [the v1.0.0 archive](https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.0/taku-app-kit-toolchain-v1.0.0-arm64-v8a.tar.gz) is available to ROMs built with this lock. The installer follows HTTPS redirects without credentials and rejects a replacement whose size or checksums differ. Before publication, or if the download fails, supply the same archive with `--archive FILE`. The ARM64 snapshot and on-device installer share the archive identity in `toolchain.lock.json`. General image asset preparation does not fetch this architecture-specific archive.
 
 The dedicated Android 16 / ARM64 emulator on 2026-10-15 verified Agent-generated small native apps, on-device compile/sign/install, same-signature upgrade preserving business data, shared Activity/ContentProvider state, API-to-UI synchronization, and rejection of unauthorized calls. See [native app acceptance](../../docs/archive/agent-system-app-acceptance-2026-10-15.md). The toolchain was deployed separately and is not part of the complete ROM. This experiment does not establish support for arbitrary native projects, physical phones, or full production permission isolation.

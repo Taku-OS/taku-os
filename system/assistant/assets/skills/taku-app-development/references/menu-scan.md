@@ -21,13 +21,13 @@ kit=/system_ext/etc/taku/app-kit
 sh "$kit/menu-app/build.sh" --check-env
 ```
 
-Exit 0 (`APP_KIT_STATUS=ready`) allows APK generation on API 36+. Preflight checks the
-ROM template, device signing files, the complete toolchain lock and actual native execution.
-Exit 69 indicates missing or invalid files, 78 a missing signing identity, 77 an execution
-denial and 70 a native probe failure. On exit 75, retry after the installer finishes.
-For an explicitly requested development setup see [native.md](native.md). For the menu
-request, use an available shell or give the menu, prices and ordering suggestions in Chat
-if native setup is incomplete. Clear the build marker and omit the APK receipt.
+On ARM64, exit 69 lists missing build files. For missing compiler tools, run
+`sh "$kit/install-toolchain.sh" --install` once and repeat preflight.
+A demo device can be prewarmed with `--install --archive /absolute/path/to/toolchain.tar.gz`.
+The system installer creates the device identity and asks the user to approve the exact APK. See [native.md](native.md)
+for the verified slot and ROM paths. Exit 0 (`APP_KIT_STATUS=ready`) allows APK generation
+on API 36+. If setup remains incomplete, use an available shell or give the user the menu,
+prices and ordering suggestions in Chat. Clear the build marker and omit the APK receipt.
 
 1. Identify the restaurant branch from the photo or independently confirmed location/name
    and address. When the photo includes capture location, use it for a physical menu only,

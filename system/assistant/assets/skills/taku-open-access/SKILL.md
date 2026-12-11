@@ -27,6 +27,17 @@ taku_call() {
 
 Check the JSON in `Bundle.result` for `ok` before using `result`. Error shape varies by provider (`code,message` or `error`). If a mutation's reply is lost, read back state or the receipt before retrying. Root, system and ADB shell (UID 0/1000/2000) and trusted platform-signed components pass the ordinary app permission check. Operation-specific user, state and caller requirements still apply. Where App Permission Center policy applies, ordinary third-party apps use `$Q` (default `deny`). App callers may need the provider authorities in manifest `<queries>`. See [Taku system AI settings](../taku-system-ai-settings/SKILL.md) for permissions, model routing, usage and Jev settings, and [Taku Island](../taku-island/SKILL.md) for the SystemUI interface.
 
+Local app installation under `org.agentos.localapp.*` uses the same installer for root
+(UID 0), the system Agent (UID 1000), ADB shell (UID 2000), and platform-signed components.
+Each request still requires approval for the exact APK. Ordinary apps are denied with
+`SecurityException: Untrusted installer caller`; `LocalAppCli` exits 1 on rejection.
+Check access with `content call --uri content://org.agentos.localinstaller --method check`.
+Submit an aligned unsigned APK with
+`CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli /data/local/tmp/app.apk`.
+The framework rejects direct `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
+use the shared installer above to preserve signing, policy validation, and approval.
+
 ### Open-access permission boundary
 
 On `$D`, third-party callers need an explicit `taku.root` grant for `manageAssistant`
@@ -1164,6 +1175,8 @@ am start -n org.taku.widgets/.WidgetActionActivity -a org.taku.widgets.command.c
 `widgets/providers` lists component, label, spans/minimums, resize axes and configuration activity. Add may open Android binding/configuration and return `status:"pending-user-configuration"`. Read persisted `widgets/list.pending`; use `widgets/resume {appWidgetId}` or `widgets/cancel {appWidgetId}`. Cancel frees a pending ID. Resuming an already placed widget returns added; cancel returns already-added and preserves it. Reconfigure cancel preserves its existing binding. Remove releases the ID without uninstalling. Add can append a page; resize/move reflow overflow. Host spans 1–4 columns/1–6 rows and obey provider limits; invalid moves leave placement intact.
 
 `widgets/content` reads the hosted view's text, descriptions, visibility, enabled state and click paths. Read immediately before `widgets/action`, which clicks the current path through the provider's own PendingIntent. A bitmap with no description reports `IMAGE_HAS_NO_SEMANTIC_DESCRIPTION`; collection rows exist only as instantiated and upstream private data needs its provider API. Errors: `PROVIDER_NOT_FOUND`, `NOT_FOUND`, `PROVIDER_UNAVAILABLE`, `NOT_BOUND`, `NOT_CONFIGURABLE`, `NOT_RESIZABLE`, `SIZE_TOO_SMALL`, `SIZE_TOO_LARGE`, `ACTION_UNAVAILABLE`, `INVALID_ARGUMENT`, `STATE_WRITE_FAILED`, `TIMEOUT`. Android diagnostic: `dumpsys appwidget`.
+
+For a visible Taku Music Video Window, `widgets/content` may also return `inlineTransport` with the path `inline/toggle`. Pass that path to `widgets/action` to control its official embedded player. The preview and transport state alone do not establish that a provider delivered moving video. Video Window accepts YouTube Music only, and each source is exclusive across widget styles. Trusted callers can add and configure Glass Vinyl and Video Window directly with an optional `source` of `spotify` or `youtube_music`. When YouTube Music withholds its MV ID, Video Window looks up an official embeddable match. Use `widgets/link-mv` with a videoId or url to set or correct the link. See the **taku-music-widgets** skill for shelf and placement commands.
 
 Clock `get` returns device timezone/epoch, time to next local midnight, next alarm (null if absent) and active media state. Clock commands: `clock,alarms,calendar,music,play-pause,previous,next`. If a reply has `effect:"activity-launch-required"`, execute returned `agentCommand`; this is the same foreground action as a widget tap. Previous/next without a session report `NO_MEDIA_SESSION`. Missing handlers report `NO_CLOCK_APPLICATION`, `NO_ALARM_APPLICATION`, `NO_CALENDAR_APPLICATION`, `NO_MUSIC_APPLICATION`; unknown commands report `INVALID_ARGUMENT`. Legacy `widgets/media` and `widgets/alarms` forward here.
 

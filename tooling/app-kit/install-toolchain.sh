@@ -30,7 +30,7 @@ for candidate in .toolchain-a .toolchain-b; do
   [ "$candidate" = "$slot" ] || rm -rf "$root/$candidate"
 done
 if verify_tree "$toolchain_dir"; then
-  probe_compiler "$toolchain_dir"
+  probe_compiler
   echo 'APP_KIT_TOOLCHAIN=ready'
   exit 0
 fi
@@ -42,11 +42,8 @@ esac
 mkdir -m 700 "$stage"
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
-# Copy a ROM executable so the kernel checks the same data label and mount as
-# the future compiler, under the caller's own UID and SELinux domain.
-cp /system/bin/toybox "$stage/toybox"
-chmod 700 "$stage/toybox"
-probe_native "$stage/toybox" true
+# Check the executable and libraries that the builder will actually run.
+probe_compiler
 case "$archive" in
   '') command -v curl >/dev/null || fail 'Install offline with --archive on images without curl'
       if ! http_status=$(curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
@@ -74,7 +71,6 @@ awk 'substr($0,1,1) != "-" || / -> | link to / {exit 1}' "$stage/types" || fail 
 mkdir "$stage/tree"
 tar -oxzf "$stage/package" -C "$stage/tree"
 verify_tree "$stage/tree" || fail 'Installed file verification failed'
-probe_compiler "$stage/tree"
 # A root adb prewarm must remain maintainable by the system-owned runtime.
 if [ "$(id -u)" = 0 ]; then chown -R "$(stat -c %u "$root")" "$stage/tree"; fi
 ln -s "$next" "$stage/link"

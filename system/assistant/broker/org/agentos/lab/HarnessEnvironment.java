@@ -27,10 +27,7 @@ final class HarnessEnvironment {
             return "1".equals(value)?"Enforcing":"0".equals(value)?"Permissive":"unknown";
         } catch(Exception unavailable) { return "unknown"; }
     }
-    private static boolean nativeCompilerPrepared(String enforcement) throws InterruptedException {
-        // The enforcing worker policy denies execution from taku_data_file. A successful
-        // probe as the broker could not grant that capability to the worker.
-        if (!"Permissive".equals(enforcement)) return false;
+    private static boolean nativeCompilerPrepared() throws InterruptedException {
         try {
             String status = TaskBroker.command("/system/bin/sh", "/system_ext/etc/taku/app-kit/build-native.sh", "--check-env");
             return status.trim().endsWith("APP_KIT_STATUS=ready");
@@ -57,7 +54,7 @@ final class HarnessEnvironment {
         JSONObject capabilities=new JSONObject().put("runtimeUid",android.os.Process.myUid())
                 .put("globalSelinux",enforcement)
                 .put("backgroundDisplayTool",new File("/system_ext/bin/phone-display").canExecute())
-                .put("nativeCompilerPrepared",nativeCompilerPrepared(enforcement))
+                .put("nativeCompilerPrepared",nativeCompilerPrepared())
                 .put("lightAppKitPrepared",new File("/data/local/agentos/light-app-lab/free-app-kit/runtime/esbuild").canExecute())
                 .put("productionIsolationVerified",false);
         JSONObject current=HarnessTime.current(Instant.now(),deviceTimeZone(),request.optLong("createdAt",0))
