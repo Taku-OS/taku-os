@@ -5,6 +5,7 @@ import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -39,6 +40,8 @@ internal data class SurfLease(
         }.toInt()
     }
 }
+
+private const val TAKU_ASSISTANT = "org.agentos.assistant"
 
 internal class SurfBrowser private constructor(private val context: Context) {
     private data class Binding(val lease: SurfLease, val host: SurfActivity)
@@ -300,6 +303,23 @@ internal class SurfBrowser private constructor(private val context: Context) {
         val filtered = existing.filterNot { it.url == url && now - it.visitedAt < 60_000L }
         val entry = SurfHistoryEntry(newSurfId(), url, title.take(256), now)
         return (listOf(entry) + filtered).take(MAX_HISTORY)
+    }
+
+    /**
+     * A page navigated to something that is not a web page. Taku's own return links are handed to
+     * the assistant app, and to it alone, so a sign-in that began in Taku ends back in Taku; the
+     * link carries no authority of its own (the receiver checks what it claims). It is taken only
+     * from [from], the page or redirect that led to it, when that is one of Taku's own services:
+     * any other site's link stays ignored, like every other non-web link.
+     */
+    fun returnToTaku(url: String, from: String?) {
+        if (!takuReturnLink(url) || !takuServicePage(from)) return
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(TAKU_ASSISTANT)
+                .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: RuntimeException) {
+            // No receiver on this build: the page simply stays where it is.
+        }
     }
 
     fun checkAppScope(target: SurfTarget, url: String) {

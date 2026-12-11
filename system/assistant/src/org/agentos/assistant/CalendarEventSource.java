@@ -14,19 +14,21 @@ import android.os.UserManager;
 import android.provider.CalendarContract;
 import android.util.Log;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * The `calendar` proactive event source: reads upcoming instances from the system calendar provider
  * (the Assistant already holds READ_CALENDAR) and publishes each meeting once as it comes within 15
- * minutes. Runs on boot, unlock, update, clock changes and its own alarm; it keeps no state of its own
- * because the task service deduplicates by event ID and start time.
+ * minutes. The task service deduplicates across process restarts.
  */
 public final class CalendarEventSource extends BroadcastReceiver {
     static final String SCAN = "org.agentos.assistant.CALENDAR_EVENT_SCAN";
     private static final String TAG = "TakuEvents";
+    private static final Set<CalendarEventWindow.Instance> published = new HashSet<>();
     private static final String[] INSTANCE = {
             CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.TITLE, CalendarContract.Instances.EVENT_LOCATION,
@@ -45,7 +47,7 @@ public final class CalendarEventSource extends BroadcastReceiver {
         }, "calendar-events").start();
     }
 
-    static void scan(Context context) {
+    static synchronized void scan(Context context) {
         long now = System.currentTimeMillis();
         UserManager users = context.getSystemService(UserManager.class);
         if (users != null && !users.isUserUnlocked()) return;
@@ -54,6 +56,8 @@ public final class CalendarEventSource extends BroadcastReceiver {
             return;
         }
         List<CalendarEventWindow.Instance> upcoming = new ArrayList<>();
+        published.removeIf(instance -> !CalendarEventWindow.due(instance, now));
+        boolean retry = false;
         Uri.Builder range = CalendarContract.Instances.CONTENT_URI.buildUpon();
         ContentUris.appendId(range, now - 60_000);
         ContentUris.appendId(range, now + CalendarEventWindow.LOOKAHEAD_MS);
@@ -63,25 +67,51 @@ public final class CalendarEventSource extends BroadcastReceiver {
                 CalendarEventWindow.Instance instance = new CalendarEventWindow.Instance(row.getLong(0), row.getLong(1), row.getInt(3) != 0,
                         row.getInt(9) == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED);
                 upcoming.add(instance);
-                if (!CalendarEventWindow.due(instance, now)) continue;
-                JSONObject fields = new JSONObject().put("eventId", instance.eventId()).put("begin", instance.begin()).put("end", row.getLong(2))
-                        .put("allDay", instance.allDay()).put("title", text(row, 4)).put("location", text(row, 5)).put("organizer", text(row, 6))
-                        .put("calendarId", row.getLong(7)).put("calendarName", text(row, 8)).put("attendees", attendees(context, instance.eventId()));
-                publish(fields);
+                if (!CalendarEventWindow.due(instance, now) || published.contains(instance)) continue;
+                try {
+                    JSONObject fields = new JSONObject().put("eventId", instance.eventId()).put("begin", instance.begin())
+                            .put("end", row.getLong(2)).put("allDay", instance.allDay()).put("title", text(row, 4))
+                            .put("location", text(row, 5)).put("organizer", text(row, 6)).put("calendarId", row.getLong(7))
+                            .put("calendarName", text(row, 8)).put("attendees", attendees(context, instance.eventId()));
+                    enrich(context, instance, row.getLong(2), fields);
+                    if (publish(fields)) published.add(instance);
+                    else retry = true;
+                } catch (Exception invalid) {
+                    Log.w(TAG, "Calendar instance skipped", invalid);
+                }
             }
         } catch (Exception unavailable) {
             Log.w(TAG, "Calendar provider unavailable", unavailable);
+            retry = true;
         }
-        schedule(context, CalendarEventWindow.nextScan(upcoming, now));
+        schedule(context, CalendarEventWindow.nextScan(upcoming, now, retry));
     }
 
-    private static void publish(JSONObject fields) {
+    private static void enrich(Context context, CalendarEventWindow.Instance instance, long end, JSONObject fields) {
         try {
+            fields.put("meetingLink", CalendarStore.meetingLink(context, instance.eventId()));
+        } catch (Exception failure) {
+            Log.d(TAG, "Calendar meeting link unavailable");
+        }
+        try {
+            JSONObject conflicts = CalendarStore.conflictSummary(context, instance.begin(), end, instance.eventId());
+            fields.put("conflictCount", conflicts.getInt("conflictCount")).put("conflictTitles", conflicts.getJSONArray("conflictTitles"));
+        } catch (Exception failure) {
+            Log.d(TAG, "Calendar conflict summary unavailable");
+        }
+    }
+
+    private static boolean publish(JSONObject fields) {
+        try {
+            Log.i(TAG, "Calendar context prepared: meetingLink=" + !fields.optString("meetingLink").isEmpty()
+                    + " conflictCount=" + fields.optInt("conflictCount"));
             NativeClient.exchange(new JSONObject().put("op", "proactiveEventSource").put("producer", "org.agentos.assistant")
                     .put("source", "calendar").put("fields", fields), 10_000);
+            Log.i(TAG, "Calendar event published");
+            return true;
         } catch (Exception failure) {
-            // The next scan inside the window retries; the task service drops the repeat if this one landed.
             Log.w(TAG, "Calendar event not published: " + failure.getMessage());
+            return false;
         }
     }
 

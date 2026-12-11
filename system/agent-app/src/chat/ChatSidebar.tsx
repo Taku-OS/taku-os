@@ -1,7 +1,7 @@
 /**
  * The chat sidebar ("Single Chat Flow" 0-0 1725:3008 while Taku works, 0-1 1725:2919 with a new
- * message): Settings and Close in the title row, Taku Bot (the main conversation) above Panels and
- * Plugins, then the Tasks with their own New task button, and a search field along the bottom.
+ * message): Settings and Close in the title row, Taku Bot (the main conversation) above Panels,
+ * Plugins and Connector, then the Tasks with their own New task button, and a search field along the bottom.
  * It holds no chat state; the host passes the threads, the main conversation's state and the
  * actions, and slides it in and out.
  */
@@ -29,6 +29,7 @@ export type ChatSidebarActions = {
   openSettings: () => void;
   openPanels: () => void;
   openPlugins: () => void;
+  openConnectors: () => void;
   close: () => void;
 };
 
@@ -76,6 +77,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       <View>
         <NavRow icon="panels" label={t('panels')} testID="sidebar-panels" onPress={actions.openPanels}/>
         <NavRow icon="plugins" label={t('attachPlugins')} testID="sidebar-plugins" onPress={actions.openPlugins}/>
+        <NavRow icon="connectors" label={t('connector')} testID="sidebar-connectors" onPress={actions.openConnectors}/>
       </View>
     </>}
     <View style={styles.sectionHead}>
