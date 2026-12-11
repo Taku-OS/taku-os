@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Isolated emulator end-to-end verification for Taku Agent Vault."""
+"""Isolated emulator end-to-end verification for Taku Agent Vault.
+
+The Vault provider decides by calling UID, so the checks run as two callers: UID 0, the
+broker's identity, which alone may use `internal/*`, and UID 2000, the ADB shell / agent
+path. Images do not ship `su`, so the identity comes from adbd itself: `adb root` for UID 0
+and `adb unroot` for UID 2000. That restarts adbd, so the checks are grouped instead of
+switching per call: root (provisioning, fills, Shortcut HTTP, Surf checkout), shell
+(discovery, internal/* denial, user-confirmed changes), then root again (SMS OTP, which the
+shell phase turned on, and cleanup). adbd is left as it was found. Requires a userdebug image.
+"""
 import base64
 import hashlib
 import hmac
@@ -29,19 +38,52 @@ def adb(*args, check=True, timeout=30):
     return res.stdout.strip()
 
 
-def content_call(method, arg_obj=None, as_root=False):
-    arg = json.dumps(arg_obj or {}, separators=(',', ':'))
-    inner = f"content call --user 0 --uri {VAULT_URI} --method {shlex.quote(method)} --arg {shlex.quote(arg)}"
-    uid = '0' if as_root else '2000'
-    out = adb('shell', f"su {uid} sh -c {shlex.quote(inner)}")
+_adbd_root = None  # identity adbd currently runs as; None until first checked
+
+
+def adbd_uid():
+    return adb('shell', 'id', '-u', check=False).strip()
+
+
+def use_identity(as_root):
+    """Restart adbd as root (UID 0) or shell (UID 2000) when it is not already."""
+    global _adbd_root
+    if _adbd_root is None:
+        _adbd_root = adbd_uid() == '0'
+    if _adbd_root == as_root:
+        return
+    res = subprocess.run([ADB, '-s', SERIAL, 'root' if as_root else 'unroot'],
+                         capture_output=True, text=True, timeout=30)
+    said = (res.stdout + res.stderr).strip()
+    if 'production builds' in said:
+        sys.exit(f"adbd cannot run as root on this image ({said}); use a userdebug image")
+    want = '0' if as_root else '2000'
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        subprocess.run([ADB, '-s', SERIAL, 'wait-for-device'], capture_output=True, timeout=60)
+        if adbd_uid() == want:
+            _adbd_root = as_root
+            return
+        time.sleep(1.0)
+    raise RuntimeError(f"adbd did not come back as UID {want} after adb {'root' if as_root else 'unroot'}: {said}")
+
+
+def parse_call_result(out, what):
     prefix = 'Result: Bundle[{result='
     idx = out.find(prefix)
     if idx < 0:
-        raise RuntimeError(f"Unexpected content call output for {method}: {out}")
+        raise RuntimeError(f"Unexpected call output for {what}: {out}")
     raw = out[idx + len(prefix):]
     if raw.endswith('}]'):
         raw = raw[:-2]
     return json.loads(raw)
+
+
+def content_call(method, arg_obj=None, as_root=False):
+    use_identity(as_root)
+    arg = json.dumps(arg_obj or {}, separators=(',', ':'))
+    inner = f"content call --user 0 --uri {VAULT_URI} --method {shlex.quote(method)} --arg {shlex.quote(arg)}"
+    return parse_call_result(adb('shell', inner), method)
 
 
 def answer_in_vault(pending, approve=True):
@@ -76,75 +118,81 @@ def rfc6238_totp(secret_b32, t=None, digits=6, period=30):
     return str(code).zfill(digits)
 
 
+SECRETS = {
+    'pw': 'Sup3r$ecretPass!99',
+    'pan': '4111111111114242',
+    'cvv': '739',
+    'seed': 'JBSWY3DPEHPK3PXP',
+    'api': 'sk-live-secret-token-98765',
+    'hidden_pw': 'NeverVisibleSecret42',
+}
+
+
 def main():
     print(f"=== Verifying Taku Agent Vault on {SERIAL} ===")
+    original_root = adbd_uid() == '0'
+    use_identity(True)  # fails fast on images without adb root
+    created = []
+    try:
+        ids = root_phase(created)
+        st0 = shell_phase(ids, created)
+        otp_phase(st0)
+    finally:
+        # Test items are removed through the root-only provisioning method.
+        for vid in created:
+            try:
+                content_call('internal/deleteItem', {'vaultId': vid}, as_root=True)
+            except Exception as error:
+                print(f"[WARN] could not delete test item {vid}: {error}")
+        use_identity(original_root)
+    print("=== ALL TAKU AGENT VAULT EMULATOR CHECKS PASSED ===")
 
-    # 1. Capabilities & settings parity
-    caps = content_call('capabilities')
-    assert caps['ok'] is True, caps
-    res = caps['result']
-    assert res['protocol'] == 'taku.vault/1', res
-    assert set(res['kinds']) >= {'login', 'card', 'totp', 'api_key', 'identity', 'ephemeral_otp'}, res
-    print(f"[PASS] capabilities: backend={res['keystoreBackend']}, biometric={res['biometricEnrolled']}")
 
-    st0 = content_call('settings/read')['result']
-    # Turning SMS capture on loosens protection: the shell's request waits for the user in Vault.
-    content_call('settings/set', {'captureSmsOtp': False})
-    pending = content_call('settings/set', {'captureSmsOtp': True, 'maskFilledFieldsInScreenshots': True})
-    assert content_call('settings/read')['result']['captureSmsOtp'] is False, "Relaxation applied before approval"
-    st1 = await_confirmation(answer_in_vault(pending))
-    assert st1['ok'] is True and st1['result']['status'] == 'approved', st1
-    assert st1['result']['result']['captureSmsOtp'] is True, st1
-    tighten = content_call('settings/set', {'maskFilledFieldsInScreenshots': True})
-    assert tighten['ok'] is True and tighten['result']['maskFilledFieldsInScreenshots'] is True, tighten
-    print("[PASS] settings/read, immediate tightening & user-confirmed loosening via settings/set")
+def root_phase(created):
+    """UID 0, the broker's identity: provisioning and every internal/* fill path."""
+    secrets = SECRETS
+    print("--- root phase (adb root, UID 0) ---")
 
-    # 2. Provision items as device owner (root) & test Zero-Disclosure invariants
-    secrets = {
-        'pw': 'Sup3r$ecretPass!99',
-        'pan': '4111111111114242',
-        'cvv': '739',
-        'seed': 'JBSWY3DPEHPK3PXP',
-        'api': 'sk-live-secret-token-98765',
-        'hidden_pw': 'NeverVisibleSecret42',
-    }
-    login_id = content_call('internal/upsertItem', {
+    def upsert(item):
+        res = content_call('internal/upsertItem', item, as_root=True)
+        assert res['ok'] is True, res
+        created.append(res['result']['vaultId'])
+        return res['result']['vaultId']
+
+    ids = {}
+    ids['login'] = upsert({
         'kind': 'login',
         'label': 'GitHub Test',
         'publicFields': {'username': 'alice@example.com'},
         'secretFields': {'password': secrets['pw']},
         'origins': ['https://login.good.test'],
         'policy': {'mode': 'auto_for_bound_origin', 'requireBiometric': False},
-    }, as_root=True)['result']['vaultId']
-
-    card_id = content_call('internal/upsertItem', {
+    })
+    ids['card'] = upsert({
         'kind': 'card',
         'label': 'Personal Chase Visa',
         'publicFields': {'holderName': 'Alice Taku', 'expMonth': '08', 'expYear': '2029'},
         'secretFields': {'number': secrets['pan'], 'cvv': secrets['cvv']},
         'origins': [],
         'policy': {'mode': 'confirm_always', 'requireBiometric': False},
-    }, as_root=True)['result']['vaultId']
-
-    totp_id = content_call('internal/upsertItem', {
+    })
+    ids['totp'] = upsert({
         'kind': 'totp',
         'label': 'GitHub 2FA',
         'publicFields': {'issuer': 'GitHub', 'account': 'alice@example.com'},
         'secretFields': {'secretSeed': secrets['seed']},
         'origins': ['https://login.good.test'],
         'policy': {'mode': 'auto_for_bound_origin', 'requireBiometric': False},
-    }, as_root=True)['result']['vaultId']
-
-    api_id = content_call('internal/upsertItem', {
+    })
+    ids['api'] = upsert({
         'kind': 'api_key',
         'label': 'Local Test API',
         'publicFields': {'service': 'LocalTest'},
         'secretFields': {'token': secrets['api']},
         'allowedHttpHosts': ['api.good.test'],
         'policy': {'mode': 'auto_for_bound_origin', 'requireBiometric': False},
-    }, as_root=True)['result']['vaultId']
-
-    hidden_id = content_call('internal/upsertItem', {
+    })
+    ids['hidden'] = upsert({
         'kind': 'login',
         'label': 'Private Bank',
         'publicFields': {'username': 'private@bank.test'},
@@ -152,42 +200,26 @@ def main():
         'origins': ['https://bank.test'],
         'policy': {'mode': 'never_agent', 'requireBiometric': True},
         'agentVisible': False,
-    }, as_root=True)['result']['vaultId']
-
-    # Shell discovery must NEVER see secrets or hidden items
-    listed = content_call('items/list', {})
-    assert listed['ok'] is True, listed
-    listed_str = json.dumps(listed)
-    for k, s in secrets.items():
-        assert s not in listed_str, f"SECRET LEAKED ({k}) in items/list!"
-    assert hidden_id not in listed_str, "never_agent item leaked in items/list!"
-    assert '4242' in listed_str and 'alice@example.com' in listed_str
-
-    hidden_get = content_call('items/get', {'vaultId': hidden_id})
-    assert hidden_get['ok'] is False and hidden_get['code'] == 'VAULT_ITEM_NOT_FOUND', hidden_get
-
-    # Disallowed plaintext reads
-    for bad_method in ('items/secret', 'secrets/read', 'items/export'):
-        r = content_call(bad_method, {'vaultId': card_id})
-        assert r['ok'] is False and r['code'] == 'SECRET_READ_DISALLOWED', (bad_method, r)
-
-    # Shell calling internal/resolveFill must be denied
-    r_shell_internal = content_call('internal/resolveFill', {'grantNonce': 'fake'}, as_root=False)
-    assert r_shell_internal['ok'] is False and r_shell_internal['code'] == 'PERMISSION_DENIED', r_shell_internal
-
-    # Blind password generation
+    })
+    ids['weak'] = upsert({
+        'kind': 'login', 'label': 'Weak Login',
+        'publicFields': {'username': 'weak@example.com'},
+        'secretFields': {'password': 'password123'},
+        'origins': [],
+    })
     gen = content_call('items/generate', {
         'label': 'New Signup Site',
         'username': 'signup@example.com',
         'origins': ['https://signup.example.test'],
-    })
+    }, as_root=True)
     assert gen['ok'] is True, gen
-    assert 'password' not in gen['result'].get('publicFields', {}), gen
-    assert 'password' not in gen['result'], gen
-    gen_id = gen['result']['vaultId']
-    print("[PASS] Zero-disclosure negative checks + never_agent isolation + blind items/generate")
+    assert 'password' not in gen['result'].get('publicFields', {}) and 'password' not in gen['result'], gen
+    ids['gen'] = gen['result']['vaultId']
+    created.append(ids['gen'])
+    login_id, card_id, totp_id, api_id, gen_id = ids['login'], ids['card'], ids['totp'], ids['api'], ids['gen']
+    print("[PASS] Root provisioning via internal/upsertItem & blind items/generate")
 
-    # 3. Policy, Origin Binding, Payment Iframe, & TOCTOU checks
+    # Policy, Origin Binding, Payment Iframe, & TOCTOU checks
     mismatch = content_call('internal/prepareFill', {
         'vaultId': login_id, 'targetType': 'web', 'targetKey': 'doc1',
         'originOrPkg': 'https://evil.test', 'threadId': 't1', 'turnId': 'u1',
@@ -240,7 +272,7 @@ def main():
     assert replay['ok'] is False and replay['code'] == 'APPROVAL_EXPIRED', replay
     print("[PASS] ORIGIN_MISMATCH, HTTPS_REQUIRED, UNTRUSTED_FRAME_ORIGIN, Stripe iframe, and STALE_TARGET TOCTOU")
 
-    # 4. Dynamic RFC 6238 TOTP & Ephemeral SMS OTP
+    # Dynamic RFC 6238 TOTP & Ephemeral SMS OTP
     totp_prep = content_call('internal/prepareFill', {
         'vaultId': totp_id, 'targetType': 'web', 'targetKey': 'doc_totp',
         'originOrPkg': 'https://login.good.test', 'threadId': 't2', 'turnId': 'u2',
@@ -257,31 +289,9 @@ def main():
     expected_codes = {rfc6238_totp(secrets['seed'], now_t), rfc6238_totp(secrets['seed'], now_t - 30), rfc6238_totp(secrets['seed'], now_t + 30)}
     assert live_code in expected_codes, f"TOTP mismatch: got {live_code}, expected one of {expected_codes}"
 
-    otp_cap = content_call('internal/captureSmsOtp', {
-        'sender': 'Stripe', 'body': 'Your Stripe security code is 849201. Do not share.',
-        'receivedAt': int(time.time() * 1000),
-    }, as_root=True)
-    assert otp_cap['ok'] is True and otp_cap['result']['captured'] is True, otp_cap
-    otp_id = otp_cap['result']['vaultId']
-    otp_list = content_call('items/list', {'kind': 'ephemeral_otp'})
-    assert '849201' not in json.dumps(otp_list) and 'Stripe' in json.dumps(otp_list), otp_list
-    otp_auth = content_call('internal/authorizeFill', {
-        'vaultId': otp_id, 'targetType': 'web', 'targetKey': 'doc_otp',
-        'originOrPkg': 'https://checkout.stripe.com', 'threadId': 't2', 'turnId': 'u2',
-        'allocationId': 'a2', 'controlRevision': 1, 'fields': ['code'], 'approved': True,
-    }, as_root=True)
-    otp_val = content_call('internal/resolveFill', {
-        'grantNonce': otp_auth['result']['grantNonce'], 'threadId': 't2', 'turnId': 'u2',
-        'allocationId': 'a2', 'controlRevision': 1, 'targetKey': 'doc_otp',
-        'originOrPkg': 'https://checkout.stripe.com',
-    }, as_root=True)
-    assert otp_val['result']['values']['code'] == '849201', otp_val
-    # Single-use: listing again must show 0 ephemeral OTPs
-    otp_after = content_call('items/list', {'kind': 'ephemeral_otp'})
-    assert otp_after['result']['count'] == 0, otp_after
-    print("[PASS] Dynamic RFC 6238 TOTP & single-use RAM-only ephemeral SMS OTP")
+    print("[PASS] Dynamic RFC 6238 TOTP")
 
-    # 5. Shortcut Engine v2 HTTP Vault binding
+    # Shortcut Engine HTTP Vault binding
     bad_host = content_call('internal/resolveHttpVault', {
         'url': 'https://evil.example.com/steal', 'vaultId': api_id, 'field': 'token',
     }, as_root=True)
@@ -300,7 +310,90 @@ def main():
     assert ok_host['ok'] is True and ok_host['result']['value'] == secrets['api'], ok_host
     print("[PASS] Shortcut HTTP: allowedHttpHosts, HTTPS-only, auto_for_bound_origin policy")
 
-    # 5a. Loosening an item's bindings waits for the user; denial leaves it unchanged.
+    # auto_for_bound_origin items refuse other origins even when approved; others remember "always allow"
+    auto_other = content_call('internal/authorizeFill', {
+        'vaultId': login_id, 'targetType': 'web', 'targetKey': 'doc_rev',
+        'originOrPkg': 'https://extra.good.test', 'threadId': 't3', 'turnId': 'u3',
+        'allocationId': 'a3', 'controlRevision': 1, 'fields': ['password'],
+        'approved': True, 'alwaysAllowForOrigin': True,
+    }, as_root=True)
+    assert auto_other['ok'] is False and auto_other['code'] == 'ORIGIN_MISMATCH', auto_other
+    allowed = content_call('internal/authorizeFill', {
+        'vaultId': gen_id, 'targetType': 'web', 'targetKey': 'doc_rev',
+        'originOrPkg': 'https://extra.good.test', 'threadId': 't3', 'turnId': 'u3',
+        'allocationId': 'a3', 'controlRevision': 1, 'fields': ['password'],
+        'approved': True, 'alwaysAllowForOrigin': True,
+    }, as_root=True)
+    assert allowed['ok'] is True, allowed
+    print("[PASS] Always-allow refused for auto_for_bound_origin mismatch, recorded otherwise")
+
+    # Live Taku Surf Blind Web Checkout + Document Secret-Tainting + Redaction Rects.
+    # Stays in this phase: restarting adbd would drop the adb reverse port it relies on.
+    verify_surf_blind_checkout(card_id, secrets)
+
+    audit = content_call('audit/list', {'limit': 30}, as_root=True)
+    assert audit['ok'] is True and audit['result']['count'] >= 5, audit
+    audit_str = json.dumps(audit)
+    for k, s in secrets.items():
+        assert s not in audit_str, f"SECRET LEAKED ({k}) in audit log!"
+    print("[PASS] Audit log zero-leakage (root)")
+    return ids
+
+
+def shell_phase(ids, created):
+    """UID 2000, the ADB shell / agent path: trusted metadata access, no internal/*, and
+    every loosening change waits for the user on Taku Vault's own screen."""
+    secrets = SECRETS
+    print("--- shell phase (adb unroot, UID 2000) ---")
+    card_id, api_id, hidden_id, gen_id = ids['card'], ids['api'], ids['hidden'], ids['gen']
+
+    caps = content_call('capabilities')
+    assert caps['ok'] is True, caps
+    res = caps['result']
+    assert res['protocol'] == 'taku.vault/1', res
+    assert set(res['kinds']) >= {'login', 'card', 'totp', 'api_key', 'identity', 'ephemeral_otp'}, res
+    print(f"[PASS] capabilities: backend={res['keystoreBackend']}, biometric={res['biometricEnrolled']}")
+
+    # Turning SMS capture on loosens protection: the shell's request waits for the user in Vault.
+    st0 = content_call('settings/read')['result']
+    content_call('settings/set', {'captureSmsOtp': False})
+    pending = content_call('settings/set', {'captureSmsOtp': True, 'maskFilledFieldsInScreenshots': True})
+    assert content_call('settings/read')['result']['captureSmsOtp'] is False, "Relaxation applied before approval"
+    st1 = await_confirmation(answer_in_vault(pending))
+    assert st1['ok'] is True and st1['result']['status'] == 'approved', st1
+    assert st1['result']['result']['captureSmsOtp'] is True, st1
+    tighten = content_call('settings/set', {'maskFilledFieldsInScreenshots': True})
+    assert tighten['ok'] is True and tighten['result']['maskFilledFieldsInScreenshots'] is True, tighten
+    print("[PASS] settings/read, immediate tightening & user-confirmed loosening via settings/set")
+
+    # Shell discovery must NEVER see secrets or hidden items
+    listed = content_call('items/list', {})
+    assert listed['ok'] is True, listed
+    listed_str = json.dumps(listed)
+    for k, s in secrets.items():
+        assert s not in listed_str, f"SECRET LEAKED ({k}) in items/list!"
+    assert hidden_id not in listed_str, "never_agent item leaked in items/list!"
+    assert '4242' in listed_str and 'alice@example.com' in listed_str
+    hidden_get = content_call('items/get', {'vaultId': hidden_id})
+    assert hidden_get['ok'] is False and hidden_get['code'] == 'VAULT_ITEM_NOT_FOUND', hidden_get
+    for bad_method in ('items/secret', 'secrets/read', 'items/export'):
+        r = content_call(bad_method, {'vaultId': card_id})
+        assert r['ok'] is False and r['code'] == 'SECRET_READ_DISALLOWED', (bad_method, r)
+    # internal/* belongs to the broker (UID 0) and the Vault itself
+    for method, arg in (('internal/resolveFill', {'grantNonce': 'fake'}),
+                        ('internal/upsertItem', {'kind': 'login', 'label': 'x'}),
+                        ('internal/deleteItem', {'vaultId': card_id}),
+                        ('internal/resolveHttpVault', {'url': 'https://api.good.test/v1', 'vaultId': api_id, 'field': 'token'})):
+        r = content_call(method, arg)
+        assert r['ok'] is False and r['code'] == 'PERMISSION_DENIED', (method, r)
+    shell_gen = content_call('items/generate', {
+        'label': 'Shell Signup', 'username': 'shell@example.com', 'origins': ['https://shell.example.test'],
+    })
+    assert shell_gen['ok'] is True and 'password' not in json.dumps(shell_gen), shell_gen
+    created.append(shell_gen['result']['vaultId'])
+    print("[PASS] Zero-disclosure discovery, never_agent isolation, internal/* denied, blind items/generate")
+
+    # Loosening an item's bindings waits for the user; denial leaves it unchanged.
     widen = content_call('items/updatePolicy', {
         'vaultId': api_id,
         'bindings': {'allowedHttpHosts': ['api.good.test', 'evil.example.com']},
@@ -314,48 +407,25 @@ def main():
     assert narrow['ok'] is True and narrow['result']['policy']['mode'] == 'confirm_always', narrow
     print("[PASS] items/updatePolicy: tightening applies, loosening needs the user (denied here)")
 
-    # 5b. Vault Health Summary (zero-disclosure weak/reused/expiring checks) & origin revoke
-    weak_id = content_call('internal/upsertItem', {
-        'kind': 'login', 'label': 'Weak Login',
-        'publicFields': {'username': 'weak@example.com'},
-        'secretFields': {'password': 'password123'},
-        'origins': [],
-    }, as_root=True)['result']['vaultId']
+    # Health summary, then a delete the user confirms (a self-asserted userConfirmed does nothing)
     health = content_call('health/summary', {})
     assert health['ok'] is True, health
     hres = health['result']
     assert 'password123' not in json.dumps(hres) and secrets['pw'] not in json.dumps(hres), "Secret leaked in health/summary!"
     assert hidden_id not in json.dumps(hres), "never_agent item leaked in health/summary!"
     assert hres['weakCount'] >= 1 and hres['unboundLoginsCount'] >= 1 and hres['score'] < 100, hres
-    # A self-asserted userConfirmed no longer deletes: the user confirms in Vault.
-    del_req = content_call('items/delete', {'vaultId': weak_id, 'userConfirmed': True})
+    del_req = content_call('items/delete', {'vaultId': ids['weak'], 'userConfirmed': True})
     deleted = await_confirmation(answer_in_vault(del_req))
     assert deleted['ok'] is True and deleted['result']['result']['deleted'] is True, deleted
-    # Test alwaysAllow + revokeOrigin
-    # auto_for_bound_origin items refuse other origins even when approved
-    auto_other = content_call('internal/authorizeFill', {
-        'vaultId': login_id, 'targetType': 'web', 'targetKey': 'doc_rev',
-        'originOrPkg': 'https://extra.good.test', 'threadId': 't3', 'turnId': 'u3',
-        'allocationId': 'a3', 'controlRevision': 1, 'fields': ['password'],
-        'approved': True, 'alwaysAllowForOrigin': True,
-    }, as_root=True)
-    assert auto_other['ok'] is False and auto_other['code'] == 'ORIGIN_MISMATCH', auto_other
-    content_call('internal/authorizeFill', {
-        'vaultId': gen_id, 'targetType': 'web', 'targetKey': 'doc_rev',
-        'originOrPkg': 'https://extra.good.test', 'threadId': 't3', 'turnId': 'u3',
-        'allocationId': 'a3', 'controlRevision': 1, 'fields': ['password'],
-        'approved': True, 'alwaysAllowForOrigin': True,
-    }, as_root=True)
+    created.remove(ids['weak'])
+
+    # The always-allow origin recorded in the root phase is visible and revocable from the shell
     after_allow = content_call('items/get', {'vaultId': gen_id})['result']
     assert any(o['origin'] == 'https://extra.good.test' for o in after_allow['bindings']['approvedOrigins']), after_allow
     after_revoke = content_call('items/revokeOrigin', {'vaultId': gen_id, 'origin': 'https://extra.good.test'})['result']
     assert not any(o['origin'] == 'https://extra.good.test' for o in after_revoke['bindings']['approvedOrigins']), after_revoke
-    print(f"[PASS] Zero-disclosure health/summary (score={hres['score']}) & items/revokeOrigin")
+    print(f"[PASS] Zero-disclosure health/summary (score={hres['score']}), confirmed delete & items/revokeOrigin")
 
-    # 6. Live Taku Surf Blind Web Checkout + Document Secret-Tainting + Redaction Rects
-    verify_surf_blind_checkout(card_id, secrets)
-
-    # 7. Audit log & FLAG_SECURE GUI check
     audit = content_call('audit/list', {'limit': 30})
     assert audit['ok'] is True and audit['result']['count'] >= 5, audit
     audit_str = json.dumps(audit)
@@ -371,28 +441,44 @@ def main():
     assert 'SECURE' in section, "FLAG_SECURE (SECURE) missing on VaultActivity!"
     print("[PASS] Audit log zero-leakage & VaultActivity FLAG_SECURE active")
 
-    # Clean up test items
-    for vid in (login_id, card_id, totp_id, api_id, hidden_id, gen_id):
-        content_call('internal/deleteItem', {'vaultId': vid}, as_root=True)
-    restore = content_call('settings/set', {'captureSmsOtp': st0['captureSmsOtp']})
-    if restore['ok'] and restore['result'].get('status') == 'pending_user_confirmation':
-        await_confirmation(answer_in_vault(restore))
-    print("=== ALL TAKU AGENT VAULT EMULATOR CHECKS PASSED ===")
+    return st0
+
+
+def otp_phase(st0):
+    """Back as UID 0: SMS OTP capture, now that the user turned it on in the shell phase."""
+    print("--- root phase (adb root, UID 0): SMS OTP ---")
+    otp_cap = content_call('internal/captureSmsOtp', {
+        'sender': 'Stripe', 'body': 'Your Stripe security code is 849201. Do not share.',
+        'receivedAt': int(time.time() * 1000),
+    }, as_root=True)
+    assert otp_cap['ok'] is True and otp_cap['result']['captured'] is True, otp_cap
+    otp_id = otp_cap['result']['vaultId']
+    otp_list = content_call('items/list', {'kind': 'ephemeral_otp'}, as_root=True)
+    assert '849201' not in json.dumps(otp_list) and 'Stripe' in json.dumps(otp_list), otp_list
+    otp_auth = content_call('internal/authorizeFill', {
+        'vaultId': otp_id, 'targetType': 'web', 'targetKey': 'doc_otp',
+        'originOrPkg': 'https://checkout.stripe.com', 'threadId': 't2', 'turnId': 'u2',
+        'allocationId': 'a2', 'controlRevision': 1, 'fields': ['code'], 'approved': True,
+    }, as_root=True)
+    otp_val = content_call('internal/resolveFill', {
+        'grantNonce': otp_auth['result']['grantNonce'], 'threadId': 't2', 'turnId': 'u2',
+        'allocationId': 'a2', 'controlRevision': 1, 'targetKey': 'doc_otp',
+        'originOrPkg': 'https://checkout.stripe.com',
+    }, as_root=True)
+    assert otp_val['result']['values']['code'] == '849201', otp_val
+    otp_after = content_call('items/list', {'kind': 'ephemeral_otp'}, as_root=True)
+    assert otp_after['result']['count'] == 0, otp_after
+    print("[PASS] Single-use RAM-only ephemeral SMS OTP")
+    # Restore SMS capture as found; turning it off is a tightening and applies at once.
+    restore = content_call('settings/set', {'captureSmsOtp': st0['captureSmsOtp']}, as_root=True)
+    assert restore['ok'] is True and restore['result'].get('status') != 'pending_user_confirmation', restore
 
 
 def provider_call(uri, method, arg_obj=None, as_root=True):
+    use_identity(as_root)
     arg = json.dumps(arg_obj or {}, separators=(',', ':'))
     inner = f"content call --user 0 --uri {uri} --method {shlex.quote(method)} --arg {shlex.quote(arg)}"
-    uid = '0' if as_root else '2000'
-    out = adb('shell', f"su {uid} sh -c {shlex.quote(inner)}")
-    prefix = 'Result: Bundle[{result='
-    idx = out.find(prefix)
-    if idx < 0:
-        raise RuntimeError(f"Unexpected call output for {uri} {method}: {out}")
-    raw = out[idx + len(prefix):]
-    if raw.endswith('}]'):
-        raw = raw[:-2]
-    return json.loads(raw)
+    return parse_call_result(adb('shell', inner), f"{uri} {method}")
 
 
 def verify_surf_blind_checkout(card_id, secrets):
