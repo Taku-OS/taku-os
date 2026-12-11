@@ -296,6 +296,22 @@ Page capture requires `org.agentos.memory/.ObservationService` in `settings get 
 `nudges` takes `days` 1–7 (default 7) and `limit` 1–30 (default 30); returns newest first, with `card`, `feedback` (latest 20 entries), and `reactions` (asked/opened/pinned/removed). Feedback may have `cursor,at,op,origin,effect,phase,intentType`; selected means action accepted. Empty items means no reminders. `status.feedFeedbackCursor` is read-only, `0` before replay, otherwise the last processed checkpoint. `deleteBoardItem` takes `part,name`; `deleteProfileItem` takes `kind,item` and optional `note`; `clearDerived` and `maintain` take `{}`. The older Memory authority retains its signature/query policy. Account usage/costs may be absent; missing cost is unknown. There is no persistent Case registry or cost ledger.
 
 
+### Native video delivery
+
+`taku_phone.save_video` and the Android provider use the same permission-checked downloader. Root, system, shell, and platform-signed components have direct access. Ordinary apps need `taku.control` from App Permission Center. Native phone writes still require the conversation's ordinary write approval.
+
+```sh
+content call --uri content://org.agentos.assistant.media-delivery --method submit --arg '{"url":"HTTPS_MP4_URL","stableId":"app/job/output","maxBytes":268435456}'
+content call --uri content://org.agentos.assistant.media-delivery --method status --arg JOB_ID
+content call --uri content://org.agentos.assistant.media-delivery --method cancel --arg JOB_ID
+```
+
+`submit_native` takes the same fields plus `thread` (1–120 letters, digits, `_` or `-`) and a caller-generated UUID `jobId`; `cancel_native` takes that UUID and can cancel before submission completes. Both are restricted to root, system, shell and platform-signed components. Ordinary apps cannot select a conversation namespace.
+
+Submission returns a job ID. Poll status from the same UID until it returns `state:"complete"` with a `receipt`, or an error. The same UID can cancel an in-flight job. If publication already completed, the gallery video remains and can be reused. The tool polls with backoff and cancels on turn interruption or timeout. It returns `{mediaUri,devicePath,bytes,reused,scanned,notificationPosted}` when complete. `notificationPosted:false` means notifications are disabled.
+
+The provider accepts HTTPS MP4, a stable ID (1–200 characters), and an optional 16–268435456 byte limit. Each request and redirect connects only to validated public IP addresses. The downloader retries transient network and truncation failures and HTTP 408/429/5xx up to three attempts within a 15-minute transfer window. A read stalls out after 25 seconds without data. The provider verifies size and `ftyp` before publishing. Native and privileged direct callers share `Movies/Taku/` and reuse the verified video for the same stable ID. Ordinary apps have separate folders and a quota of 128 stored videos totaling 1 GiB. The provider reserves concurrent writes and keeps 64 MiB of storage free. Up to four jobs run at once, with one per native conversation or direct caller. Errors include `MEDIA_HOST_NOT_ALLOWED`, `MEDIA_HTTPS_URL_REQUIRED`, `MEDIA_SIZE_LIMIT_INVALID`, `MEDIA_TOO_LARGE`, `MEDIA_INVALID_MP4`, `MEDIA_HTTP_403`, `MEDIA_TRANSFER_FAILED`, `MEDIA_STORAGE_QUOTA`, `MEDIA_STORAGE_LOW`, `MEDIA_CALLER_BUSY`, `MEDIA_TARGET_BUSY`, `MEDIA_DELIVERY_BUSY`, `MEDIA_CANCELLED`, `MEDIA_SCAN_FAILED`, `MEDIA_EXISTING_INVALID`, and `PERMISSION_DENIED`. Preserve `stableId` when retrying. Refresh expired signed URLs through the original creative job and keep URLs out of receipts.
+
 ### Proactive events
 
 The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. Use `$D` with `events/<action>`; every call needs root (UID 0/1000/2000 or a `taku.root` grant). Unknown fields return `UNSUPPORTED_PARAMETER`.
@@ -339,7 +355,9 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `log` | Recent events, newest first; payloads only with `payloads:true`. |
 | `purge` | Removes a conversation's bindings, buffer and open proposals (also done automatically when a conversation is deleted or archived). |
 
-**First-party sources.** Ten sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
+For user-authorized creative detection, use the user surface to bind `album_photo`, `screenshot` or a relevant `memory_nudge` key with `authorization:"proposal", permissionMode:"ask"`. First quote the agreed template; include its estimated credits and authorized cap in the user-owned binding's `label`, which the Proposal card and notification display. If no quote exists, label it `Estimate unavailable — confirm analysis only`. In `instructions`, require `taku-higgsfield` after confirmation, relevance review, a fresh quote and renewed approval for any changed cost/scope. New material does not authorize uploads or purchases. The bus never interprets creative intent or computes prices. Agent tool private-source subscriptions return `EVENT_SOURCE_USER_GRANT_REQUIRED`; only the authorized user surface can create them.
+
+**First-party sources.** Eleven sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
 
 | `source` | Producer | `matchKey` | Payload (strings clipped; `*` matches any key) |
 |---|---|---|---|
@@ -348,13 +366,14 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `calendar` | Assistant, from the system calendar; once per meeting within 15 minutes of its start | `cal-<calendarId>` | `eventId`, `title`, `begin`, `end`, `allDay`, `startsInMinutes`, `location`, `organizer`, `calendarName`, `attendees` (≤10, `attendeeCount`). All-day and declined events are skipped. |
 | `subagent` | The task service when a background task ends | status: `completed`, `failed`, `needs_user`, `cancelled` | `taskId`, `status`, `summary` (≤1000), `parentTaskId`, `threadId`, `finishedAt`. Never sent to the task's own conversation; tasks started by an event never publish. |
 | `memory_nudge` | Taku Memory (due reminders) and Taku Proactivity (accepted hints) | `memory:<kind>` or `proactivity:<observerId>` | memory: `origin`, `nudgeId`, `kind`, `title`, `summary`, `anchor`, `createdAt`; proactivity: `origin`, `candidateId`, `observerId`, `sourcePackage`, `policyRevision`, `acceptedAt`, `recordCount` |
+| `album_photo` | Assistant, from finished new non-screenshot `MediaStore.Images` rows | `camera` (DCIM/Camera) or `album` | `mediaId`, `uri`, `displayName`, `relativePath`, `takenAt`, `width`, `height`, `sizeBytes`, `ownerPackage`. Metadata only; skips Taku and sensitive app owners; private user grant required. Separate install watermark; pending rows hold progress for up to ten minutes. |
 | `screenshot` | Assistant, from new `MediaStore.Images` rows under `Screenshots` | captured app package, else `unknown_app` | `mediaId`, `uri`, `displayName`, `relativePath`, `takenAt`, `width`, `height`, `sizeBytes`, `appPackage`, `appLabel`. Metadata only. Taku's own and sensitive-app (banking, payment, password, authenticator) screenshots are skipped. |
 | `file_download` | Assistant, from finished `MediaStore.Downloads` rows | `pdf`, `document`, `spreadsheet`, `presentation`, `text`, `audio`, `archive` | `mediaId`, `uri`, `displayName`, `mimeType`, `category`, `sizeBytes`, `relativePath`, `addedAt`, `ownerPackage`. The file is never read. Images, videos, packages, Taku's own and sensitive-app downloads are skipped. |
 | `sms` | Assistant, from `SMS_RECEIVED` | `bill`, `delivery`, `travel`, `notice`, `personal` | `sender`, `contactName`, `category`, `body` (≤1000), `receivedAt`. Verification codes, dynamic passwords, PINs and pickup codes are always dropped before the bus. `personal` reaches only bindings whose `allowSenders`/`allowPatterns` name the sender. |
 | `device_context` | Assistant, from charger, car mode and Bluetooth audio broadcasts | `charging.connected`/`disconnected`, `bluetooth_audio.*`, `car_bluetooth.*`, `driving.started`/`stopped` | `signal`, `state`, `previousState`, `changedAt`, `settledAt`, `plugType`, `deviceName`, hashed `deviceId`. A change is published after it held 10 s, at most once per 60 s per signal; quick flaps produce nothing. |
 | `missed_call` | Assistant, from missed `CallLog.Calls` rows | `contact` or `unknown` | `callId`, `number`, `contactKnown`, `contactName`, `at`. Withheld numbers are dropped; `unknown` reaches only bindings whose allow list names the number. |
 
-`notification`, `location_arrival`, `calendar`, `memory_nudge`, `screenshot`, `file_download`, `sms`, `device_context` and `missed_call` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
+`notification`, `location_arrival`, `calendar`, `memory_nudge`, `album_photo`, `screenshot`, `file_download`, `sms`, `device_context` and `missed_call` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
 
 Errors are stable codes in `message`: `EVENT_SOURCE_USER_GRANT_REQUIRED`, `EVENT_PRODUCER_NOT_AUTHORIZED`, `EVENT_BINDING_NOT_FOUND`, `EVENT_BINDING_CAPACITY`, `EVENT_SOURCE_INVALID`, `EVENT_SOURCE_RESERVED`, `EVENT_MATCH_KEY_INVALID`, `EVENT_PAYLOAD_TOO_LARGE`, `EVENT_PAYLOAD_TOO_DEEP`, `EVENT_RATE_LIMITED`, `EVENT_CRON_INVALID`, `EVENT_CRON_NEVER_FIRES`, `EVENT_TIMEZONE_INVALID`, `EVENT_DND_INVALID`, `EVENT_FIELD_OUT_OF_RANGE`, `EVENT_PERMISSION_MODE_INVALID`, `EVENT_STORE_FULL`, `EVENT_BUS_UNAVAILABLE`.
 
