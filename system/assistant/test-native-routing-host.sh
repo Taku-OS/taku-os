@@ -24,7 +24,6 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
- system/assistant/broker/org/agentos/lab/ImeDraftStore.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
@@ -71,7 +70,6 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
- system/assistant/broker/org/agentos/lab/ImeDraftStore.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \

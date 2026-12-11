@@ -16,8 +16,6 @@ final class ImeReplies {
  static final Map<String,Job> jobs=new ConcurrentHashMap<>();
  static final Map<String,long[]> canceled=new LinkedHashMap<>();
  static final ImeReplyReuse reuse=new ImeReplyReuse();
- static final ImeDraftStore DRAFTS=new ImeDraftStore(until->
-     MemoryBridge.command("/system/bin/settings","put","global","taku_ime_draft_until",Long.toString(until)));
  static final AtomicLong captures=new AtomicLong(),modelRequests=new AtomicLong(),cacheHits=new AtomicLong(),coalesced=new AtomicLong();
  static final ExecutorService worker=Executors.newFixedThreadPool(2,r->{Thread t=new Thread(r,"ime-reply");t.setDaemon(true);return t;});
  static final ScheduledExecutorService maintenance=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"ime-reply-expiry");t.setDaemon(true);return t;});
@@ -40,12 +38,6 @@ final class ImeReplies {
  static JSONObject control(JSONObject p,int peer)throws Exception{
   String action=p.getString("action");if(action.equals("models"))return new JSONObject().put("models",models());
   if(action.equals("settings"))return SystemAi.config().put("sceneGroup",MagpieSettings.binding("ime","image"));
-  if(action.equals("draft_peek"))return DRAFTS.peek(p.optString("foreground"),System.currentTimeMillis());
-  if(action.equals("draft_consume"))return DRAFTS.consume(p.optString("id"),p.optString("foreground"),System.currentTimeMillis());
-  if(action.equals("draft_clear")){
-   JSONObject removed=DRAFTS.consume(p.optString("id"),p.optString("foreground"),System.currentTimeMillis());
-   return new JSONObject().put("discarded",removed.getBoolean("consumed"));
-  }
   synchronized(jobs){
    prune();long time=now();
    if(action.equals("diagnostics")){

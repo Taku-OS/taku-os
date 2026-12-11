@@ -61,7 +61,7 @@ receipt must be followed by visible state verification. Do not use browser-only
 | Favorites and Likes / 收藏、点赞 | Inspect the Profile Favorites and Liked tabs separately. Record private/login/empty states exactly; a bookmark count on a video is not the user's saved list. |
 | Search history / 搜索记录 | Open the search field and distinguish recent searches from suggested/trending queries. Do not clear history. |
 | Search / 搜索 | Focus the visible search field, `type_text` the requested query and verify it. Tap the visible Search control, or `press_key({"key":"ENTER"})` only if it submits search. Observe loaded results and open the matching public item. |
-| Comments / 评论 | Open the comments sheet and read visible public comments on the background screen. Do not type or submit during an audit. When the user requests posting a comment, get `confirm_action` with the exact video and complete, single-line comment text first; keep the comments drawer visible without focusing the `FLAG_SECURE` composer, call `taku_phone.stage_draft({"packageName":"com.zhiliaoapp.musically","text":...,"targetUrl":...,"label":...})`, then call `hand_over_screen` last and end the turn so the user opens the draft preview in Taku IME, checks the exact target URL, copies the text, and manually pastes and sends it in that video's composer. The IME cannot verify the target URL or conversation from TikTok's editor metadata. Alternatively, if the user is signed into `tiktok.com` in background Chrome, use the web comment composer after confirmation. A login-gated or secure composer does not imply that public comments are unreadable. |
+| Comments / 评论 | Read public comments on the background screen. For a secure composer, show the proposed comment in the conversation and hand over the screen for the user to enter and send it. This build has no staged-draft IME feature. Alternatively use a visible web composer after confirmation when already signed in. A secure composer does not make public comments unreadable. |
 | Share / 分享 | Open the video's share sheet and choose the observed Copy Link action. Never choose a real contact during verification. Verify the copied source belongs to that same item; opening the sheet alone is only partial success. |
 | LIVE / 直播间 | Use a visible LIVE entry or stream card, verify the room and distinguish host video, viewer comments, product anchors and gift UI. Do not send gifts, follow, join a paid room or claim a stream exists from a static thumbnail. |
 | TikTok Shop 商品 | Inspect the visible Shop tab, product anchor or search result. Verify seller, variant, price/currency and availability on the actual product page. Absence of a Shop entry is availability unknown, not proof of a specific region restriction. |
@@ -185,24 +185,13 @@ must be discovered on the installed build. Do not recreate either integration,
 mint Home-only tickets or assume an unmerged feature is available. A screen/UI
 inspection update such as PR #157 does not itself supply LIVE semantic detection.
 
-## Draft and video provider interfaces
-
-`taku_phone.list_staged_drafts({})` lists this conversation's drafts and expiry.
-`taku_phone.discard_staged_draft({"draftId":...})` removes only the exact ID from
-this conversation. A second attempt returns `discarded:false`. The draft stage
-receipt returns `handoff:"copy"` for URL-addressed drafts and `handoff:"insert"`
-for package-only drafts. A draft expires after 10 minutes. Multiline/control
-characters return `INVALID_DRAFT_TEXT`. Another conversation's active draft for
-the same package returns `DRAFT_PACKAGE_BUSY`. A full store returns
-`DRAFT_STORE_FULL`. If focus moves after the IME has claimed a draft, stage
-again if it is still needed.
+## Video provider interfaces
 
 `taku_phone.video_provider_status({})` reports `supadataConfigured`,
 `geminiConfigured`, and `geminiModel`. API key values are write-only.
 For authorized device callers, the same status is available with
 `content call --uri content://org.agentos.ai --method ai --arg '{"action":"videoProviderStatus"}'`.
-Use the same interface with action `stagedDraftList` to list device-wide drafts
-or `stagedDraftDiscard` and an exact `draftId` to remove one. Trusted Android
+Trusted Android
 administration clients configure the providers through the same URI and method,
 with `{"action":"videoProviderConfigure"}` as the argument and a Bundle string
 named `patch` containing a JSON object of `supadataApiKey`, `geminiApiKey`, or
@@ -212,6 +201,5 @@ history and agent conversations. Invalid patches return
 `VIDEO_UNDERSTAND_CONFIG_INVALID`.
 
 Finish by reporting what actually loaded or changed and the exact blocked stage.
-Restore temporary likes/favorites to their original state. Discard test drafts
-by exact ID, preserve drafts handed to the user, clean up test Notebook entries,
+Restore temporary likes/favorites to their original state. Preserve existing user drafts, clean up test Notebook entries,
 and `release_apps` when finished.

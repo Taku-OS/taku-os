@@ -219,14 +219,6 @@ final class NativeBridge {
    // First-party event producers: only the Assistant's signature-checked event-source provider (UID 1000) or root names a producer.
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;
    case "imeReplies":answer=ImeReplies.control(input,uid);break;
-   case "stagedDrafts":
-    if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");
-    long time=System.currentTimeMillis();
-    answer=switch(input.getString("action")){
-     case "list"->ImeReplies.DRAFTS.list(null,time);
-     case "discard"->ImeReplies.DRAFTS.discard(null,input.getString("draftId"),time);
-     default->throw new IllegalArgumentException("INVALID_DRAFT_ACTION");
-    };break;
    case "videoProviderStatus":
    case "videoProviderConfigure":
     if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");
@@ -574,7 +566,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"list_staged_drafts")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(!observation&&mode.equals("readOnly")){
@@ -608,8 +600,6 @@ final class NativeBridge {
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
-  if(matchesTool(tool,"stage_draft"))return "Allow staging an unsent draft for the Taku input method without sending it?";
-  if(matchesTool(tool,"discard_staged_draft"))return "Allow discarding this conversation's staged draft?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this public video link to the configured cloud video analysis service to answer your question?";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"

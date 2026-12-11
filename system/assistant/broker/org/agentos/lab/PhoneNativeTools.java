@@ -23,16 +23,6 @@ final class PhoneNativeTools {
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
   tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
-  JSONObject stageDraft=tool("stage_draft","Stage a single-line unsent text draft for the Taku input method. TikTok requires targetUrl. A targetUrl requires the user to review the link, copy the draft and paste into the verified composer. Other package-only drafts can be inserted by the user. Pair with hand_over_screen for manual handoff.",new JSONObject()
-    .put("packageName",string(200)).put("text",string(4000))
-    .put("targetUrl",string(2048)).put("label",string(120)));
-  stageDraft.getJSONObject("inputSchema").put("required",new JSONArray().put("packageName").put("text"));
-  tools.put(stageDraft);
-  tools.put(tool("list_staged_drafts","Read current staged IME drafts belonging to this conversation.",new JSONObject()));
-  JSONObject discardDraft=tool("discard_staged_draft","Remove this conversation's staged IME draft by its exact draftId.",
-      new JSONObject().put("draftId",string(36)));
-  discardDraft.getJSONObject("inputSchema").put("required",new JSONArray().put("draftId"));
-  tools.put(discardDraft);
   tools.put(tool("video_provider_status","Read cloud video provider configuration status without accessing API keys.",new JSONObject()));
   JSONObject understandVideo=tool("understand_video","Analyze a public TikTok, YouTube, Instagram, X or Facebook video using Supadata or configured Gemini for YouTube. Availability and supported duration depend on the provider. If status is pending, wait retryAfterMs and repeat the same call in this conversation to check the existing Supadata job. Never saves local gallery files. Use transcript for speech and extract/auto for visual and audio questions.",new JSONObject()
     .put("url",string(VideoUnderstandClient.MAX_URL_LENGTH))
@@ -342,16 +332,6 @@ final class PhoneNativeTools {
    try {String pkg=args.getString("packageName");WorkspacePolicy.requireAppAllowed(pkg);DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();PhoneGestures.requireIdle();return text(PhoneDraftHandoff.prepare(pkg,args.getString("conversationTitle"),args.getString("text")).toString());}
    finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
   }
-  if(name.equals("stage_draft")){
-   if (booking != null) throw new IOException("BOOKING_UNSAFE_INPUT");
-   String pkg=args.getString("packageName");
-   WorkspacePolicy.requireAppAllowed(pkg);
-   return text(ImeReplies.DRAFTS.stage(p.getString("threadId"),pkg,args.getString("text"),args.optString("targetUrl",""),args.optString("label",""),System.currentTimeMillis()).toString());
-  }
-  if(name.equals("list_staged_drafts"))
-   return text(ImeReplies.DRAFTS.list(p.getString("threadId"),System.currentTimeMillis()).toString());
-  if(name.equals("discard_staged_draft"))
-   return text(ImeReplies.DRAFTS.discard(p.getString("threadId"),args.getString("draftId"),System.currentTimeMillis()).toString());
   if(name.equals("video_provider_status"))return text(VideoUnderstandClient.configStatus().toString());
   if(name.equals("understand_video")){
    return text(VideoUnderstandClient.shared().understand(p.getString("threadId"),

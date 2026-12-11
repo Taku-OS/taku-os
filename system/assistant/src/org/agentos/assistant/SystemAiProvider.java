@@ -24,7 +24,7 @@ public final class SystemAiProvider extends ContentProvider {
   try{
    if(!"ai".equals(method)||arg==null||arg.length()>400000)throw new IllegalArgumentException("Invalid AI request");
    JSONObject source=new JSONObject(arg);String action=source.optString("action");
-   if (Set.of("videoProviderStatus", "videoProviderConfigure", "stagedDraftList", "stagedDraftDiscard").contains(action)) {
+   if (Set.of("videoProviderStatus", "videoProviderConfigure").contains(action)) {
     if (!AppPermissionCatalog.isSystemOrShellUid(uid) && !AppPermissionCatalog.isPlatformSignedUid(getContext(), uid))
      throw new SecurityException("PERMISSION_DENIED");
     JSONObject request;
@@ -36,13 +36,8 @@ public final class SystemAiProvider extends ContentProvider {
      String patch = extras == null ? null : extras.getString("patch");
      if (patch == null || patch.length() > 4_096) throw new IllegalArgumentException("VIDEO_UNDERSTAND_CONFIG_INVALID");
      request = new JSONObject().put("op", action).put("patch", new JSONObject(patch));
-    } else if ("stagedDraftList".equals(action)) {
-     requireFields(source, "action");
-     request = new JSONObject().put("op", "stagedDrafts").put("action", "list");
     } else {
-     requireFields(source, "action", "draftId");
-     request = new JSONObject().put("op", "stagedDrafts").put("action", "discard")
-             .put("draftId", text(source, "draftId", 36));
+     throw new IllegalArgumentException("INVALID_ARGUMENT");
     }
     long token = Binder.clearCallingIdentity();
     try {

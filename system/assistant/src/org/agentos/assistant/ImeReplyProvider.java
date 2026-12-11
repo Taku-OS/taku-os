@@ -19,7 +19,7 @@ public final class ImeReplyProvider extends ContentProvider {
     signer|=getContext().getPackageManager().hasSigningCertificate("org.agentos.inputmethod",cert,PackageManager.CERT_INPUT_SHA256);
    }if(!signer)throw new SecurityException("Input method signature is not trusted");
    if(!"reply".equals(method)||arg==null||arg.length()>2500)throw new IllegalArgumentException();JSONObject source=new JSONObject(arg);String action=source.getString("action");
-   if(!Arrays.asList("settings","models","start","poll","cancel","draft_peek","draft_consume","draft_clear").contains(action))throw new SecurityException("Unsupported operation");
+   if(!Arrays.asList("settings","models","start","poll","cancel").contains(action))throw new SecurityException("Unsupported operation");
    if(!Arrays.asList("settings","models","cancel").contains(action)){String active=Settings.Secure.getString(getContext().getContentResolver(),Settings.Secure.DEFAULT_INPUT_METHOD);if(active==null||!active.startsWith("org.agentos.inputmethod/"))throw new SecurityException("Not the current input method");}
    JSONObject p=new JSONObject().put("op","imeReplies").put("action",action).put("owner",uid);for(String key:new String[]{"id","foreground","height","top","model","fresh","previous"})if(source.has(key))p.put(key,source.get(key));
    long token=Binder.clearCallingIdentity();try{out.putString("result",new JSONObject().put("ok",true).put("result",NativeClient.exchange(p)).toString());}finally{Binder.restoreCallingIdentity(token);}
