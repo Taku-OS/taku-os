@@ -3,10 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
-task_out="$PWD/out/native-routing-host"
-task_json="$PWD/out/ime-replies-host/json-20240303.jar"
-if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; fi
-mkdir -p "$task_out/classes"
+task_out="$(mktemp -d "${TMPDIR:-/tmp}/taku-native-routing.XXXXXX")"
+trap 'rm -rf "$task_out"' EXIT
+task_json="$task_out/json.jar"
+python3 scripts/fetch-host-json.py "$task_json"
+
 # Android framework types are linked only; socket/UI methods are not called in this host test.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
@@ -24,6 +25,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/PhoneVault.kt \
+ system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
+ system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
@@ -40,13 +44,14 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
+ system/assistant/tests/native-routing/org/agentos/lab/VaultTaskBrokerHostAdapter.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeRoutingTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSocketTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeFamilyRoutingTest.java
-"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeRoutingTest | tee "$task_out/result.txt"
-"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeFamilyRoutingTest | tee -a "$task_out/result.txt"
-"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeSocketTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeRoutingTest | tee "$task_out/result.txt"
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeFamilyRoutingTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeSocketTest | tee -a "$task_out/result.txt"
 mkdir -p "$task_out/task-ownership"
 compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
@@ -67,6 +72,9 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/PhoneVault.kt \
+ system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
+ system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
@@ -84,7 +92,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
  system/assistant/tests/native-routing/org/agentos/lab/CodexTaskOwnershipTest.java
-"$JDK/bin/java" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexTaskOwnershipTest | tee "$task_out/task-ownership-result.txt"
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexTaskOwnershipTest | tee "$task_out/task-ownership-result.txt"
 
 # Compile the production broker to catch drift in the native screen lease and callback adapters.
 compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
@@ -96,7 +104,7 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/DiningRestaurantIdentity.java \
  system/assistant/tests/native-routing/org/agentos/assistant/DiningWatchFixture.java \
  system/assistant/tests/native-routing/org/agentos/lab/DiningBrokerTest.java
-"$JDK/bin/java" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 
 mkdir -p "$task_out/observed-action"

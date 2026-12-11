@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 final class TaskBroker {
+    static String command(String... args) {throw new AssertionError("Device commands require Android");}
     static final File ROOT = new File(requiredRoot());
     private static String requiredRoot() {
         String root=System.getProperty("main.reply.test.root");
