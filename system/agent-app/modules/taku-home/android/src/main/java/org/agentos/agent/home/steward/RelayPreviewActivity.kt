@@ -44,8 +44,10 @@ class RelayPreviewProvider : ContentProvider() {
     if (method != "redeem" || android.os.Binder.getCallingUid() != android.os.Process.myUid()) return null
     val p = synchronized(pending) { pending.remove(arg) } ?: return null
     val context = context ?: return null
-    if (p.until <= SystemClock.elapsedRealtime() || StewardBridge.get(context).relay.account() != p.route.account) return null
-    if (StewardComputers.relay(context).none { it.scope == p.route.account.scope && it.machineId == p.route.machineId }) return null
+    val account = runCatching { StewardBridge.get(context).relay.account() }.getOrNull()
+    if (p.until <= SystemClock.elapsedRealtime() || account != p.route.account) return null
+    val bindings = runCatching { StewardComputers.relay(context) }.getOrNull() ?: return null
+    if (bindings.none { it.scope == p.route.account.scope && it.machineId == p.route.machineId }) return null
     return Bundle().apply {
       putString("url", p.url)
       putString("origin", p.route.origin.toString())
@@ -55,7 +57,7 @@ class RelayPreviewProvider : ContentProvider() {
   }
 
   companion object {
-    internal val uri: Uri = Uri.parse("content://org.agentos.agent.relay-preview")
+    internal val uri: Uri by lazy { Uri.parse("content://org.agentos.agent.relay-preview") }
     private data class Pending(val route: RelaySessionStore.Route, val url: String, val until: Long)
     private val pending = LinkedHashMap<String, Pending>()
 
@@ -67,14 +69,19 @@ class RelayPreviewProvider : ContentProvider() {
       val ticket = bridge.relay.cookieTicket(route)
       val url = route.origin.newBuilder().encodedPath("/_taku/session/attach")
         .addQueryParameter("ticket", ticket.value).addQueryParameter("next", next).build()
+      val key = stagePending(route, url.toString(), ticket.expiresAt)
+      context.startActivity(Intent(context, RelayPreviewActivity::class.java)
+        .putExtra("handle", key).putExtra("machineId", machineId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    internal fun stagePending(route: RelaySessionStore.Route, url: String, until: Long): String {
       val key = UUID.randomUUID().toString()
       synchronized(pending) {
         pending.values.removeAll { it.until <= SystemClock.elapsedRealtime() }
         while (pending.size >= 4) pending.remove(pending.keys.first())
-        pending[key] = Pending(route, url.toString(), ticket.expiresAt)
+        pending[key] = Pending(route, url, until)
       }
-      context.startActivity(Intent(context, RelayPreviewActivity::class.java)
-        .putExtra("handle", key).putExtra("machineId", machineId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      return key
     }
 
     internal fun clear(context: Context, machineId: String? = null) {
@@ -85,7 +92,9 @@ class RelayPreviewProvider : ContentProvider() {
     internal fun previewPath(path: String): Boolean {
       if (path.length > 2048 || path.any { it.isISOControl() || it == '\\' } || !path.startsWith("/") || path.startsWith("//")) return false
       val decoded = runCatching { java.net.URI(path).path }.getOrNull() ?: return false
-      return !decoded.startsWith("//") && !decoded.startsWith("/_taku/") && decoded.none { it == '\\' || it.isISOControl() }
+      if (decoded.startsWith("//") || decoded.any { it == '\\' || it.isISOControl() }) return false
+      val resolved = "https://preview.invalid".toHttpUrlOrNull()?.resolve(path) ?: return false
+      return resolved.scheme == "https" && resolved.host == "preview.invalid" && !RelayPreviewActivity.isReservedRelayPath(resolved)
     }
   }
 }
@@ -145,11 +154,7 @@ class RelayPreviewActivity : Activity() {
 
   @Suppress("SetJavaScriptEnabled")
   private fun open(origin: HttpUrl, attach: String) {
-    fun allowed(raw: String, initial: Boolean = false): Boolean {
-      val url = raw.toHttpUrlOrNull() ?: return false
-      return url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port &&
-        url.username.isEmpty() && url.password.isEmpty() && (initial && raw == attach || !url.encodedPath.startsWith("/_taku/"))
-    }
+    fun allowed(raw: String, initial: Boolean = false): Boolean = allowedUrl(origin, attach, raw, initial)
     view = WebView(this).apply {
       CookieManager.getInstance().setAcceptCookie(true)
       CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -210,5 +215,18 @@ class RelayPreviewActivity : Activity() {
     super.onDestroy()
   }
 
-  companion object { private var suffixReady = false }
+  companion object {
+    private var suffixReady = false
+
+    internal fun isReservedRelayPath(url: HttpUrl): Boolean =
+      url.encodedPath.startsWith("/_taku", ignoreCase = true) ||
+        url.pathSegments.firstOrNull { it.isNotEmpty() }?.equals("_taku", ignoreCase = true) == true
+
+    internal fun allowedUrl(origin: HttpUrl, attach: String, raw: String, initial: Boolean = false): Boolean {
+      val url = raw.toHttpUrlOrNull() ?: return false
+      if (url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
+        url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+      return (initial && raw == attach) || !isReservedRelayPath(url)
+    }
+  }
 }

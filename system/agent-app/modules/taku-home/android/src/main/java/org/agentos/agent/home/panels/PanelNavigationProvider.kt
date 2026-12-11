@@ -20,9 +20,10 @@ class PanelNavigationProvider : ContentProvider() {
   override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
     val callerUid = Binder.getCallingUid()
     val appCtx = context
-    if (appCtx == null || !org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)) {
+    // Navigation exposes the owner's Panel IDs even without reading PanelRegistry directly.
+    if (appCtx == null || !org.agentos.agent.home.TakuCallerAccess.isTrusted(appCtx, callerUid)) {
       return Bundle().apply {
-        putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Panel navigation access denied by App Permission Center").toString())
+        putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Panel navigation requires a trusted caller").toString())
       }
     }
     val identity = Binder.clearCallingIdentity()

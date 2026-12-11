@@ -1,13 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
+import {replaceModules} from '../testing/replaceModules.mjs';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 
 const runtime = {current: null, native: null};
 globalThis[Symbol.for('taku.dictation.lifecycle-test')] = runtime;
 const mockModule = source => `data:text/javascript,${encodeURIComponent(`const runtime = globalThis[Symbol.for('taku.dictation.lifecycle-test')];\n${source}`)}`;
-const hookUrl = new URL('./useDictation.ts', import.meta.url).href;
-const nativeUrl = new URL('../native/voice.ts', import.meta.url).href;
 const react = mockModule(`
   export const useRef = initial => runtime.current.ref(initial);
   export const useState = initial => runtime.current.state(initial);
@@ -15,14 +13,7 @@ const react = mockModule(`
   export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);
 `);
 const expo = mockModule('export const requireOptionalNativeModule = () => new Proxy({}, {get: (_target, key) => runtime.native[key]});');
-registerHooks({resolve(specifier, context, nextResolve) {
-  if (context.parentURL === hookUrl) {
-    if (specifier === 'react') return {url: react, shortCircuit: true};
-    if (specifier.startsWith('.')) return nextResolve(`${specifier}.ts`, context);
-  }
-  if (context.parentURL === nativeUrl && specifier === 'expo') return {url: expo, shortCircuit: true};
-  return nextResolve(specifier, context);
-}});
+await replaceModules(import.meta.url, [['react', react, {overlay: true}], ['expo', expo]]);
 const {useDictation} = await import('./useDictation.ts');
 
 const snapshot = (operationId, phase, {text = '', outcome = null, levels = null, threadId = 'thread', owner = 'chat'} = {}) => ({

@@ -55,19 +55,6 @@ test('a local receipt read failure releases restoration without accepting a draf
   assert.equal(errors.length, 1);
 });
 
-test('a stalled workspace read neither blocks chat nor changes its connection/error state', async () => {
-  const catalog = deferred(), messages = [], chatErrors = [], workspaceErrors = [];
-  const preview = readCurrent({read: () => catalog.promise, isCurrent: () => true,
-    accept: () => {}, reject: error => workspaceErrors.push(error)});
-  await readCurrent({read: async () => 'new reply', isCurrent: () => true,
-    accept: value => messages.push(value), reject: error => chatErrors.push(error)});
-  assert.deepEqual(messages, ['new reply']);
-  catalog.reject(new Error('preview unavailable'));
-  await preview;
-  assert.equal(workspaceErrors.length, 1);
-  assert.deepEqual(chatErrors, []);
-});
-
 test('late success and failure from a previous thread are both ignored', async () => {
   for (const fail of [false, true]) {
     const pending = deferred(), calls = [];

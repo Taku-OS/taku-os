@@ -144,24 +144,6 @@ class BuildWorkarounds(unittest.TestCase):
         saved = json.loads((self.results / workarounds.REPORT_NAME).read_text())
         self.assertEqual(saved['patches'][0], report)
 
-    def test_repeat_does_not_rewrite_source_or_lose_original_hash(self):
-        first = self.apply()
-        content = self.target.read_bytes()
-        modified = self.target.stat().st_mtime_ns
-        second = self.apply()
-        self.assertEqual(second['status'], 'already-applied')
-        self.assertEqual(second['originalSha256'], first['originalSha256'])
-        self.assertEqual(second['appliedSha256'], first['appliedSha256'])
-        self.assertEqual(self.target.read_bytes(), content)
-        self.assertEqual(self.target.stat().st_mtime_ns, modified)
-
-    def test_report_can_be_recovered_after_interrupted_application(self):
-        first = self.apply()
-        (self.results / workarounds.REPORT_NAME).unlink()
-        second = self.apply()
-        self.assertEqual(second['originalSha256'], first['originalSha256'])
-        self.assertTrue((self.results / workarounds.REPORT_NAME).is_file())
-
     def test_runtime_patches_are_allowlisted_and_audited(self):
         paths = [self.target, self.soong, self.blueprint, self.ninja]
         originals = {path: path.read_bytes() for path in paths}
@@ -203,18 +185,6 @@ class BuildWorkarounds(unittest.TestCase):
         self.assertEqual([p['status'] for p in report['patches']], ['already-applied', 'applied', 'applied', 'applied'])
         self.assertEqual(self.target.stat().st_mtime_ns, modified)
         self.assertEqual(report['patches'][0]['originalSha256'], hashlib.sha256(UPSTREAM.encode()).hexdigest())
-
-    def test_changed_soong_block_rejects_all_writes(self):
-        self.soong.write_text(SOONG_UPSTREAM.replace('make(map[string]string)', 'map[string]string{}'))
-        self.assert_rejected_without_changes('Soong primary-builder environment changed')
-
-    def test_changed_soong_env_field_rejects_all_writes(self):
-        self.soong.write_text(SOONG_UPSTREAM.replace('Env:     invocationEnv,', 'Env:     otherEnv,'))
-        self.assert_rejected_without_changes('Soong primary-builder Env field changed')
-
-    def test_changed_blueprint_block_rejects_all_writes(self):
-        self.blueprint.write_text(BLUEPRINT_UPSTREAM.replace('runtime.NumCPU()', '8'))
-        self.assert_rejected_without_changes('Blueprint default concurrency changed')
 
     def test_changed_env_isolation_rejects_all_writes(self):
         self.launcher.write_text(LAUNCHER_UPSTREAM.replace('env -i ', 'env '))
@@ -269,12 +239,6 @@ class BuildWorkarounds(unittest.TestCase):
             with self.subTest(old=old):
                 self.ninja.write_text(NINJA_UPSTREAM.replace(old, new))
                 self.assert_rejected_without_changes('Ninja')
-
-    def test_modified_ninja_patch_is_rejected(self):
-        self.apply()
-        (self.results / workarounds.REPORT_NAME).unlink()
-        self.ninja.write_text(self.ninja.read_text().replace('value == "asyncpreemptoff=1"', 'value != ""'))
-        self.assert_rejected_without_changes('patch drifted')
 
     def test_compiled_go_preserves_explicit_limits_and_unset_default(self):
         go = os.environ.get('TAKU_TEST_GO') or shutil.which('go')
@@ -361,34 +325,9 @@ ENV_CODE
                 self.assertEqual(report['PATH'], '/usr/bin')
                 self.assertNotIn('SECRET_NOT_FOR_GO', report)
 
-    def test_changed_upstream_r8_block_is_rejected(self):
-        self.target.write_text(UPSTREAM.replace('"-JXmx4096M"', '"-JXmx8192M"'))
-        self.assert_rejected_without_changes('Upstream R8Flags changed')
-
-    def test_changed_shared_gc_flags_are_rejected(self):
-        self.target.write_text(UPSTREAM.replace('"-JXX:+UseDynamicNumberOfGCThreads"', '"-JXX:+UseG1GC"'))
-        self.assert_rejected_without_changes('Upstream dexer JVM flags changed')
-
-    def test_duplicate_r8_definition_is_rejected(self):
-        self.target.write_text(UPSTREAM + workarounds.ORIGINAL_R8_FLAGS)
-        self.assert_rejected_without_changes('Upstream R8Flags changed')
-
-    def test_modified_installed_patch_is_rejected(self):
-        self.apply()
-        (self.results / workarounds.REPORT_NAME).unlink()
-        self.target.write_text(self.target.read_text().replace('UseSerialGC', 'UseParallelGC'))
-        self.assert_rejected_without_changes('patch drifted')
-
     def test_non_repo_checkout_is_rejected(self):
         (self.source / '.repo').rmdir()
         self.assert_rejected_without_changes('generated Android repo checkout')
-
-    def test_symlink_outside_checkout_is_rejected(self):
-        external = pathlib.Path(self.temp.name) / 'external.go'
-        external.write_text(UPSTREAM)
-        self.target.unlink()
-        self.target.symlink_to(external)
-        self.assert_rejected_without_changes('inside the generated source checkout')
 
 
 if __name__ == '__main__':

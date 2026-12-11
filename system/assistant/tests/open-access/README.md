@@ -13,7 +13,7 @@ Run `bash system/assistant/test-system-ai-host.sh`. `AppPermissionPolicyTest` us
 the production permission store and scope selector. A control-only app receives
 `PERMISSION_DENIED` for sensitive methods in manual, auto and yolo modes. Read and
 reaction calls keep control access, and an explicit manual root grant allows a
-sensitive operation. Workspace restrictions and secret-request checks are unchanged.
+sensitive operation. Workspace list/inspect/configure/release instead require a trusted caller identity, even when the app has every scope. The host regression verifies both that denial and trusted direct access. Secret-request checks are unchanged.
 
 ## Android Binder regression
 
@@ -72,3 +72,39 @@ arguments, so no screenshot, Jev request or background task was started.
 Main `ac97ce3` was merged, and the existing TakuAgent APK/source lock still passes
 `image/agent_ui.py check`; neither the APK nor its lock was changed. The isolated
 emulator was restored to deny mode and stopped after verification.
+
+## Workspace CR regression
+
+Only on a disposable emulator, install the freshly built probes and Assistant. Read the control probe UID with `adb -s TEST_SERIAL shell pm list packages -U org.agentos.permissionprobe.control`. Then run:
+
+```sh
+adb -s TEST_SERIAL shell am instrument -w -e mode workspace-setup -e probeUid PROBE_UID \
+  org.agentos.permissionprobe.gateway/org.agentos.permissionprobe.OpenAccessProbe
+adb -s TEST_SERIAL shell am instrument -w -e mode workspace \
+  org.agentos.permissionprobe.control/org.agentos.permissionprobe.OpenAccessProbe
+adb -s TEST_SERIAL shell am instrument -w -e mode workspace-trusted \
+  org.agentos.permissionprobe.gateway/org.agentos.permissionprobe.OpenAccessProbe
+```
+
+The setup selects manual permission mode, grants control and root through the GUI backend, and asserts the authoritative root verdict is allowed. The ordinary probe must still receive `WORKSPACE_PERMISSION_DENIED` for list/inspect/configure/release, before malformed input is parsed. The signed Agent probe must reach validation and successfully list workspaces. Both retain ordinary control reads. Restore deny mode or dispose of this isolated emulator after testing.
+## Shared card boundary
+
+Host policy tests deny every Panel/Matter/card-view operation and reply/read even
+when all scopes are granted, and preserve trusted access independently of grants.
+On an isolated emulator, `cards-setup` on the signed gateway probe selects manual mode and grants
+`taku.control` and `taku.root` specifically to the unsigned probe. Pass `-e subjectUid CONTROL_PROBE_UID` (read the installed
+control probe UID with `dumpsys package org.agentos.permissionprobe.control`).
+The signed setup checks that both scopes actually apply to that UID; the unsigned
+`cards` probe confirms an ordinary control read still works, then checks that card
+endpoints, Feed calls/event streams and Panel navigation are denied. `trusted-cards` on the signed probe checks the same gates allow trusted
+callers through. Restore deny mode afterwards. Mutations use malformed JSON so
+no real task, model request, Feed reset or external action can run.
+
+## Shortcut boundary
+
+After `cards-setup`, run modes `shortcuts` (control APK) and `trusted-shortcuts`
+(gateway APK) to cover every Shortcut/Recording method, unknown future family
+members and workspace inspection. Malformed arguments prevent writes; the unsigned
+probe also verifies the Recorder review alias rejects its activity launch. The
+platform-signed setup uses per-app manual grants; blanket root in yolo is unsupported.
+Restore deny mode after the isolated test.

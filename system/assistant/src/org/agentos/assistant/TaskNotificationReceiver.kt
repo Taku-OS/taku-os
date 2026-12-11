@@ -23,6 +23,15 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 showRevocation(context, JSONObject(intent.getStringExtra("revocation")))
                 return
             }
+            if (intent.action == "org.agentos.assistant.SHORTCUT_NOTIFY") {
+                showShortcutNotice(
+                    context = context,
+                    title = intent.getStringExtra("title").orEmpty().ifBlank { "Taku Shortcut" },
+                    body = intent.getStringExtra("body").orEmpty(),
+                    channel = intent.getStringExtra("channel").orEmpty().ifBlank { "island" },
+                )
+                return
+            }
             val id = intent.getStringExtra(EXTRA_TASK_ID) ?: return
             if (!TaskDetails.validTaskId(id)) return
             val pending = goAsync()
@@ -76,11 +85,46 @@ class TaskNotificationReceiver : BroadcastReceiver() {
         const val EXTRA_TASK_ID = "task_id"
         private val PANEL_COMPLETIONS = Executors.newSingleThreadExecutor()
 
+        @JvmStatic
+        fun showMediaCompletion(context: Context, uri: Uri, galleryPath: String): Boolean {
+            val manager = taskNotifications(context)
+            if (!manager.areNotificationsEnabled() || manager.getNotificationChannel("codex_tasks")?.importance == NotificationManager.IMPORTANCE_NONE) return false
+            val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val link = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
+            manager.notify("media-delivery-${uri.lastPathSegment}", 1, Notification.Builder(context, "codex_tasks")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Video saved to gallery")
+                .setContentText(galleryPath)
+                .setContentIntent(link).setOnlyAlertOnce(true).setAutoCancel(true).build())
+            return true
+        }
+
         private fun taskNotifications(context: Context): NotificationManager {
             val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
             manager.createNotificationChannel(NotificationChannel(
                 "codex_tasks", "Taku phone task", NotificationManager.IMPORTANCE_DEFAULT))
+            manager.createNotificationChannel(NotificationChannel(
+                "shortcut_results", "Taku Shortcuts", NotificationManager.IMPORTANCE_HIGH))
             return manager
+        }
+
+        private fun showShortcutNotice(context: Context, title: String, body: String, channel: String) {
+            val manager = taskNotifications(context)
+            val open = context.packageManager.getLaunchIntentForPackage("org.taku.actionrecorder")
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val link = if (open != null) {
+                PendingIntent.getActivity(context, 44, open, PendingIntent.FLAG_IMMUTABLE)
+            } else null
+            val builder = Notification.Builder(context, "shortcut_results")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+            if (link != null) builder.setContentIntent(link)
+            val notifId = 4400 + ((title.hashCode() and 0xFF))
+            manager.notify(notifId, builder.build())
         }
 
         private fun showRevocation(context: Context, receipt: JSONObject) {

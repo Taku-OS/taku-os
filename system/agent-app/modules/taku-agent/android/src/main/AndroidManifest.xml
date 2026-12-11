@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="org.agentos.permission.READ_LOCAL_APP_SIGNER" />
   <queries>
+    <provider android:authorities="org.agentos.localinstaller" />
     <intent>
       <action android:name="org.agentos.generated.menu.OPEN" />
       <category android:name="android.intent.category.DEFAULT" />

@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static JSONObject string(int max) throws Exception {return new JSONObject().put("type","string").put("maxLength",max); }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
     static JSONObject bindActionTarget(JSONObject call){return call;}
@@ -51,6 +52,51 @@ final class PhoneSurf {
     static void turnEnded(String thread, String turn) {}
 }
 
+final class WorkspaceInspection {
+    record ToolResult(JSONObject reply) {}
+    static long deadlineNanos() { return System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5); }
+    static ToolResult prepareTool(JSONObject call, long deadline) { throw new AssertionError("Inspection requires Android"); }
+    static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+    static JSONObject toolFailure(String code, String message) throws Exception { return PhoneNativeTools.failure(message == null ? code : message); }
+}
+
+final class ShortcutDefinition {
+    enum Effect { READ, WRITE }
+    boolean getNeedsConversationConfirmation() { return true; }
+}
+final class ShortcutFailure extends Exception {
+    String getReason() { return null; }
+    String getDetail() { return null; }
+}
+final class ShortcutMatcher {
+    static final ShortcutMatcher INSTANCE = new ShortcutMatcher();
+    JSONArray candidatesToJson(java.util.List<?> candidates) { return new JSONArray(); }
+}
+final class ShortcutEngine {
+    static final class PreparedModelRun {
+        ShortcutDefinition.Effect getEffect() { return ShortcutDefinition.Effect.WRITE; }
+        ShortcutDefinition getDefinition() { return new ShortcutDefinition(); }
+        String getShortcutId() { return ""; }
+        int getRevision() { return 0; }
+        String getRequestId() { return ""; }
+        void clearInputs() {}
+    }
+    static final class AmbiguousSelectorException extends Exception {
+        java.util.List<?> getCandidates() { return java.util.List.of(); }
+    }
+    static String normalizeErrorCode(Throwable failure) { return "INTERNAL"; }
+    PreparedModelRun prepareModelRun(String thread, String turn, JSONObject arguments) { throw new AssertionError("Shortcuts require Android"); }
+    JSONObject executeModelRun(PreparedModelRun prepared, kotlin.jvm.functions.Function0<kotlin.Unit> requireTurnActive) { throw new AssertionError("Shortcuts require Android"); }
+    void cancelTurnRuns(String thread, String turn) {}
+}
+final class ShortcutEngineOnDevice {
+    private static final ShortcutEngine ENGINE = new ShortcutEngine();
+    static ShortcutEngine shared() { return ENGINE; }
+    static void initialize() {}
+    static JSONObject control(JSONObject input) { throw new AssertionError("Shortcuts require Android"); }
+    static JSONObject modelToolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+}
+
 final class PhoneGestures {
     static volatile String badCancellation="";
     static final java.util.List<String> cancellations=new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -79,7 +125,18 @@ final class ModelConnection {
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
 final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
-final class MemoryBridge { static JSONObject control(JSONObject input) { return new JSONObject(); } }
+final class MemoryBridge {
+    static String command(String... args) throws Exception {
+        if (args.length == 10 && args[7].equals("approval_event")) {
+            if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("title", "Project check-in").put("startIso", "2026-12-08T08:00:00Z").put("timezone", "UTC")).toString();
+        }
+        throw new UnsupportedOperationException();
+    }
+    static JSONObject contentResult(String output) { return new JSONObject(output); }
+    static JSONObject control(JSONObject input) { return new JSONObject(); }
+}
 final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }
@@ -98,6 +155,7 @@ final class SystemAi {
     static final SystemAiSettings.Store SETTINGS = null;
     static JSONObject config() throws Exception { return new JSONObject().put("revision",1); }
     static void requireEnabled() {}
+    static void settingsChanged() {}
     static JSONObject control(JSONObject input) { return new JSONObject(); }
     static JSONObject ui(JSONObject input) { throw new AssertionError("UI generation is outside this routing test"); }
 }

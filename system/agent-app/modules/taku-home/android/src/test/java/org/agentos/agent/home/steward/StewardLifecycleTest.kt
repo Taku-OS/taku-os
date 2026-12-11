@@ -16,7 +16,9 @@ import kotlinx.coroutines.runBlocking
 import org.agentos.agent.home.assistant.AgentGateway
 import org.json.JSONException
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -30,6 +32,33 @@ import java.io.IOException
 @Config(sdk = [35], manifest = Config.NONE)
 class StewardLifecycleTest {
   private val context: Context get() = RuntimeEnvironment.getApplication()
+
+  @Before fun installTestKeyProvider() {
+    StewardSecretBox.keyProvider = TestStewardKeyProvider()
+  }
+
+  @After fun restoreKeyProvider() {
+    StewardSecretBox.keyProvider = AndroidKeyStoreProvider
+  }
+
+  @Test fun selectedCandidatesPreferLoopbackAndRelayOverCleartextLan() {
+    val local = StewardComputers.Computer(
+      JSONObject().put("computerId", "mbp"),
+      "local-secret",
+      listOf("http://mbp.local:47928", "http://127.0.0.1:47928", "http://localhost:47928"),
+    )
+    val relayBinding = StewardComputers.Binding(
+      StewardComputers.Computer(JSONObject().put("computerId", "mbp"), "relay-secret", emptyList()),
+      "scope-1",
+      "machine-1",
+    )
+    val ordered = StewardBridge.orderedCandidates(local, listOf(relayBinding))
+    assertEquals(4, ordered.size)
+    assertEquals("http://127.0.0.1:47928/", (ordered[0] as StewardBridge.TransportCandidate.Direct).origin.toString())
+    assertEquals("http://localhost:47928/", (ordered[1] as StewardBridge.TransportCandidate.Direct).origin.toString())
+    assertEquals("machine-1", (ordered[2] as StewardBridge.TransportCandidate.Relay).binding.machineId)
+    assertEquals("http://mbp.local:47928/", (ordered[3] as StewardBridge.TransportCandidate.Direct).origin.toString())
+  }
 
   @Test fun feedTracksNativePairingAcrossRemovalAndColdStart() = runBlocking {
     val flow = StewardComputers.paired(context)

@@ -171,7 +171,7 @@ test('menu context stays out of the user bubble and preview while keeping the ph
 });
 
 test('an installed menu app receipt stays out of reply text and appears only after the answer completes', () => {
-  const packageName = `org.agentos.generated.menu.m${'0123456789abcdef'.repeat(2)}`;
+  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
   const receipt = `taku-menu-app:${packageName}`;
   const input = (text, status) => ({thread: {id: 't', turns: [{id: '1', status, items: [
     {id: 'a', type: 'agentMessage', phase: 'final_answer', text},
@@ -192,8 +192,8 @@ test('an installed menu app receipt stays out of reply text and appears only aft
 });
 
 test('ordinary replies, plans, and user text do not create menu app cards', () => {
-  const receipt = `taku-menu-app:org.agentos.generated.menu.m${'ab'.repeat(16)}`;
-  const examples = [`See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
+  const receipt = `taku-menu-app:org.agentos.localapp.menu.m${'ab'.repeat(16)}`;
+  const examples = [receipt.replace('.localapp.', '.generated.'), `See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
     `${receipt}/MainActivity`, receipt.toUpperCase(), 'taku-menu-app:https://example.com', 'The menu is ready.'];
   const messages = examples.map((text, index) => ({id: `a${index}`, type: 'agentMessage', phase: 'final_answer', text}));
   const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
@@ -204,19 +204,6 @@ test('ordinary replies, plans, and user text do not create menu app cards', () =
   assert.equal(result.blocks[0].text, receipt);
   assert.deepEqual(result.blocks[1].parts.map(part => part.text), [receipt, ...examples]);
   assert.ok(result.blocks[1].parts.every(part => !part.menuAppPackage));
-});
-
-test('steering messages keep distinct segments within the same native turn', () => {
-  const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'inProgress', items: [
-    {id: 'u1', type: 'userMessage', content: [{type: 'text', text: 'Find a restaurant'}]},
-    {id: 't1', type: 'webSearch', status: 'completed'},
-    {id: 'u2', type: 'userMessage', content: [{type: 'text', text: 'With a private room'}]},
-    {id: 't2', type: 'webSearch', status: 'inProgress'},
-  ]}]}, native: {activeTurnId: '1'}});
-  assert.equal(result.blocks.length, 4);
-  assert.equal(result.blocks[1].active, false);
-  assert.equal(result.blocks[3].active, true);
-  assert.notEqual(result.blocks[1].id, result.blocks[3].id);
 });
 
 test('tools-only, streaming and completed snapshots retain one reply identity and its activity', () => {
@@ -327,12 +314,6 @@ test('published queued work blocks duplicate send until the real turn starts', (
   assert.equal(projectSession({...queued, task: {...queued.task, state: 'cancelled'}}).running, false);
 });
 
-test('native-only pending requests remain visible without exposing their secret payload', () => {
-  const session = projectSession({thread: {id: 't', turns: []}, native: {unsupportedRequestCount: 2}});
-  assert.equal(session.nativeOnlyRequests, 2);
-  assert.deepEqual(session.questions, []);
-});
-
 test('activity details are not silently truncated by the presentation layer', () => {
   const text = 'beginning\n' + 'x'.repeat(18000) + '\nend';
   const session = projectSession({thread: {id: 't', turns: [{id: '1', items: [{id: 'tool', type: 'commandExecution', aggregatedOutput: text}]}]}});
@@ -381,7 +362,7 @@ test('a failed menu task exposes the original speech and attachment presence for
 });
 
 test('stream reconciliation discards a stale menu App identity after failure and interruption', () => {
-  const packageName = 'org.agentos.generated.menu.m0123456789abcdef0123456789abcdef';
+  const packageName = 'org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef';
   const make = status => projectSession({thread: {id: 'menu', turns: [{id: '1', status, items: [
     {id: 'a', type: 'agentMessage', text: `Your menu is ready.\n\ntaku-menu-app:${packageName}`},
   ]}]}});

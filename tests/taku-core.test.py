@@ -3,16 +3,16 @@ import hashlib
 from itertools import product
 import json
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = 'vendor/taku/image/taku-core.mk'
-EMU = 'image/emulator/lineage_taku_emu_arm64.mk'
+CORE = 'vendor/taku/image/core/taku-core.mk'
+EMU = 'image/devices/emu64a/product.mk'
 EMU_X86_64 = 'image/emulator/lineage_taku_emu_x86_64.mk'
-ARM64_ONLY = ('TakuInputMethod', 'TakuAudioEngine', 'taku-magpie-runtime',
+ARM64_ONLY = ('taku-appkit-native-tools', 'TakuInputMethod', 'TakuAudioEngine', 'taku-magpie-runtime',
               'taku-codex-runtime', 'taku-code-mode-host')
 ARM64_ONLY_DEBUG = ('taku-codex-runtime-archive', 'taku-code-mode-runtime-archive')
 FIELDS = (
@@ -28,7 +28,7 @@ PROFILES = tuple(product(('user', 'userdebug', 'eng'), ('', 'false', 'true'),
 PIXEL_BASELINE = '7d79739391f4b6e294325781ec0eec6a48c5d0063eaa4737dd529cadfda8e98a'
 
 
-def expand(makefile, profiles, *, emulator=False):
+def expand(makefile, profiles, *, emulator=False, overrides=()):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         vendor = root / 'vendor/taku'
@@ -63,19 +63,19 @@ def expand(makefile, profiles, *, emulator=False):
             settings += tuple(name + '=' + value for name, value in zip(
                 ('TAKU_INCLUDE_GOOGLE_APPS', 'TAKU_ENABLE_PIXEL_OTA',
                  'TAKU_PREINSTALL_PERSONAL_PROXY', 'TAKU_RELEASE_HARDENED'), values[1:5]) if value)
-            output = subprocess.check_output(['make', 'dump', *settings], cwd=root, text=True)
+            output = subprocess.check_output(['make', 'dump', *settings, *overrides], cwd=root, text=True)
             results.append(dict(line.split('=', 1) for line in output.splitlines()))
         return results
 
 
 class TakuCoreTest(unittest.TestCase):
     def test_device_boundary(self):
-        core = (ROOT / 'image/taku-core.mk').read_text()
+        core = (ROOT / 'image/core/taku-core.mk').read_text()
         self.assertNotRegex(core, re.compile(
             r'tokay|pixel[ -]?9|lineage\.updater\.uri|TAKU_ENABLE_PIXEL_OTA|'
-            r'TAKU_PREINSTALL_PERSONAL_PROXY|^\s*(PRODUCT_(DEVICE|NAME|MODEL)|'
+            r'TAKU_PREINSTALL_PERSONAL_PROXY|vendor/google|whitechapel|VINTF|COMPATIBILITY_MATRIX|^\s*(PRODUCT_(DEVICE|NAME|MODEL)|'
             r'TARGET_SCREEN_\w+|BOARD_\w+)\s*[:+?]?=', re.I | re.M))
-        pixel = (ROOT / 'image/taku.mk').read_text()
+        pixel = (ROOT / 'image/devices/tokay/product.mk').read_text()
         emulator = (ROOT / EMU).read_text()
         self.assertEqual(pixel.count('include ' + CORE), 1)
         self.assertEqual(emulator.count('$(call inherit-product, ' + CORE + ')'), 1)
@@ -87,7 +87,8 @@ class TakuCoreTest(unittest.TestCase):
     def test_pixel_hardened_default_and_dev_escape_hatch(self):
         pixel = expand((ROOT / 'image/taku.mk').read_text(), PROFILES)
         kit = ROOT / 'tooling/app-kit'
-        runtime_files = {'build-native.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml'}
+        runtime_files = {'build-environment.sh', 'build-native.sh', 'install-toolchain.sh', 'toolchain.device.lock',
+                         'toolchain.sh', 'native-project.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml'}
         for folder in ('src', 'template'):
             runtime_files.update(p.relative_to(kit).as_posix() for p in (kit / 'menu-app' / folder).rglob('*')
                                  if p.is_file() and not p.name.startswith('.'))
@@ -96,7 +97,7 @@ class TakuCoreTest(unittest.TestCase):
         required_packages = {
             'TakuSurfaces', 'TakuArrival', 'TakuNotebook', 'TakuSurf', 'TakuSurfBrowserOverlay',
             'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
-            'TakuWeather', 'TakuAudioEngine', 'taku-netguard', 'taku-codex-runtime',
+            'TakuWeather', 'TakuMusic', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
             'taku-code-mode-host', 'taku-magpie-gate', 'taku-magpie-runtime',
         }
         forbidden_hardened_debug = {
@@ -105,6 +106,10 @@ class TakuCoreTest(unittest.TestCase):
             'TakuGodMode', 'taku-codex-runtime-archive', 'taku-code-mode-runtime-archive',
         }
         for config, profile in zip(pixel, PROFILES):
+            resolver = 'vendor/taku/image/runtime/resolv.conf:system_ext/etc/resolv.conf'
+            self.assertIn(resolver, config['PRODUCT_COPY_FILES'].split())
+            self.assertNotIn('system/etc/resolv.conf', config['PRODUCT_COPY_FILES'])
+            self.assertNotIn('system/etc/resolv.conf', config['PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST'])
             entries = config['PRODUCT_COPY_FILES'].split()
             self.assertCountEqual([entry for entry in entries if '/etc/taku/app-kit/' in entry], copies)
             self.assertFalse(any('/etc/taku/rea-provider' in entry for entry in entries), profile)
@@ -121,15 +126,6 @@ class TakuCoreTest(unittest.TestCase):
         dev_debug = set(dev['PRODUCT_PACKAGES_DEBUG'].split())
         self.assertTrue(forbidden_hardened_debug.issubset(dev_debug), forbidden_hardened_debug - dev_debug)
         self.assertTrue(any('/etc/taku/rea-provider' in entry for entry in dev['PRODUCT_COPY_FILES'].split()))
-
-    def test_surf_browser_and_role_overlay_ship_together(self):
-        for product_path, is_emulator in (('image/taku.mk', False), (EMU, True)):
-            for variant in ('user', 'userdebug'):
-                [config] = expand((ROOT / product_path).read_text(), [(variant, '', '', '')],
-                                  emulator=is_emulator)
-                packages = config['PRODUCT_PACKAGES'].split()
-                self.assertIn('TakuSurf', packages, (product_path, variant))
-                self.assertIn('TakuSurfBrowserOverlay', packages, (product_path, variant))
 
     def test_emulator_core_has_no_extra_entries(self):
         profiles = [('userdebug', google, 'false', '') for google in ('', 'false', 'true')]

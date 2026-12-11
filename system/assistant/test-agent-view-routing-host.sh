@@ -11,7 +11,11 @@ trap 'rm -rf "$task_out"' EXIT
 # Only the native transport, unrelated phone endpoints, and host filesystem are adapters.
 # NativeBridge, all three field filters, and PhoneSubAgents are production sources.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
+ system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
+ system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
+ system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
  system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
@@ -37,6 +41,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
+ system/assistant/broker/org/agentos/lab/Connectors.java \
+ system/assistant/broker/org/agentos/lab/ConnectorTools.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \

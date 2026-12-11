@@ -1,0 +1,71 @@
+{
+  "published": {
+    "id": "pr185-acceptance",
+    "replaced": false
+  },
+  "read": {
+    "card": {
+      "schema": "taku.feed-card/1",
+      "expiresAt": null,
+      "pinned": false,
+      "layout": {
+        "span": "full",
+        "surface": "card"
+      },
+      "actions": {},
+      "id": "pr185-acceptance",
+      "source": {
+        "id": "agent",
+        "app": "PR185 test data",
+        "icon": "asset:feed/icons/sun-dots.svg"
+      },
+      "rank": 0.99,
+      "createdAt": 1796870657978,
+      "summary": "PR185 synthetic Feed acceptance",
+      "pin": {
+        "value": "23\u00b0",
+        "icon": {
+          "kind": "pixel",
+          "glyph": "sun"
+        }
+      },
+      "ui": {
+        "catalog": "taku-feed-1",
+        "spec": {
+          "root": "card",
+          "elements": {
+            "card": {
+              "type": "ChecklistPreset",
+              "props": {
+                "data": {
+                  "title": "Before you go",
+                  "items": [
+                    {
+                      "id": "jr",
+                      "text": "Buy the JR pass",
+                      "done": true
+                    },
+                    {
+                      "id": "yen",
+                      "text": "Exchange yen",
+                      "done": false
+                    }
+                  ]
+                }
+              },
+              "children": []
+            }
+          }
+        },
+        "state": {}
+      },
+      "glance": {
+        "kind": "weather",
+        "glyph": "sun",
+        "value": "23\u00b0"
+      }
+    },
+    "pinned": false,
+    "removed": false
+  }
+}

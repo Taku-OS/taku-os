@@ -309,7 +309,8 @@ their digits on Hermes without passing BigInt into Intl.
 
 The app targets Expo SDK 58 (React Native 0.88, React 19.3). Use Node 24.22.2
 (CI uses this exact version; `engines` also accepts `^22.18.0` and `>=26`) with
-its bundled npm 11.19 or newer, and JDK 17. The repository's
+its bundled npm 11.19 or newer, Bun 1.4.5 (`npm run typecheck` runs `bun check`, `npm test` runs
+`bun test`; npm still installs), and JDK 17. The repository's
 `../../scripts/android-env.sh` resolves the Android SDK and Java installation.
 Expo Go cannot run this app's local native gateway module.
 
@@ -321,7 +322,7 @@ npm run doctor            # expo-doctor, pinned in devDependencies
 node node_modules/expo/bin/cli install --check  # SDK version alignment
 npm run typecheck
 npm run lint              # ESLint over the whole package, zero warnings
-npm test
+npm test                  # bun test: files in parallel, isolated, in random order (seed printed)
 npm run build:android
 ```
 
@@ -382,6 +383,7 @@ Use the installed CLI's `install --fix` to align the dependencies and commit bot
   exist, and that `@expo/fingerprint` gives the same hash before and after.
   ESLint's own minimatch 3 is not affected and is not overridden. Remove the
   overrides once upstream depends on the fixed majors.
+- **SVG selector parser.** `react-native-svg` keeps its SDK-aligned native version; only its `css-select` dependency's `css-what` is overridden to 8.1.0 for GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff. The host regressions cover the selector engine's CommonJS interop, SVG matching, escaped rule delimiters and deeply nested parse/stringify. Remove this scoped override once upstream requests a fixed version.
 - **Navigation peers.** `react-native-reanimated`, `react-native-worklets` and
   `react-native-gesture-handler` are declared at the SDK-aligned versions,
   because `expo-router`'s drawer requires them as peers. Left undeclared, npm

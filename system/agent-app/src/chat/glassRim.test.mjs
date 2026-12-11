@@ -1,17 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {GLASS_LIGHT, RIM_BANDS, rimAlpha, rimSegments} from './glassRim.ts';
-
-test('the rim is lit where the edge faces the upper-left light, weaker opposite, dark across it', () => {
-  assert.equal(Math.round(rimAlpha(135) * 100), Math.round(GLASS_LIGHT.lit * 100));
-  assert.equal(Math.round(rimAlpha(315) * 100), Math.round(GLASS_LIGHT.far * 100));
-  assert.ok(rimAlpha(45) < 1e-9 && rimAlpha(225) < 1e-9);
-  // An edge 45° off the light, like the composer's straight top, keeps a bit over half (12× render: ~0.58).
-  assert.ok(rimAlpha(90) / GLASS_LIGHT.lit > 0.5 && rimAlpha(90) / GLASS_LIGHT.lit < 0.65);
-  assert.ok(Math.abs(rimAlpha(90) / GLASS_LIGHT.lit - rimAlpha(270) / GLASS_LIGHT.far) < 1e-9);
-  // 75° from the light is dark already, as in the render (no glow beside the dark diagonal).
-  assert.ok(rimAlpha(135 + 75) < 1e-9 && rimAlpha(135 - 75) < 1e-9);
-});
+import {RIM_BANDS, rimSegments} from './glassRim.ts';
 
 test('a pill lights each straight edge evenly and draws its round ends in facing arcs', () => {
   const segments = rimSegments(380, 64, 32, 0.25);

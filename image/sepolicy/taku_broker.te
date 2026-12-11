@@ -7,6 +7,7 @@ userfaultfd_use(taku_broker)
 binder_call(taku_broker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app })
 allow taku_broker {
     activity_service
+    activity_task_service
     package_service
     package_native_service
     role_service
@@ -18,6 +19,7 @@ allow taku_broker {
     window_service
     notification_service
     power_service
+    thermal_service
     audio_service
     connectivity_service
     wifi_service
@@ -53,15 +55,26 @@ allow taku_broker { zygote_exec shell_exec toolbox_exec system_file taku_runtime
 allow taku_broker system_file:dir r_dir_perms;
 allow taku_broker system_file:lnk_file r_file_perms;
 allow taku_broker system_file:file lock;
+# HarnessCatalog reads the installed Assistant APK, including /data/app updates.
+# APK resources are public code; this grants no access to application data.
+r_dir_file(taku_broker, apk_data_file)
 allow taku_broker apex_info_file:file r_file_perms;
 allow taku_broker apex_module_data_file:dir search;
 get_prop(taku_broker, { device_config_runtime_native_prop device_config_runtime_native_boot_prop odsign_prop })
+# Read-only build facts: HarnessEnvironment reports the Lineage version (custom_version_prop)
+# and every app_process child the broker starts reads the attestation build props.
+get_prop(taku_broker, { custom_version_prop build_attestation_prop })
+# TLS clients in the broker consult user-installed CA certificates, like Magpie and the worker.
+r_dir_file(taku_broker, keychain_data_file)
 r_dir_file(taku_broker, { dalvikcache_data_file apex_art_data_file })
 allow taku_broker dalvikcache_data_file:lnk_file r_file_perms;
 dontaudit taku_broker { dalvikcache_data_file apex_art_data_file }:file execute;
 allow taku_broker self:memfd_file { create read write getattr map execute };
 allow taku_broker self:process execmem;
 allow taku_broker proc_meminfo:file r_file_perms;
+# HarnessEnvironment reports the global enforcing state before starting a task.
+# Reading it must not imply permission to change enforcement or load policy.
+allow taku_broker selinuxfs:file r_file_perms;
 allow taku_broker tmpfs:file rw_file_perms;
 dontaudit taku_broker tmpfs:file execute;
 

@@ -1,0 +1,79 @@
+{
+  "ok": true,
+  "result": {
+    "runId": "3bbfa482-46df-455e-b724-517200be18af",
+    "requestId": "fd532c43-49b6-437b-847a-01f6d2fcfebe",
+    "kind": "saved",
+    "title": "QA Copy calculator result to memo",
+    "appId": "com.android.calculator2/.Calculator",
+    "effect": "appInput",
+    "status": "succeeded",
+    "createdAtMs": 1796723561648,
+    "startedAtMs": 1796723561653,
+    "finishedAtMs": 1796723573503,
+    "lastCompletedStepId": "done",
+    "failedStepId": null,
+    "errorCode": null,
+    "interactionStatus": "acknowledged",
+    "cleanupState": "released",
+    "outputState": "available",
+    "shortcutId": "3a80b8a2-1b42-48cf-a4d1-fcb1884215b7",
+    "revision": 1,
+    "trace": [
+      {
+        "stepId": "open",
+        "op": "launch",
+        "status": "ok",
+        "durationMs": 701,
+        "detail": "com.android.calculator2"
+      },
+      {
+        "stepId": "clear",
+        "op": "click",
+        "status": "ok",
+        "durationMs": 1790
+      },
+      {
+        "stepId": "seven",
+        "op": "click",
+        "status": "ok",
+        "durationMs": 1773
+      },
+      {
+        "stepId": "read",
+        "op": "read",
+        "status": "ok",
+        "durationMs": 1431
+      },
+      {
+        "stepId": "switch",
+        "op": "switchApp",
+        "status": "ok",
+        "durationMs": 742,
+        "detail": "org.taku.walletfixture"
+      },
+      {
+        "stepId": "type",
+        "op": "setText",
+        "status": "ok",
+        "durationMs": 1782
+      },
+      {
+        "stepId": "done",
+        "op": "return",
+        "status": "returned",
+        "durationMs": 0
+      }
+    ],
+    "outputs": {
+      "number": {
+        "value": "7",
+        "capturedAtMs": 1796723568155
+      },
+      "sent": {
+        "value": "QA copied 7",
+        "capturedAtMs": 1796723572798
+      }
+    }
+  }
+}

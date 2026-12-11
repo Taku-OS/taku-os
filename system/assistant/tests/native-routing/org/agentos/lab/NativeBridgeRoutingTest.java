@@ -348,6 +348,72 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
+        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","oauth_status","create","update","delete","respond","unknown"}) {
+            int request=id++;boolean read=CalendarBridge.observation(new JSONObject().put("action",action));
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",new JSONObject().put("action",action)));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")==read,"Calendar gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+6,"Only calendar reads reach execution");
+        JSONObject cloud=new JSONObject().put("action","find_free_slots")
+                .put("emails",new JSONArray().put("Person@example.org"));
+        int blocked=id++;
+        NativeBridge.request(server,call(blocked,thread,turn,"taku_phone.calendar",cloud));
+        check(!server.replies.get(blocked).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length()==0,
+                "Read-only FreeBusy cannot submit email addresses or queue an approval");
+
+        NativeBridge.setPhonePermission(thread,"full");
+        for(String action:new String[]{"create","update","delete","respond"}) {
+            int request=id++;
+            JSONObject arguments=new JSONObject().put("action",action);
+            if(!action.equals("create"))arguments.put("eventId",25);
+            if(action.equals("respond"))arguments.put("response","declined");
+            if(action.equals("create")||action.equals("update"))arguments.put("description","Agenda notes");
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",arguments));
+            check(!server.replies.containsKey(request)&&NativeBridge.state(thread).getJSONArray("requests").length()==1,"Calendar write asks: "+action);
+            JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            JSONArray details=pending.getJSONArray("approvalDetails");
+            if(!action.equals("create"))check(pending.getString("reason").contains("#25")
+                    && details.getString(0).contains("Project check-in") && details.getString(0).contains("2026-12-08T08:00:00Z"),
+                    "Calendar approval shows current event and start time: "+action);
+            if(action.equals("respond"))check(details.getString(1).equals("Response: declined"),"RSVP approval shows response");
+            if(action.equals("create")||action.equals("update"))
+                check(details.getString(details.length()-1).equals("Description: Agenda notes"),"Calendar approval previews description: "+action);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+            check(!server.replies.get(request).getBoolean("success"),"Declined calendar write never executes");
+        }
+        for(String mode:new String[]{"ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",cloud));
+            JSONObject params=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            check(!server.replies.containsKey(request) && params.getString("reason").contains("Google Calendar")
+                    && params.getJSONArray("approvalDetails").getString(0).equals("person@example.org"),
+                    "FreeBusy approval names the destination and disclosed addresses in " + mode);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+            check(!server.replies.get(request).getBoolean("success") && PhoneNativeTools.executions.get()==before+6,
+                    "Declining FreeBusy keeps the addresses on-device");
+        }
+        int revoked=id++;
+        NativeBridge.request(server,call(revoked,thread,turn,"taku_phone.calendar",cloud));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        check(!server.replies.get(revoked).getBoolean("success") && PhoneNativeTools.executions.get()==before+6,
+                "A permission change to read-only blocks pending FreeBusy");
+
+        NativeBridge.setPhonePermission(thread,"full");
+        int accepted=id++;
+        NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.calendar",cloud));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,accepted);
+        awaitCleanup();
+        check(server.replies.get(accepted).getBoolean("success") && PhoneNativeTools.executions.get()==before+7,
+                "Per-call approval dispatches FreeBusy once");
+        complete(thread,turn);PhoneNativeTools.executions.set(before);
+    }
+
     public static void main(String[] unused) throws Exception {
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
@@ -360,6 +426,7 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
+            if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);
             JSONObject original=args(),event=call(1,THREAD,TURN,"confirm_action",original);
             NativeBridge.request(server,event);String first=key(THREAD);
