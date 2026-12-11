@@ -2804,21 +2804,13 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             for (Asking a : asking) a.item.put("waitReason", userReason(a.text, language));
         }
         if (items.isEmpty()) return new JSONArray();
-        Map<Integer, Set<String>> packages = new HashMap<>();
-        for (int display : displays) packages.putIfAbsent(display, new LinkedHashSet<>());
-        for (PhoneTasks.AppActivity activity : listedTasks(items, tasks::appActivities)) {
-            Set<String> onScreen = packages.get(activity.displayId());
-            if (onScreen != null && !activity.className().equals(
-                    "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity")) {
-                onScreen.add(activity.packageName());
-            }
-        }
+        Map<Integer, Set<String>> packages = taskPackages(listedTasks(items, tasks::appActivities));
         for (int i = 0; i < items.size(); i++) {
             JSONObject item = items.get(i);
             String kind = item.optString("subjectKind", SubjectKind.THREAD.name());
             item.put("mainThreadId", SubjectKind.THREAD.name().equals(kind)
                     ? mainSession(item.getString("threadId")) : item.getString("threadId"));
-            Set<String> onScreen = packages.get(displays.get(i));
+            Set<String> onScreen = packages.getOrDefault(displays.get(i), Set.of());
             item.put("packageName", onScreen.isEmpty() ? "" : onScreen.iterator().next());
             item.put("taskPackages", new JSONArray(onScreen));
         }
@@ -2973,9 +2965,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     app.put("waiting", app.getInt("waiting") + 1);
                 }
         }
-        Map<Integer, String> top = topApps(listedTasks(screens, tasks::list));
-        for (int i = 0; i < screens.size(); i++)
-            screens.get(i).put("topApp", top.getOrDefault(displays.get(i), ""));
+        // The same App workspaces/list reports as packageName, so the model and Home agree.
+        Map<Integer, Set<String>> packages = taskPackages(listedTasks(screens, tasks::appActivities));
+        for (int i = 0; i < screens.size(); i++) {
+            Set<String> onScreen = packages.getOrDefault(displays.get(i), Set.of());
+            screens.get(i).put("topApp", onScreen.isEmpty() ? "" : onScreen.iterator().next());
+        }
         return new JSONObject()
                 .put("you", session)
                 .put("maxScreens", max)
@@ -2991,6 +2986,19 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             apps.put(pkg, app.put("waiting", 0));
         }
         return app;
+    }
+
+    /**
+     * Each display's distinct App packages from its tasks' current base activities, top task
+     * first. A leftover Android dialog (permission prompt, installer, resolver, chooser) is no App.
+     */
+    private static Map<Integer, Set<String>> taskPackages(List<PhoneTasks.AppActivity> activities) {
+        Map<Integer, Set<String>> packages = new HashMap<>();
+        for (PhoneTasks.AppActivity activity : activities)
+            if (!PhoneTasks.SYSTEM_DIALOG_PACKAGES.contains(activity.packageName()))
+                packages.computeIfAbsent(activity.displayId(), display -> new LinkedHashSet<>())
+                        .add(activity.packageName());
+        return packages;
     }
 
     /** The App of each display's top task. */

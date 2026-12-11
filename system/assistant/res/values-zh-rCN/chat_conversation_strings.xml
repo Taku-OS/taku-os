@@ -4,6 +4,7 @@
     <string name="chat_collapse_activity">收起执行过程</string>
     <string name="chat_tool_device_info">读取设备信息</string>
     <string name="chat_tool_observe_background">查看后台画面</string>
+    <string name="chat_tool_inspect_ui">读取后台画面控件</string>
     <string name="chat_tool_open_app">打开应用</string>
     <string name="chat_tool_tap">点击后台画面</string>
     <string name="chat_tool_type_text">输入文字</string>

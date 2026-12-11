@@ -39,6 +39,8 @@ _taku_core_packages := \
     taku-device \
     taku-device-probe \
     phone-display \
+    taku-ui-inspect \
+    taku-display-host \
     taku-display-lock \
     taku-display-migrate \
     taku-runtime-start \

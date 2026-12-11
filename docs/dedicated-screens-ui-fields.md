@@ -54,6 +54,10 @@ Saving `blockedPackages` takes effect immediately. Queued requests containing di
 
 Ticket 11 device regression: `python3 system/assistant/tests/dedicated-screens/e2e/s8.py SERIAL`, covering production RPC ownership checks, list/conversation-state consistency, configuration, and screen-close release. `s5.py` verifies return-and-resume; `s7.py` injects restart/screen-process death. Default-screen full views/chat previews have separate visual checks; a component emulator lacking `taku_display` init service cannot count these as complete-ROM cold-boot acceptance.
 
+## Caller boundary
+
+The open-access `workspaces/list`, `workspaces/inspectUi`, `workspaces/configure`, and `workspaces/release` commands accept only root, system, ADB shell, and platform-signed components. Third-party apps receive `WORKSPACE_PERMISSION_DENIED` even with a `taku.root` grant; workspace leases are not bound to their UIDs. The Provider checks the original Binder caller before parsing the request or clearing its identity.
+
 ## Per-row fields
 
 | Field | New/existing | Meaning | Feed use |
@@ -61,7 +65,7 @@ Ticket 11 device regression: `python3 system/assistant/tests/dedicated-screens/e
 | `mainThreadId` | New | Main conversation owning the screen; equals `threadId` for its own screen. Nested subagents resolve to the topmost main conversation | Optionally group cards from one main conversation |
 | `taskTitle` | Existing, now populated | One-sentence purpose supplied by this conversation when requesting apps, such as “Book a table for two tomorrow evening on Dianping”; per-screen and updated on subsequent requests. Normally nonempty; existing `WorkspaceUi.taskLabel` reads it and falls back if empty | Task name |
 | `packageName` | Existing | First package in `taskPackages`, or an empty string when the list is empty. `WorkspaceUi.appLabel` resolves the display name | Current app |
-| `taskPackages` | Existing | Distinct packages of Android tasks' current base activities, with the focused visible task first when eligible. Includes apps behind the foreground app and omits tasks whose base activity is the Android permission prompt | Mark Home app icons that open an existing workspace |
+| `taskPackages` | Existing | Distinct packages of Android tasks' current base activities, with the focused visible task first when eligible. Includes apps behind the foreground app and omits tasks whose base activity is an Android permission prompt, package installer, resolver, or chooser | Mark Home app icons that open an existing workspace |
 | `status` | Existing, changed values | Conversation state on this screen, below | Task state |
 | `waitReason` | New | Waiting reason or `null`; `code` is machine-readable, `text` is a displayable localized short sentence (Chinese system → Chinese, otherwise English) | Waiting/error reason |
 | `threadId`, `screenKey`, `generation` | Existing | Occupying conversation plus screen identity/generation; all three required to open/take over/return the screen (`WorkspaceUi.preview`, `WorkspaceUi.detail`) | Background-screen entry |

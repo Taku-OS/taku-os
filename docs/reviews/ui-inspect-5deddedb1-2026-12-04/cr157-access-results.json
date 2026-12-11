@@ -1,0 +1,52 @@
+{
+  "review": "https://github.com/Taku-OS/taku-os/pull/157#pullrequestreview-6204400229",
+  "date": "2026-12-09",
+  "baseMain": "21e634ca9b0cfd5aaa45d127e7d0474af10bf4e7",
+  "device": "emulator-5594",
+  "image": "existing verified ARM64 Taku image; fresh isolated userdata",
+  "scope": "Component APK update and Binder permission boundary; not a new ROM or full UI-inspection acceptance",
+  "assistantApkSha256": "8b007d636577b237e912e44e5c558a52523a19ba8f3e63a4529e32eded0a8a7e",
+  "results": {
+    "device-setup": {
+      "passed": true,
+      "uid": 10204,
+      "rootGrant": {
+        "ok": true,
+        "allowed": true,
+        "by": "manual:grant"
+      }
+    },
+    "device-third-party": {
+      "passed": true,
+      "mode": "workspace",
+      "uid": 10204,
+      "checks": 5
+    },
+    "device-trusted": {
+      "passed": true,
+      "mode": "workspace-trusted",
+      "uid": 10171,
+      "checks": 6
+    },
+    "adbShellWorkspacesList": {
+      "ok": true,
+      "screens": 0
+    }
+  },
+  "agentUiPinAtPermissionTest": {
+    "version": "0.5.25",
+    "versionCode": 37,
+    "sourceCommit": "c06e968e1fcdcbfef665a4b83cb16e23f63f2b0c",
+    "check": "passed; unchanged from main"
+  },
+  "finalAgentUiPin": {
+    "path": "system/agent-app/out/TakuAgent.apk",
+    "sha256": "48400252f569902e81121551f4b9e2f477140ef5fb18c1739cea596c9c24d42f",
+    "bytes": 66130699,
+    "versionCode": 38,
+    "sourceCommit": "d9d3272aa6cc38e2c3746e45c9576bae3252c996",
+    "release": "https://github.com/Taku-OS/taku-os/releases/tag/agent-ui-0.5.26-code38-d9d3272aa",
+    "installation": "Success on emulator-5594",
+    "startup": "Status ok; chat landing page visually inspected; crash buffer empty"
+  }
+}
