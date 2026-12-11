@@ -7,7 +7,6 @@
     <uses-permission android:name="org.agentos.permission.PUBLISH_SURFACES"/>
     <application android:label="Taku Local Apps" android:allowBackup="false" android:usesCleartextTraffic="false">
         <provider android:name=".InstallProvider" android:authorities="org.agentos.localinstaller"
-            android:readPermission="org.agentos.permission.READ_LOCAL_APP_SIGNER"
-            android:permission="org.agentos.permission.INSTALL_LOCAL_APP" android:exported="true"/>
+            android:exported="true"/>
     </application>
 </manifest>

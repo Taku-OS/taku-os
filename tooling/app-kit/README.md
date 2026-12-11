@@ -60,12 +60,16 @@ The worker runs these ELF files from the read-only system partition with its exi
 
 ### Sign and install a local app
 
-Local app installation under `org.agentos.localapp.*` is reserved for the system Agent
-(`UID 1000`). Signing and updating these apps preserves private app data and requires
-approval for the exact APK. Root (UID 0) and ADB shell (UID 2000) cannot submit installs.
-`LocalAppCli` exits 1 with `INSTALL_STATUS=failed java.lang.SecurityException: Untrusted installer caller`.
-The framework rejects `pm install` for this namespace with exit 1 and
-`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`.
+Local app installation under `org.agentos.localapp.*` uses the same installer for root
+(UID 0), the system Agent (UID 1000), ADB shell (UID 2000), and platform-signed components.
+Each request still requires approval for the exact APK. Ordinary apps are denied with
+`SecurityException: Untrusted installer caller`; `LocalAppCli` exits 1 on rejection.
+Check access with `content call --uri content://org.agentos.localinstaller --method check`.
+Submit an aligned unsigned APK with
+`CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli /data/local/tmp/app.apk`.
+The framework rejects direct `pm install` for this namespace with exit 1 and
+`INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
+use the shared installer above to preserve signing, policy validation, and approval.
 
 Use a lowercase package under `org.agentos.localapp.` and target at least the current device SDK.
 The installer accepts standalone APKs with no permissions or with only INTERNET and ACCESS_NETWORK_STATE.

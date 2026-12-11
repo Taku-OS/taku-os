@@ -82,10 +82,10 @@ def main():
                       '--manifest', REMOTE + '/AndroidManifest.xml', '-o', output)
                 refuse(output, reason)
 
-            denied = subprocess.run([*adb, 'shell', 'su', '2000', 'content', 'call', '--uri',
-                                     'content://org.agentos.localinstaller', '--method', 'begin'],
-                                    capture_output=True, text=True, timeout=15)
-            assert 'Permission Denial' in denied.stdout + denied.stderr or 'Untrusted installer caller' in denied.stdout + denied.stderr
+            for uid in ('0', '1000', '2000'):
+                ready = shell('su', uid, 'content', 'call', '--uri',
+                              'content://org.agentos.localinstaller', '--method', 'check')
+                assert 'ready=true' in ready, ready
             reject_manifest('namespace', package='org.agentos.outside')
             reject_manifest('Target SDK', sdk=35)
             for permission in ('REQUEST_INSTALL_PACKAGES', 'SYSTEM_ALERT_WINDOW', 'BIND_ACCESSIBILITY_SERVICE',
@@ -93,7 +93,7 @@ def main():
                                'WRITE_SETTINGS', 'QUERY_ALL_PACKAGES', 'CAMERA', 'INSTALL_PACKAGES'):
                 reject_manifest('allowlist', extra=f'<uses-permission android:name="android.permission.{permission}"/>')
             refuse(shell('pm', 'path', 'org.agentos.surfaces').removeprefix('package:'), 'Expected an unsigned build')
-            print('Rejected shell, foreign namespace, older SDK, 11 prohibited permissions and pre-signed input.', flush=True)
+            print('Accepted trusted shell; rejected foreign namespace, older SDK, 11 prohibited permissions and pre-signed input.', flush=True)
 
             def build(version, label, replace=False):
                 manifest(version)

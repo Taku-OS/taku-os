@@ -27,10 +27,11 @@ public final class ApkPolicyTest {
 
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(args[0]);
-        ApkPolicy.checkCaller(android.os.Process.SYSTEM_UID);
-        for (int uid : List.of(0, 2000, 10000, 10001, 101000)) {
+        for (int uid : List.of(0, 1000, 2000)) ApkPolicy.checkCaller(uid, false);
+        ApkPolicy.checkCaller(10001, true);
+        for (int uid : List.of(10000, 10001, 101000)) {
             try {
-                ApkPolicy.checkCaller(uid);
+                ApkPolicy.checkCaller(uid, false);
                 throw new AssertionError("Accepted UID " + uid);
             } catch (SecurityException expected) {
                 if (!"Untrusted installer caller".equals(expected.getMessage())) throw expected;

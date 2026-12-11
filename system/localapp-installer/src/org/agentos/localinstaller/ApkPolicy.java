@@ -39,8 +39,9 @@ final class ApkPolicy {
         if (!condition) throw new SecurityException(message);
     }
 
-    static void checkCaller(int uid) {
-        require(uid == android.os.Process.SYSTEM_UID, "Untrusted installer caller");
+    static void checkCaller(int uid, boolean platformSigned) {
+        require(uid == 0 || uid == android.os.Process.SYSTEM_UID || uid == android.os.Process.SHELL_UID
+                || platformSigned, "Untrusted installer caller");
     }
 
     static void checkName(String name) {

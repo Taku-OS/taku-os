@@ -26,7 +26,9 @@ public final class LocalAppCli {
         final Object manager = ActivityManager.class.getMethod("getService").invoke(null);
         final Method call = Class.forName("android.content.IContentProvider").getMethod("call",
                 AttributionSource.class, String.class, String.class, String.class, Bundle.class);
-        final AttributionSource identity = new AttributionSource.Builder(android.os.Process.myUid()).setPackageName("android").build();
+        final AttributionSource identity = new AttributionSource.Builder(android.os.Process.myUid())
+                .setPackageName(android.os.Process.myUid() == 1000 ? "android"
+                        : android.os.Process.myUid() == 2000 ? "com.android.shell" : null).build();
         final Object provider;
         Provider() throws Exception {
             Object holder = managerType.getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
@@ -45,7 +47,8 @@ public final class LocalAppCli {
 
     private static int submit(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("Pass one aligned, unsigned APK");
-        if (android.os.Process.myUid() != android.os.Process.SYSTEM_UID) {
+        int uid = android.os.Process.myUid();
+        if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID) {
             throw new SecurityException("Untrusted installer caller");
         }
         Looper.prepareMainLooper();

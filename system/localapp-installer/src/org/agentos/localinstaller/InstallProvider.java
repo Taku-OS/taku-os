@@ -47,13 +47,18 @@ public final class InstallProvider extends ContentProvider {
         return true;
     }
 
+    private void checkCaller(int uid) {
+        ApkPolicy.checkCaller(uid, getContext().getPackageManager().checkSignatures(
+                android.os.Process.SYSTEM_UID, uid) == PackageManager.SIGNATURE_MATCH);
+    }
+
     private File staging() {
         return new File(getContext().getNoBackupFilesDir(), "staging");
     }
 
     @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
         int uid = Binder.getCallingUid();
-        ApkPolicy.checkCaller(uid);
+        checkCaller(uid);
         if ("check".equals(method)) {
             Bundle result = new Bundle();
             result.putBoolean("ready", true);
@@ -285,7 +290,7 @@ public final class InstallProvider extends ContentProvider {
 
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
         if (!uri.equals(Uri.parse("content://org.agentos.localinstaller/signer"))) throw new UnsupportedOperationException();
-        getContext().enforceCallingOrSelfPermission("org.agentos.permission.READ_LOCAL_APP_SIGNER", "Signature permission required");
+        checkCaller(Binder.getCallingUid());
         try {
             var cursor = new android.database.MatrixCursor(new String[]{"certificate"});
             cursor.addRow(new Object[]{DeviceIdentity.publicCertificate()});
