@@ -56,17 +56,26 @@ final class AudioConfigBridge {
  private static final Set<String> DICTATION_LANGUAGES=Set.of("system","zh-CN","en-US");
  /** Raw saved scope map for the audio host; absent means defaults, a wrong shape is forwarded intact. */
  private static Object dictation(JSONObject settings){return settings.has("dictation")?settings.opt("dictation"):new JSONObject();}
- private static JSONObject dictationProfile(JSONObject request)throws Exception {
-  Object primary=request.opt("primaryProfileId");
-  if(!DICTATION_SCOPE.equals(request.optString("scope"))||!(primary instanceof String)||!DICTATION_PROFILES.contains(primary))
-   throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available home dictation backend and settings scope");
-  Object rawFallback=request.opt("fallbackProfileId");
+ private static final List<String> DICTATION_FIELDS=List.of("primaryProfileId","fallbackProfileId","language");
+ /** A complete, valid dictation block (the saved shape), before the fal credential check. */
+ private static boolean validDictation(JSONObject value){
+  if(value.length()!=DICTATION_FIELDS.size()||!DICTATION_FIELDS.stream().allMatch(value::has))return false;
+  Object primary=value.opt("primaryProfileId"),fallback=value.opt("fallbackProfileId"),language=value.opt("language");
+  return primary instanceof String&&DICTATION_PROFILES.contains(primary)
+   &&(JSONObject.NULL.equals(fallback)||fallback instanceof String&&DICTATION_PROFILES.contains(fallback)&&!fallback.equals(primary))
+   &&language instanceof String&&DICTATION_LANGUAGES.contains(language);
+ }
+ private static JSONObject dictationProfile(JSONObject value)throws Exception {
+  Object primary=value.opt("primaryProfileId");
+  if(!(primary instanceof String)||!DICTATION_PROFILES.contains(primary))
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available home dictation backend");
+  Object rawFallback=value.opt("fallbackProfileId");
   if(!(rawFallback instanceof String)&&!JSONObject.NULL.equals(rawFallback))
    throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available fallback backend");
   String fallback=rawFallback instanceof String?(String)rawFallback:null;
   if(fallback!=null&&(!DICTATION_PROFILES.contains(fallback)||fallback.equals(primary)))
    throw new AudioConfigFailure("INVALID_ARGUMENT","The fallback backend must differ from the primary backend");
-  Object language=request.opt("language");
+  Object language=value.opt("language");
   if(!(language instanceof String)||!DICTATION_LANGUAGES.contains(language))
    throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available recognition language");
   if("fal-whisper".equals(primary)||"fal-whisper".equals(fallback)) {
@@ -75,10 +84,31 @@ final class AudioConfigBridge {
   }
   return new JSONObject().put("primaryProfileId",primary).put("fallbackProfileId",fallback==null?JSONObject.NULL:fallback).put("language",language);
  }
- /** Same root monitor as reading writes; BYOK reads stay unsynchronized so no lock order reverses. */
+ /**
+  * The fields a request names replace the saved ones; the others stay as saved (the defaults when
+  * nothing is saved). A page still showing an old value therefore cannot write it back when the
+  * user changes a different field. Choosing the saved fallback as primary clears the fallback, as
+  * the settings page always did. A saved block that cannot be read is only replaced by a request
+  * naming every field.
+  */
+ private static JSONObject mergeDictation(Object saved,JSONObject request)throws Exception {
+  JSONObject base;
+  if(DICTATION_FIELDS.stream().allMatch(request::has))base=new JSONObject();
+  else if(saved==null)base=new JSONObject().put("primaryProfileId","zipformer").put("fallbackProfileId",JSONObject.NULL).put("language","system");
+  else if(saved instanceof JSONObject&&validDictation((JSONObject)saved))base=(JSONObject)saved;
+  else throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");
+  JSONObject merged=new JSONObject();
+  for(String field:DICTATION_FIELDS)merged.put(field,request.has(field)?request.opt(field):base.opt(field));
+  if(request.has("primaryProfileId")&&!request.has("fallbackProfileId")&&merged.opt("primaryProfileId").equals(merged.opt("fallbackProfileId")))
+   merged.put("fallbackProfileId",JSONObject.NULL);
+  return dictationProfile(merged);
+ }
+ /** Same root monitor as reading writes, so the merge reads the block it replaces. */
  private static synchronized void writeDictation(JSONObject request,boolean reset)throws Exception {
   if(!DICTATION_SCOPE.equals(request.optString("scope")))
    throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available home dictation settings scope");
+  if(!reset&&DICTATION_FIELDS.stream().noneMatch(request::has))
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Select a home dictation backend or language");
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
@@ -91,29 +121,53 @@ final class AudioConfigBridge {
   if(reset) {
    if(!dictation.has(DICTATION_SCOPE))return;
    dictation.remove(DICTATION_SCOPE);
-  } else dictation.put(DICTATION_SCOPE,dictationProfile(request));
+  } else {
+   Object saved=existing instanceof JSONObject?dictation.opt(DICTATION_SCOPE):existing;
+   dictation.put(DICTATION_SCOPE,mergeDictation(saved,request));
+  }
   current.put("dictation",dictation);
   current.put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
- private static JSONObject readingProfile(JSONObject request,boolean reset)throws Exception {
-  String language=request.getString("language");
-  if(!Set.of("zh-CN","en-US").contains(language))throw new IOException("Select an available language");
-  if(reset)return null;
-  String voice=request.getString("voiceId");double speed=request.getDouble("speed");
-  if(!voice.matches(java.util.regex.Pattern.quote(language)+"-local-[0-9]{1,3}")||!Double.isFinite(speed)||speed<.5||speed>2)throw new IOException("Select an available voice and speed");
-  return new JSONObject().put("voiceId",voice).put("speed",speed);
+ /** First voice per language in the engine's VoiceCatalog, which the settings page shows when none is saved. */
+ private static final Map<String,String> DEFAULT_VOICES=Map.of("zh-CN","zh-CN-local-3","en-US","en-US-local-0");
+ private static JSONObject readingProfile(String language,Object voice,Object speed)throws Exception {
+  double value=speed instanceof Number?((Number)speed).doubleValue():Double.NaN;
+  if(!(voice instanceof String)||!((String)voice).matches(java.util.regex.Pattern.quote(language)+"-local-[0-9]{1,3}")||!Double.isFinite(value)||value<.5||value>2)
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available reading language, voice, and speed");
+  return new JSONObject().put("voiceId",voice).put("speed",value);
  }
- private static synchronized void writeReading(String language,JSONObject profile)throws Exception {
-  JSONObject current=audioSettings();
-  if(profile==null)current.getJSONObject("profiles").remove(language);
-  else current.getJSONObject("profiles").put(language,profile);
+ /**
+  * Writes the voice and/or speed a request names over the saved profile for that language (the
+  * defaults when none is saved), so a page still showing an old voice cannot write it back when
+  * only the speed changed, and the reverse. A saved profile that cannot be read is only replaced
+  * by a request naming both.
+  */
+ private static synchronized void writeReading(JSONObject request,boolean reset)throws Exception {
+  Object rawLanguage=request.opt("language");
+  if(!(rawLanguage instanceof String)||!DEFAULT_VOICES.containsKey(rawLanguage))
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available reading language, voice, and speed");
+  String language=(String)rawLanguage;
+  boolean voice=request.has("voiceId"),speed=request.has("speed");
+  if(!reset&&!voice&&!speed)throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available reading language, voice, and speed");
+  JSONObject current=audioSettings(),profiles=current.getJSONObject("profiles");
+  if(reset)profiles.remove(language);
+  else {
+   JSONObject base;
+   if(voice&&speed)base=new JSONObject();
+   else if(!profiles.has(language))base=new JSONObject().put("voiceId",DEFAULT_VOICES.get(language)).put("speed",1.0);
+   else {
+    Object saved=profiles.opt(language);
+    try {base=readingProfile(language,((JSONObject)saved).opt("voiceId"),((JSONObject)saved).opt("speed"));}
+    catch(ClassCastException|AudioConfigFailure unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+   }
+   profiles.put(language,readingProfile(language,voice?request.opt("voiceId"):base.opt("voiceId"),speed?request.opt("speed"):base.opt("speed")));
+  }
   current.put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
  private static JSONObject configureReading(JSONObject request)throws Exception {
-  JSONObject profile=readingProfile(request,request.optString("op").equals("resetReading"));
-  writeReading(request.getString("language"),profile);return snapshot();
+  writeReading(request,request.optString("op").equals("resetReading"));return snapshot();
  }
  private static JSONObject liveSettings(JSONObject audio,JSONObject fal)throws Exception {
   Object profileId=audio.has("liveProfileId")?audio.opt("liveProfileId"):DEFAULT_LIVE_PROFILE;
@@ -159,12 +213,7 @@ final class AudioConfigBridge {
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
     case "setAudioEnabled":SystemAi.control(new JSONObject().put("action","configure").put("patch",new JSONObject().put("audioEnabled",request.getBoolean("enabled"))));break;
-    case "configureReading","resetReading":{
-     JSONObject profile;
-     try{profile=readingProfile(request,action.equals("resetReading"));}
-     catch(IOException|JSONException invalid){throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available reading language, voice, and speed");}
-     writeReading(request.getString("language"),profile);break;
-    }
+    case "configureReading","resetReading":writeReading(request,action.equals("resetReading"));break;
     case "configureDictation":writeDictation(request,false);break;
     case "resetDictation":writeDictation(request,true);break;
    }
@@ -175,6 +224,12 @@ final class AudioConfigBridge {
  private static String settingsAction(JSONObject request)throws Exception {
   if(!"settings".equals(request.opt("op"))||!(request.opt("action") instanceof String))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   String action=request.getString("action");
+  // Configure requests name the fields they change; the rest keep their saved values.
+  Set<String> optional=switch(action){
+   case "configureReading"->Set.of("voiceId","speed");
+   case "configureDictation"->Set.of("primaryProfileId","fallbackProfileId","language");
+   default->Set.of();
+  };
   Set<String> fields=switch(action){
    case "read","removeFalKey","removeLiveKey"->Set.of("op","action");
    case "saveFalKey","saveLiveKey"->Set.of("op","action","key");
@@ -187,9 +242,11 @@ final class AudioConfigBridge {
    case "resetDictation"->Set.of("op","action","scope");
    default->throw new AudioConfigFailure("UNSUPPORTED_OPERATION","Voice settings operation is unavailable");
   };
-  if(request.length()!=fields.size())throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(Iterator<String> keys=request.keys();keys.hasNext();)if(!fields.contains(keys.next()))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+  for(String field:fields)if(!optional.contains(field)&&!request.has(field))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+  if(!optional.isEmpty()&&optional.stream().noneMatch(request::has))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(String field:fields){
+   if(!request.has(field))continue;
    Object value=request.opt(field);
    boolean valid=field.equals("enabled")?value instanceof Boolean
     :field.equals("speed")?value instanceof Number&&Double.isFinite(((Number)value).doubleValue())

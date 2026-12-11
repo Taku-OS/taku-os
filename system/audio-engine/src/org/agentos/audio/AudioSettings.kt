@@ -71,14 +71,24 @@ internal sealed class AudioSettingsCommand {
     object RemoveLiveKey : AudioSettingsCommand() { override val isCredential get() = true }
     data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
-    data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
+    /** Writes only the fields that are set; the rest keep their saved values. At least one is set. */
+    data class ConfigureReading(val language: String, val voiceId: String? = null, val speed: Double? = null) : AudioSettingsCommand() {
+        init { require(voiceId != null || speed != null) }
+    }
     data class ResetReading(val language: String) : AudioSettingsCommand()
+    /**
+     * Writes only the fields that are set; the rest keep their saved values. [fallback] wraps the
+     * fallback so "no fallback" (a null profile) differs from "unchanged" (no wrapper).
+     */
     data class ConfigureDictation(
         val scope: String,
-        val primaryProfileId: String,
-        val fallbackProfileId: String?,
-        val language: String
-    ) : AudioSettingsCommand()
+        val primaryProfileId: String? = null,
+        val fallback: DictationFallback? = null,
+        val language: String? = null
+    ) : AudioSettingsCommand() {
+        init { require(primaryProfileId != null || fallback != null || language != null) }
+    }
+    data class DictationFallback(val profileId: String?)
     data class ResetDictation(val scope: String) : AudioSettingsCommand()
 }
 
@@ -104,7 +114,15 @@ internal object AudioSettings {
                 "resetDictation" -> setOf("action", "scope")
                 else -> throw failure("UNSUPPORTED_OPERATION")
             }
-            if (request.keys().asSequence().toSet() != fields) invalid()
+            // Configure actions name only the fields they change, at least one of them.
+            val optional = when (action) {
+                "configureReading" -> setOf("voiceId", "speed")
+                "configureDictation" -> setOf("primaryProfileId", "fallbackProfileId", "language")
+                else -> emptySet()
+            }
+            val keys = request.keys().asSequence().toSet()
+            if (!fields.containsAll(keys) || !keys.containsAll(fields - optional)) invalid()
+            if (optional.isNotEmpty() && keys.none { it in optional }) invalid()
             return when (action) {
                 "read" -> AudioSettingsCommand.Read
                 "saveFalKey" -> AudioSettingsCommand.SaveFalKey(string(request, "key"))
@@ -115,14 +133,23 @@ internal object AudioSettings {
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "configureReading" -> {
-                    val speed = (request.opt("speed") as? Number)?.toDouble() ?: invalid()
-                    if (!speed.isFinite()) invalid()
-                    AudioSettingsCommand.ConfigureReading(string(request, "language"), string(request, "voiceId"), speed)
+                    val speed = if (request.has("speed")) (request.opt("speed") as? Number)?.toDouble() ?: invalid() else null
+                    if (speed?.isFinite() == false) invalid()
+                    AudioSettingsCommand.ConfigureReading(
+                        string(request, "language"), if (request.has("voiceId")) string(request, "voiceId") else null, speed
+                    )
                 }
                 "configureDictation" -> {
-                    val fallback = if (request.isNull("fallbackProfileId")) null else string(request, "fallbackProfileId")
+                    val fallback = when {
+                        !request.has("fallbackProfileId") -> null
+                        request.isNull("fallbackProfileId") -> AudioSettingsCommand.DictationFallback(null)
+                        else -> AudioSettingsCommand.DictationFallback(string(request, "fallbackProfileId"))
+                    }
                     AudioSettingsCommand.ConfigureDictation(
-                        string(request, "scope"), string(request, "primaryProfileId"), fallback, string(request, "language")
+                        string(request, "scope"),
+                        if (request.has("primaryProfileId")) string(request, "primaryProfileId") else null,
+                        fallback,
+                        if (request.has("language")) string(request, "language") else null
                     )
                 }
                 "resetDictation" -> AudioSettingsCommand.ResetDictation(string(request, "scope"))
@@ -168,12 +195,18 @@ internal object AudioSettings {
             AudioSettingsCommand.RemoveLiveKey -> put("action", "removeLiveKey")
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
-            is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
-                .put("voiceId", command.voiceId).put("speed", command.speed)
+            is AudioSettingsCommand.ConfigureReading -> {
+                put("action", "configureReading").put("language", command.language)
+                command.voiceId?.let { put("voiceId", it) }
+                command.speed?.let { put("speed", it) }
+            }
             is AudioSettingsCommand.ResetReading -> put("action", "resetReading").put("language", command.language)
-            is AudioSettingsCommand.ConfigureDictation -> put("action", "configureDictation")
-                .put("scope", command.scope).put("primaryProfileId", command.primaryProfileId)
-                .put("fallbackProfileId", command.fallbackProfileId ?: JSONObject.NULL).put("language", command.language)
+            is AudioSettingsCommand.ConfigureDictation -> {
+                put("action", "configureDictation").put("scope", command.scope)
+                command.primaryProfileId?.let { put("primaryProfileId", it) }
+                command.fallback?.let { put("fallbackProfileId", it.profileId ?: JSONObject.NULL) }
+                command.language?.let { put("language", it) }
+            }
             is AudioSettingsCommand.ResetDictation -> put("action", "resetDictation").put("scope", command.scope)
         }
     }

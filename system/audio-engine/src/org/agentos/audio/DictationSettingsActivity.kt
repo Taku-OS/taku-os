@@ -249,8 +249,8 @@ class DictationSettingsActivity : Activity() {
     private fun selectPrimary(profileId: String) {
         val view = snapshot?.dictation ?: return
         if (busy || failure != null || profileId == view.primaryProfileId) return
-        val fallback = view.fallbackProfileId?.takeIf { it != profileId }
-        request(AudioSettingsCommand.ConfigureDictation(DICTATION_SCOPE, profileId, fallback, view.language ?: "system"))
+        // The root clears a saved fallback equal to the new primary.
+        configure(view, primary = profileId)
     }
 
     private fun selectFallback(profileId: String?) {
@@ -259,15 +259,36 @@ class DictationSettingsActivity : Activity() {
         val primary = view.primaryProfileId ?: "zipformer"
         val fallback = profileId?.takeIf { it != primary }
         if (fallback == view.fallbackProfileId && view.primaryProfileId != null && view.language != null) return
-        request(AudioSettingsCommand.ConfigureDictation(DICTATION_SCOPE, primary, fallback, view.language ?: "system"))
+        configure(view, fallback = AudioSettingsCommand.DictationFallback(fallback))
     }
 
     private fun selectLanguage(language: String) {
         val view = snapshot?.dictation ?: return
         if (busy || failure != null || language == view.language) return
-        request(AudioSettingsCommand.ConfigureDictation(
-            DICTATION_SCOPE, view.primaryProfileId ?: "zipformer", view.fallbackProfileId, language
-        ))
+        configure(view, language = language)
+    }
+
+    /**
+     * Sends only the field the user changed, so values this page shows but another page or the Agent
+     * has since changed are not written back. A saved block that cannot be read (no primary or
+     * language shown) can only be replaced whole, so then every field is sent, defaults filling the rest.
+     */
+    private fun configure(
+        view: DictationSettingsView,
+        primary: String? = null,
+        fallback: AudioSettingsCommand.DictationFallback? = null,
+        language: String? = null
+    ) {
+        val command = if (view.primaryProfileId != null && view.language != null) {
+            AudioSettingsCommand.ConfigureDictation(DICTATION_SCOPE, primary, fallback, language)
+        } else {
+            val profile = primary ?: "zipformer"
+            AudioSettingsCommand.ConfigureDictation(
+                DICTATION_SCOPE, profile,
+                AudioSettingsCommand.DictationFallback(fallback?.profileId?.takeIf { it != profile }), language ?: "system"
+            )
+        }
+        request(command)
     }
 
     private fun editKey() {

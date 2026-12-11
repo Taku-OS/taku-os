@@ -164,6 +164,12 @@ jobs:
             out/development-signing/platform.x509.pem
           key: pinned-aosp-test-keys-${{ hashFiles('scripts/aosp-test-keys.py') }}
       - run: bash system/plugins/build-android.sh
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: out/ime-replies-host/json-20240303.jar
+          key: pinned-json-20240303-3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+      - name: Audio settings config bridge (host)
+        run: bash system/assistant/test-audio-config-host.sh
       - name: Verify packaged DEX and development APK
         run: |
           unzip -l system/plugins/out/taku-godmode-host.jar | grep 'classes.dex'

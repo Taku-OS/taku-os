@@ -145,7 +145,7 @@ Root stores preferences only. Audio Engine's shared resolver supplies language/b
 
 When old files lack this block, return explicit defaults without modifying the file or revision. A corrupt block returns SETTINGS_UNREADABLE rather than presenting restored defaults. If the entire file is unreadable, do not overwrite existing reading data to repair new fields.
 
-configureDictation validates/saves a complete configuration atomically using existing root audio write serialization and atomic-save paths. It shares a write lock/single writer with configureReading to prevent competing read-modify-write overwrites. On success, update audioRevision and broadcast a complete snapshot. Failure writes no fields.
+configureDictation merges the named fields over the saved configuration, then validates/saves the complete result atomically using existing root audio write serialization and atomic-save paths. It shares a write lock/single writer with configureReading to prevent competing read-modify-write overwrites. On success, update audioRevision and broadcast a complete snapshot. Failure writes no fields.
 
 Selecting cloud primary/fallback requires an already configured, readable fal key. Saving does not validate it online. Deleting a key does not silently change preferences; later sessions report actual failures or apply explicitly configured startup fallback rules.
 
@@ -184,7 +184,7 @@ New snapshot excerpt follows. Complete results retain existing enabled, audioEna
 
 resolvedLanguage is null with UNSUPPORTED_LANGUAGE when the system language cannot map. isDefault means no saved configuration for this scope, not merely values equal to defaults. Corrupt configuration returns a scoped error without fabricated saved values.
 
-configureDictation requires scope and all three configuration fields. Only assistant-entry scope is supported this cycle. primaryProfileId accepts zipformer or fal-whisper. fallbackProfileId accepts null or the other backend. language accepts system, zh-CN, or en-US.
+configureDictation requires scope and at least one of the three configuration fields; omitted fields keep their saved values (defaults when none is saved), and a saved block that cannot be read is replaced only by a request naming all three. Only assistant-entry scope is supported this cycle. primaryProfileId accepts zipformer or fal-whisper. fallbackProfileId accepts null or the other backend. language accepts system, zh-CN, or en-US.
 
 Unknown fields, incorrect types, unsupported scope, or identical primary/fallback return INVALID_ARGUMENT. Missing cloud keys return PROVIDER_NOT_CONFIGURED. Unreadable storage or failed writes return structured settings errors and preserve original configuration. Existing provider `ok/result` and `ok/code/message` envelopes remain.
 
