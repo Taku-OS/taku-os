@@ -16,19 +16,28 @@ interruption, approval waiting and changing turns also suppress the capsule auto
 The marker affects presentation only; it never starts a build or changes task execution.
 If the current UI session is unavailable, continue the actual work without inventing a status.
 
-When the user asks to build an ordering app from a menu, follow
-[the Menu Scan workflow](references/menu-scan.md). A request such as "Build an app for me"
-also qualifies when the current turn supplies a readable menu as its source and the user gives
-no other purpose. Use the ROM menu template for both Menu Scan and manually attached menu photos.
-The on-device compiler and signing tools must be provisioned separately. Use the photo and any
-available OCR rows for content and estimate serving nutrition.
-After the toolchain preflight, start the source lookup as soon as the branch and dish names
-are confirmed. Prepare the dish details while the lookup is running if the tool returns a session.
+Prefer an available lightweight Web or Mini-App shell for menus, forms and other small utilities.
+A content update can appear in seconds without recompiling Java. For the React app-kit host,
+check that the host, esbuild and API service are installed, then use the generation contract
+and seed interfaces. Keep UI and Agent calls on the same business API.
 
-For requests outside the Menu Scan workflow, choose based on the task:
-- Lightweight utility or interactive page: when the React app-kit host, esbuild and API service are actually installed, write real JSX and business code. Read the kit's generation-contract.txt and relevant seed interfaces before using them. UI and Agent calls share the business API.
-- Native Android components or standalone native APK: use the prepared on-device Java toolchain. Read [native.md](references/native.md) for its invocation and acceptance boundary.
-- Doric and HapJS are historical alternatives. Use them only when the required host/toolchain is present and they suit the user request; do not imply that they ship with every Taku image.
+For a scanned or manually attached menu photo, follow [the Menu Scan workflow](references/menu-scan.md).
+A request such as "Build an app for me" qualifies when the turn includes a readable menu and
+the user gives no other purpose. Use the photo and any OCR rows. Choose the fixed native
+template when the requested experience needs a standalone APK or the native Chat launch action.
+If no lightweight shell is available, use the native menu template when the user has not
+ruled out a native app and on-device compilation and signing are ready. If either condition
+fails, show the menu in Chat and update the total as the user chooses dishes.
+Check `capabilities.nativeCompilerPrepared` and run the template's preflight in the build
+shell before native source lookup or input preparation. A hardened worker cannot execute
+the downloaded tools. Use the available shell or Chat route when native setup is unavailable.
+After preflight succeeds, start source lookup once the branch and dishes are confirmed
+and prepare dish details in parallel.
+
+For other native Android components and platform APIs, read [native.md](references/native.md).
+For an explicitly requested development setup, its installer tests native execution before downloading. APK signing requires the device's separate identity.
+Doric and HapJS are historical alternatives. Use them only when their host is installed
+and suits the request.
 
 Keep source, app data and build artifacts in the selected application's directory. Generate
 project-specific business logic for general app development. Preserve existing application data
