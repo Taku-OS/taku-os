@@ -13,6 +13,7 @@ bash system/plugins/build-host.sh "$tmp/build"
 python3 system/plugins/tests/runtime-pack-test.py "$JAVA_HOME/bin/java" "$tmp/build/taku-godmode-host.jar"
 bash system/plugins/tests/taku-adb-test.sh
 python3 system/plugins/tests/hello-world-test.py
+python3 system/plugins/tests/focus-mode-test.py
 python3 system/plugins/tests/service-ready-test.py
 python3 system/plugins/tests/cli-integration.py "$tmp/build"
 python3 system/plugins/tests/rea-provision-test.py
