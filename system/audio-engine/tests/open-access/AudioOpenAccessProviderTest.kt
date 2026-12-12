@@ -341,4 +341,22 @@ fun main() {
         check(preview(2000, arg, extras).getString("code") == "INVALID_ARGUMENT") { "malformed preview $arg" }
     check(malformed.released && LiveViewfinder.attached.size == attachedBefore && LiveViewfinder.detached == 1) { "malformed calls never reach the viewfinder" }
     println("PASS AudioOpenAccessProviderTest: preview attach/detach limited to CLI and platform callers; camera-off and malformed calls refused")
+
+    fun astra(uid: Int, action: String): JSONObject {
+        Binder.caller = uid
+        return JSONObject(provider.call("astra", action, null).getString("result")!!)
+    }
+    permissions.allowed = false
+    check(astra(thirdParty, "read").getString("code") == "PERMISSION_DENIED")
+    permissions.allowed = true
+    check(astra(thirdParty, "read").getBoolean("ok"))
+    for (action in listOf("enable", "remove", "disable"))
+        check(astra(thirdParty, action).getString("code") == "PERMISSION_DENIED")
+    val path = android.net.Uri.parse("content://org.agentos.audio.open-access/astra/key")
+    check(runCatching { provider.openFile(path, "w") }.exceptionOrNull() is SecurityException)
+    for (uid in listOf(0, 1000, 2000, platform)) {
+        check(astra(uid, "enable").getJSONObject("result").getBoolean("enabled"))
+        provider.openFile(path, "w")
+    }
+    println("PASS Astra controls and key import are trusted-only, state follows taku.control")
 }

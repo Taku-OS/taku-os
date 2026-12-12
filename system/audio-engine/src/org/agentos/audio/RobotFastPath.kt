@@ -169,6 +169,9 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     private var closed = false
     private var linkCode = ""
     private var lastState: JSONObject? = null
+    /** Reuse the heartbeat snapshot; no new poll or credential lookup on the live worker. */
+    fun telemetry(): JSONObject? = RobotProtocol.telemetry(synchronized(lock) { lastState })
+    fun stopGeneration(): Long = synchronized(lock) { own.generation }
     private var epoch: Long? = null
     private var epochAt = 0L
     private var held = false
@@ -502,7 +505,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
     // --- Tool calls (driver worker) ---
 
     /** A `robot_*` call from the model on connection [generation]. Never blocks: the work runs on [runner]. */
-    fun toolCall(generation: Long, callId: String, name: String, arguments: String) {
+    fun toolCall(generation: Long, callId: String, name: String, arguments: String, fence: Long? = null) {
         guard.toolCalled(stop = name == RobotProtocol.STOP)
         if(name == RobotProtocol.STOP) { stopCall(generation, callId); return }
         fun refuse(code: String, error: String, detail: String = "") =
@@ -510,7 +513,7 @@ internal class RobotFastPath(private val mode: RobotMode, private val supervised
         if(name !in RobotProtocol.TOOLS) { refuse(RobotCodes.REJECTED, "unknown_tool"); return }
         val given = runCatching { JSONObject(arguments.ifBlank { "{}" }) }.getOrNull() ?: run { refuse(RobotCodes.REJECTED, "invalid_json"); return }
         val (shut, user, stamped) = synchronized(lock) { Triple(closed, if(!latched) null else if(latchedAtRobot) RobotProtocol.STOPPED_AT_ROBOT else RobotProtocol.STOPPED_BY_USER,
-            seen[callId] ?: own.generation) }
+            seen[callId] ?: fence ?: own.generation) }
         if(shut) { refuse(RobotCodes.DISABLED, ""); return }
         // The user stopped the robot, or it was stopped at the robot: nothing moves, a fallen robot included, until the user speaks again.
         if(user != null) { refuse(RobotCodes.STOPPED, user); return }

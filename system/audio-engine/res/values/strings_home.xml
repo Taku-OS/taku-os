@@ -140,4 +140,10 @@
  <string name="audio_wake_state_rearm_channel">Wake word reminders</string>
  <string name="audio_wake_state_rearm_title">Hey Taku is off after restart</string>
  <string name="audio_wake_state_rearm_text">Tap to turn wake word listening back on</string>
+    <string name="astra_label">Plan with Astra</string>
+    <string name="astra_summary">In Gemini robot sessions, share transcripts, camera frames, robot state and tool activity with OpenAI for planning. Enable before starting Live. Saving a key turns sharing off.</string>
+    <string name="astra_add">Add OpenAI key</string>
+    <string name="astra_replace">Replace OpenAI key</string>
+    <string name="astra_remove">Remove OpenAI key</string>
+    <string name="astra_hint">OpenAI API key (sk-…)</string>
 </resources>

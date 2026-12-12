@@ -90,6 +90,66 @@ private const val WALK = """{"intent":"drive","distance_cm":50}"""
  * fakes; nothing here proves how the real provider reacts.
  */
 fun main() {
+  AstraSettings.on = true
+  try {
+    val r = rig()
+    val brain = SharedRobotBrain.current
+    val setup = r.driver.setup()
+    check(brain.config == setup.toString() && setup.getString("model") == "models/gemini-4-live")
+    check("custom" !in setup.toString())
+    val state = JSONObject("""{"imu":{"roll_deg":3,"yaw_deg":22},"odom":{"x_cm":4},"joints_19":{"head":2},"truth":"hidden"}""")
+    r.driver.bridge().get("fast")!!.set("lastState", state)
+    r.picture()
+    val sensors = brain.events.single { it.first == "state" }.second
+    check("roll_deg" in sensors && "x_cm" in sensors && "head" in sensors && "yaw_deg" !in sensors && "truth" !in sensors)
+    check(sensors in r.driver.seeds())
+    check(brain.frames.single().contentEquals(ByteArray(600) { 7 }))
+    r.driver.heard("go forward and then turn right")
+    check(brain.events.contains("user" to "go forward and then turn right"))
+    val old = SharedRobotBrain.Proposal(brain.revision, "astra-stale", RobotProtocol.EXECUTE_MOTION, WALK, "")
+    r.driver.call("forward", RobotProtocol.EXECUTE_MOTION, WALK)
+    r.driver.call("right", RobotProtocol.EXECUTE_MOTION, """{"intent":"turn","angle_deg":45}""")
+    brain.post(old); r.driver.drain()
+    check(r.runner.tasks.size == 1)
+    r.runner.run(); r.driver.drain()
+    check(r.link.started.size == 1 && r.driver.result("forward")!!.getInt("queued_steps") == 1)
+    r.runner.run(); r.driver.drain()
+    check(r.link.started.map { it.second.getString("intent") } == listOf("drive", "turn"))
+    check(brain.events.count { it.first == "call" } == 2 && brain.events.count { it.first == "result" } == 2)
+    r.driver.heard("forward")
+    brain.post(old.copy(revision = brain.revision, callId = "astra-current")); r.driver.drain()
+    r.runner.run(); r.driver.drain()
+    check(r.link.started.size == 3 && r.driver.response("astra-current") == null)
+    (r.driver.get("shared") as GeminiRobotSession).flush()
+    check(r.driver.turns().any { "astra-current" in it && "motion_done" in it })
+    r.driver.heard("walk twice")
+    r.driver.call("a", RobotProtocol.EXECUTE_MOTION, WALK)
+    r.driver.call("b", RobotProtocol.EXECUTE_MOTION, WALK)
+    r.driver.call("stop-all", RobotProtocol.STOP)
+    r.runner.run(); r.driver.drain()
+    check(r.link.started.size == 3 && !r.driver.result("b")!!.getBoolean("ok"))
+    r.driver.heard("walk")
+    r.driver.call("free-text", RobotProtocol.EXECUTE_MOTION, """{"intent":"custom","instruction":"forward"}""")
+    check(!r.driver.result("free-text")!!.getBoolean("ok"))
+    r.driver.call("halt", RobotProtocol.STOP)
+    r.driver.call("still-stopped", RobotProtocol.EXECUTE_MOTION, WALK)
+    check(!r.driver.result("still-stopped")!!.getBoolean("ok"))
+    r.driver.heard("walk twice")
+    r.driver.call("first", RobotProtocol.EXECUTE_MOTION, WALK)
+    r.driver.call("second", RobotProtocol.EXECUTE_MOTION, WALK)
+    r.driver.speechStarts()
+    r.driver.heard("change that to turning")
+    r.driver.call("instead", RobotProtocol.EXECUTE_MOTION, """{"intent":"turn","angle_deg":20}""")
+    r.runner.run(); r.driver.drain()
+    check(!r.driver.result("second")!!.getBoolean("ok") && r.driver.result("instead")!!.getBoolean("ok"))
+    check(r.link.started.last().second.getString("intent") == "turn")
+    r.driver.heard("another step")
+    val latest = old.copy(callId = "astra-disabled", revision = brain.revision)
+    AstraSettings.on = false
+    brain.post(latest); r.driver.drain()
+    check(r.runner.tasks.isEmpty())
+    println("PASS shared Gemini/Astra setup, frames, events, ordered moves, stale proposal, receipts, stop and structured-only gateway")
+  } finally { AstraSettings.on = false }
   // --- Session setup ---
   rig(robot = false).let { off ->
     val names = off.driver.declarations().map { it.getString("name") }

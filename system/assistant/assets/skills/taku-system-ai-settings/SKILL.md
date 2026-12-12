@@ -608,3 +608,38 @@ microphone access reports `PERMISSION_DENIED`, and disabled/unavailable policy
 reports `POLICY_DISABLED`. Do not replace model files through an Agent action;
 model upgrades are sealed ROM/component releases. GUI reading preferences and
 voice enablement use the shared Audio settings endpoint above.
+
+### Shared Gemini Live and Astra robot session
+
+In Taku Audio → Robot remote control, save a separate OpenAI API key and enable **Plan with Astra**.
+Use Gemini Live and a paired robot with the rear camera. Start a new Live session after changing
+settings. The Audio Engine keeps the event stream on the phone and calls Google and OpenAI over
+the network. Enabling this shares conversation text, robot tool traffic, telemetry and camera frames
+with OpenAI. The board needs neither cloud key. The switch defaults to off. Saving or replacing a key
+turns it off again. The saved key is encrypted with an app-specific Android Keystore key.
+
+The same controls are available via the Audio provider. Import from stdin with tracing disabled,
+then poll read until configured. Key import is asynchronous. Use remove first before a replacement
+if you need a fresh false-to-true confirmation. Never put a key in a command argument.
+
+```sh
+V=content://org.agentos.audio.open-access
+content call --uri "$V" --method astra --arg read
+content write --uri "$V/astra/key" < "$PRIVATE_KEY_FILE"
+content call --uri "$V" --method astra --arg read
+content call --uri "$V" --method astra --arg enable
+content call --uri "$V" --method astra --arg disable
+content call --uri "$V" --method astra --arg remove
+content call --uri "$V" --method robot --arg status
+content call --uri "$V" --method robot --arg stop
+```
+
+Read returns only configured and enabled. These describe stored settings, not cloud connectivity.
+Use an ASCII OpenAI key starting with sk- (16–1024 non-whitespace characters). Invalid imports
+leave the old value intact. Root, system, shell and platform-signed components may change credentials
+and sharing. Other apps need taku.control for read and cannot write. Errors include PERMISSION_DENIED,
+ASTRA_NOT_CONFIGURED, INVALID_ARGUMENT, SETTINGS_NOT_SAVED and CONFIG_UNAVAILABLE.
+Gemini receives live audio; Astra receives the available transcription. Neither provider exposes
+its private reasoning. Use structured drive, turn, side_step, gesture, recovery, routine and stop
+tools. The gateway does not need to parse natural language. Odometry is relative, can drift and does
+not establish arrival. Sensors absent from the board cannot be inferred from simulator truth.

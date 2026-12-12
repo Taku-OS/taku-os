@@ -58,4 +58,8 @@
  <item type="id" name="dictation_reset"/>
  <item type="id" name="dictation_fal_state"/>
     <item type="id" name="audio_microphone_permission"/>
+    <item type="id" name="audio_astra_enabled"/>
+    <item type="id" name="audio_astra_save"/>
+    <item type="id" name="audio_astra_remove"/>
+    <item type="id" name="audio_astra_input"/>
 </resources>

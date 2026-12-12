@@ -59,6 +59,12 @@ class AudioOpenAccessProvider : ContentProvider() {
                 return envelope(JSONObject().put("ok", true).put("result", result))
             }
             if (method == "preview") return envelope(preview(appContext, callerUid, arg, extras))
+            if (method == "astra") {
+                if (!isTrustedCaller(appContext, callerUid) && (arg != "read" || !isControlGranted(appContext, callerUid)))
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED"))
+                if (extras != null && !extras.isEmpty || arg == "save") throw AudioSettings.failure("INVALID_ARGUMENT")
+                return envelope(JSONObject().put("ok", true).put("result", AstraSettings.update(appContext, arg)))
+            }
             if (method == "robot") {
                 // Reading the robot link and stopping the robot: the same caller rule as the other controls.
                 if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
@@ -127,6 +133,11 @@ class AudioOpenAccessProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (uri.path == "/astra/key" && mode == "w") {
+            val ctx = context?.applicationContext ?: throw FileNotFoundException("Audio service unavailable")
+            if (!isTrustedCaller(ctx, Binder.getCallingUid())) throw SecurityException("PERMISSION_DENIED")
+            return AstraSettings.importPipe(ctx)
+        }
         if (uri.path != "/cli/attach" || mode != "rw") {
             throw FileNotFoundException("Unsupported audio URI")
         }

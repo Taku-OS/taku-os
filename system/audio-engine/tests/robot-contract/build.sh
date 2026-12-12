@@ -10,7 +10,7 @@ S=system/audio-engine
 CP="$S/out/network/okhttp-4.12.0.jar:$S/out/network/okio-jvm-3.6.0.jar:$S/out/tests/json-20240303.jar"
 # Android and media stand-ins from the driver tests, without their OkHttp and Okio stand-ins: the gateway client needs the real ones.
 FAKES=$(ls $S/tests/live-driver/fakes/*.kt | grep -v -e '/Http.kt$' -e '/Bytes.kt$')
-"$KOTLINC" $FAKES $S/tests/live-driver-basic/fakes/Base64.kt $S/tests/robot-contract/GeminiRobotContractProbe.kt \
+"$KOTLINC" $FAKES $S/tests/live-driver-basic/fakes/Base64.kt $S/tests/live-driver-basic/fakes/AstraSettings.kt $S/src/org/agentos/audio/SharedRobotBrain.kt $S/src/org/agentos/audio/GeminiRobotSession.kt $S/tests/robot-contract/GeminiRobotContractProbe.kt \
   $S/contract/org/agentos/audio/*.kt $S/src/org/agentos/audio/MossWireProtocol.kt $S/src/org/agentos/audio/GeminiLiveDriver.kt \
   $S/src/org/agentos/audio/LiveVideoShare.kt $S/src/org/agentos/audio/LiveFrameBackpressure.kt \
   $S/src/org/agentos/audio/RobotProtocol.kt $S/src/org/agentos/audio/RobotSettings.kt $S/src/org/agentos/audio/RobotWire.kt \
