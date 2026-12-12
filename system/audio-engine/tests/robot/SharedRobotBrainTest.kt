@@ -67,10 +67,17 @@ fun main() {
         check(tools.getJSONObject(0).getJSONObject("parameters").getJSONObject("properties")
             .getJSONObject("distance_cm").getString("type") == "number")
         check(setup.toString() == before)
+        // User speech, tool calls and observations join the next snapshot. No in-flight abort or parallel HTTP.
         brain.event("user", "Change direction")
-        reply(move)
         brain.plan()
-        received()
+        brain.event("call", "foreground")
+        brain.event("result", "accepted")
+        brain.plan()
+        check(requests.poll(80, TimeUnit.MILLISECONDS) == null)
+        reply(move)
+        check(!brain.accept(next())) { "a stale action must not run" }
+        val updated = received().toString()
+        check("Change direction" in updated && "foreground" in updated && "accepted" in updated)
         reply(move)
         val after = next()
         check(after.name == "robot_execute_motion" && after.callId.startsWith("astra-"))
@@ -84,35 +91,67 @@ fun main() {
         check(!brain.accept(stale))
         for (bad in listOf(call("taku_agent", "{}"),
             call("robot_execute_motion", """{"intent":"custom","instruction":"go"}"""),
-            call("robot_execute_motion", """{"intent":"turn","angle_deg":999}"""))) {
+            call("robot_execute_motion", """{"intent":"turn","angle_deg":999}"""),
+            call("robot_execute_motion", """{"intent":"turn","angle_deg":20,"operation":"junk"}"""))) {
             brain.plan()
             received()
             reply(bad)
-            check(next().name.isEmpty())
+            val refused = next()
+            check(refused.name.isEmpty() && brain.accept(refused))
         }
-        repeat(90) { brain.frame(ByteArray(54_000)) }
+        repeat(300) { brain.frame(ByteArray(54_000)) }
         brain.plan()
         val journal = received().getJSONArray("input").getJSONObject(0).getJSONArray("content")
-        check(journal.length() == 97 && JSONObject(journal.getJSONObject(0).getString("text")).getString("value") == "Earlier goal")
-        check(journal.getJSONObject(2).getString("image_url").endsWith("AQID"))
-        check(journal.getJSONObject(96).getString("type") == "input_image")
+        check(JSONObject(journal.getJSONObject(0).getString("text")).getString("value") == "Earlier goal")
+        check((0 until journal.length()).count { journal.getJSONObject(it).getString("type") == "input_image" } == 12)
         reply(move, move)
-        check(next().name.isEmpty())
-        brain.frame(ByteArray(12 * 1024 * 1024))
-        check(next().note.contains("context limit"))
+        val multiple = next()
+        check(multiple.name.isEmpty() && brain.accept(multiple))
+        brain.frame(byteArrayOf(7), watch = true)
+        received()
+        brain.frame(byteArrayOf(8), watch = true)
+        check(requests.poll(80, TimeUnit.MILLISECONDS) == null)
+        reply(call("robot_execute_motion", """{"intent":"turn","angle_deg":20,"operation":"replace"}"""))
+        val revision = next()
+        check(brain.accept(revision) && JSONObject(revision.arguments).getString("operation") == "replace")
+        brain.frame(byteArrayOf(9), watch = true)
+        received()
+        reply()
+        val wait = next()
+        check(wait.name.isEmpty() && wait.note.isEmpty() && brain.accept(wait))
         brain.setup(setup)
         brain.event("user", "New conversation")
-        brain.frame(byteArrayOf(0))
         brain.plan()
-        check(received().getJSONArray("input").getJSONObject(0).getJSONArray("content").length() == 2)
-        reply(move)
-        check(brain.accept(next()))
+        check(received().getJSONArray("input").getJSONObject(0).getJSONArray("content").length() == 1)
+        reply(call("robot_stop", """{"continue_goal":true}"""))
+        val stop = next()
+        check(brain.accept(stop) && JSONObject(stop.arguments).getBoolean("continue_goal"))
+        // An answer based on text alone cannot move, even if video became available in flight.
+        for (earlyFrame in listOf(true, false)) {
+            brain.setup(setup)
+            brain.event("user", "Turn")
+            brain.plan()
+            received()
+            if (earlyFrame) brain.frame(byteArrayOf(1))
+            reply(move)
+            check(!brain.accept(next()))
+            if (!earlyFrame) {
+                check(requests.poll(80, TimeUnit.MILLISECONDS) == null)
+                brain.frame(byteArrayOf(1))
+            }
+            check("input_image" in received().toString())
+            reply(move)
+            check(brain.accept(next()))
+        }
         brain.event("context", "x".repeat(128_001))
-        check(next().note.contains("context limit"))
+        brain.event("user", "Latest goal")
         brain.plan()
-        check(requests.poll(80, TimeUnit.MILLISECONDS) == null)
+        val compact = received().getJSONArray("input").getJSONObject(0).getJSONArray("content")
+        check(compact.length() == 1 && "Latest goal" in compact.toString())
+        reply()
+        check(brain.accept(next()))
     } finally {
         brain.close()
     }
-    println("PASS: shared robot context, frame order, tool parity, cancellation, stale results and context bounds")
+    println("PASS: shared context, bounded frame replay, coalesced requests, active observation, stale results and tool validation")
 }
