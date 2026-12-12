@@ -75,8 +75,11 @@ fun main() {
         brain.plan()
         check(requests.poll(80, TimeUnit.MILLISECONDS) == null)
         reply(move)
-        check(!brain.accept(next())) { "a stale action must not run" }
+        val privateNotes = mutableListOf<String>()
+        check(!brain.accept(next()) { privateNotes.add(it) })
+        check(!JSONObject(privateNotes.single()).getBoolean("executed"))
         val updated = received().toString()
+        check("unexecuted_proposal" in updated && "angle_deg" in updated)
         check("Change direction" in updated && "foreground" in updated && "accepted" in updated)
         reply(move)
         val after = next()
@@ -94,6 +97,21 @@ fun main() {
         reply(call("report_progress", """{"message":"I found the entrance.","continue_goal":true}"""))
         val update = next()
         check(update.name == RobotProtocol.REPORT && brain.accept(update))
+        // New telemetry while the user is waiting for a status answer must not suppress the report.
+        brain.event("user", "Have you turned around?")
+        brain.plan()
+        received()
+        brain.event("result", "blocked")
+        brain.plan()
+        reply(call("report_progress", """{"message":"Turn incomplete","continue_goal":false}"""))
+        val progress = next()
+        check(brain.accept(progress) && progress.name == RobotProtocol.REPORT)
+        val refreshed = received().toString()
+        check("blocked" in refreshed && "Turn incomplete" in refreshed)
+        brain.plan()
+        reply(call("robot_stop", """{"continue_goal":true}"""))
+        check(brain.accept(next()))
+        brain.interrupt()
         for (bad in listOf(call("taku_agent", "{}"), call("report_progress", """{"message":""}"""),
             call("robot_execute_motion", """{"intent":"custom","instruction":"go"}"""),
             call("robot_execute_motion", """{"intent":"turn","angle_deg":999}"""),

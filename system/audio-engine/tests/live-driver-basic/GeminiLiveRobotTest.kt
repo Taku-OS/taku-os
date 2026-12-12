@@ -136,7 +136,11 @@ fun main() {
     r.driver.drain()
     val progress = """{"message":"Found the entrance","continue_goal":true}"""
     astra("update",RobotProtocol.REPORT,progress)
+    r.driver.heard("How is it going?")
+    r.picture()
+    astra("update-2", RobotProtocol.REPORT, """{"message":"Path blocked","continue_goal":true}""")
     shared.flush()
+    check("Path blocked" in r.driver.turns().single())
     check(r.driver.turns().single().let { "Found the entrance" in it && "private detail" !in it && "astra-current" !in it })
     check(brain.waitingForFrame && r.link.started.size == 3)
     r.picture()

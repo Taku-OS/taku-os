@@ -25,6 +25,6 @@ internal class SharedRobotBrain(client: OkHttpClient, credential: () -> String, 
     fun plan(deferUntilFrame: Boolean = false) {
         if(deferUntilFrame) waitingForFrame = true else revision++
     }
-    fun accept(p: Proposal) = p.revision == revision && !waitingForFrame
+    fun accept(p: Proposal, share: (String) -> Unit = {}) = p.revision == revision && !waitingForFrame
     fun close() { interrupt() }
 }

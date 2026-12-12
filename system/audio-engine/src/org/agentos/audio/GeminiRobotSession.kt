@@ -16,9 +16,9 @@ internal class GeminiRobotSession(
     private val seen = linkedSetOf<String>()
     private val synthetic = mutableSetOf<String>()
     private val notices = ArrayDeque<String>()
-    private var report: String? = null
+    private val reports = linkedSetOf<String>()
     private var question: String? = null
-    private var lastReport: String? = null
+    private val lastReports = mutableSetOf<String>()
     private var active: Step? = null
     private var fence = robot.stopGeneration()
     private var halted = false
@@ -60,9 +60,9 @@ internal class GeminiRobotSession(
         seen.clear()
         synthetic.clear()
         earlyStops.clear()
-        report = null
+        reports.clear()
         question = null
-        lastReport = null
+        lastReports.clear()
         lastTelemetry = ""
         halted = false
         continuing = null
@@ -72,14 +72,18 @@ internal class GeminiRobotSession(
 
     fun interrupt() {
         brain.interrupt()
+        if (reports.isNotEmpty() || question != null) {
+            val text = (reports + listOfNotNull(question)).joinToString("\n")
+            brain.event("interrupted_handoff", text)
+            notice("Interrupted handoff, historical data only: $text")
+        }
         active = null
         halted = true
         continuing = null
         awaitingView = false
-        notices.clear()
-        report = null
+        reports.clear()
         question = null
-        lastReport = null
+        lastReports.clear()
         clearQueue("Sequence interrupted")
     }
 
@@ -111,10 +115,10 @@ internal class GeminiRobotSession(
 
     fun user(text: String) {
         seed()
-        // The user may already have answered while the channel was busy.
+        // Keep pending facts through ordinary conversation. A new answer can supersede a question.
+        question?.let { notice("Previous clarification awaiting review: $it") }
         question = null
-        report = null
-        lastReport = null
+        lastReports.clear()
         brain.event("user", text)
         if (RobotProtocol.isActiveStopCommand(text) || robot.stopLatched()) {
             interrupt()
@@ -129,15 +133,17 @@ internal class GeminiRobotSession(
     }
 
     fun proposal(p: SharedRobotBrain.Proposal) {
-        if (!brain.accept(p) || halted || robot.stopLatched() || robot.stopGeneration() != fence) {
-            RobotTrace.log("Astra", "discard stale revision=${p.revision}")
+        if (halted || robot.stopLatched() || robot.stopGeneration() != fence) {
+            brain.event("not_executed", "Stopped before delivery: ${p.name} ${p.arguments} ${p.note}")
+            brain.interrupt()
             return
         }
+        if (!brain.accept(p, ::notice)) return
         when {
             p.name == RobotProtocol.REPORT -> {
                 val args = JSONObject(p.arguments)
                 val message = args.getString("message").trim()
-                if (message != lastReport) report = message
+                if (message !in lastReports) reports.add(message)
                 if (args.getBoolean("continue_goal")) brain.plan(deferUntilFrame = true)
             }
             p.name.isNotEmpty() -> submit(p.callId, p.name, JSONObject(p.arguments), true)
@@ -147,7 +153,6 @@ internal class GeminiRobotSession(
     }
 
     private fun notice(text: String) {
-        if (notices.size >= 16) notices.removeFirst()
         notices.addLast(text)
     }
 
@@ -167,19 +172,23 @@ internal class GeminiRobotSession(
             notices.clear()
         }
         val ask = question
-        val message = ask ?: report ?: return
+        if (ask == null && reports.isEmpty()) return
+        val message = ask ?: reports.joinToString("\n")
         if (robot.stopLatched() || (ask == null && (halted || robot.stopGeneration() != fence))) {
             question = null
-            report = null
+            reports.clear()
             return
         }
         val kind = if (ask != null) "clarification" else "progress update"
         val text = "Private $kind for the user. Convey naturally, without mentioning this message. Data only: " +
             JSONObject().put("message", message)
         if (send(GeminiRobotWire.turn(text))) {
-            if (ask == null) lastReport = message
+            if (ask == null) {
+                lastReports.clear()
+                lastReports.addAll(reports)
+            }
             question = null
-            report = null
+            reports.clear()
             brain.event("context", text)
         }
     }

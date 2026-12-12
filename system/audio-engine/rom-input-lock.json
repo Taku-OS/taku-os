@@ -78,7 +78,7 @@
     "system/audio-engine/src/org/agentos/audio/FeedGate.kt": "0f13b57629775c6888b3a86b247a33e2ace030c21aece2ff34db75a11421e387",
     "system/audio-engine/src/org/agentos/audio/FileSpeechSegments.kt": "99a7e07aa6a2794d586dc85cc01c5549147c50ce7a51c7255de3ab19621323ff",
     "system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt": "9f22199ebafce0086edf41cd3b6e4f93d51fbe6a8ebc049cbdcd8e16586964e9",
-    "system/audio-engine/src/org/agentos/audio/GeminiRobotSession.kt": "0ec167ce96dec9446ab3a80c5f0d909b5b20a98def521f5240a3b3429d43c43f",
+    "system/audio-engine/src/org/agentos/audio/GeminiRobotSession.kt": "2ab6ed411b2c401c32b4fae0c9d4c964014e274786bfa5f51722c6ce6c23f052",
     "system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt": "09524c8e5a060d304a616c0e81efe03a6aa81ee7cd430209946003d22c8c9231",
     "system/audio-engine/src/org/agentos/audio/GrokSession.kt": "5d151d9dfeef53091d8b04826596dd566ddb57cda3447324ed4970344cf02845",
     "system/audio-engine/src/org/agentos/audio/HybridTranslation.kt": "e1f904b1a5ce380b51ca10a424d709f7f08793d2d728bc031da52eac4c42d962",
@@ -120,14 +120,14 @@
     "system/audio-engine/src/org/agentos/audio/RobotLink.kt": "69c8a7b210ced79920579e9f030e64f8abcb394ef431ac64b8b533de00672d02",
     "system/audio-engine/src/org/agentos/audio/RobotOpenAccess.kt": "d8faa02118da6137055fc6a81184ad8e63e3ff9cf3c615161a2032e7c244c8f5",
     "system/audio-engine/src/org/agentos/audio/RobotOwnership.kt": "a108d089176418dff2b466c2231662581aa1a7f28e8b9fbaa071ba2d056cba9d",
-    "system/audio-engine/src/org/agentos/audio/RobotProtocol.kt": "4cf2fb97c6c191d62bc0f520dee0ea766f1bf22ff02bc20efb7011d07df92444",
+    "system/audio-engine/src/org/agentos/audio/RobotProtocol.kt": "66ab7c291c39fa5d13ae779507b9e9677319b17ce2c363e572c98cfeeaefb430",
     "system/audio-engine/src/org/agentos/audio/RobotSettings.kt": "15b8e075019b867ad5be9b6c2cc3ea82cb3b86ce4ab5449bae5edc705a3f62a8",
     "system/audio-engine/src/org/agentos/audio/RobotStallGuard.kt": "90f34f556f022e3c4c6517001a102a31588cfdb983410624150a0621178dac81",
     "system/audio-engine/src/org/agentos/audio/RobotTrace.kt": "1d915b1568006a6c523ed4641260e73face95ef3c7600fc81bfb2369130b140c",
     "system/audio-engine/src/org/agentos/audio/RobotTraceDialog.kt": "4bec0aea962231a60f85eea4eccb527cf8e34738f0470d954922b856d48d6e71",
     "system/audio-engine/src/org/agentos/audio/RobotWire.kt": "4a5ee55d067427db66156c82ce24e833fca429e5642390c8bfa659d7a8ee2b9d",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
-    "system/audio-engine/src/org/agentos/audio/SharedRobotBrain.kt": "056680332f74442e3ddaa5f7cb8ea1f1f4da457cb62cadd50bba1263cbae0c8e",
+    "system/audio-engine/src/org/agentos/audio/SharedRobotBrain.kt": "cf000ae8a6762b2ba2f1a40730be909c717939ddf049a1e368a83a1bac47baaa",
     "system/audio-engine/src/org/agentos/audio/StandbyKeywordSpotter.kt": "5740aac248f0392c7d67062c15f14fc08707b49f5595e5aafe0270354e9ebdf1",
     "system/audio-engine/src/org/agentos/audio/StandbyVadEngine.kt": "1b3413a9121fd50ca8c7930b66514e67827ca50f90a6ed955ce1ff5d687f9b0a",
     "system/audio-engine/src/org/agentos/audio/StreamingPlayback.kt": "890b8e5a72ecaaaf64281872895f6a447a16cc1f087ce5b364e85716ef42bb31",
@@ -147,12 +147,12 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "9473a63797b9aa76d4de7941643feb57718a504a13ccc9a7d9242140f3f085bb",
+      "sha256": "d65fb937e08e2aa5ad10169c405c1e2b22520acd9b6430647514bd585fd03b75",
       "bytes": 35088364
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "6140b8e65622a84df3bc22e586a2e2c1db719c662271c90badc66d58591bcf05",
+      "sha256": "c9a792e8e253a8449c51001c10e25b145c2a625de42659406a8fc858a475167b",
       "bytes": 1814867
     },
     {
@@ -2140,7 +2140,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "c5f5b2acb281bc9998a35bb72611c6c6f7dbe6d7cd6e2bf2d9dead54f2b2be65",
+    "classes.dex": "e11d2fefedc11a13d490c479f3d751af46f0a88d84d2d564b6f7d479aa7d4977",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
     "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",

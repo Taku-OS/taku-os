@@ -85,7 +85,9 @@ internal class SharedRobotBrain(
             frames--
         }
         while (chars > MAX_CHARS || events.size > 2048) {
-            val dropped = events.removeFirst()
+            // Keep user goals, decisions and receipts longer than high-rate telemetry.
+            val telemetry = events.firstOrNull { it.kind == "state" && it !== events.last() }
+            val dropped = if (telemetry != null) telemetry.also { events.remove(it) } else events.removeFirst()
             if (dropped.jpeg != null) frames-- else chars -= dropped.text.length
         }
     }
@@ -141,20 +143,32 @@ internal class SharedRobotBrain(
 
     @Synchronized private fun current(id: Long) = !closed && inFlight && revision == id
 
-    /** A decision overtaken by an updated goal or execution state must be recomputed from the merged context. */
-    @Synchronized fun accept(p: Proposal): Boolean {
+    /** A refresh is not a veto on communication. Keep unexecuted actions as evidence for both models. */
+    @Synchronized fun accept(p: Proposal, share: (String) -> Unit = {}): Boolean {
         if (!current(p.revision)) return false
         inFlight = false
-        // The first camera image may have arrived during a text-only request. The bridge can see it
-        // by now, but the planner could not. Re-evaluate sighted motion using that image before acting.
-        if (!snapshotHasView && p.name in RobotProtocol.SIGHTED_TOOLS) {
+        val needsView = !snapshotHasView && p.name in RobotProtocol.SIGHTED_TOOLS
+        if (needsView) {
             pending = true
             if (frames == 0) waitingForFrame = true
-            RobotTrace.log("Astra", "reassess with first camera frame")
         }
-        if (!pending) return true
-        dispatch()
-        return false
+        val pause = p.name == RobotProtocol.STOP || p.name == RobotProtocol.ASK_USER
+        val reconsider = pending && p.name.isNotEmpty() && !pause && p.name != RobotProtocol.REPORT
+        if (reconsider) {
+            val record = JSONObject().put("revision", p.revision).put("id", p.callId)
+                .put("proposed", p.name).put("arguments", JSONObject(p.arguments))
+                .put("executed", false).put("reason", if (needsView) "awaiting camera evidence" else "new context")
+                .toString()
+            event("unexecuted_proposal", record)
+            share(record)
+        } else if (p.name == RobotProtocol.REPORT) {
+            event("proposed_report", p.arguments)
+        } else if (p.note.isNotBlank() && p.note != "WATCH") {
+            event("observation", p.note)
+        }
+        // Pause and clarification are handled synchronously by the session, which resets planning.
+        if (!pause) dispatch()
+        return !reconsider
     }
 
     @Synchronized override fun close() {
@@ -278,6 +292,8 @@ internal class SharedRobotBrain(
 Read the chronological observations, track the current goal across turns and break it into executable steps.
 Use the latest view and receipts to assess progress even during ongoing movement. You can append a safe next
 step, replace the ongoing plan, stop to reassess, or return a question to Gemini via robot_ask_user.
+An unexecuted_proposal is a previous idea, never evidence of motion. Reconcile it with newer user instructions,
+receipts and views. If still useful, issue the action again explicitly. A proposed_report is not proof of speech.
 Act only for an unfinished user goal. A request is not a receipt. Account for actions by both partners.
 Use report_progress for meaningful changes and the confirmed final outcome, unless already conveyed.
 Set continue_goal=true for interim updates while more work remains. Never report every step or repeat an update.
