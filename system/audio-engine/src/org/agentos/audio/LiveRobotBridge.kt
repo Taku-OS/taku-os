@@ -63,6 +63,8 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
     val fps: Int? get() = fast?.fps
     fun telemetry() = fast?.telemetry()
     fun stopGeneration() = fast?.stopGeneration() ?: 0L
+    fun stopLatched() = fast?.stoppedByUser == true
+    fun holdForQuestion() { fast?.let { if (it.moving()) it.stop("clarification", latch = false) } }
     /** The tool declarations and the instruction block for the provider's session setup; none while robot mode is off. */
     fun tools() = if(on) wire.tools() else emptyList()
     val instructions: String get() = if(on) RobotProtocol.INSTRUCTIONS else ""

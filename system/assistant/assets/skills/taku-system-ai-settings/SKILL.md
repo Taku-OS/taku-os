@@ -631,6 +631,27 @@ Invalid cursors or nonempty extras return INVALID_ARGUMENT.
 
 ### Shared Gemini Live and Astra robot session
 
+Gemini Live stays in the foreground. It talks to the user, conveys intent and can start a clear
+first action immediately. Astra works in the background to break goals into steps, revise a motion
+and ask Gemini for clarification. Both use the same Pixel executor. Either can stop a motion.
+A conversational interruption alone does not cancel the task. Use the robot stop control for an
+immediate halt. Treat a tool request as a proposal until the gateway acknowledges it, and check
+the final receipt before reporting completion. The paired MCU runs the individual movements.
+
+Gemini is the only voice. Background observations, motion calls and their receipts update private
+context without requesting a new spoken turn. Astra can use report_progress(message, continue_goal)
+for a meaningful milestone or verified outcome, and robot_ask_user for a clarification. Gemini
+receives these when the channel is quiet. Private here means internal to the session. Provider
+sharing still applies and the diagnostic log includes internal events.
+
+For task tools, use operation=append to queue a step or operation=replace to revise the current plan.
+A tactical robot_stop with continue_goal=true requests reassessment after a confirmed stop and a new
+view. A user emergency stop takes precedence. robot_ask_user sends a question to Gemini for the user.
+These are model tools within the Live session. They do not expose a new Android motion endpoint.
+Astra receives a rolling window of up to 12 camera frames and up to 128,000 text characters within
+2,048 observations. Older observations expire. A long session can outlive the original goal text.
+Use Live robot logs to correlate the original tool call ID with its receipt and any replacement.
+
 In Taku Audio → Robot remote control, save a separate OpenAI API key and enable **Plan with Astra**.
 Use Gemini Live and a paired robot with the rear camera. Start a new Live session after changing
 settings. The Audio Engine keeps the event stream on the phone and calls Google and OpenAI over
