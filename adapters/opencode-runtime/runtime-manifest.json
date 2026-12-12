@@ -1,0 +1,29 @@
+{
+  "runtimeId": "opencode",
+  "providerId": "taku-opencode",
+  "displayName": "OpenCode (ACP)",
+  "protocol": "acp-stdio-jsonrpc-2.0",
+  "upstream": {
+    "repository": "https://github.com/anomalyco/opencode",
+    "license": "MIT",
+    "pinnedVersion": "v2.5.1",
+    "publishedAt": "2026-12-09T20:39:51Z",
+    "artifact": "opencode-linux-arm64-musl.tar.gz",
+    "artifactUrl": "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64-musl.tar.gz",
+    "artifactBytes": 130989675,
+    "artifactSha256": "befa94dd732dbb13cfc10c01bb5c84cba25885ee82b4fa8edf656d6958ff96d7",
+    "executableSha256": "750ab6d1e3b4dd9f1abe2bcd821fd45c972df17330779ec533cb04d9cbbd082f",
+    "executableNote": "ELF aarch64, dynamically linked against musl: interpreter /lib/ld-musl-aarch64.so.1, NEEDED libstdc++.so.6 + libc.musl-aarch64.so.1. Android ships neither, so device packaging must bundle a musl loader + libstdc++ and launch through it (wrapper at the acp.binary path), or build OpenCode for Android. Not yet verified on a Taku emulator."
+  },
+  "devicePaths": {
+    "systemBinary": "/system_ext/bin/opencode",
+    "dataBinary": "/data/local/agentos/acp/bin/opencode",
+    "profileHome": "/data/local/agentos/acp/opencode-profile",
+    "appDataDir": "taku-opencode-acp"
+  },
+  "security": {
+    "embeddedCredentials": false,
+    "allowEnvInSettings": false,
+    "requiresUserOnDeviceSignIn": true
+  }
+}
