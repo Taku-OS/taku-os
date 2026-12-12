@@ -1,4 +1,5 @@
 <resources>
+    <string name="robot_trace">Live 机器人调试日志</string>
     <string name="audio_home_title">语音</string>
     <string name="audio_home_subtitle">管理语音服务和本地朗读。打开设置不会录音，也不会向云端发送验证请求。</string>
     <string name="audio_home_settings_section">设置</string>
@@ -140,4 +141,10 @@
  <string name="audio_wake_state_rearm_channel">唤醒词提醒</string>
  <string name="audio_wake_state_rearm_title">重启后 Hey Taku 已关闭</string>
  <string name="audio_wake_state_rearm_text">轻点以重新打开唤醒词监听</string>
+    <string name="astra_label">使用 Astra 规划</string>
+    <string name="astra_summary">开启后，Gemini 机器人会话将转写文本、相机画面、机器人状态和工具调用共享给 OpenAI 用于规划。请在启动 Live 前开启。保存密钥后需要重新开启。</string>
+    <string name="astra_add">添加 OpenAI 密钥</string>
+    <string name="astra_replace">更换 OpenAI 密钥</string>
+    <string name="astra_remove">移除 OpenAI 密钥</string>
+    <string name="astra_hint">OpenAI API 密钥（sk-…）</string>
 </resources>

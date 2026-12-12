@@ -56,6 +56,12 @@ class AudioHomeActivity : Activity() {
     private lateinit var saveRobotToken: TextView
     private lateinit var removeRobotToken: TextView
     private lateinit var robotFps: TextView
+    private lateinit var astraEnabled: Switch
+    private lateinit var saveAstra: TextView
+    private lateinit var removeAstra: TextView
+    private val astraChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (!isDestroyed && !isFinishing) render()
+    }
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -66,6 +72,7 @@ class AudioHomeActivity : Activity() {
 
         ui.section(root, ui.s("audio_home_settings_section"))
         val settings = ui.card(root)
+        ui.action(settings, ui.s("robot_trace"), "audio_robot_trace") { showRobotTrace() }
         state = ui.text("", 13).apply {
             id = ui.id("audio_settings_state")
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -167,6 +174,23 @@ class AudioHomeActivity : Activity() {
         ui.rule(robot)
         robotFps = ui.action(robot, ui.s("audio_home_robot_fps"), "audio_robot_fps") { selectRobotFps() }
 
+        ui.rule(robot)
+        astraEnabled = ui.toggle(robot, ui.s("astra_label"), ui.s("astra_summary"), "audio_astra_enabled") { enabled ->
+            if (!rendering) changeAstra(if (enabled) "enable" else "disable")
+        }
+        saveAstra = ui.action(robot, ui.s("astra_add"), "audio_astra_save") {
+            if (busy || keyDialog != null) return@action
+            val hint = ui.s("astra_hint")
+            keyDialog = ui.keyDialog(saveAstra.text.toString(), ui.s("astra_summary"), hint, hint,
+                ui.s("audio_home_cancel"), ui.s("audio_home_save"), "audio_astra_input", { keyDialog = null }) {
+                changeAstra("save", it)
+            }
+        }
+        removeAstra = ui.action(robot, ui.s("astra_remove"), "audio_astra_remove") {
+            AlertDialog.Builder(this).setTitle(ui.s("astra_remove"))
+                .setNegativeButton(ui.s("audio_home_cancel"), null)
+                .setPositiveButton(ui.s("audio_home_remove")) { _, _ -> changeAstra("remove") }.show()
+        }
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
         ui.navigation(features, ui.s("audio_home_dictation"), ui.s("audio_home_dictation_summary"), "audio_dictation") { openPage("dictation") }
@@ -215,6 +239,7 @@ class AudioHomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AstraSettings.prefs(this).registerOnSharedPreferenceChangeListener(astraChanged)
         AlwaysOnWake.settingsForeground=true
         wakeStatusHandler.post(wakeStatusTick)
         render()
@@ -403,6 +428,12 @@ class AudioHomeActivity : Activity() {
         removeRobotToken.isEnabled = editable && robot?.tokenConfigured == true
         robotFps.text = robot?.let { ui.s("audio_home_robot_fps_value", it.fps) } ?: ui.s("audio_home_robot_fps")
         robotFps.isEnabled = editable && robot != null
+        val hasAstra = AstraSettings.configured(this)
+        astraEnabled.isChecked = AstraSettings.enabled(this)
+        astraEnabled.isEnabled = editable && hasAstra
+        saveAstra.text = ui.s(if (hasAstra) "astra_replace" else "astra_add")
+        saveAstra.isEnabled = editable
+        removeAstra.isEnabled = editable && hasAstra
         rendering = false
     }
 
@@ -467,6 +498,13 @@ class AudioHomeActivity : Activity() {
                 // Only the address travels (clearing it also turns robot control off: it cannot run without one).
                 if (value != current.endpoint) configureRobot("audio_home_robot_endpoint_invalid") { AudioSettingsEdits.robotEndpoint(value) }
             }.show()
+    }
+
+    private fun changeAstra(action: String, key: String? = null) {
+        submit(false, false) {
+            AstraSettings.update(applicationContext, action, key)
+            AudioSettings.execute(applicationContext, AudioSettingsCommand.Read)
+        }
     }
 
     private fun editRobotToken() {
@@ -566,6 +604,7 @@ class AudioHomeActivity : Activity() {
     }
 
     override fun onPause() {
+        AstraSettings.prefs(this).unregisterOnSharedPreferenceChangeListener(astraChanged)
         AlwaysOnWake.settingsForeground=false
         wakeStatusHandler.removeCallbacks(wakeStatusTick)
         watching = false

@@ -608,3 +608,58 @@ microphone access reports `PERMISSION_DENIED`, and disabled/unavailable policy
 reports `POLICY_DISABLED`. Do not replace model files through an Agent action;
 model upgrades are sealed ROM/component releases. GUI reading preferences and
 voice enablement use the shared Audio settings endpoint above.
+
+### Live robot logs
+
+Taku Audio → Live robot logs shows the in-memory Gemini robot log. Scroll up for earlier events or tap Latest.
+Read and clear the same log from Android shell with the following commands.
+
+```sh
+R=content://org.agentos.audio.open-access
+content call --uri "$R" --method robotTrace --arg read
+content call --uri "$R" --method robotTrace --arg 16
+content call --uri "$R" --method robotTrace --arg clear
+```
+
+Use the returned next ID instead of 16 until next equals last. Pages contain up to 16 rows with id,
+timeMs (Unix milliseconds) and text. Clear removes all rows. IDs restart on process restart.
+The oldest rows expire after 8192 rows or 2 million characters. The dropped count shows evictions.
+Robot transcripts, model requests, tool data and receipts may be sensitive. No raw media, private
+reasoning or authentication headers are collected. Do not share logs without checking the contents.
+The caller needs trusted access or a taku.control grant (PERMISSION_DENIED otherwise).
+Invalid cursors or nonempty extras return INVALID_ARGUMENT.
+
+### Shared Gemini Live and Astra robot session
+
+In Taku Audio → Robot remote control, save a separate OpenAI API key and enable **Plan with Astra**.
+Use Gemini Live and a paired robot with the rear camera. Start a new Live session after changing
+settings. The Audio Engine keeps the event stream on the phone and calls Google and OpenAI over
+the network. Enabling this shares conversation text, robot tool traffic, telemetry and camera frames
+with OpenAI. The board needs neither cloud key. The switch defaults to off. Saving or replacing a key
+turns it off again. The saved key is encrypted with an app-specific Android Keystore key.
+
+The same controls are available via the Audio provider. Import from stdin with tracing disabled,
+then poll read until configured. Key import is asynchronous. Use remove first before a replacement
+if you need a fresh false-to-true confirmation. Never put a key in a command argument.
+
+```sh
+V=content://org.agentos.audio.open-access
+content call --uri "$V" --method astra --arg read
+content write --uri "$V/astra/key" < "$PRIVATE_KEY_FILE"
+content call --uri "$V" --method astra --arg read
+content call --uri "$V" --method astra --arg enable
+content call --uri "$V" --method astra --arg disable
+content call --uri "$V" --method astra --arg remove
+content call --uri "$V" --method robot --arg status
+content call --uri "$V" --method robot --arg stop
+```
+
+Read returns only configured and enabled. These describe stored settings, not cloud connectivity.
+Use an ASCII OpenAI key starting with sk- (16–1024 non-whitespace characters). Invalid imports
+leave the old value intact. Root, system, shell and platform-signed components may change credentials
+and sharing. Other apps need taku.control for read and cannot write. Errors include PERMISSION_DENIED,
+ASTRA_NOT_CONFIGURED, INVALID_ARGUMENT, SETTINGS_NOT_SAVED and CONFIG_UNAVAILABLE.
+Gemini receives live audio; Astra receives the available transcription. Neither provider exposes
+its private reasoning. Use structured drive, turn, side_step, gesture, recovery, routine and stop
+tools. The gateway does not need to parse natural language. Odometry is relative, can drift and does
+not establish arrival. Sensors absent from the board cannot be inferred from simulator truth.

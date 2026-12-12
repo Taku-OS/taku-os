@@ -27,6 +27,8 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
     fail: (String) -> Unit,
     private val host: Host) {
     interface Host {
+        /** A separate model decides when to continue. Omit the legacy periodic movement reminder. */
+        fun modelPlans(): Boolean = false
         /** The provider connection is ready, not paused, and the current one. */
         fun ready(): Boolean
         /** [generation] is the connection that is ready now: what belongs to another one is never sent. */
@@ -59,6 +61,8 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
     val on: Boolean get() = fast != null
     /** The camera frame rate robot mode asks for, or null. */
     val fps: Int? get() = fast?.fps
+    fun telemetry() = fast?.telemetry()
+    fun stopGeneration() = fast?.stopGeneration() ?: 0L
     /** The tool declarations and the instruction block for the provider's session setup; none while robot mode is off. */
     fun tools() = if(on) wire.tools() else emptyList()
     val instructions: String get() = if(on) RobotProtocol.INSTRUCTIONS else ""
@@ -121,7 +125,7 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
      * It runs in this process ([RobotFastPath]) and is never held for an owning input or until the user
      * stops speaking: `robot_stop` in particular acts on receipt, before the repeat is even recognised.
      */
-    fun toolCall(generation: Long, callId: String, name: String, arguments: String): Boolean {
+    fun toolCall(generation: Long, callId: String, name: String, arguments: String, fence: Long? = null): Boolean {
         // Stop first: nothing below may delay it. A repeat of the same call is recognised inside.
         if(name == RobotProtocol.STOP) fast?.toolCall(generation, callId, name, arguments)
         if(!seen.add(callId)) return false
@@ -138,7 +142,7 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
         }
         // A walk accepted now is watched from now: losing the picture a moment later stops it ([sight]).
         if(refusal == null && name in RobotProtocol.SIGHTED_TOOLS) seeing = true
-        if(refusal == null) fast!!.toolCall(generation, callId, name, arguments)
+        if(refusal == null) fast!!.toolCall(generation, callId, name, arguments, fence)
         else signal(RobotFastPath.Signal.Output(generation, callId, refusal))
         return true
     }
@@ -219,7 +223,7 @@ internal class LiveRobotBridge(mode: RobotMode?, private val wire: RobotWire, pr
         if(isLocked && !locked) { robot.stop("device_locked", latch = true); seeing = false }
         locked = isLocked
         sight(now)
-        nudge(now)
+        if(!host.modelPlans()) nudge(now)
     }
 
     /**

@@ -1,4 +1,5 @@
 <resources>
+ <item type="id" name="audio_robot_trace"/>
  <item type="id" name="audio_home_page"/>
  <item type="id" name="audio_media_page"/>
  <item type="id" name="audio_call_page"/>
@@ -58,4 +59,8 @@
  <item type="id" name="dictation_reset"/>
  <item type="id" name="dictation_fal_state"/>
     <item type="id" name="audio_microphone_permission"/>
+    <item type="id" name="audio_astra_enabled"/>
+    <item type="id" name="audio_astra_save"/>
+    <item type="id" name="audio_astra_remove"/>
+    <item type="id" name="audio_astra_input"/>
 </resources>
