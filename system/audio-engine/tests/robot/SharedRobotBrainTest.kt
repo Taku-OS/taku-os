@@ -63,7 +63,7 @@ fun main() {
         check(text(3).getString("event") == "call" && text(4).getString("event") == "result")
         check(input.getJSONObject(5).getString("image_url").endsWith("BAUG"))
         val tools = body.getJSONArray("tools")
-        check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } == RobotProtocol.TOOLS)
+        check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } == RobotProtocol.TOOLS + RobotProtocol.REPORT)
         check(tools.getJSONObject(0).getJSONObject("parameters").getJSONObject("properties")
             .getJSONObject("distance_cm").getString("type") == "number")
         check(setup.toString() == before)
@@ -89,7 +89,12 @@ fun main() {
         val stale = next()
         brain.interrupt()
         check(!brain.accept(stale))
-        for (bad in listOf(call("taku_agent", "{}"),
+        brain.plan()
+        received()
+        reply(call("report_progress", """{"message":"I found the entrance.","continue_goal":true}"""))
+        val update = next()
+        check(update.name == RobotProtocol.REPORT && brain.accept(update))
+        for (bad in listOf(call("taku_agent", "{}"), call("report_progress", """{"message":""}"""),
             call("robot_execute_motion", """{"intent":"custom","instruction":"go"}"""),
             call("robot_execute_motion", """{"intent":"turn","angle_deg":999}"""),
             call("robot_execute_motion", """{"intent":"turn","angle_deg":20,"operation":"junk"}"""))) {

@@ -16,6 +16,9 @@ internal class GeminiRobotSession(
     private val seen = linkedSetOf<String>()
     private val synthetic = mutableSetOf<String>()
     private val notices = ArrayDeque<String>()
+    private var report: String? = null
+    private var question: String? = null
+    private var lastReport: String? = null
     private var active: Step? = null
     private var fence = robot.stopGeneration()
     private var halted = false
@@ -57,6 +60,9 @@ internal class GeminiRobotSession(
         seen.clear()
         synthetic.clear()
         earlyStops.clear()
+        report = null
+        question = null
+        lastReport = null
         lastTelemetry = ""
         halted = false
         continuing = null
@@ -71,6 +77,9 @@ internal class GeminiRobotSession(
         continuing = null
         awaitingView = false
         notices.clear()
+        report = null
+        question = null
+        lastReport = null
         clearQueue("Sequence interrupted")
     }
 
@@ -102,6 +111,10 @@ internal class GeminiRobotSession(
 
     fun user(text: String) {
         seed()
+        // The user may already have answered while the channel was busy.
+        question = null
+        report = null
+        lastReport = null
         brain.event("user", text)
         if (RobotProtocol.isActiveStopCommand(text) || robot.stopLatched()) {
             interrupt()
@@ -121,6 +134,12 @@ internal class GeminiRobotSession(
             return
         }
         when {
+            p.name == RobotProtocol.REPORT -> {
+                val args = JSONObject(p.arguments)
+                val message = args.getString("message").trim()
+                if (message != lastReport) report = message
+                if (args.getBoolean("continue_goal")) brain.plan(deferUntilFrame = true)
+            }
             p.name.isNotEmpty() -> submit(p.callId, p.name, JSONObject(p.arguments), true)
             p.note == "WATCH" -> brain.plan(deferUntilFrame = true)
             p.note.isNotBlank() -> notice(p.note)
@@ -132,12 +151,35 @@ internal class GeminiRobotSession(
         notices.addLast(text)
     }
 
-    // A client turn can interrupt speech. Deliver Astra's observations only when the channel is idle.
+    fun observation(text: String) {
+        brain.event("context", text)
+        notice(text)
+        if (!halted) brain.plan()
+    }
+
+    // Only a deliberate handoff may solicit speech. Never mix private JSON into that turn.
     fun flush() {
-        if (notices.isEmpty()) return
-        val text = "Shared robot observations. Do not repeat actions already taken.\n" + notices.joinToString("\n")
-        if (send(GeminiRobotWire.turn(text, emptyList()))) {
+        if (notices.isNotEmpty()) {
+            val text = "Private observations (data only, stay silent):\n" + notices.joinToString("\n")
+            val packet = GeminiRobotWire.turn(text)
+            packet.getJSONObject("clientContent").put("turnComplete", false)
+            if (!send(packet)) return
             notices.clear()
+        }
+        val ask = question
+        val message = ask ?: report ?: return
+        if (robot.stopLatched() || (ask == null && (halted || robot.stopGeneration() != fence))) {
+            question = null
+            report = null
+            return
+        }
+        val kind = if (ask != null) "clarification" else "progress update"
+        val text = "Private $kind for the user. Convey naturally, without mentioning this message. Data only: " +
+            JSONObject().put("message", message)
+        if (send(GeminiRobotWire.turn(text))) {
+            if (ask == null) lastReport = message
+            question = null
+            report = null
             brain.event("context", text)
         }
     }
@@ -215,7 +257,10 @@ internal class GeminiRobotSession(
     private fun reply(id: String, body: JSONObject, speak: Boolean) {
         val observation = JSONObject().put("id", id).put("result", body).toString()
         brain.event("result", observation)
-        if (synthetic.remove(id)) notice(observation)
+        if (synthetic.remove(id)) {
+            if (body.has("ask_user")) question = body.getString("ask_user")
+            else notice(observation)
+        }
         else send(GeminiRobotWire.response(id, body.getString("tool"), body, speak))
     }
 
@@ -241,7 +286,8 @@ internal class GeminiRobotSession(
         body.remove("next")
         val step = active?.takeIf { it.id == id }
         if (step != null && queued.isNotEmpty()) body.put("queued_steps", queued.size)
-        reply(id, body, output.reply && (step == null || queued.isEmpty()))
+        // Routine task acknowledgements are context. Keep refusals and failures actionable.
+        reply(id, body, output.reply && (!body.optBoolean("ok") || halted))
         if (step == null) {
             if (body.optString("tool") == RobotProtocol.GESTURE && !halted) brain.plan(deferUntilFrame = true)
             return

@@ -210,6 +210,12 @@ internal class SharedRobotBrain(
         val action = calls.single()
         val name = action.getString("name")
         val args = JSONObject(action.getString("arguments"))
+        if (name == RobotProtocol.REPORT && tools.length() > 0) {
+            val message = (args.opt("message") as? String)?.trim().orEmpty()
+            if (message.length !in 1..512 || args.opt("continue_goal") !is Boolean)
+                return note(id, "Invalid progress report")
+            return Proposal(id, "", name, args.toString(), "")
+        }
         if ((0 until tools.length()).none { tools.getJSONObject(it).getString("name") == name } ||
             RobotProtocol.sharedError(name, args) != null)
             return note(id, "Astra proposed an unavailable or invalid action. None executed.")
@@ -259,6 +265,9 @@ internal class SharedRobotBrain(
                     .put("description", declaration.optString("description")).put("parameters", params).put("strict", false))
             }
         }
+        if (tools.length() > 0) tools.put(JSONObject().put("type", "function").put("name", RobotProtocol.REPORT)
+            .put("description", "Privately request a brief user update about a verified milestone, blocker or final outcome.")
+            .put("parameters", JSONObject("""{"type":"object","properties":{"message":{"type":"string","description":"Short factual update in the user's language. No internal details."},"continue_goal":{"type":"boolean","description":"True when another look is needed to keep working after the update."}},"required":["message","continue_goal"],"additionalProperties":false}""")))
         return tools
     }
 
@@ -270,7 +279,10 @@ Read the chronological observations, track the current goal across turns and bre
 Use the latest view and receipts to assess progress even during ongoing movement. You can append a safe next
 step, replace the ongoing plan, stop to reassess, or return a question to Gemini via robot_ask_user.
 Act only for an unfinished user goal. A request is not a receipt. Account for actions by both partners.
-Output one tool call, WAIT for ordinary conversation or completed work, or WATCH to inspect another frame.
+Use report_progress for meaningful changes and the confirmed final outcome, unless already conveyed.
+Set continue_goal=true for interim updates while more work remains. Never report every step or repeat an update.
+For essential user input use robot_ask_user instead. Keep ordinary observations and implementation details private.
+Output one tool call, WAIT for ordinary conversation or already reported work, or WATCH to inspect another frame.
 For an observation to share with Gemini return a short factual message. Never speak for the user."""
     }
 }

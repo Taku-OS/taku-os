@@ -638,6 +638,12 @@ A conversational interruption alone does not cancel the task. Use the robot stop
 immediate halt. Treat a tool request as a proposal until the gateway acknowledges it, and check
 the final receipt before reporting completion. The paired MCU runs the individual movements.
 
+Gemini is the only voice. Background observations, motion calls and their receipts update private
+context without requesting a new spoken turn. Astra can use report_progress(message, continue_goal)
+for a meaningful milestone or verified outcome, and robot_ask_user for a clarification. Gemini
+receives these when the channel is quiet. Private here means internal to the session. Provider
+sharing still applies and the diagnostic log includes internal events.
+
 For task tools, use operation=append to queue a step or operation=replace to revise the current plan.
 A tactical robot_stop with continue_goal=true requests reassessment after a confirmed stop and a new
 view. A user emergency stop takes precedence. robot_ask_user sends a question to Gemini for the user.
