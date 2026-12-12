@@ -359,4 +359,19 @@ fun main() {
         provider.openFile(path, "w")
     }
     println("PASS Astra controls and key import are trusted-only, state follows taku.control")
+    fun trace(uid: Int, cursor: String): JSONObject {
+        Binder.caller = uid
+        return JSONObject(provider.call("robotTrace",cursor,null).getString("result")!!)
+    }
+    permissions.allowed = false
+    RobotTrace.log("user", "token=hidden-value")
+    check(trace(thirdParty,"clear").getString("code") == "PERMISSION_DENIED")
+    check(trace(2000,"bad").getString("code") == "INVALID_ARGUMENT")
+    repeat(20) { RobotTrace.log("MCU","step $it") }
+    val first = trace(2000,"read").getJSONObject("result")
+    check(first.getJSONArray("rows").length() == 16 && !first.toString().contains("hidden-value"))
+    permissions.allowed = true
+    check(trace(thirdParty,first.getLong("next").toString()).getJSONObject("result").getJSONArray("rows").length() == 5)
+    check(trace(platform,"clear").getJSONObject("result").getJSONArray("rows").length() == 0)
+    println("PASS robot trace permissions, pagination, redaction and clear")
 }

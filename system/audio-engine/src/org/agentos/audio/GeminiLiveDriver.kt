@@ -114,6 +114,7 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
             override fun activity() { }
             override fun modelPlans() = shared != null
             override fun publish(event: LiveAudioEvent.Robot) {
+                RobotTrace.log("MCU", event.toString())
                 sink.live(event)
                 if(live()) shared?.seed()
             }
@@ -265,6 +266,7 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
     }
 
     private fun run() {
+        if(robot.on) RobotTrace.log("Live", "start gemini shared=${shared != null} fps=$cameraFps")
         var restored = true
         try {
             if(muted.get()) {
@@ -294,6 +296,7 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
         } catch(_: InterruptedException) {
             if(!stopped.get()) sink.failed("CAPTURE_FAILED")
         } catch(error: Exception) {
+            if(robot.on) RobotTrace.log("ERROR", (error as? AudioFailure)?.code ?: error.javaClass.simpleName)
             Log.w("AudioLive", "provider=gemini-live failure=${(error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE"} detail=${if(error is AudioFailure) error.message else error.javaClass.simpleName}")
             if(!stopped.get()) sink.failed((error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE")
         } finally {
@@ -310,6 +313,7 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
             work.clear(); io.clear(); calls.clear(); history.clear()
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
+            if(robot.on) RobotTrace.log("Live", "end captured=${io.capturedFrames} uploaded=${io.uploadedFrames} played=${io.playbackFrames}")
             Log.i("AudioLive", "released monotonicMs=${SystemClock.elapsedRealtime()} capturedFrames=${io.capturedFrames} uploadedFrames=${io.uploadedFrames} playbackFrames=${io.playbackFrames} restored=$restored")
             if(finishing.get()) sink.completed()
             sink.released(restored)
@@ -455,6 +459,7 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
         video.budget = LiveFrameBackpressure.fileBytes(backpressure.budget())
         val text = value.toString()
         val accepted = ws.send(text)
+        if(robot.on && value.optJSONObject("realtimeInput")?.has("audio") != true) RobotTrace.log("Gemini →", "sent=$accepted $text")
         if(!accepted && !stopped.get() && current == generation.get()) throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
         if(accepted) backpressure.sent(LiveFrameBackpressure.utf8(text), picture = false, queued, now)
         return accepted
@@ -476,11 +481,13 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
         val admitted = backpressure.video(queued, message.length, now)
         video.budget = LiveFrameBackpressure.fileBytes(backpressure.budget())
         if(!admitted) {
+            if(robot.on) RobotTrace.log("video", "dropped=${backpressure.dropped} queued=$queued bytes=${message.length}")
             if(backpressure.dropped == 1) Log.i("AudioLive", "provider=gemini-live videoDropped queued=$queued bytes=${message.length} budget=${backpressure.budget()}")
             return false
         }
         // Base64 in JSON is ASCII: its length is its size on the socket.
         return ws.send(message).also { if(it) {
+            if(robot.on) RobotTrace.log("video", "sent ${frame.source} bytes=${frame.data.size} queued=$queued")
             backpressure.sent(message.length.toLong(), picture = true, queued, now)
             if(frame.source == RobotProtocol.VIDEO_SOURCE && shared != null) {
                 shared.seed()
@@ -490,6 +497,14 @@ internal class GeminiLiveDriver(private val context: Context, request: AudioRequ
     }
 
     private fun handleMessage(message: JSONObject) {
+        if(robot.on) {
+            val server = message.optJSONObject("serverContent")
+            if(server == null) {
+                for(field in listOf("setupComplete","goAway","toolCall","toolCallCancellation","error"))
+                    if(message.has(field)) RobotTrace.log("Gemini ←", if(field == "error") "error code=${message.optJSONObject(field)?.optInt("code")}" else "$field ${message.opt(field)}")
+            } else for(field in listOf("interimInputTranscription","inputTranscription","outputTranscription","interrupted","turnComplete","generationComplete"))
+                if(server.has(field)) RobotTrace.log("Gemini ←", "$field ${server.opt(field)}")
+        }
         if(message.has("error")) throw AudioFailure("PROVIDER_REJECTED", "Live provider rejected the session")
         message.optJSONObject("goAway")?.let { notice ->
             // The provider retires every connection after a fixed lifetime and warns first.

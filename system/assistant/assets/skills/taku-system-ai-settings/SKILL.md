@@ -609,6 +609,26 @@ reports `POLICY_DISABLED`. Do not replace model files through an Agent action;
 model upgrades are sealed ROM/component releases. GUI reading preferences and
 voice enablement use the shared Audio settings endpoint above.
 
+### Live robot logs
+
+Taku Audio → Live robot logs shows the in-memory Gemini robot log. Scroll up for earlier events or tap Latest.
+Read and clear the same log from Android shell with the following commands.
+
+```sh
+R=content://org.agentos.audio.open-access
+content call --uri "$R" --method robotTrace --arg read
+content call --uri "$R" --method robotTrace --arg 16
+content call --uri "$R" --method robotTrace --arg clear
+```
+
+Use the returned next ID instead of 16 until next equals last. Pages contain up to 16 rows with id,
+timeMs (Unix milliseconds) and text. Clear removes all rows. IDs restart on process restart.
+The oldest rows expire after 8192 rows or 2 million characters. The dropped count shows evictions.
+Robot transcripts, model requests, tool data and receipts may be sensitive. No raw media, private
+reasoning or authentication headers are collected. Do not share logs without checking the contents.
+The caller needs trusted access or a taku.control grant (PERMISSION_DENIED otherwise).
+Invalid cursors or nonempty extras return INVALID_ARGUMENT.
+
 ### Shared Gemini Live and Astra robot session
 
 In Taku Audio → Robot remote control, save a separate OpenAI API key and enable **Plan with Astra**.

@@ -61,6 +61,7 @@ internal class SharedRobotBrain(
 
     @Synchronized fun event(kind: String, text: String) {
         if (closed || text.isBlank()) return
+        RobotTrace.log(kind, text)
         if (kind == "user" || kind == "call" || kind == "result") interrupt()
         if (overflow) return
         chars += text.length
@@ -90,6 +91,7 @@ internal class SharedRobotBrain(
     @Synchronized fun interrupt() {
         revision++
         waitingForFrame = false
+        if(active != null) RobotTrace.log("Astra", "cancel revision=${revision-1}")
         active?.cancel()
         active = null
     }
@@ -99,9 +101,12 @@ internal class SharedRobotBrain(
         interrupt()
         if (deferUntilFrame || frames == 0) {
             waitingForFrame = true
+            RobotTrace.log("Astra", "waiting for frame")
             return
         }
         val id = revision
+        RobotTrace.log("Astra", "request revision=$id events=${events.size} frames=$frames jpegBytes=$imageBytes")
+        val started = System.nanoTime()
         val snapshot = Snapshot(setupText, events.toList())
         worker.execute {
             if (!current(id)) return@execute
@@ -111,6 +116,9 @@ internal class SharedRobotBrain(
                 // Exceptions and remote error bodies may contain credentials, speech, or scene data.
                 note(id, "Astra unavailable: request failed. No action was taken.")
             }
+            RobotTrace.log("Astra", "revision=$id ${(System.nanoTime()-started)/1_000_000}ms " +
+                when { !current(id) -> "superseded"; proposal == null -> "WAIT"
+                    else -> "${proposal.name} ${proposal.arguments} ${proposal.note}" })
             synchronized(this) {
                 if (current(id)) {
                     active = null
@@ -162,6 +170,7 @@ internal class SharedRobotBrain(
             active = call
         }
         val response = call.execute().use {
+            RobotTrace.log("Astra", "revision=$id HTTP ${it.code}")
             if (!it.isSuccessful) return note(id, "Astra unavailable: HTTP ${it.code}. No action was taken.")
             JSONObject(it.peekBody(512 * 1024L).string())
         }

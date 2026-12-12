@@ -543,6 +543,26 @@ Dictation defaults to `zipformer`, null fallback, and `system` language. The oth
 Read returns `enabled,audioEnabled,systemRevision,audioRevision,reading,dictation,fal,live`. `enabled` (global AI) is read-only here. Dictation backend rows expose availability reasons, processing location, languages and capture/drain limits. `fal` returns `configured,masked,model,models,realtimeAvailable:false,error`; configured means readable, not remotely validated. `KEY_UNREADABLE/MODEL_UNREADABLE` indicate saved-state problems. Replacing/removing keys retains model preference. This API starts no inference/capture and cannot return plaintext keys. Keep real keys out of conversations, task files, logs, Intents and shell history. Use the password field in `am start -n org.agentos.audio/.AudioHomeActivity` for real credentials. Errors include `INVALID_ARGUMENT`, `UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`, `SETTINGS_NOT_SAVED`, `CONFIG_UNAVAILABLE`.
 
 
+### Live robot logs
+
+Taku Audio → Live robot logs shows the in-memory Gemini robot log. Scroll up for earlier events or tap Latest.
+Read and clear the same log from Android shell with the following commands.
+
+```sh
+R=content://org.agentos.audio.open-access
+content call --uri "$R" --method robotTrace --arg read
+content call --uri "$R" --method robotTrace --arg 16
+content call --uri "$R" --method robotTrace --arg clear
+```
+
+Use the returned next ID instead of 16 until next equals last. Pages contain up to 16 rows with id,
+timeMs (Unix milliseconds) and text. Clear removes all rows. IDs restart on process restart.
+The oldest rows expire after 8192 rows or 2 million characters. The dropped count shows evictions.
+Robot transcripts, model requests, tool data and receipts may be sensitive. No raw media, private
+reasoning or authentication headers are collected. Do not share logs without checking the contents.
+The caller needs trusted access or a taku.control grant (PERMISSION_DENIED otherwise).
+Invalid cursors or nonempty extras return INVALID_ARGUMENT.
+
 ### Shared Gemini Live and Astra robot session
 
 In Taku Audio → Robot remote control, save a separate OpenAI API key and enable **Plan with Astra**.

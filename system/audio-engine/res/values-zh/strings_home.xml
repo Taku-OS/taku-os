@@ -1,4 +1,5 @@
 <resources>
+    <string name="robot_trace">Live 机器人调试日志</string>
     <string name="audio_home_title">语音</string>
     <string name="audio_home_subtitle">管理语音服务和本地朗读。打开设置不会录音，也不会向云端发送验证请求。</string>
     <string name="audio_home_settings_section">设置</string>

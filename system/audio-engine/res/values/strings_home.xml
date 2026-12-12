@@ -1,4 +1,5 @@
 <resources>
+    <string name="robot_trace">Live robot logs</string>
     <string name="audio_home_title">Audio</string>
     <string name="audio_home_subtitle">Manage voice services and local reading. Opening settings never records audio or sends a cloud validation request.</string>
     <string name="audio_home_settings_section">Settings</string>

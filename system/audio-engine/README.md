@@ -43,6 +43,26 @@ Dictation `Level` events report microphone PCM RMS loudness normalized from -60 
 
 The key and selected model stay in the existing root credential store. Public settings cannot retrieve the runtime key; its private engine channel and session access remain separate. The launcher and settings passed offline GUI/Agent checks on an isolated copy of the existing Android 17/API 37 AVD, including invalid-request preservation, corrupt-file recovery, and retained key/model/reading data across APK replacement. These checks do not certify cloud authorization, translation quality, physical calls, or a new ROM build.
 
+### Live robot logs
+
+Taku Audio → Live robot logs shows the in-memory Gemini robot log. Scroll up for earlier events or tap Latest.
+Read and clear the same log from Android shell with the following commands.
+
+```sh
+R=content://org.agentos.audio.open-access
+content call --uri "$R" --method robotTrace --arg read
+content call --uri "$R" --method robotTrace --arg 16
+content call --uri "$R" --method robotTrace --arg clear
+```
+
+Use the returned next ID instead of 16 until next equals last. Pages contain up to 16 rows with id,
+timeMs (Unix milliseconds) and text. Clear removes all rows. IDs restart on process restart.
+The oldest rows expire after 8192 rows or 2 million characters. The dropped count shows evictions.
+Robot transcripts, model requests, tool data and receipts may be sensitive. No raw media, private
+reasoning or authentication headers are collected. Do not share logs without checking the contents.
+The caller needs trusted access or a taku.control grant (PERMISSION_DENIED otherwise).
+Invalid cursors or nonempty extras return INVALID_ARGUMENT.
+
 ### Shared Gemini Live and Astra robot session
 
 In Taku Audio → Robot remote control, save a separate OpenAI API key and enable **Plan with Astra**.

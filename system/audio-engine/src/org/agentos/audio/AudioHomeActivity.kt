@@ -72,6 +72,7 @@ class AudioHomeActivity : Activity() {
 
         ui.section(root, ui.s("audio_home_settings_section"))
         val settings = ui.card(root)
+        ui.action(settings, ui.s("robot_trace"), "audio_robot_trace") { showRobotTrace() }
         state = ui.text("", 13).apply {
             id = ui.id("audio_settings_state")
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE

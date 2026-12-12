@@ -82,7 +82,7 @@ internal class GeminiRobotSession(
             notice(p.note)
             return
         }
-        if(!brain.accept(p) || robot.stopGeneration() != planFence) return
+        if(!brain.accept(p) || robot.stopGeneration() != planFence) { RobotTrace.log("Astra", "discard stale proposal"); return }
         if(p.name.isEmpty()) {
             if(p.note.isNotBlank()) notice(p.note)
             return
@@ -134,12 +134,13 @@ internal class GeminiRobotSession(
             skip(step, "Expected structured drive, turn or side_step")
         } else if(name in RobotProtocol.TASK_TOOLS && active != null) {
             if(active!!.astra || queued.size >= 8) skip(step, "Another movement is in progress")
-            else queued.addLast(step)
+            else { queued.addLast(step); RobotTrace.log("MCU", "queued $id depth=${queued.size}") }
         } else start(step)
     }
 
     private fun start(step: Step) {
         if(step.name in RobotProtocol.TASK_TOOLS) active = step
+        RobotTrace.log("MCU", "dispatch ${step.id} ${step.name} ${step.args}")
         robot.toolCall(generation(), step.id, step.name, step.args.toString(), step.fence)
     }
 
