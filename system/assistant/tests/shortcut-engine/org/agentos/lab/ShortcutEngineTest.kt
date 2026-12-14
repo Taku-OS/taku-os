@@ -2338,6 +2338,23 @@ object ShortcutEngineTest {
             VaultSecretScrubber.clearTurn("thread-v", "")
             check(!VaultSecretScrubber.scrubText(next, "4242424242424242").second, "Ending the thread drops its secrets")
 
+            // A 3-digit CVV is scrubbed wherever it stands alone, never inside a longer number.
+            val cvvOwner = VaultSecretScrubber.ownerKey("thread-cvv", "turn-1")
+            VaultSecretScrubber.registerSecrets(cvvOwner, listOf("737"))
+            val (cvvClean, cvvLeaked) = VaultSecretScrubber.scrubText(cvvOwner, "cvv=737; code \"737\" (737)")
+            check(cvvLeaked && !cvvClean.contains("737"), "A standalone CVV must be redacted: $cvvClean")
+            val (inside, insideLeaked) = VaultSecretScrubber.scrubText(cvvOwner, "order 17370, card 4737, a737b")
+            check(!insideLeaked && inside == "order 17370, card 4737, a737b", "A CVV inside a longer token stays: $inside")
+            val reply = JSONObject().put("contentItems", JSONArray()
+                .put(JSONObject().put("type", "inputText").put("text", "{\"value\":\"737\"}")))
+            val scrubbed = VaultSecretScrubber.scrubToolReply(cvvOwner, reply)!!
+            check(scrubbed.optBoolean("vaultRedacted") &&
+                !scrubbed.getJSONArray("contentItems").getJSONObject(0).getString("text").contains("737"),
+                "Tool output carrying the CVV must be scrubbed")
+            check(VaultSecretScrubber.scrubWithExplicitSecrets(listOf("42"), "pin 42, id 4242") == "pin [VAULT_REDACTED], id 4242",
+                "Explicit short secrets use whole-token matching too")
+            VaultSecretScrubber.clearTurn("thread-cvv", "")
+
             val dump = """
                 Display #10 (activities from top to bottom):
                   topResumedActivity=ActivityRecord{1 u0 com.other.app/.Main t5}

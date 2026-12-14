@@ -388,11 +388,16 @@ internal fun surfVaultFillScript(
           if (e.cancelable && e.destination && leaks(e.destination.url)) e.preventDefault();
         });
       }
+      const secretFilled = [];
       for (const [entry, el] of targets) {
         setNativeValue(el, String(entry.value ?? ''));
         filledFields.push(entry.field);
         if (el.form) lastForm = el.form;
         if (entry.isSecret) {
+          // Chromium saves form values with the history entry and puts them back on back,
+          // forward and reload; autocomplete=off keeps a filled secret out of that saved state.
+          el.setAttribute('autocomplete', 'off');
+          secretFilled.push(el);
           el.setAttribute('data-taku-vault-masked', '1');
           const t = (el.type || '').toLowerCase();
           if (t !== 'password' && payload.maskVisual) {
@@ -409,6 +414,24 @@ internal fun surfVaultFillScript(
             });
           }
         }
+      }
+      if (secretFilled.length > 0) {
+        // Leaving the page empties the filled secrets, so a copy kept by the back/forward cache
+        // shows them no more than a reloaded one. A submission has already read the values by then.
+        window.addEventListener('pagehide', () => {
+          for (const el of secretFilled) {
+            const tag = (el.tagName || '').toUpperCase();
+            const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+                        : tag === 'SELECT' ? HTMLSelectElement.prototype
+                        : HTMLInputElement.prototype;
+            const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            try {
+              if (el.isContentEditable && tag !== 'INPUT' && tag !== 'TEXTAREA') el.textContent = '';
+              else if (desc && typeof desc.set === 'function') desc.set.call(el, '');
+              else el.value = '';
+            } catch (_) {}
+          }
+        });
       }
       let submitted = false;
       if (payload.submit && filledFields.length > 0) {

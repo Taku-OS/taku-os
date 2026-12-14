@@ -27,16 +27,30 @@ import java.util.concurrent.ConcurrentHashMap
 object VaultSecretScrubber {
     data class RedactionRect(val x: Int, val y: Int, val width: Int, val height: Int)
 
-    private class TurnEntry(val secretChars: CharArray, val variants: MutableList<String>) {
+    /**
+     * One filled secret. A short one (a CVV, a PIN) has no [variants]: matched as a substring it
+     * would hit every longer number that contains it, so it is matched only as a whole [token].
+     */
+    private class TurnEntry(val secretChars: CharArray, val variants: MutableList<String>, var token: Regex? = null) {
         fun zeroize() {
             secretChars.fill('\u0000')
             variants.clear()
+            token = null
         }
     }
 
     private const val REDACTED_TOKEN = "[VAULT_REDACTED]"
     private const val MAX_SECRETS_PER_THREAD = 64
     private const val MAX_MASK_RECTS = 48
+    /** Secrets this long or shorter are matched as whole tokens only. */
+    private const val SHORT_SECRET_MAX = 3
+
+    /**
+     * [raw] standing alone: not preceded or followed by a letter or digit, so a CVV "123" is
+     * found in "cvv 123" or "123/" but not inside "41234".
+     */
+    private fun wholeToken(raw: String): Regex =
+        Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(raw) + "(?![\\p{L}\\p{N}])")
 
     private data class DisplayMask(
         val owner: String,
@@ -61,7 +75,14 @@ object VaultSecretScrubber {
         if (thread.isBlank() || values.isEmpty()) return
         val list = turnSecrets.computeIfAbsent(thread) { java.util.Collections.synchronizedList(ArrayList()) }
         for (raw in values) {
-            if (raw.length < 4) continue
+            if (raw.isEmpty()) continue
+            if (raw.length <= SHORT_SECRET_MAX) {
+                synchronized(list) {
+                    list.add(TurnEntry(raw.toCharArray(), ArrayList(), wholeToken(raw)))
+                    while (list.size > MAX_SECRETS_PER_THREAD) list.removeAt(0).zeroize()
+                }
+                continue
+            }
             val variants = LinkedHashSet<String>()
             variants.add(raw)
             val compactDigits = raw.replace(Regex("[\\s-]"), "")
@@ -142,6 +163,12 @@ object VaultSecretScrubber {
         var leaked = false
         synchronized(entries) {
             for (entry in entries) {
+                entry.token?.let { token ->
+                    if (token.containsMatchIn(current)) {
+                        current = token.replace(current, REDACTED_TOKEN)
+                        leaked = true
+                    }
+                }
                 for (variant in entry.variants) {
                     if (variant.length >= 4 && current.contains(variant)) {
                         current = current.replace(variant, REDACTED_TOKEN)
@@ -159,7 +186,11 @@ object VaultSecretScrubber {
         if (text.isNullOrEmpty() || secrets.isEmpty()) return text ?: ""
         var current: String = text
         for (raw in secrets) {
-            if (raw.length < 4) continue
+            if (raw.isEmpty()) continue
+            if (raw.length <= SHORT_SECRET_MAX) {
+                current = wholeToken(raw).replace(current, REDACTED_TOKEN)
+                continue
+            }
             current = current.replace(raw, REDACTED_TOKEN)
             val compact = raw.replace(Regex("[\\s-]"), "")
             if (compact.length >= 6) current = current.replace(compact, REDACTED_TOKEN)

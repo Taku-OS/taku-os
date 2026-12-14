@@ -53,7 +53,6 @@ internal fun takuServicePage(url: String?): Boolean {
 internal class SurfPage(private val view: WebView) {
     private class Document(val id: String, val origin: String) {
         var endpoint: Endpoint? = null
-        var secretTainted: Boolean = false
         /** Agent JavaScript ran here, so its DOM and listeners may be the agent's, not the site's. */
         var agentScripted: Boolean = false
     }
@@ -87,6 +86,8 @@ internal class SurfPage(private val view: WebView) {
     private val scripts = LinkedHashMap<String, Registration>()
     private val bootstrap: ScriptHandler?
     private var document: Document? = null
+    /** Origins a Vault fill wrote into; outlives documents, see [SurfSecretTaint]. */
+    private val taint = SurfSecretTaint()
     private var pending: Pending? = null
     private var destroyed = false
 
@@ -143,6 +144,7 @@ internal class SurfPage(private val view: WebView) {
     fun destroy() {
         destroyed = true
         document = null
+        taint.clear()
         pending?.let { complete(it, Result.failure(SurfError("TARGET_GONE", "Page target is gone"))) }
         endpoints.clear()
         scripts.clear()
@@ -179,9 +181,7 @@ internal class SurfPage(private val view: WebView) {
                 val expression = textParam(params, "expression", 2)
                 if (params.opt("returnByValue") != true) invalid("returnByValue must be true")
                 val selected = currentDocument(documentId)
-                if (selected.secretTainted) {
-                    throw SurfError("DOCUMENT_SECRET_TAINTED", "JavaScript evaluation is blocked on a secret-tainted document until navigation")
-                }
+                taint.requireEvaluationAllowed(selected.origin)
                 if (!worlds) unavailable("Document-bound JavaScript evaluation")
                 selected.agentScripted = true
                 selected to expression
@@ -195,9 +195,7 @@ internal class SurfPage(private val view: WebView) {
                 "Page.addScriptToEvaluateOnNewDocument" -> {
                     val source = textParam(params, "source", 1)
                     val selected = currentDocument(documentId)
-                    if (selected.secretTainted) {
-                        throw SurfError("DOCUMENT_SECRET_TAINTED", "Script injection is blocked on a secret-tainted document")
-                    }
+                    taint.requireScriptAllowed(selected.origin)
                     if (!documentStartSupported()) unavailable("Document-start scripts")
                     if (scripts.size >= 8) throw SurfError("RESULT_TOO_LARGE", "This target already has eight scripts")
                     val id = UUID.randomUUID().toString()
@@ -223,7 +221,7 @@ internal class SurfPage(private val view: WebView) {
     }
 
     fun isSecretTainted(documentId: String? = null): Boolean =
-        document?.takeIf { documentId == null || it.id == documentId }?.secretTainted == true
+        document?.takeIf { documentId == null || it.id == documentId }?.let { taint.isTainted(it.origin) } == true
 
     fun vaultFill(
         documentId: String,
@@ -272,9 +270,10 @@ internal class SurfPage(private val view: WebView) {
             .put("submit", submit)
             .put("maskVisual", maskVisual)
         try {
-            // Taint the document immediately before injecting any secret material so no concurrent
-            // or subsequent Runtime.evaluate can ever read values back.
-            selected.secretTainted = true
+            // Taint the origin immediately before injecting any secret material so no concurrent
+            // or later Runtime.evaluate, on this document or one restored from history, can read
+            // the values back.
+            taint.taint(selected.origin)
             if (endpoint != null) {
                 val source = surfVaultFillScript(marker, endpoint.proof, expectedOrigin, payload.toString())
                 endpoint.proxy.executeJavaScript(source, object : WebViewOutcomeReceiver<String, JavaScriptExecutionException> {

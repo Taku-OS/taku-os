@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Surf host checks: Vault fill taint across history navigation, and the generated fill script run in Node.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+source scripts/android-env.sh
+source scripts/compile-jvm.sh
+
+task_out="$(mktemp -d "${TMPDIR:-/tmp}/taku-surf-host.XXXXXX")"
+trap 'rm -rf "$task_out"' EXIT
+task_json="$task_out/json.jar"
+python3 scripts/fetch-host-json.py "$task_json"
+
+compile_jvm "$task_out/classes" "$task_json" \
+  system/taku-surf/src/org/taku/surf/SurfSecretTaint.kt \
+  system/taku-surf/src/org/taku/surf/SurfPageScripts.kt \
+  system/taku-surf/tests/org/taku/surf/SurfErrorHostAdapter.kt \
+  system/taku-surf/tests/org/taku/surf/SurfHostTest.kt
+
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" \
+  org.taku.surf.SurfHostTest "$task_out/fill-script.js"
+node system/taku-surf/tests/fill-script-harness.mjs "$task_out/fill-script.js"
