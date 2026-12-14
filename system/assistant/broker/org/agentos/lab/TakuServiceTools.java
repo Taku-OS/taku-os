@@ -27,11 +27,13 @@ final class TakuServiceTools {
 
     private static final class CardEntry {
         final String key;
-        final String value;
+        final String formattedValue;
+        final String overflowJsonValue;
 
-        CardEntry(String key, String value) {
+        CardEntry(String key, String formattedValue, String overflowJsonValue) {
             this.key = key;
-            this.value = value;
+            this.formattedValue = formattedValue;
+            this.overflowJsonValue = overflowJsonValue;
         }
     }
 
@@ -226,41 +228,46 @@ final class TakuServiceTools {
     }
 
     /**
-     * Builds the native confirmation card showing every executed parameter in full without losing
-     * duplicate formatted keys, query/field collisions, long parameter names, or empty values.
+     * Builds the native confirmation card showing every executed parameter in a reversible,
+     * injective representation without losing whitespace differences, empty strings, colliding raw
+     * keys, long parameter names, or full SHA-256 upload digests.
      */
     static JSONObject card(TakuServices.PreparedCall call) throws Exception {
         String title = cap(clean("Run " + call.service + " " + call.path), 120);
         String acct = clean(call.accountLabel).isEmpty() ? "" : " (" + cap(clean(call.accountLabel), 100) + ")";
         String summary = cap(clean("Taku will call /service/" + call.service + call.path + " on your Taku account" + acct + "."), 300);
 
-        // Ordered list preserving exact parameter source + raw key name + empty/whitespace values.
+        // Ordered list preserving exact parameter source, raw key name, and escaped reversible values.
         List<CardEntry> entries = new ArrayList<>();
         for (Map.Entry<String, String> entry : call.query.entrySet()) {
-            entries.add(new CardEntry("Query." + clean(entry.getKey()), displayValue(entry.getValue())));
+            String escaped = escapeLiteral(entry.getValue());
+            entries.add(new CardEntry("Query." + entry.getKey(), escaped, escaped));
         }
         for (Map.Entry<String, String> entry : call.fields.entrySet()) {
-            entries.add(new CardEntry("Field." + clean(entry.getKey()), displayValue(entry.getValue())));
+            String escaped = escapeLiteral(entry.getValue());
+            entries.add(new CardEntry("Field." + entry.getKey(), escaped, escaped));
         }
         if (call.jsonBody != null && !call.jsonBody.isEmpty()) {
-            entries.add(new CardEntry("Body", displayValue(call.jsonBody)));
+            String escaped = escapeLiteral(call.jsonBody);
+            entries.add(new CardEntry("Body", escaped, escaped));
         }
         if (!call.files.isEmpty()) {
             StringBuilder filesDesc = new StringBuilder();
             for (int i = 0; i < call.files.size(); i++) {
                 if (i > 0) filesDesc.append("; ");
                 TakuServices.UploadFile f = call.files.get(i);
-                String shortHash = f.sha256.length() >= 12 ? f.sha256.substring(0, 12) : f.sha256;
-                filesDesc.append(clean(f.field)).append(": ")
-                        .append(clean(f.sourcePath))
-                        .append(" as ").append(clean(f.filename))
-                        .append(" (").append(clean(f.contentType)).append(", ")
-                        .append(formatBytes(f.length)).append(", sha256:").append(shortHash).append(")");
+                filesDesc.append(escapeLiteral(f.field)).append(": ")
+                        .append(escapeLiteral(f.sourcePath))
+                        .append(" as ").append(escapeLiteral(f.filename))
+                        .append(" (").append(escapeLiteral(f.contentType)).append(", ")
+                        .append(f.length).append(" B, sha256:").append(f.sha256).append(")");
             }
-            entries.add(new CardEntry("Files", filesDesc.toString()));
+            String desc = filesDesc.toString();
+            entries.add(new CardEntry("Files", desc, escapeLiteral(desc)));
         }
         if (call.saveDir != null) {
-            entries.add(new CardEntry("Save to", clean(call.saveDir.displayPath)));
+            String escaped = escapeLiteral(call.saveDir.displayPath);
+            entries.add(new CardEntry("Save to", escaped, escaped));
         }
 
         List<JSONObject> headerRows = new ArrayList<>();
@@ -268,29 +275,34 @@ final class TakuServiceTools {
         headerRows.add(row("Endpoint", clean(call.method + " /service/" + call.service + call.path), "fact"));
         int capacity = CARD_FIELDS - headerRows.size();
 
-        long totalChars = 0;
-        for (CardEntry e : entries) totalChars += e.value.length();
-
         List<JSONObject> detailRows = null;
         if (entries.isEmpty()) {
             detailRows = Collections.emptyList();
-        } else if (totalChars <= (long) capacity * FIELD_CHARS) {
+        } else {
             for (int own = entries.size(); own >= 0 && detailRows == null; own--) {
                 List<JSONObject> attempt = new ArrayList<>();
+                boolean fits = true;
                 for (int i = 0; i < own; i++) {
                     CardEntry e = entries.get(i);
-                    addContinuationFields(attempt, e.key, e.value);
-                }
-                if (own < entries.size()) {
-                    // Use an ordered JSONArray so duplicate or colliding keys are never overwritten.
-                    JSONArray rest = new JSONArray();
-                    for (int i = own; i < entries.size(); i++) {
-                        CardEntry e = entries.get(i);
-                        rest.put(new JSONObject().put("param", e.key).put("value", e.value));
+                    if (!addContinuationFields(attempt, e.key, e.formattedValue, capacity)) {
+                        fits = false;
+                        break;
                     }
-                    addContinuationFields(attempt, "Other details", clean(rest.toString()));
                 }
-                if (attempt.size() <= capacity) detailRows = attempt;
+                if (fits && own < entries.size()) {
+                    // Use an ordered JSON array built with reversible escaping so duplicate keys
+                    // or whitespace variants can never collide or lose characters.
+                    StringBuilder rest = new StringBuilder("[");
+                    for (int i = own; i < entries.size(); i++) {
+                        if (i > own) rest.append(',');
+                        CardEntry e = entries.get(i);
+                        rest.append("{\"param\":").append(escapeLiteral(e.key))
+                                .append(",\"value\":").append(e.overflowJsonValue).append('}');
+                    }
+                    rest.append(']');
+                    fits = addContinuationFields(attempt, "Other details", rest.toString(), capacity);
+                }
+                if (fits && attempt.size() <= capacity) detailRows = attempt;
             }
         }
         if (detailRows == null) {
@@ -310,14 +322,54 @@ final class TakuServiceTools {
                 .put("confirmLabel", "Confirm");
     }
 
-    private static String displayValue(String raw) {
-        if (raw == null || raw.isEmpty()) return "(empty)";
-        String cleaned = clean(raw);
-        return cleaned.isEmpty() ? "(whitespace, " + raw.length() + " chars)" : cleaned;
+    /**
+     * Reversible JSON-string encoding: preserves empty strings ({@code ""}), leading/trailing/repeated
+     * spaces (via {@code \u0020}), and escapes control, BiDi, and non-ASCII space/format characters so
+     * no two distinct values can render identically on the confirmation card.
+     */
+    static String escapeLiteral(String raw) {
+        String s = raw == null ? "" : raw;
+        StringBuilder out = new StringBuilder(s.length() + 2);
+        out.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') {
+                out.append("\\\"");
+            } else if (c == '\\') {
+                out.append("\\\\");
+            } else if (c == '\b') {
+                out.append("\\b");
+            } else if (c == '\f') {
+                out.append("\\f");
+            } else if (c == '\n') {
+                out.append("\\n");
+            } else if (c == '\r') {
+                out.append("\\r");
+            } else if (c == '\t') {
+                out.append("\\t");
+            } else if (c == ' ') {
+                boolean edgeOrRepeated = (i == 0 || i == s.length() - 1 || s.charAt(i - 1) == ' ');
+                if (edgeOrRepeated) out.append("\\u0020");
+                else out.append(' ');
+            } else if (c < 0x20 || c == 0x7f
+                    || Character.isISOControl(c)
+                    || Character.isWhitespace(c)
+                    || Character.isSpaceChar(c)
+                    || Character.getType(c) == Character.FORMAT
+                    || (c >= 0x202A && c <= 0x202E)
+                    || (c >= 0x2066 && c <= 0x2069)) {
+                out.append(String.format(Locale.US, "\\u%04x", (int) c));
+            } else {
+                out.append(c);
+            }
+        }
+        out.append('"');
+        return out.toString();
     }
 
-    private static void addContinuationFields(List<JSONObject> rows, String label, String text) throws Exception {
-        String rawLabel = clean(label).isEmpty() ? "Value" : clean(label);
+    private static boolean addContinuationFields(List<JSONObject> rows, String label, String text, int maxRows)
+            throws Exception {
+        String rawLabel = label == null || label.isEmpty() ? "Value" : label;
         String name = rawLabel;
         String body = text;
         // Preserve full raw parameter names when they would otherwise exceed the 62-char continuation label budget.
@@ -327,12 +379,14 @@ final class TakuServiceTools {
             body = rawLabel + " = " + text;
         }
         for (int start = 0, part = 1; start < body.length(); part++) {
+            if (rows.size() >= maxRows) return false;
             int end = Math.min(start + FIELD_CHARS, body.length());
             if (end < body.length() && Character.isHighSurrogate(body.charAt(end - 1))) end--;
             String partLabel = part == 1 ? name : name + " (" + part + ")";
             rows.add(row(partLabel, body.substring(start, end), "fact"));
             start = end;
         }
+        return true;
     }
 
     static String handedOver(String text, JSONObject note) {
@@ -389,12 +443,6 @@ final class TakuServiceTools {
         } catch (Exception bad) {
             throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a JSON array");
         }
-    }
-
-    private static String formatBytes(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
-        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     private static String clean(String value) {

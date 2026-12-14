@@ -74,9 +74,12 @@ public final class TakuServicesTest {
         volatile int rodinStatus = 201;
         volatile boolean rodinUpstream401;
         volatile boolean rodinBusiness409;
+        volatile boolean rodinAlreadyStarted409;
         volatile boolean rodinLongError;
         volatile boolean dropRodin;
         volatile boolean dropAudioMidStream;
+        volatile boolean failPreview500;
+        volatile boolean trickleStatus;
         volatile boolean dropGetPaid;
         volatile int getPaidStatus = 200;
         volatile boolean dropStatus;
@@ -181,7 +184,15 @@ public final class TakuServicesTest {
                     return;
                 }
                 if (path.startsWith("/cdn/preview")) {
+                    if (failPreview500) {
+                        sendText(exchange, 500, "cdn failed");
+                        return;
+                    }
                     sendBytes(exchange, 200, "image/webp", previewBytes);
+                    return;
+                }
+                if (path.startsWith("/cdn/fail500")) {
+                    sendText(exchange, 500, "cdn failed");
                     return;
                 }
                 if (path.startsWith("/service/")) {
@@ -207,6 +218,8 @@ public final class TakuServicesTest {
                         if (rodinStatus == 409) {
                             if (rodinBusiness409) {
                                 sendJson(exchange, 409, new JSONObject().put("error", "media_asset_not_ready").put("message", "Asset still processing"));
+                            } else if (rodinAlreadyStarted409) {
+                                sendJson(exchange, 409, new JSONObject().put("error", "request_already_started"));
                             } else {
                                 sendJson(exchange, 409, new JSONObject().put("error", "request_id_conflict"));
                             }
@@ -230,6 +243,21 @@ public final class TakuServicesTest {
                     }
                     if (path.startsWith("/service/hyper3d/status")) {
                         if (dropStatus) {
+                            exchange.close();
+                            return;
+                        }
+                        if (trickleStatus) {
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(201, 0);
+                            try (var os = exchange.getResponseBody()) {
+                                for (int i = 0; i < 30; i++) {
+                                    os.write(" ".getBytes(StandardCharsets.UTF_8));
+                                    os.flush();
+                                    Thread.sleep(150);
+                                }
+                                os.write("{\"jobs\":[]}".getBytes(StandardCharsets.UTF_8));
+                            } catch (Exception ignored) {
+                            }
                             exchange.close();
                             return;
                         }
@@ -295,6 +323,13 @@ public final class TakuServicesTest {
                             return;
                         }
                         sendBytes(exchange, 200, "audio/mpeg", "MP3-RAW-BYTES-OK".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/multi")) {
+                        JSONArray imgs = new JSONArray()
+                                .put(new JSONObject().put("file_name", "img0.png").put("url", base() + "/cdn/model"))
+                                .put(new JSONObject().put("file_name", "img1.png").put("url", base() + "/cdn/fail500"));
+                        sendJson(exchange, 200, new JSONObject().put("uuid", "img-job-9").put("images", imgs));
                         return;
                     }
                     sendJson(exchange, 404, new JSONObject().put("error", "not found"));
@@ -385,17 +420,27 @@ public final class TakuServicesTest {
         AtomicReference<String> refreshTargetToken = new AtomicReference<>(jwt2);
         AtomicInteger refreshCalls = new AtomicInteger();
         AtomicInteger tokenFetches = new AtomicInteger();
+        AtomicInteger lastTokenTimeoutMs = new AtomicInteger(-1);
 
-        TakuProxyRelay.TokenSupplier supplier = forceRefresh -> {
-            tokenFetches.incrementAndGet();
-            if (forceRefresh) {
-                refreshCalls.incrementAndGet();
-                currentToken.set(refreshTargetToken.get());
+        TakuProxyRelay.TokenSupplier supplier = new TakuProxyRelay.TokenSupplier() {
+            @Override
+            public TakuProxyRelay.TokenResult getAccessToken(boolean forceRefresh) {
+                return getAccessToken(forceRefresh, TakuProxyRelay.TOKEN_TIMEOUT_MS);
             }
-            String tok = currentToken.get();
-            return tok == null
-                    ? TakuProxyRelay.TokenResult.error("ERR_NOT_SIGNED_IN")
-                    : TakuProxyRelay.TokenResult.ok(tok);
+
+            @Override
+            public TakuProxyRelay.TokenResult getAccessToken(boolean forceRefresh, int timeoutMs) {
+                lastTokenTimeoutMs.set(timeoutMs);
+                tokenFetches.incrementAndGet();
+                if (forceRefresh) {
+                    refreshCalls.incrementAndGet();
+                    currentToken.set(refreshTargetToken.get());
+                }
+                String tok = currentToken.get();
+                return tok == null
+                        ? TakuProxyRelay.TokenResult.error("ERR_NOT_SIGNED_IN")
+                        : TakuProxyRelay.TokenResult.ok(tok);
+            }
         };
 
         TakuServices services = new TakuServices(
@@ -598,11 +643,13 @@ public final class TakuServicesTest {
             check(!stagedPrep.stageId.isEmpty(), "prepareCall retained broker stageId");
             check(Files.exists(stagingDir.resolve(stagedPrep.stageId)), "broker staging folder created");
 
-            // Card shows full source path, contentType, hash prefix, and strips bidi override (#7)
+            // Card shows full source path, contentType, full 64-char hash, and escapes bidi override (#7, R3 #5)
             JSONObject card = PhoneConfirmation.validate(TakuServiceTools.card(stagedPrep));
             check(card.toString().contains(samplePng.toString()), "card shows real canonical source path");
-            check(card.toString().contains("sha256:"), "card shows file digest prefix");
-            check(!card.toString().contains("\u202E"), "card strips bidi override");
+            check(card.toString().contains("sha256:" + stagedPrep.files.get(0).sha256)
+                    && stagedPrep.files.get(0).sha256.length() == 64, "card shows full 64-char SHA-256 digest");
+            check(card.toString().contains(originalPng.length + " B"), "card shows exact byte length");
+            check(!card.toString().contains("\u202E"), "card escapes bidi override");
 
             Files.write(samplePng, tamperedSameLen); // worker tampers with workspace file after confirm!
 
@@ -685,11 +732,16 @@ public final class TakuServicesTest {
             check(gateway.countPath("/service/hyper3d/rodin") == rodinBeforeVendor401 + 1, "upstream 401 never retries");
             gateway.rodinUpstream401 = false;
 
-            // HTTP 409 idempotency conflict -> REQUEST_CONFLICT; business 409 -> CONFLICT
+            // HTTP 409 idempotency conflict (including request_already_started) -> REQUEST_CONFLICT; business 409 -> CONFLICT
             gateway.rodinStatus = 409;
             expectFailure(() -> services.control(new JSONObject(rodinInput.toString())
                     .put("confirmed", true).put("pin", vendor401Prep.pin).put("requestId", "req-409")),
                     "REQUEST_CONFLICT", "HTTP 409 idempotency conflict maps to REQUEST_CONFLICT");
+            gateway.rodinAlreadyStarted409 = true;
+            expectFailure(() -> services.control(new JSONObject(rodinInput.toString())
+                    .put("confirmed", true).put("pin", vendor401Prep.pin).put("requestId", "req-409-started")),
+                    "REQUEST_CONFLICT", "HTTP 409 request_already_started maps to REQUEST_CONFLICT");
+            gateway.rodinAlreadyStarted409 = false;
             gateway.rodinBusiness409 = true;
             expectFailure(() -> services.control(new JSONObject(rodinInput.toString())
                     .put("confirmed", true).put("pin", vendor401Prep.pin).put("requestId", "req-409-biz")),
@@ -765,18 +817,160 @@ public final class TakuServicesTest {
             check(filteredReceipt.getJSONArray("receipts").length() == 1
                     && "save_failed".equals(filteredReceipt.getJSONArray("receipts").getJSONObject(0).getString("state")),
                     "list_receipts filters by request_id");
+            // Duplicate requestId MUST NOT overwrite prior succeeded receipt, and cross-account reuse stays isolated (R3 #2)
+            gateway.rodinStatus = 409;
+            gateway.rodinAlreadyStarted409 = true;
+            expectFailure(() -> services.control(new JSONObject(rodinInput.toString())
+                    .put("confirmed", true).put("pin", vendor401Prep.pin).put("requestId", "req-rodin-staged")),
+                    "REQUEST_CONFLICT", "duplicate submission of succeeded requestId gets REQUEST_CONFLICT");
+            gateway.rodinAlreadyStarted409 = false;
+            gateway.rodinStatus = 201;
+            JSONObject preservedAfterDup = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-rodin-staged"));
+            JSONObject preservedRec = preservedAfterDup.getJSONArray("receipts").getJSONObject(0);
+            check("succeeded".equals(preservedRec.getString("state"))
+                    && "task-uuid-42".equals(preservedRec.getString("taskUuid"))
+                    && preservedRec.getInt("duplicateAttempts") == 1
+                    && "REQUEST_CONFLICT".equals(preservedRec.getString("lastDuplicateError")),
+                    "duplicate requestId preserves original succeeded state and taskUuid");
+
+            // Account 2 reusing the exact same requestId does NOT clobber Account 1's receipt
+            currentToken.set(jwtOtherAccount);
+            gateway.expectedToken = jwtOtherAccount;
+            TakuServices.PreparedCall acct2Prep = services.prepareCall(rodinInput);
+            gateway.rodinStatus = 502;
+            expectFailure(() -> services.control(new JSONObject(rodinInput.toString())
+                    .put("confirmed", true).put("pin", acct2Prep.pin).put("requestId", "req-rodin-staged")),
+                    "OUTCOME_UNKNOWN", "account 2 paid call with same requestId fails independently");
+            gateway.rodinStatus = 201;
+            JSONObject acct2Receipts = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-rodin-staged"));
+            check(acct2Receipts.getJSONArray("receipts").length() == 1
+                    && "outcome_unknown".equals(acct2Receipts.getJSONArray("receipts").getJSONObject(0).getString("state")),
+                    "account 2 has its own receipt for req-rodin-staged");
+            currentToken.set(jwt2);
+            gateway.expectedToken = jwt2;
             TakuServices restarted = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
                     stagingDir.toFile(), true, InetAddress::getAllByName, null);
-            JSONObject afterRestart = restarted.control(new JSONObject().put("action", "receipts").put("requestId", "req-rodin-drop"));
-            check(afterRestart.getJSONArray("receipts").length() == 1
-                    && "outcome_unknown".equals(afterRestart.getJSONArray("receipts").getJSONObject(0).getString("state")),
-                    "paid receipts persist across broker restart");
+            JSONObject acct1AfterRestart = restarted.control(new JSONObject().put("action", "receipts").put("requestId", "req-rodin-staged"));
+            check(acct1AfterRestart.getJSONArray("receipts").length() == 1
+                    && "succeeded".equals(acct1AfterRestart.getJSONArray("receipts").getJSONObject(0).getString("state"))
+                    && "task-uuid-42".equals(acct1AfterRestart.getJSONArray("receipts").getJSONObject(0).getString("taskUuid")),
+                    "account 1 receipt survives duplicate submission, cross-account collision, and restart");
             currentToken.set(jwtOtherAccount);
-            JSONObject otherAcctReceipts = restarted.control(new JSONObject().put("action", "receipts"));
-            check(otherAcctReceipts.getJSONArray("receipts").length() == 0,
-                    "paid receipts are strictly isolated per signed-in account sub");
+            JSONObject acct2AfterRestart = restarted.control(new JSONObject().put("action", "receipts").put("requestId", "req-rodin-staged"));
+            check(acct2AfterRestart.getJSONArray("receipts").length() == 1
+                    && "outcome_unknown".equals(acct2AfterRestart.getJSONArray("receipts").getJSONObject(0).getString("state")),
+                    "account 2 receipt survives restart independently");
             currentToken.set(jwt2);
+
+            // Writer and loader enforce the same 256 KiB serialized receipt cap without discarding newest entries (R3 #3)
+            java.util.LinkedHashMap<String, JSONObject> oversized = new java.util.LinkedHashMap<>();
+            String longPath = "/data/local/agentos/work/" + "p".repeat(420) + ".glb";
+            for (int i = 0; i < 64; i++) {
+                JSONArray tenPaths = new JSONArray();
+                for (int j = 0; j < 10; j++) {
+                    tenPaths.put(new JSONObject().put("name", "f" + j + ".glb").put("path", longPath).put("bytes", 1234));
+                }
+                oversized.put("k" + i, new JSONObject()
+                        .put("requestId", "big-" + i).put("accountSub", "user-sub-1")
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("state", "succeeded").put("saved", tenPaths));
+            }
+            byte[] boundedJournal = TakuServices.serializeReceiptsBounded(oversized);
+            check(boundedJournal.length <= TakuServices.MAX_RECEIPT_JOURNAL_BYTES,
+                    "serialized receipt journal never exceeds 256 KiB loader limit (" + boundedJournal.length + " B)");
+            check(new String(boundedJournal, StandardCharsets.UTF_8).contains("big-63"),
+                    "receipt byte-cap eviction keeps newest receipts intact");
+
+            // Receipt persistence failure BEFORE paid dispatch aborts with STORAGE_ERROR and zero upstream hits (R3 #3)
+            Path roParent = Files.createDirectories(tempRoot.resolve("ro-receipts"));
+            Path roStage = Files.createDirectories(roParent.resolve("stage"));
+            roParent.toFile().setWritable(false, false);
+            try {
+                TakuServices roSvc = new TakuServices(
+                        gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                        roStage.toFile(), true, InetAddress::getAllByName, null);
+                int rodinBeforeRo = gateway.countPath("/service/hyper3d/rodin");
+                TakuServices.PreparedCall roPrep = roSvc.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("fields", new JSONObject().put("tier", "Gen-2.5-High")));
+                expectFailure(() -> roSvc.control(new JSONObject()
+                        .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("fields", new JSONObject().put("tier", "Gen-2.5-High"))
+                        .put("confirmed", true).put("pin", roPrep.pin).put("requestId", "req-ro-abort")),
+                        "STORAGE_ERROR", "unwritable receipt journal aborts paid dispatch before contacting upstream");
+                check(gateway.countPath("/service/hyper3d/rodin") == rodinBeforeRo,
+                        "receipt persistence failure sends ZERO paid upstream requests");
+                check(Files.list(roParent).noneMatch(p -> p.getFileName().toString().endsWith(".tmp")),
+                        "failed receipt persistence leaks ZERO temporary files");
+            } finally {
+                roParent.toFile().setWritable(true, false);
+            }
+
+            // Partial multi-artifact downloads: free /download rolls back cleanly; paid call preserves & reports saved files (R3 #8)
+            Path freePartialDir = allowedDir.resolve("3d/free-partial");
+            gateway.failPreview500 = true;
+            expectFailure(() -> services.control(new JSONObject()
+                    .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                    .put("body", new JSONObject().put("task_uuid", "task-uuid-42"))
+                    .put("saveDir", freePartialDir.toString())),
+                    "DOWNLOAD_FAILED", "free /download failing on artifact 2 fails");
+            check(!Files.exists(freePartialDir) || Files.list(freePartialDir).findAny().isEmpty(),
+                    "free /download failure rolls back artifact 1 leaving zero orphan files");
+            gateway.failPreview500 = false;
+            JSONObject cleanRetry = services.control(new JSONObject()
+                    .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                    .put("body", new JSONObject().put("task_uuid", "task-uuid-42"))
+                    .put("saveDir", freePartialDir.toString()));
+            check("base_basic_pbr.glb".equals(cleanRetry.getJSONArray("saved").getJSONObject(0).getString("name")),
+                    "free /download retry after rollback writes clean filename with no _1 duplicate");
+
+            Path paidPartialDir = allowedDir.resolve("images/paid-partial");
+            TakuServices.PreparedCall paidMultiPrep = services.prepareCall(new JSONObject()
+                    .put("service", "images").put("method", "POST").put("path", "/multi")
+                    .put("saveDir", paidPartialDir.toString()));
+            TakuServices.Failure paidMultiFail = expectFailure(() -> services.control(new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/multi")
+                    .put("saveDir", paidPartialDir.toString()).put("confirmed", true)
+                    .put("pin", paidMultiPrep.pin).put("requestId", "req-paid-partial-multi")),
+                    "PAID_SAVE_FAILED", "paid multi-artifact failing on image 2 returns PAID_SAVE_FAILED");
+            check(Files.exists(paidPartialDir.resolve("img0.png")),
+                    "paid multi-artifact failure preserves already-downloaded paid file");
+            check(paidMultiFail.getMessage().contains("img0.png"),
+                    "PAID_SAVE_FAILED message reports already-saved paid file paths");
+            JSONObject partialReceipt = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-paid-partial-multi"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(partialReceipt.getString("state"))
+                    && "img-job-9".equals(partialReceipt.getString("taskUuid"))
+                    && partialReceipt.getJSONArray("saved").length() == 1
+                    && partialReceipt.getJSONArray("saved").getJSONObject(0).getString("path").endsWith("img0.png"),
+                    "save_failed receipt preserves taskUuid and already-saved partial artifacts");
+
+            // Search-only parent directory (0111, simulating Android 0751 /data/local) allows child root upload & save (R3 #1)
+            Path searchOnlyParent = Files.createDirectories(tempRoot.resolve("search-only-parent"));
+            Path childRoot = Files.createDirectories(searchOnlyParent.resolve("work"));
+            Path childInput = childRoot.resolve("in.png");
+            Files.write(childInput, originalPng);
+            searchOnlyParent.toFile().setReadable(false, false);
+            try {
+                TakuServices childRootSvc = new TakuServices(
+                        gateway.base(), supplier, Collections.singletonList(childRoot.toFile()),
+                        stagingDir.toFile(), true, InetAddress::getAllByName, null);
+                TakuServices.PreparedCall childUp = childRootSvc.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("files", new JSONArray().put(new JSONObject().put("field", "images").put("path", childInput.toString()))));
+                check(childUp.files.size() == 1 && childUp.files.get(0).length == originalPng.length,
+                        "upload succeeds under search-only (non-readable) parent directory");
+                childRootSvc.releaseStage(childUp.stageId);
+                JSONObject childDl = childRootSvc.control(new JSONObject()
+                        .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                        .put("body", new JSONObject().put("task_uuid", "task-uuid-42"))
+                        .put("saveDir", childRoot.resolve("out").toString()));
+                check(childDl.getJSONArray("saved").length() == 2,
+                        "artifact save succeeds under search-only (non-readable) parent directory");
+            } finally {
+                searchOnlyParent.toFile().setReadable(true, false);
+            }
 
             // Stage TTL expiry is enforced at claim time even without concurrent calls
             TakuServices shortTtl = new TakuServices(
@@ -830,7 +1024,7 @@ public final class TakuServicesTest {
             check(gateway.countPath("/service/airbnb/autocomplete") == getBeforeTimeout + 1, "paid GET timeout never retries");
             gateway.slowMs = 0;
 
-            // Colliding raw keys, query vs field collisions, empty/whitespace values, long keys, and overflow JSONArray
+            // Colliding raw keys, query vs field collisions, reversible whitespace/empty escaping, long keys, and overflow (R3 #5)
             String longKey = "very_long_parameter_name_exceeding_sixty_two_characters_1234567890_end";
             TakuServices.PreparedCall collidePrep = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
@@ -840,6 +1034,7 @@ public final class TakuServicesTest {
                             .put("imageSize", "1024")
                             .put("image_size", "512")
                             .put("empty_param", "")
+                            .put("literal_empty", "(empty)")
                             .put("space_param", "   ")
                             .put(longKey, "longVal")));
             JSONObject collideCard = PhoneConfirmation.validate(TakuServiceTools.card(collidePrep));
@@ -848,10 +1043,35 @@ public final class TakuServicesTest {
                     && cardText.contains("Field.query") && cardText.contains("fval")
                     && cardText.contains("Field.imageSize") && cardText.contains("1024")
                     && cardText.contains("Field.image_size") && cardText.contains("512")
-                    && cardText.contains("Field.empty_param") && cardText.contains("(empty)")
-                    && cardText.contains("Field.space_param") && cardText.contains("(whitespace, 3 chars)")
+                    && cardText.contains("Field.empty_param") && cardText.contains("Field.literal_empty")
+                    && cardText.contains("Field.space_param") && cardText.contains("\\\\u0020")
                     && cardText.contains("Field." + longKey) && cardText.contains("longVal"),
-                    "confirmation card preserves all colliding raw keys, sources, empty/whitespace values, and long keys without loss");
+                    "confirmation card preserves all colliding raw keys, sources, escaped empty/whitespace values, and long keys");
+
+            // Distinct whitespace / empty / bidi values MUST render distinctly on confirmation cards (R3 #5)
+            TakuServices.PreparedCall singleSpace = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "a b")));
+            TakuServices.PreparedCall doubleSpace = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "a  b")));
+            TakuServices.PreparedCall emptyVal = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "")));
+            TakuServices.PreparedCall literalEmptyVal = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "(empty)")));
+            check(!TakuServiceTools.card(singleSpace).toString().equals(TakuServiceTools.card(doubleSpace).toString()),
+                    "confirmation card distinguishes single vs double spaces");
+            check(!TakuServiceTools.card(emptyVal).toString().equals(TakuServiceTools.card(literalEmptyVal).toString()),
+                    "confirmation card distinguishes empty string from literal (empty)");
+
+            // Escaped expansion counts toward card limit (600 spaces -> 3,602 escaped chars > 3,000 budget)
+            TakuServices.PreparedCall escapedOverflow = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", " ".repeat(600))));
+            expectFailure(() -> TakuServiceTools.card(escapedOverflow), "TOO_LARGE_TO_CONFIRM",
+                    "card enforces display limit after escaping");
 
             // Oversized prompt triggers TOO_LARGE_TO_CONFIRM (#7)
             StringBuilder hugePrompt = new StringBuilder();
@@ -981,14 +1201,28 @@ public final class TakuServicesTest {
                 redirectTarget.stop(0);
             }
 
-            // 10. End-to-end deadline & cancellation (#9, #14)
+            // 10. Active end-to-end deadline (slow trickle & token timeout budget) & cancellation (#9, #14, R3 #7)
             gateway.slowMs = 1500;
+            lastTokenTimeoutMs.set(-1);
             expectFailure(() -> services.control(new JSONObject()
                     .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/status")
                     .put("body", new JSONObject().put("subscription_key", "k"))
                     .put("deadlineMs", 1000)),
                     "TIMEOUT", "free call exceeding deadlineMs returns TIMEOUT");
+            check(lastTokenTimeoutMs.get() > 0 && lastTokenTimeoutMs.get() <= 1000,
+                    "token lookup receives bounded remaining deadlineMs budget");
             gateway.slowMs = 0;
+
+            gateway.trickleStatus = true;
+            long trickleStart = System.nanoTime();
+            expectFailure(() -> services.control(new JSONObject()
+                    .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", new JSONObject().put("subscription_key", "k"))
+                    .put("deadlineMs", 1000)),
+                    "TIMEOUT", "slow trickle response is actively terminated at deadlineMs");
+            long trickleElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - trickleStart);
+            check(trickleElapsedMs < 2500, "active deadline aborted 4.5s slow trickle promptly (" + trickleElapsedMs + " ms)");
+            gateway.trickleStatus = false;
 
             AtomicBoolean cancelled = new AtomicBoolean(true);
             int statusBeforeCancel = gateway.countPath("/service/hyper3d/status");
