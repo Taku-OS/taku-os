@@ -30,6 +30,7 @@ final class PhoneNativeTools {
     .put("mode",new JSONObject().put("type","string").put("enum",new JSONArray().put("auto").put("extract").put("transcript"))));
   understandVideo.getJSONObject("inputSchema").put("required",new JSONArray().put("url").put("question"));
   tools.put(understandVideo);
+  tools.put(PhoneSlack.definition());
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(tool("apps","Discover actual apps on this Android device and its current user before choosing apps for a task. Query a visible name (including Chinese) or package name; an empty query lists launcher apps. Results are paginated and refreshed from PackageManager. Installed/launchable/allowed do not prove login, background compatibility or business capabilities. This read-only discovery needs no execution screen.",new JSONObject()
     .put("query",new JSONObject().put("type","string").put("maxLength",200))
@@ -245,7 +246,13 @@ final class PhoneNativeTools {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
   return () -> {
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
-   try{return execute(call,booking,observation);}
+   try{
+    if(toolName(call).equals("slack")){
+     JSONObject result=PhoneSlack.execute(call.optJSONObject("arguments"));
+     return text(result.toString()).put("success",result.optBoolean("ok"));
+    }
+    return execute(call,booking,observation);
+   }
    catch(Exception error){
     if(observation==null)throw error;
     if(error instanceof InterruptedException)Thread.currentThread().interrupt();
