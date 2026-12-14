@@ -46,7 +46,7 @@ private const val TAKU_ASSISTANT = "org.agentos.assistant"
 
 internal class SurfBrowser private constructor(private val context: Context) {
     private data class Binding(val lease: SurfLease, val host: SurfActivity)
-    private data class Access(val host: SurfActivity?, val lease: SurfLease?, val guard: () -> Unit)
+    private data class Access(val host: SurfActivity?, val lease: SurfLease?, val appUid: Int?, val guard: () -> Unit)
     private data class Launch(val sessionId: String, val guard: () -> Unit, val reply: SurfReply)
 
     private val main = Handler(Looper.getMainLooper())
@@ -59,6 +59,8 @@ internal class SurfBrowser private constructor(private val context: Context) {
     private val launches = mutableMapOf<String, Launch>()
     private val bindings = mutableMapOf<String, Binding>()
     private val admissions = mutableMapOf<String, Binding>()
+    /** Allocations admitted to each display, whose sessions a Surf window there reaches. */
+    private val displayAllocations = mutableMapOf<Int, MutableSet<String>>()
     private val revoked = mutableMapOf<String, Long>()
     private val pageOwners = mutableMapOf<String, MutableSet<SurfLease>>()
     private val cancelledTurns = mutableSetOf<Pair<String, String>>()
@@ -82,13 +84,13 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     fun call(method: String, args: JSONObject, host: SurfActivity? = null, lease: SurfLease? = null,
-             live: () -> Unit = {}, reply: SurfReply) {
+             appUid: Int? = null, live: () -> Unit = {}, reply: SurfReply) {
         ready {
             deliver(reply) {
                 live()
                 requireStorage()
                 val admitted = lease?.let { admit(it) }
-                val access = Access(admitted?.host ?: host, lease) {
+                val access = Access(admitted?.host ?: host, lease, appUid) {
                     live()
                     if (admitted != null) requireAdmission(admitted)
                 }
@@ -114,6 +116,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
             }
             if (revision == null) {
                 cancelledTurns.removeAll { it.first == allocation }
+                displayAllocations.values.forEach { it.remove(allocation) }
                 ready { endAllocation(allocation, displayId) }
             }
         }
@@ -141,10 +144,10 @@ internal class SurfBrowser private constructor(private val context: Context) {
                     launch.guard()
                     showHere(launch.sessionId, host, launch.guard, reply)
                 } else if (externalUrl != null) {
-                    openNew(surfUrl(externalUrl, allowBareHost = false), null, Access(host, null) {}, reply)
+                    openNew(surfUrl(externalUrl, allowBareHost = false), null, Access(host, null, null) {}, reply)
                 } else if (host.selectedId == null) {
                     val selected = restoreId ?: state.activeId.takeIf { host.displayId == Display.DEFAULT_DISPLAY }
-                    if (selected != null && state.sessions.any { it.id == selected } &&
+                    if (selected != null && state.sessions.any { it.id == selected && reaches(it, null, host) } &&
                         hosts.none { it !== host && it.selectedId == selected }) {
                         showHere(selected, host, {}, reply)
                     } else {
@@ -166,6 +169,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
         targets.values.filter { it.host === host }.forEach { destroy(it) }
         if (!changingConfig && closingDisplay != Display.DEFAULT_DISPLAY && closingDisplay != Display.INVALID_DISPLAY &&
             hosts.none { it.displayId == closingDisplay }) {
+            displayAllocations.remove(closingDisplay)
             ready { closeEphemeralDisplay(closingDisplay) }
         }
     }
@@ -239,18 +243,24 @@ internal class SurfBrowser private constructor(private val context: Context) {
         return if (!session.browserChrome) apps[session.webAppId]?.takeIf { it.kind == "pwa" } else null
     }
 
-    fun tabCount(): Int = state.sessions.size
     fun searchEngineId(): String = state.searchEngine
     fun desktopModeEnabled(): Boolean = state.desktopMode
     fun currentTextZoom(): Int = state.textZoom
-    fun bookmarksSnapshot(): List<SurfBookmark> = state.bookmarks
-    fun historySnapshot(): List<SurfHistoryEntry> = state.history
-    fun sessionsSnapshot(): List<SurfSession> = state.sessions
-    fun previewFor(sessionId: String): Bitmap? = previews[sessionId]
 
-    fun isBookmarked(url: String?): Boolean {
+    /**
+     * Whether [host] shows the owner's bookmarks, history and site data. A window on any other
+     * display, such as an Agent's BScreen, does not: its frames and UI tree reach a model.
+     */
+    fun showsOwnerData(host: SurfActivity): Boolean = host.displayId == Display.DEFAULT_DISPLAY
+    fun bookmarksFor(host: SurfActivity): List<SurfBookmark> = if (showsOwnerData(host)) state.bookmarks else emptyList()
+    fun historyFor(host: SurfActivity): List<SurfHistoryEntry> = if (showsOwnerData(host)) state.history else emptyList()
+    fun sessionsFor(host: SurfActivity): List<SurfSession> = state.sessions.filter { reaches(it, null, host) }
+    fun previewFor(sessionId: String, host: SurfActivity): Bitmap? =
+        state.sessions.find { it.id == sessionId }?.takeIf { reaches(it, null, host) }?.let { previews[it.id] }
+
+    fun isBookmarked(url: String?, host: SurfActivity): Boolean {
         val normalized = httpSurfUrl(url) ?: return false
-        return state.bookmarks.any { it.url == normalized }
+        return bookmarksFor(host).any { it.url == normalized }
     }
 
     fun capturePreview(target: SurfTarget) {
@@ -351,6 +361,9 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun execute(method: String, args: JSONObject, access: Access, reply: SurfReply) {
         if (access.lease != null && method !in scopedMethods) surfFail("UNKNOWN_METHOD", "Unknown scoped method")
+        if (access.host != null && !showsOwnerData(access.host) && surfOwnerDataMethod(method)) {
+            surfFail("PERMISSION_DENIED", "Browsing data is not available on this display")
+        }
         when (method) {
             "capabilities" -> {
                 args.fields()
@@ -628,16 +641,23 @@ internal class SurfBrowser private constructor(private val context: Context) {
         ?: surfFail("SESSION_NOT_FOUND", "Session does not exist")
 
     private fun scopedSession(id: String, access: Access): SurfSession {
-        if (!isScoped(id, access)) surfFail("SESSION_NOT_FOUND", "Session does not exist in this allocation")
+        if (!isScoped(id, access)) {
+            surfFail("SESSION_NOT_FOUND", if (access.lease != null) "Session does not exist in this allocation" else "Session does not exist")
+        }
         return session(id)
     }
 
     private fun isScoped(id: String, access: Access): Boolean {
-        val lease = access.lease ?: return true
+        val lease = access.lease ?: return state.sessions.find { it.id == id }?.let { reaches(it, access.appUid, access.host) } == true
         val binding = bindings[id] ?: return false
         return binding.host === access.host && binding.lease.sameAllocation(lease) &&
             binding.lease.controlRevision == lease.controlRevision &&
             (targets[id]?.host?.let { it === binding.host } ?: true)
+    }
+
+    private fun reaches(session: SurfSession, appUid: Int?, host: SurfActivity?): Boolean {
+        val display = host?.takeUnless(::showsOwnerData)?.displayId
+        return reachesSession(session, appUid, display, display?.let { displayAllocations[it] }.orEmpty())
     }
 
     private fun target(id: String, access: Access): SurfTarget = targets.values.find {
@@ -666,6 +686,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
         val host = hosts.lastOrNull { it.displayId == lease.displayId && it.shown }
             ?: surfFail("DISPLAY_REQUIRED", "Open Surf on the allocated display first")
         if (previous != null && previous.host !== host) surfFail("SCREEN_CHANGED", "Surf Activity changed")
+        displayAllocations.getOrPut(lease.displayId) { mutableSetOf() }.add(lease.allocationId)
         return Binding(lease, host).also {
             admissions[lease.allocationId] = it
             rebind(it)
@@ -691,7 +712,9 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun sessionList(access: Access): JSONObject {
         val list = JSONArray()
-        val active = if (access.lease == null) state.activeId else access.host?.selectedId?.takeIf { isScoped(it, access) }
+        // A window off the phone's own display, like a leased Agent, has its own current tab.
+        val active = (if (access.lease == null && access.host?.let(::showsOwnerData) != false) state.activeId
+            else access.host?.selectedId)?.takeIf { isScoped(it, access) }
         state.sessions.forEach { session ->
             if (!isScoped(session.id, access)) return@forEach
             val target = targets[session.id]
@@ -716,7 +739,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
             access.host?.displayId?.takeIf { it != Display.DEFAULT_DISPLAY && it != Display.INVALID_DISPLAY }
         } else null
         val session = SurfSession(newSurfId(), null, url, null, System.currentTimeMillis(), app?.id, app?.kind != "pwa",
-            access.lease?.allocationId, ephemeralDisplay)
+            access.lease?.allocationId, ephemeralDisplay, access.appUid)
         access.lease?.let { bindings[session.id] = Binding(it, checkNotNull(access.host)) }
         commit(state.copy(sessions = state.sessions + session)) { result ->
             reply(result.map { JSONObject().put("sessionId", session.id) })
@@ -786,10 +809,13 @@ internal class SurfBrowser private constructor(private val context: Context) {
     private fun select(id: String, host: SurfActivity, guard: () -> Unit, reply: SurfReply) {
         guard()
         if (host !in hosts) surfFail("DISPLAY_REQUIRED", "Surf Activity is unavailable")
+        val session = session(id)
+        // Moving the owner's tab, or another allocation's, onto a window off the phone's own
+        // display would hand it to whoever drives that screen.
+        if (!reaches(session, null, host)) surfFail("SESSION_NOT_FOUND", "Session does not exist")
         currentTarget(host)?.let { previous ->
             if (previous.sessionId != id) capturePreview(previous)
         }
-        val session = session(id)
         var target = targets[id]
         if (target?.host != null && target.host !== host) {
             destroy(target)

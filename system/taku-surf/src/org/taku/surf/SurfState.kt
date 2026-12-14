@@ -23,6 +23,9 @@ internal fun surfFail(code: String, message: String): Nothing = throw SurfError(
 internal fun surfInvalid(message: String): Nothing = surfFail("INVALID_ARGUMENT", message)
 internal fun newSurfId(): String = UUID.randomUUID().toString()
 
+/** The largest argument or reply text the provider carries. */
+internal const val MAX_WIRE_CHARS = 384 * 1024
+
 internal fun JSONObject.fields(vararg allowed: String) {
     if (keys().asSequence().any { it !in allowed }) surfInvalid("Unexpected argument")
 }
@@ -46,7 +49,7 @@ internal fun JSONObject.putNullable(key: String, value: Any?): JSONObject =
 
 internal fun parseSurfArgs(text: String?): JSONObject {
     if (text == null) return JSONObject()
-    if (text.length > SurfProvider.MAX_WIRE_CHARS) surfInvalid("Arguments are too large")
+    if (text.length > MAX_WIRE_CHARS) surfInvalid("Arguments are too large")
     return try {
         val tokens = JSONTokener(text)
         val value = tokens.nextValue() as? JSONObject ?: surfInvalid("Arguments must be an object")
@@ -257,6 +260,11 @@ internal data class SurfSession(
     val agentAllocation: String? = null,
     /** Non-default display ID for ephemeral BScreen UI sessions (e.g. standalone Shortcuts). */
     val ephemeralDisplayId: Int? = null,
+    /**
+     * The ordinary app that created this session, the only app that reaches it. Not saved: Android
+     * can give a removed app's UID to another app, so after a restart only trusted callers reach it.
+     */
+    val creatorUid: Int? = null,
 )
 
 internal data class SurfState(

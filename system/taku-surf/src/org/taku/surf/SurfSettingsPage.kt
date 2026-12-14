@@ -19,6 +19,7 @@ import org.json.JSONObject
 internal class SurfSettingsPage(
     context: Context,
     private val style: SurfStyle,
+    ownerData: Boolean,
     back: () -> Unit,
     private val updateSettings: (JSONObject, SurfReply) -> Unit,
     private val clearHistory: (() -> Unit) -> Unit,
@@ -145,55 +146,58 @@ internal class SurfSettingsPage(
             }
             addView(browsingCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-            // Section 2: Privacy & Data
-            addView(style.sectionLabel(context.getText(R.string.surf_privacy_data)), sectionLp(20))
-            val privacyCard = LinearLayout(context).apply {
-                orientation = VERTICAL
-                background = style.card(16)
-                clipToOutline = true
+            // Section 2: Privacy & Data. Clearing the owner's history and site data is not offered
+            // on a window off the phone's own display, such as an Agent's BScreen.
+            if (ownerData) {
+                addView(style.sectionLabel(context.getText(R.string.surf_privacy_data)), sectionLp(20))
+                val privacyCard = LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    background = style.card(16)
+                    clipToOutline = true
 
-                val clearHistRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = style.ripple(Color.TRANSPARENT, 0)
-                    setPaddingRelative(style.dp(16), style.dp(13), style.dp(14), style.dp(13))
-                    val labels = LinearLayout(context).apply {
-                        orientation = VERTICAL
-                        addView(style.text(context.getText(R.string.surf_clear_history), 15f, style.ink, style.medium))
-                        addView(historyCountBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
+                    val clearHistRow = LinearLayout(context).apply {
+                        orientation = HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = style.ripple(Color.TRANSPARENT, 0)
+                        setPaddingRelative(style.dp(16), style.dp(13), style.dp(14), style.dp(13))
+                        val labels = LinearLayout(context).apply {
+                            orientation = VERTICAL
+                            addView(style.text(context.getText(R.string.surf_clear_history), 15f, style.ink, style.medium))
+                            addView(historyCountBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
+                        }
+                        addView(labels, LayoutParams(0, WRAP_CONTENT, 1f))
+                        addView(style.pill(context.getText(R.string.surf_clear_history)) {
+                            AlertDialog.Builder(context, R.style.SurfPanelDialogTheme)
+                                .setTitle(R.string.surf_clear_history_confirm)
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(R.string.surf_clear_history) { _, _ ->
+                                    clearHistory { updateHistoryCount(0) }
+                                }.show()
+                        })
                     }
-                    addView(labels, LayoutParams(0, WRAP_CONTENT, 1f))
-                    addView(style.pill(context.getText(R.string.surf_clear_history)) {
-                        AlertDialog.Builder(context, R.style.SurfPanelDialogTheme)
-                            .setTitle(R.string.surf_clear_history_confirm)
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .setPositiveButton(R.string.surf_clear_history) { _, _ ->
-                                clearHistory { updateHistoryCount(0) }
-                            }.show()
-                    })
-                }
-                addView(clearHistRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                addView(View(context).apply { setBackgroundColor(style.border) },
-                    LayoutParams(MATCH_PARENT, style.dp(1)).apply { marginStart = style.dp(16) })
+                    addView(clearHistRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    addView(View(context).apply { setBackgroundColor(style.border) },
+                        LayoutParams(MATCH_PARENT, style.dp(1)).apply { marginStart = style.dp(16) })
 
-                val clearCacheRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = style.ripple(Color.TRANSPARENT, 0)
-                    setPaddingRelative(style.dp(16), style.dp(13), style.dp(14), style.dp(13))
-                    addView(style.text(context.getText(R.string.surf_clear_cache_cookies), 15f, style.ink, style.medium),
-                        LayoutParams(0, WRAP_CONTENT, 1f))
-                    addView(style.pill(context.getText(R.string.surf_chrome_clear)) {
-                        AlertDialog.Builder(context, R.style.SurfPanelDialogTheme)
-                            .setTitle(R.string.surf_clear_cache_cookies_confirm)
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .setPositiveButton(R.string.surf_chrome_clear) { _, _ -> clearCacheCookies() }
-                            .show()
-                    })
+                    val clearCacheRow = LinearLayout(context).apply {
+                        orientation = HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = style.ripple(Color.TRANSPARENT, 0)
+                        setPaddingRelative(style.dp(16), style.dp(13), style.dp(14), style.dp(13))
+                        addView(style.text(context.getText(R.string.surf_clear_cache_cookies), 15f, style.ink, style.medium),
+                            LayoutParams(0, WRAP_CONTENT, 1f))
+                        addView(style.pill(context.getText(R.string.surf_chrome_clear)) {
+                            AlertDialog.Builder(context, R.style.SurfPanelDialogTheme)
+                                .setTitle(R.string.surf_clear_cache_cookies_confirm)
+                                .setNegativeButton(android.R.string.cancel, null)
+                                .setPositiveButton(R.string.surf_chrome_clear) { _, _ -> clearCacheCookies() }
+                                .show()
+                        })
+                    }
+                    addView(clearCacheRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 }
-                addView(clearCacheRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(privacyCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
-            addView(privacyCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
             // Section 3: User-Agent
             addView(style.sectionLabel(context.getText(R.string.surf_user_agent)), sectionLp(20))

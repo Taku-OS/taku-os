@@ -146,7 +146,7 @@ class SurfActivity : Activity() {
     internal fun refreshChrome() {
         val target = browser.currentTarget(this)
         settingsPage?.showApplied(target?.appliedUserAgent)
-        settingsPage?.updateHistoryCount(browser.historySnapshot().size)
+        settingsPage?.updateHistoryCount(browser.historyFor(this).size)
         val history = target?.view?.copyBackForwardList()
         val standalone = browser.webAppChrome(this)?.let {
             SurfChrome.Standalone(it.name, surfOrigin(it.startUrl).orEmpty())
@@ -161,7 +161,8 @@ class SurfActivity : Activity() {
             else -> SurfChrome.PageState.Ready
         }
         val currentUrl = target?.displayUrl?.takeUnless { it == "about:blank" }
-        val openTabs = browser.sessionsSnapshot().mapNotNull { s ->
+        val sessions = browser.sessionsFor(this)
+        val openTabs = sessions.mapNotNull { s ->
             val u = s.recoverableUrl ?: s.initialUrl ?: return@mapNotNull null
             SurfChrome.OpenTabHint(s.id, s.title.orEmpty(), u)
         }
@@ -174,12 +175,12 @@ class SurfActivity : Activity() {
             progress = target?.loadProgress ?: 0,
             canBack = history != null && history.currentIndex > 0,
             canForward = history != null && history.currentIndex + 1 < history.size,
-            tabCount = browser.tabCount(),
-            isBookmarked = browser.isBookmarked(currentUrl),
+            tabCount = sessions.size,
+            isBookmarked = browser.isBookmarked(currentUrl, this),
             desktopMode = browser.desktopModeEnabled(),
             searchEngineId = browser.searchEngineId(),
-            bookmarks = browser.bookmarksSnapshot(),
-            history = browser.historySnapshot(),
+            bookmarks = browser.bookmarksFor(this),
+            history = browser.historyFor(this),
             openTabs = openTabs,
             webApps = cachedWebApps,
         ))
@@ -273,9 +274,10 @@ class SurfActivity : Activity() {
     }
 
     private fun toggleBookmark() {
+        if (!browser.showsOwnerData(this)) return
         val target = browser.currentTarget(this) ?: return
         val url = target.displayUrl?.takeUnless { it == "about:blank" } ?: return
-        if (browser.isBookmarked(url)) {
+        if (browser.isBookmarked(url, this)) {
             call("bookmarks/remove", JSONObject().put("url", url)) {
                 Toast.makeText(this, R.string.surf_bookmark_removed, Toast.LENGTH_SHORT).show()
                 refreshChrome()
@@ -393,7 +395,7 @@ class SurfActivity : Activity() {
             val url = if (current?.sessionId == id) current.displayUrl else listedUrl
             val trustedUrl = url?.takeIf { surfOrigin(it) != null }?.let { URI(it).toASCIIString() }
             val title = (entry.opt("title") as? String)?.takeIf { trustedUrl != null && it != url && url == listedUrl }
-            SurfPanels.Tab(id, title, trustedUrl, browser.previewFor(id))
+            SurfPanels.Tab(id, title, trustedUrl, browser.previewFor(id, this))
         })
     }
 
@@ -411,11 +413,11 @@ class SurfActivity : Activity() {
 
     private fun showBookmarks() {
         panels.bookmarksSheet(
-            bookmarks = browser.bookmarksSnapshot(),
+            bookmarks = browser.bookmarksFor(this),
             onOpen = { url -> navigateInput(url) },
             onRemove = { bm, updated ->
                 call("bookmarks/remove", JSONObject().put("bookmarkId", bm.id)) {
-                    updated(browser.bookmarksSnapshot())
+                    updated(browser.bookmarksFor(this))
                     refreshChrome()
                 }
             },
@@ -424,12 +426,12 @@ class SurfActivity : Activity() {
 
     private fun showHistory() {
         panels.historySheet(
-            entries = browser.historySnapshot(),
+            entries = browser.historyFor(this),
             onOpen = { url -> navigateInput(url) },
             onClearAll = { updated ->
                 call("history/clear") {
                     Toast.makeText(this, R.string.surf_history_cleared, Toast.LENGTH_SHORT).show()
-                    updated(browser.historySnapshot())
+                    updated(browser.historyFor(this))
                     refreshChrome()
                 }
             },
@@ -440,7 +442,8 @@ class SurfActivity : Activity() {
         val target = browser.currentTarget(this)
         val currentUrl = target?.displayUrl?.takeUnless { it == "about:blank" }
         val hasPage = currentUrl != null
-        val isBookmarked = browser.isBookmarked(currentUrl)
+        val ownerData = browser.showsOwnerData(this)
+        val isBookmarked = browser.isBookmarked(currentUrl, this)
         val isDesktop = browser.desktopModeEnabled()
 
         val toggles = listOf(
@@ -448,7 +451,7 @@ class SurfActivity : Activity() {
                 label = getText(if (isBookmarked) R.string.surf_bookmarked else R.string.surf_bookmark),
                 glyph = if (isBookmarked) SurfGlyph.STAR_FILLED else SurfGlyph.STAR,
                 active = isBookmarked,
-                enabled = hasPage,
+                enabled = hasPage && ownerData,
                 action = ::toggleBookmark,
             ),
             SurfPanels.QuickToggle(
@@ -474,8 +477,8 @@ class SurfActivity : Activity() {
             ),
         )
 
-        val bmCount = browser.bookmarksSnapshot().size
-        val histCount = browser.historySnapshot().size
+        val bmCount = browser.bookmarksFor(this).size
+        val histCount = browser.historyFor(this).size
 
         val groups = buildList {
             if (browser.webAppChrome(this@SurfActivity) != null) {
@@ -486,7 +489,7 @@ class SurfActivity : Activity() {
                     SurfPanels.Item(R.string.surf_chrome_reload, SurfGlyph.RELOAD) { sessionCommand("sessions/reload") },
                 ))
             }
-            add(listOf(
+            if (ownerData) add(listOf(
                 SurfPanels.Item(R.string.surf_bookmarks, SurfGlyph.STAR, badge = bmCount.takeIf { it > 0 }?.toString(), action = ::showBookmarks),
                 SurfPanels.Item(R.string.surf_history, SurfGlyph.HISTORY, badge = histCount.takeIf { it > 0 }?.toString(), action = ::showHistory),
             ))
@@ -556,6 +559,7 @@ class SurfActivity : Activity() {
         val page = SurfSettingsPage(
             context = this,
             style = style,
+            ownerData = browser.showsOwnerData(this),
             back = { showBrowser() },
             updateSettings = { patch, complete ->
                 browser.call("settings/set", patch, this, reply = complete)
@@ -583,7 +587,7 @@ class SurfActivity : Activity() {
             if (settingsPage === page) {
                 page.render(result)
                 page.showApplied(browser.currentTarget(this)?.appliedUserAgent)
-                page.updateHistoryCount(browser.historySnapshot().size)
+                page.updateHistoryCount(browser.historyFor(this).size)
             }
         }
     }
