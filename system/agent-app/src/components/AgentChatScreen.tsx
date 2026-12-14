@@ -22,7 +22,8 @@ import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
-import {callAgent, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
+import {rememberSettingsChat} from '../model/engineSettings';
+import {callAgent, newRequestId, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
@@ -41,7 +42,6 @@ import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
-import {ChatEngineTitle, type SwitchChatEngine} from '../chat/ChatEngineTitle';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
@@ -127,7 +127,6 @@ export interface AgentChatScreenProps {
   onSelectMainChat?: () => void;
   /** TAKU carries on in a new conversation, taking the given unsent request along as a draft. */
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
-  onSwitchChatEngine: SwitchChatEngine;
   onCreateTaskThread?: () => void;
   onRefresh: () => void;
   onAnswer: (key: string, response: Json) => void;
@@ -1152,16 +1151,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onPress={() => setExpandedTask(null)} style={[StyleSheet.absoluteFill, styles.taskScrim]}/>}
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
-      {live.active ? <Text testID="chat-title" accessibilityRole="header" numberOfLines={1}
-          style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>
-        : <ChatEngineTitle key={props.draftSessionId} threadId={props.draftSessionId} title={pageTitle}
-            zh={language === 'zh'} busy={refreshing || props.draftReady === false}
-            blocked={!!running || !!pendingSubmission || !!props.session?.queued || !!props.session?.questions.length || !!props.session?.nativeOnlyRequests}
-            onChoose={props.onSwitchChatEngine}>
-            {isMainChat && <View testID="chat-title" accessibilityLabel={pageTitle}>
-              <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
-            </View>}
-          </ChatEngineTitle>}
+      {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
+          a status disc; its eyes look down at the work while TAKU runs. A Task and Live Talk keep their words. */}
+      {isMainChat && !live.active
+        ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
+          <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
+        </View>
+        : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
       <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
         accessibilityLabel={ct(backToTaku ? 'backToTaku' : 'openMenu')} accessibilityState={backToTaku ? undefined : {expanded: sidebarOpen}}
         onPress={backToTaku ? () => { setOpenedFromTaku(null); selectMainChat(); } : openSidebar} hitSlop={4}
@@ -1284,7 +1280,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openThread: id => { live.stop(); selectTaskThread(id); closeSidebar(); },
           openMainChat: () => { live.stop(); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
           newChat: () => { live.stop(); createIndependentTask(); closeSidebar(); },
-          openSettings: () => { setLayer(null); router.push('/system-ai'); },
+          openSettings: () => {
+            const chatKey = rememberSettingsChat(newRequestId(), {
+              threadId: props.draftSessionId, title: pageTitle, main: isMainChat,
+            });
+            setLayer(null);
+            router.push({pathname: '/system-ai', params: {chatKey}});
+          },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
           openConnectors: () => { setLayer(null); router.push('/connectors'); },
@@ -1316,6 +1318,8 @@ const styles = themedStyles(() => StyleSheet.create({
   headerButton: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.glass},
   headerButtonPressed: {opacity: 0.7}, pressed: {backgroundColor: chatColors.fillControl},
   title: {position: 'absolute', left: 64, right: 64, textAlign: 'center', color: chatColors.textPrimary},
+  // Two 7.5 × 15 dp Main/Surface/Default pills, 5 dp apart, centred in the row.
+  titleAvatar: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
   modalHeader: {minHeight: 56, paddingLeft: layout.gutter, paddingRight: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border},
   headerTitle: {flex: 1, minWidth: 0, marginRight: 8}, messages: {paddingHorizontal: chatMetrics.side, gap: chatMetrics.itemGap}, stack: {gap: layout.gap},
   userText: {color: chatColors.userText},

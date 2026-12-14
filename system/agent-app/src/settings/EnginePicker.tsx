@@ -6,7 +6,7 @@ import {colors} from '../theme';
 
 export type EnginePalette = {ink: string; sub: string; line: string; soft: string};
 
-/** Load provider status only when the list opens. Reading a chat title does not need the catalog. */
+/** Load provider status only when the list opens. The settings summary needs only the binding. */
 export async function readEngineChoices(): Promise<AssistantConnection> {
   const connection = await callAgent<AssistantConnection>('manageSystemAi', {operation: 'readConnection'});
   if (connection.mode === 'openai') {

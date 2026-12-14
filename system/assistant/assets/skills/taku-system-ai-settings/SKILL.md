@@ -348,7 +348,9 @@ voice enablement use the shared Audio settings endpoint above.
 Use a trusted caller. Read the main chat ID through `manageAssistant` with `{"operation":"mainThread/get"}`.
 If none is set, open a conversation first. Read the engine before changing it. Only submit a change
 after the user consents to carrying recent visible chat excerpts to that engine. Use the exact ID
-and revision just returned, then read back the same chat. The chat header uses the visible thread ID for this change. Taku AI → Default chat engine selects the initial engine for new tasks and a fresh main chat only.
+and revision just returned, then read back the same chat. Taku AI → Chat engines → This chat uses the ID of the main chat or task that opened settings.
+New chats sets the initial engine for new tasks and a fresh main chat only. Opening settings directly
+without a chat target exposes only the default. Do not substitute a main thread for an open task.
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readRuntime","threadId":"THREAD_UUID"}'

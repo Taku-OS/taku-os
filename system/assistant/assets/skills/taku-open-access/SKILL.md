@@ -437,8 +437,8 @@ taku_call "$D" manageSystemAi '{"operation":"selectRuntime","threadId":"THREAD_U
 ```
 
 Choices are `codex`, `agy_acp` and `claude_acp`. Use only installed and authenticated engines.
-The chat header targets the visible task or main chat. Use `manageSystemAi` with `readChatEngine` and its exact `threadId` for a quick check. Never substitute the main chat ID for an open task.
-**Default chat engine** in settings uses `manageSystemAi` with `readConnection` and `selectConnection`.
+In Taku AI → Chat engines, **This chat** targets the conversation that opened settings. Use `manageSystemAi` with `readChatEngine` and its exact `threadId` for a quick check. Never substitute the main chat ID for an open task.
+**New chats** in the same settings sheet uses `manageSystemAi` with `readConnection` and `selectConnection`.
 Both `openai` and `magpie` are Codex connections. Preserve the Codex route when changing the default.
 Use `mode:"claude_acp",model:""` only when its status is ready. Changing the default never moves a chat.
 A Claude status check never starts login. `RUNTIME_BUSY` includes pending approval and active or queued

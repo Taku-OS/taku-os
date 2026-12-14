@@ -85,11 +85,12 @@ The script reads current models, app permissions, input-method settings, Memory 
 
 After formal ROM installation and a full reboot, run `cold-check.py` with this `before.json`, the actual new build number, and the image's `system-ai-rom.json`. Only after that passes, run `tests/cold-ui.py` and the input method's real-model UI regression. Supplementary APK installs, temporary runtime mounts, or manually started services cannot establish successful cold-start acceptance.
 
-## Switching the main chat engine
+## Switching chat engines
 
-Tap the engine in the chat header to change just the conversation on screen. The TAKU main chat and
-each task keep their own selection. Changing engines in a task never changes the main chat or the default.
-Open Taku AI → Default chat engine to choose how new tasks and a fresh main chat start. Initially this is
+In the sidebar of the chat or task you want to change, open Settings → Taku AI → **Chat engines**.
+**This chat** shows the originating conversation's name and changes only that thread.
+**New chats** sets the initial engine for new tasks and a fresh main chat. Opening settings directly
+or before a thread exists offers only the default. The initial default is
 Codex via ChatGPT. Existing chats keep their engine. **Models and connections** contains the ChatGPT
 and Magpie routes for Codex and available Gemini models. All Codex threads share their configured route. The existing TaskBroker owns admission, cancellation, phone tools and approvals.
 The trusted Agent entry points are documented in [the system settings skill](../assistant/assets/skills/taku-system-ai-settings/SKILL.md).
