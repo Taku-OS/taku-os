@@ -47,9 +47,9 @@ public final class AppPermissionPolicyTest {
         for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
                 "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
-                "panels/future", "card-view/future", "matter/future"}) {
+                "panels/future", "card-view/future", "matter/future", "workspaces/frame"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
-                    "all scope grants must not expose the owner's cards: " + method);
+                    "all scope grants must not expose the owner's cards or screens: " + method);
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);
