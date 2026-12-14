@@ -44,6 +44,8 @@ object PhoneVault {
         val originMismatchWarning: Boolean,
         val maskScreenshots: Boolean,
         val grantNonce: String?,
+        /** Native fills: the action target bound at preparation, checked again right before typing. */
+        val screenTarget: JSONObject? = null,
     ) {
         fun approvalReason(): String {
             val fieldsList = mappings.joinToString(", ") { it.field }
@@ -105,7 +107,7 @@ object PhoneVault {
             JSONObject()
                 .put("type", "function")
                 .put("name", "vault_fill")
-                .put("description", "Blindly fill saved credentials, credit cards, TOTP 2FA codes, or ephemeral SMS OTPs from Taku Vault into a verified Taku Surf webpage (target='web') or native Android app on your BScreen (target='native'). Secrets are injected directly by the OS without entering your context. For target='web', provide sessionId and documentId from surf; selector is optional (Surf matches fields automatically if omitted). After a web fill, the document is secret-tainted so Runtime.evaluate is blocked until navigation; use submit=true or BScreen tap instead.")
+                .put("description", "Blindly fill saved credentials, credit cards, TOTP 2FA codes, or ephemeral SMS OTPs from Taku Vault into a verified Taku Surf webpage (target='web') or native Android app on your BScreen (target='native'). Secrets are injected directly by the OS without entering your context. For target='web', provide sessionId and documentId from surf; selector is optional (Surf matches fields automatically if omitted). Web pages must be HTTPS. After a web fill, the filled origin is secret-tainted for the rest of that Surf session (back/forward included), so Runtime.evaluate and document-start scripts there fail with DOCUMENT_SECRET_TAINTED; use submit=true, BScreen taps or inspect_ui instead. A native fill types only while you still control the screen in this turn.")
                 .put("inputSchema", JSONObject().put("type", "object").put("properties", fillProps)
                     .put("required", JSONArray().put("vaultId").put("target").put("mappings")).put("additionalProperties", false)),
             JSONObject()
@@ -180,6 +182,7 @@ object PhoneVault {
         var surfLeaseJson: JSONObject? = null
         var sessionId: String? = null
         var documentId: String? = null
+        var screenTarget: JSONObject? = null
 
         if (target == "web") {
             sessionId = args.optString("sessionId", "").trim()
@@ -213,11 +216,19 @@ object PhoneVault {
             if (originOrPkg.isEmpty()) throw IOException("ORIGIN_MISMATCH")
             targetKey = documentId
         } else {
-            val described = DedicatedScreensOnDevice.shared().describe(threadId)
+            val screens = DedicatedScreensOnDevice.shared()
+            val described = screens.describe(threadId)
             displayId = described.optInt("displayId", -1)
-            allocationId = described.optString("allocationId", "")
-            controlRevision = described.optLong("controlRevision", 0L)
+            // The same check every input tool makes: this turn, the agent in control, an App held.
+            // The ledger description alone would accept a paused screen or an ended turn.
+            val target = screens.actionTarget(threadId, turnId)
+            allocationId = target.getString("allocationId")
+            controlRevision = target.getLong("controlRevision")
             if (displayId <= 0 || allocationId.isEmpty()) throw IOException("APPS_NOT_REQUESTED")
+            if (allocationId != described.optString("allocationId") ||
+                target.getString("generation") != described.optString("generation")
+            ) throw IOException("STALE_TARGET")
+            screenTarget = target
             originOrPkg = topPackageOnDisplay(displayId) ?: throw IOException("STALE_TARGET")
             WorkspacePolicy.requireAppAllowed(originOrPkg)
             targetKey = originOrPkg
@@ -265,6 +276,7 @@ object PhoneVault {
             originMismatchWarning = prep.optBoolean("originMismatchWarning", false),
             maskScreenshots = prep.optBoolean("maskFilledFieldsInScreenshots", true),
             grantNonce = prep.optString("grantNonce", "").takeIf { it.isNotEmpty() },
+            screenTarget = screenTarget,
         )
     }
 
@@ -296,33 +308,39 @@ object PhoneVault {
                     .getJSONObject("result").getString("grantNonce")
         }
 
-        // Re-verify live target right before consuming the single-use grant (TOCTOU defense)
-        val liveOriginOrPkg = if (prepared.targetType == "web") {
-            val pageInfoReq = JSONObject()
-                .put("method", "vault/pageInfo")
-                .put("args", JSONObject().put("sessionId", prepared.sessionId).put("documentId", prepared.documentId))
-                .put("lease", prepared.surfLeaseJson)
-            val pageEnv = PhoneSurfProvider.call(prepared.userId, PhoneSurf.AUTHORITY, "agent/execute", pageInfoReq) {}
-            if (!pageEnv.optBoolean("ok", false)) {
-                return errorToolResult("STALE_TARGET", "Target web page changed before fill")
-            }
-            pageEnv.getJSONObject("result").optString("origin", "")
-        } else {
-            topPackageOnDisplay(prepared.displayId) ?: return errorToolResult("STALE_TARGET", "Foreground app changed before fill")
-        }
+        return if (prepared.targetType == "web") fillWeb(prepared, grantNonce, owner)
+        else fillNative(prepared, grantNonce, owner)
+    }
 
+    /** Values a resolved grant carries, already registered with the scrubber. */
+    private class ResolvedFill(val entries: JSONArray)
+
+    /**
+     * Consumes the single-use grant against the lease as it is now. The Vault compares
+     * [allocationId] and [controlRevision] with the values the grant was issued for, so they must be
+     * read live: passing the prepared ones would compare them with themselves.
+     */
+    @Throws(IOException::class)
+    private fun resolve(
+        prepared: PreparedFill,
+        grantNonce: String,
+        owner: String,
+        allocationId: String,
+        controlRevision: Long,
+        liveOriginOrPkg: String,
+    ): ResolvedFill {
         val resolveArgs = JSONObject()
             .put("grantNonce", grantNonce)
             .put("threadId", prepared.threadId)
             .put("turnId", prepared.turnId)
-            .put("allocationId", prepared.allocationId)
-            .put("controlRevision", prepared.controlRevision)
+            .put("allocationId", allocationId)
+            .put("controlRevision", controlRevision)
             .put("targetKey", prepared.targetKey)
             .put("originOrPkg", liveOriginOrPkg)
 
         val resolvedEnv = PhoneVaultProvider.call(prepared.userId, "internal/resolveFill", resolveArgs, null)
         if (!resolvedEnv.optBoolean("ok", false)) {
-            return errorToolResult(resolvedEnv.optString("code", "APPROVAL_EXPIRED"), resolvedEnv.optString("message", "Could not resolve Vault fill"))
+            throw IOException(resolvedEnv.optString("code", "APPROVAL_EXPIRED"))
         }
         val resolved = resolvedEnv.getJSONObject("result")
         val valuesObj = resolved.getJSONObject("values")
@@ -337,7 +355,7 @@ object PhoneVault {
                 if (v.isNotEmpty()) secretValuesForScrubber.add(v)
             }
         }
-        // Register secrets with turn-scoped scrubber BEFORE injection so no readback can ever leak
+        // Register secrets with the scrubber BEFORE injection so no readback can ever leak
         VaultSecretScrubber.registerSecrets(owner, secretValuesForScrubber)
 
         val entries = JSONArray()
@@ -352,56 +370,109 @@ object PhoneVault {
             if (m.resourceId != null) entry.put("resourceId", m.resourceId)
             entries.put(entry)
         }
+        return ResolvedFill(entries)
+    }
 
-        return if (prepared.targetType == "web") {
-            val fillReq = JSONObject()
-                .put("method", "vault/fill")
-                .put("args", JSONObject()
-                    .put("sessionId", prepared.sessionId)
-                    .put("documentId", prepared.documentId)
-                    .put("expectedOrigin", prepared.originOrPkg)
-                    .put("entries", entries)
-                    .put("submit", prepared.submit)
-                    .put("maskVisual", prepared.maskScreenshots))
-                .put("lease", prepared.surfLeaseJson)
-            val fillEnv = PhoneSurfProvider.call(prepared.userId, PhoneSurf.AUTHORITY, "agent/execute", fillReq) {}
-            if (!fillEnv.optBoolean("ok", false)) {
-                return errorToolResult(fillEnv.optString("code", "INTERNAL_ERROR"), fillEnv.optString("message", "Web vault fill failed"))
+    private fun fillWeb(prepared: PreparedFill, grantNonce: String, owner: String): JSONObject {
+        // The browser lease as it is now: a paused screen or an ended turn refuses here.
+        val lease = try {
+            DedicatedScreensOnDevice.shared().browserLease(prepared.threadId, prepared.turnId)
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            return failure(e)
+        }
+        val pageInfoReq = JSONObject()
+            .put("method", "vault/pageInfo")
+            .put("args", JSONObject().put("sessionId", prepared.sessionId).put("documentId", prepared.documentId))
+            .put("lease", prepared.surfLeaseJson)
+        val pageEnv = PhoneSurfProvider.call(prepared.userId, PhoneSurf.AUTHORITY, "agent/execute", pageInfoReq) {}
+        if (!pageEnv.optBoolean("ok", false)) {
+            return errorToolResult("STALE_TARGET", "Target web page changed before fill")
+        }
+        val liveOrigin = pageEnv.getJSONObject("result").optString("origin", "")
+        val resolved = try {
+            resolve(prepared, grantNonce, owner, lease.getString("allocationId"), lease.getLong("controlRevision"), liveOrigin)
+        } catch (e: IOException) {
+            return failure(e)
+        }
+
+        val fillReq = JSONObject()
+            .put("method", "vault/fill")
+            .put("args", JSONObject()
+                .put("sessionId", prepared.sessionId)
+                .put("documentId", prepared.documentId)
+                .put("expectedOrigin", prepared.originOrPkg)
+                .put("entries", resolved.entries)
+                .put("submit", prepared.submit)
+                .put("maskVisual", prepared.maskScreenshots))
+            .put("lease", prepared.surfLeaseJson)
+        val fillEnv = PhoneSurfProvider.call(prepared.userId, PhoneSurf.AUTHORITY, "agent/execute", fillReq) {}
+        if (!fillEnv.optBoolean("ok", false)) {
+            return errorToolResult(fillEnv.optString("code", "INTERNAL_ERROR"), fillEnv.optString("message", "Web vault fill failed"))
+        }
+        val fillRes = fillEnv.getJSONObject("result")
+        val rects = VaultSecretScrubber.parseRedactionRects(fillRes.optJSONArray("redactedRects"))
+        if (prepared.maskScreenshots && rects.isNotEmpty()) {
+            VaultSecretScrubber.registerDisplayMask(prepared.displayId, owner, rects)
+        }
+        val receipt = JSONObject()
+            .put("ok", true)
+            .put("vaultId", prepared.vaultId)
+            .put("targetOriginOrPackage", prepared.originOrPkg)
+            .put("filledFields", fillRes.optJSONArray("filledFields") ?: JSONArray())
+            .put("missingFields", fillRes.optJSONArray("missingFields") ?: JSONArray())
+            .put("submitted", fillRes.optBoolean("submitted", false))
+            .put("redactedRegionsCount", rects.size)
+            .put("taintedDocument", fillRes.optBoolean("taintedDocument", true))
+        return PhoneNativeTools.text(receipt.toString())
+    }
+
+    /**
+     * Types into the App on the agent's screen with the same guard every input tool runs under:
+     * the screen's input lock, this turn, the agent in control and the App held. The approval card
+     * or BiometricPrompt can stay up for minutes; if the user took the screen over, paused the
+     * agent or the turn ended meanwhile, the grant is left unused and nothing is typed.
+     */
+    private fun fillNative(prepared: PreparedFill, grantNonce: String, owner: String): JSONObject {
+        val target = prepared.screenTarget ?: return errorToolResult("STALE_TARGET", "No screen was bound for this fill")
+        val screens = DedicatedScreensOnDevice.shared()
+        return try {
+            screens.withScreen(prepared.threadId, prepared.turnId, DedicatedScreens.Use.ACT, prepared.originOrPkg) { screen ->
+                if (screen.displayId != prepared.displayId || screen.generation != target.getString("generation")) {
+                    throw IOException("STALE_TARGET")
+                }
+                val live = screens.actionTarget(prepared.threadId, prepared.turnId)
+                val inControl = screens.requireActionControl(prepared.threadId, prepared.turnId, screen, live)
+                val top = topPackageOnDisplay(screen.displayId) ?: throw IOException("STALE_TARGET")
+                val resolved = resolve(
+                    prepared, grantNonce, owner, live.getString("allocationId"), live.getLong("controlRevision"), top,
+                )
+                // Resolving asks the Vault; the user may have taken the screen in that time.
+                if (!inControl.asBoolean) throw IOException("ACTION_CONTROL_CHANGED")
+                val fillRes = PhoneVaultNativeFill.fill(screen.displayId, prepared.originOrPkg, resolved.entries)
+                if (!fillRes.optBoolean("ok", false)) {
+                    return@withScreen errorToolResult(fillRes.optString("code", "NATIVE_FILL_FAILED"), "Native vault fill failed")
+                }
+                val rects = VaultSecretScrubber.parseRedactionRects(fillRes.optJSONArray("redactedRects"))
+                if (prepared.maskScreenshots && rects.isNotEmpty()) {
+                    VaultSecretScrubber.registerDisplayMask(screen.displayId, owner, rects)
+                }
+                val receipt = JSONObject()
+                    .put("ok", true)
+                    .put("vaultId", prepared.vaultId)
+                    .put("targetOriginOrPackage", prepared.originOrPkg)
+                    .put("filledFields", fillRes.optJSONArray("filledFields") ?: JSONArray())
+                    .put("missingFields", fillRes.optJSONArray("missingFields") ?: JSONArray())
+                    .put("submitted", false)
+                    .put("redactedRegionsCount", rects.size)
+                    .put("taintedDocument", false)
+                PhoneNativeTools.text(receipt.toString())
             }
-            val fillRes = fillEnv.getJSONObject("result")
-            val rects = VaultSecretScrubber.parseRedactionRects(fillRes.optJSONArray("redactedRects"))
-            if (prepared.maskScreenshots && rects.isNotEmpty()) {
-                VaultSecretScrubber.registerDisplayMask(prepared.displayId, owner, rects)
-            }
-            val receipt = JSONObject()
-                .put("ok", true)
-                .put("vaultId", prepared.vaultId)
-                .put("targetOriginOrPackage", prepared.originOrPkg)
-                .put("filledFields", fillRes.optJSONArray("filledFields") ?: JSONArray())
-                .put("missingFields", fillRes.optJSONArray("missingFields") ?: JSONArray())
-                .put("submitted", fillRes.optBoolean("submitted", false))
-                .put("redactedRegionsCount", rects.size)
-                .put("taintedDocument", fillRes.optBoolean("taintedDocument", true))
-            PhoneNativeTools.text(receipt.toString())
-        } else {
-            val fillRes = PhoneVaultNativeFill.fill(prepared.displayId, prepared.originOrPkg, entries)
-            if (!fillRes.optBoolean("ok", false)) {
-                return errorToolResult(fillRes.optString("code", "NATIVE_FILL_FAILED"), "Native vault fill failed")
-            }
-            val rects = VaultSecretScrubber.parseRedactionRects(fillRes.optJSONArray("redactedRects"))
-            if (prepared.maskScreenshots && rects.isNotEmpty()) {
-                VaultSecretScrubber.registerDisplayMask(prepared.displayId, owner, rects)
-            }
-            val receipt = JSONObject()
-                .put("ok", true)
-                .put("vaultId", prepared.vaultId)
-                .put("targetOriginOrPackage", prepared.originOrPkg)
-                .put("filledFields", fillRes.optJSONArray("filledFields") ?: JSONArray())
-                .put("missingFields", fillRes.optJSONArray("missingFields") ?: JSONArray())
-                .put("submitted", false)
-                .put("redactedRegionsCount", rects.size)
-                .put("taintedDocument", false)
-            PhoneNativeTools.text(receipt.toString())
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            failure(e)
         }
     }
 
@@ -484,7 +555,8 @@ object PhoneVault {
 
     @JvmStatic
     fun failure(error: Exception): JSONObject {
-        val msg = error.message.orEmpty()
+        // Screen refusals read "SCREEN_AGENT_PAUSED: <advice>"; only the code goes back.
+        val msg = error.message.orEmpty().substringBefore(':').trim()
         val code = if (msg.matches(Regex("[A-Z_]{3,64}"))) msg else "VAULT_UNAVAILABLE"
         return errorToolResult(code, code)
     }
