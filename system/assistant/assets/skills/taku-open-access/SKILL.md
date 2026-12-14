@@ -46,9 +46,8 @@ configuration writes/reloads, System AI mutations, and writes under `requests/`,
 `accounts/`, `composer/` and `skills/`. This includes approval responses, account
 login/cancel/refresh/key changes, draft/option changes and message submission.
 All `capture/*`, `jev/*`, `account/login/*` operations (including reads), `interrupt`, `cancelQueued` and
-`readTaskDetail` also require root: capture can analyze screenshots and start tasks,
-every `events/*` call requires root too (a binding can let an event start an agent turn, and buffers hold outside content),
-and task control/detail must not be available through a control-only grant.
+`readTaskDetail` also require root because capture can analyze screenshots and start tasks,
+and task control/detail can affect those tasks.
 `taku.control` alone returns `PERMISSION_DENIED` before argument parsing or execution,
 including in auto and yolo mode: `taku.root` always needs a manual grant for that app,
 bound to its signing certificate (a reinstalled, differently signed app loses it).
@@ -60,6 +59,8 @@ The family read exceptions remain `taku.control`: `requests/list`, `requests/rea
 `skills/community/detail`, `skills/community/check-update` and
 `skills/credentials/status`. `readSystemAi` also remains a control read. Existing
 secret-request restrictions still apply even to third-party root grants.
+The `events/*` controls are reserved for trusted callers on the unlocked owner profile.
+Third-party apps receive `PERMISSION_DENIED` even with `taku.root`.
 
 Home follows the same boundary. On `$A`, `taku.control` covers only `assistant/get`,
 `system/open`, `assistant/hint`, `assistant/expand`, `assistant/collapse`,
@@ -314,7 +315,7 @@ The provider accepts HTTPS MP4, a stable ID (1–200 characters), and an optiona
 
 ### Proactive events
 
-The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. Use `$D` with `events/<action>`; every call needs root (UID 0/1000/2000 or a `taku.root` grant). Unknown fields return `UNSUPPORTED_PARAMETER`.
+The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. On the unlocked owner profile, root, system, ADB shell (UID 0/1000/2000) and trusted platform-signed components can call `$D` with `events/<action>`. An untrusted caller receives `PERMISSION_DENIED`. A trusted caller on a different Android user or a locked device receives `USER_UNAVAILABLE` or `USER_LOCKED`, respectively. Unknown fields return `UNSUPPORTED_PARAMETER`.
 
 ```sh
 taku_call "$D" events/status '{}'

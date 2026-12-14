@@ -120,6 +120,17 @@ public final class AppPermissionPolicyTest {
             try { return store.check(catalog.getJSONObject(0), scope).getBoolean("allowed"); }
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");
+        check(store.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
+                "event policy fixture must have a root grant");
+        for (String action : new String[]{"status", "list", "set", "delete", "authorize", "publish",
+                "buffer", "clearBuffer", "proposals", "confirm", "decline", "snooze", "log", "purge", "future"}) {
+            String method = "events/" + action;
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> {
+                throw new AssertionError("The event trust check must precede scope lookup");
+            })), "root grant must not expose the owner's event controls: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
+                    "trusted caller may reach event validation: " + method);
+        }
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).
