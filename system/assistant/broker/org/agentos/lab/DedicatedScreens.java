@@ -2454,22 +2454,29 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * already releasing ends idle and closes in idleMs.
      */
     Thread codexGone() {
+        return codexGone(session -> false);
+    }
+
+    /**
+     * As {@link #codexGone()}, except for sessions [keep] names: those do not run on Codex (direct agy
+     * conversations, or ones whose owner cannot be read), so their turns, cards, line and screens stay.
+     */
+    Thread codexGone(java.util.function.Predicate<String> keep) {
         List<DedicatedScreen> closing = new ArrayList<>();
         try (CleanupWork.Held held43 = lock()) {
             codexRestarts++;
-            // none is granted what another one frees on the way out; standalone subjects stay alive
+            // none is granted what another one frees on the way out
             for (Iterator<Ticket> it = waiting.iterator(); it.hasNext(); ) {
                 Ticket t = it.next();
-                if (t.subjectKind == SubjectKind.THREAD) {
-                    t.withdrawn = true;
-                    it.remove();
-                }
+                if (t.subjectKind != SubjectKind.THREAD || keep.test(t.session)) continue;
+                t.withdrawn = true;
+                it.remove();
             }
-            questions.clear();
-            refusals.clear();
-            activeTurns.clear();
+            questions.keySet().removeIf(session -> !keep.test(session));
+            refusals.keySet().removeIf(session -> !keep.test(session));
+            activeTurns.keySet().removeIf(session -> !keep.test(session));
             for (DedicatedScreen screen : ledger)
-                if (!screen.releasing && screen.subjectKind == SubjectKind.THREAD) {
+                if (!screen.releasing && screen.subjectKind == SubjectKind.THREAD && !keep.test(screen.session)) {
                     screen.releasing = true;
                     screen.occupancy = null;
                     closing.add(screen);

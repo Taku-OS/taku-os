@@ -145,6 +145,8 @@ internal object TaskRequests {
         if (options.has("attachments")) request.put("attachments", options.getJSONArray("attachments"))
         options.optJSONArray("plugins")?.takeIf { it.length() > 0 }?.let { request.put("plugins", it) }
         options.optJSONObject("quote")?.let { request.put("quote", ComposerQuote.resolve(it)) }
+        if (options.has("runtimeRevision"))
+            request.put("runtimeRevision", options.getString("runtimeRevision"))
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
         }

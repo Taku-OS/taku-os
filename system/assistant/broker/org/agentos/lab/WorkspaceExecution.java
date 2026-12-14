@@ -120,7 +120,11 @@ final class WorkspaceExecution {
         JSONObject receipt=new JSONObject().put("schema",1).put("request",request.json())
                 .put("fingerprint",request.fingerprint()).put("status","pending").put("phase","queued")
                 .put("requiresReconciliation",false).put("createdAt",System.currentTimeMillis());
-        write(new File(root,request.id+".json"),receipt);receipts.put(request.id,receipt);active.put(request.thread,request.id);
+        // A queued receipt must fence runtime changes even before its worker starts.
+        backend.reserve(request);
+        try { write(new File(root,request.id+".json"),receipt); }
+        catch (Exception failure) { backend.release(request); throw failure; }
+        receipts.put(request.id,receipt);active.put(request.thread,request.id);
         workers.execute(()->perform(request));
         return view(request,receipt);
     }
@@ -128,7 +132,6 @@ final class WorkspaceExecution {
     private void perform(Request request){
         Prepared prepared=null;
         try{
-            backend.reserve(request);
             update(request,new JSONObject().put("phase","preparing"));
             File directory=new File(root,request.id);privateDirectory(directory);
             prepared=backend.prepare(request,directory);

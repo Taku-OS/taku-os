@@ -33,3 +33,7 @@ test('other assistant links keep their own destinations and validated parameters
   assert.equal(open(`taku-agent:///assistant-management?${management}`), `/assistant-management?${management}`);
   assert.equal(open('taku-agent:///assistant-management?threadId=invalid&taskId=1%2f2'), '/assistant-management');
 });
+
+test('Codex settings link allows navigation only', () => {
+  assert.equal(open('taku-agent:///system-ai?section=codex&baseUrl=untrusted&key=ignored'), '/system-ai?section=codex');
+});

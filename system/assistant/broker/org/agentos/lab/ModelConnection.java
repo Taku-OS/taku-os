@@ -4,13 +4,13 @@ import org.json.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
 import java.util.*;
 
 /** Device connection settings, separate from Codex's native protocol and conversation history. */
 final class ModelConnection {
-    static final File ROOT = new File("/data/local/agentos/magpie");
-    static final File SETTINGS = new File(ROOT, "connection.json");
+    // Not final: host tests point these at a temporary directory.
+    static File ROOT = new File("/data/local/agentos/magpie");
+    static File SETTINGS = new File(ROOT, "connection.json");
     static final String BASE = "http://127.0.0.1:3425/v1";
     static final String WORKER_BASE = MagpieWorkerRelay.BASE_URL;
     private static String installedVersion;
@@ -24,18 +24,46 @@ final class ModelConnection {
     }
 
     static JSONObject settings() throws Exception {
-        JSONObject value = SETTINGS.isFile() ? new JSONObject(TaskBroker.read(SETTINGS))
-                : new JSONObject().put("mode", "openai").put("model", "");
-        if (!Arrays.asList("openai", "magpie").contains(value.optString("mode")))
-            throw new IOException("Invalid model connection configuration. Select the connection again.");
+        JSONObject value = ModelConnectionFile.read(SETTINGS);
+        String mode = value.getString("mode");
+        if (ModelConnectionFile.direct(mode)) {
+            // Records from before the Codex route was kept: a bound Magpie assistant scene means Codex was
+            // on Magpie, and its conversations must not be moved to the ChatGPT account.
+            String codex = value.optString("codex", "");
+            if (codex.isEmpty()) codex = MagpieSettings.scene("assistant").isEmpty() ? ModelConnectionFile.OPENAI : ModelConnectionFile.MAGPIE;
+            return new JSONObject().put("mode", mode).put("model", value.getString("model")).put("codex", codex);
+        }
+        // Legacy records kept the Magpie model here; it now lives in the Magpie assistant scene.
         String old=value.optString("model","");
-        if(value.getString("mode").equals("magpie")&&!old.isEmpty()) MagpieSettings.bindModel("assistant",old,false);
+        if(mode.equals("magpie")&&!old.isEmpty()) MagpieSettings.bindModel("assistant",old,false);
         if(value.has("model")){value.remove("model");write(value);}
-        value.put("model",value.getString("mode").equals("magpie")?MagpieSettings.scene("assistant"):"");
+        value.put("model",mode.equals("magpie")?MagpieSettings.scene("assistant"):"");
         return value;
     }
 
-    static boolean local() throws Exception { return settings().getString("mode").equals("magpie"); }
+    /**
+     * The route Codex runs on: the mode itself for {@code openai}/{@code magpie}; in {@code agy_acp},
+     * the route kept for the conversations Codex already owns.
+     */
+    static String codexRoute() throws Exception {
+        JSONObject value = settings();
+        String mode = value.getString("mode");
+        return ModelConnectionFile.direct(mode) ? value.getString("codex") : mode;
+    }
+
+    /** Codex runs through local Magpie (its conversations, the memory scene's gateway). */
+    static boolean local() throws Exception { return codexRoute().equals(ModelConnectionFile.MAGPIE); }
+
+    /** The model Codex is started with on Magpie: the Magpie assistant scene binding; empty otherwise. */
+    static String codexModel() throws Exception { return local() ? MagpieSettings.scene("assistant") : ""; }
+
+    /** The default connection mode; {@code openai} when the record cannot be read. */
+    static String mode() { try { return settings().getString("mode"); } catch (Exception unreadable) { return ModelConnectionFile.OPENAI; } }
+
+    /** New conversations go to {@code agy acp} directly. */
+    static boolean agyDefault() { return ModelConnectionFile.AGY.equals(mode()); }
+
+    static boolean acpDefault() { return ModelConnectionFile.direct(mode()); }
 
     static JSONArray catalog() throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(BASE + "/codex/models")
@@ -76,11 +104,14 @@ final class ModelConnection {
             result.put("running", false).put("models", new JSONArray())
                     .put("message", "Local Magpie is temporarily unavailable. Refresh later.");
         }
-        return result.put("version", version());
+        result.put("version", version());
+        // The direct Gemini lane never involves Magpie: its own cached status, for listing and switching.
+        result.put("agy", AgyAcpChat.connectionView());
+        return result;
     }
 
     static boolean busy() {
-        if (CodexAppServer.currentRequest != null || !NativeBridge.calls.isEmpty()) return true;
+        if (CodexAppServer.currentRequest != null || !NativeBridge.calls.isEmpty() || AgyAcpChat.anyRunning()) return true;
         try (CleanupWork.Held bridgeHeld = NativeBridge.lock()) {
             for (JSONObject state : NativeBridge.state.values())
                 if (!state.optString("activeTurnId").isEmpty()) return true;
@@ -91,9 +122,17 @@ final class ModelConnection {
         return false;
     }
 
+    private static JSONObject withRuntime(JSONObject settings) throws Exception {
+        String mode = settings.getString("mode");
+        RuntimeAdapter driver = RuntimeRegistry.BUILTINS.require(ModelConnectionFile.direct(mode) ? mode : "codex");
+        return settings.put("defaultRuntime", driver.id).put("defaultName", driver.name);
+    }
+
     static JSONObject control(JSONObject params) throws Exception {
         switch (params.optString("action", "read")) {
-            case "read": return read();
+            case "read": return AcpDrivers.SHARED.describe(withRuntime(read()).put("codexModel", codexModel()));
+            // Mode and model only: no Magpie catalog request and no agy status, for overview screens.
+            case "settings": return withRuntime(settings());
             case "manage":
                 File key = new File(ROOT, "web.key");
                 if (!key.isFile()) throw new IOException("Local Magpie has not started");
@@ -101,10 +140,28 @@ final class ModelConnection {
                 if (!token.matches("[a-f0-9]{64}")) throw new IOException("The Magpie management endpoint is not ready");
                 // Only the UID-scoped memory socket returns this URL; never queue/project it.
                 return new JSONObject().put("url", "http://127.0.0.1:3430/?k=" + token);
+            case "selectCodex":
             case "select":
                 if (busy()) throw new IOException("Tasks are still running or queued. Switch model connections after they finish.");
                 String mode = params.getString("mode"), model = params.optString("model");
-                if (!mode.equals("openai") && !mode.equals("magpie")) throw new IOException("Unknown model connection");
+                boolean codexOnly = "selectCodex".equals(params.optString("action"));
+                if (!ModelConnectionFile.MODES.contains(mode) || codexOnly && !ModelConnectionFile.CODEX_ROUTES.contains(mode))
+                    throw new IOException("Unknown model connection");
+                if (ModelConnectionFile.direct(mode)) {
+                    // Direct engines leave the Codex connection and Magpie scene alone.
+                    RuntimeAdapter driver = RuntimeRegistry.BUILTINS.require(mode);
+                    // The public settings picker requires an explicit catalog selection.
+                    // Internal select callers may still ask AGY to choose its offered default.
+                    if (driver.usesCatalog() ? params.optBoolean("explicitModel") && model.isBlank() : !model.isEmpty())
+                        throw new IOException("INVALID_CONNECTION");
+                    model = AcpDrivers.SHARED.prepare(mode, model);
+                    // Codex keeps its current route for the conversations it owns; it is not restarted,
+                    // because nothing about how it runs changes.
+                    JSONObject next = ModelConnectionFile.next(mode, model, codexRoute());
+                    write(next);
+                    AgentAccount.refreshRequested = true;
+                    return next;
+                }
                 if (mode.equals("magpie")) {
                     JSONArray models = publicModels(catalog());
                     boolean found = false;
@@ -112,9 +169,13 @@ final class ModelConnection {
                         found |= model.equals(models.getJSONObject(i).getString("id"));
                     if (!found) throw new IOException("Add a model service first, then select a model or routing group from the catalog.");
                 } else model = "";
-                if(mode.equals("magpie")) model=MagpieSettings.bindModel("assistant",model,true);
-                JSONObject next = new JSONObject().put("mode", mode).put("model", model);
-                write(new JSONObject().put("mode",mode));
+                JSONObject prior = codexOnly ? settings() : null;
+                boolean retainDefault = prior != null && ModelConnectionFile.direct(prior.getString("mode"));
+                JSONObject record = retainDefault ? ModelConnectionFile.next(prior.getString("mode"), prior.getString("model"), mode)
+                        : new JSONObject().put("mode",mode);
+                if (mode.equals("magpie")) model=MagpieSettings.bindModel("assistant",model,true,()->write(record));
+                else write(record);
+                JSONObject next = retainDefault ? record : new JSONObject().put("mode",mode).put("model",model);
                 if (CodexAppServer.shared != null) { CodexAppServer.shared.close(); CodexAppServer.shared = null; }
                 AgentAccount.refreshRequested = true;
                 return next;
@@ -122,22 +183,18 @@ final class ModelConnection {
         }
     }
 
-    static void write(JSONObject next)throws Exception{
-        ROOT.mkdirs();android.system.Os.chmod(ROOT.getPath(),0700);File temporary=new File(ROOT,"connection.json.tmp");
-        try(FileOutputStream out=new FileOutputStream(temporary)){out.write(next.toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
-        android.system.Os.chmod(temporary.getPath(),0600);Files.move(temporary.toPath(),SETTINGS.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-    }
+    static void write(JSONObject next)throws Exception{ModelConnectionFile.write(SETTINGS,next);}
 
     static List<String> command() throws Exception {
         ArrayList<String> command = new ArrayList<>(Arrays.asList("/system_ext/bin/codex", "app-server"));
         // Codex counts the main session in: one main session and up to ten sub-agents, as many as
         // there can be dedicated screens.
         command.addAll(Arrays.asList("-c", "features.multi_agent_v2.max_concurrent_threads_per_session=11"));
-        JSONObject settings = settings();
-        if (settings.getString("mode").equals("magpie")) {
-            if(settings.optString("model").isEmpty())throw new IOException("Configure a routing group for the main assistant scene");
+        if (local()) {
+            String model = codexModel();
+            if(model.isEmpty())throw new IOException("Configure a routing group for the main assistant scene");
             option(command, "model_provider", "magpie");
-            option(command, "model", settings.getString("model"));
+            option(command, "model", model);
             option(command, "model_providers.magpie.name", "Magpie · Local");
             option(command, "model_providers.magpie.base_url", WORKER_BASE);
             option(command, "model_providers.magpie.model_catalog_url", WORKER_BASE + "/codex/models");

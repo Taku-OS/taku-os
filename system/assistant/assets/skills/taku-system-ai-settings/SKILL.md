@@ -38,8 +38,12 @@ every voice model is ready.
 | `bindScene` | `scene` (`[A-Za-z0-9_.-]{1,128}`), `group` id | Binds any scene id to an existing group. A built-in scene behaves exactly like `bindSystemAi` and returns its undo receipt; any other scene returns `{scene,binding}` without a compatibility check. |
 | `unbindScene` | `scene` | `{scene}`. Removes an added scene's binding. A built-in scene returns `INVALID_SCENE` and an unbound one `SCENE_NOT_FOUND`. |
 | `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy. |
-| `readConnection` | None. | `{mode,model,models,running,message,version}` from the current broker. Reconciles composer options with the selected connection. |
-| `selectConnection` | `mode`, `model` | The selected connection. `openai` requires an empty model. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
+| `readChatEngine` | `threadId` | Read a specific chat’s engine and revision without a provider probe. An empty string reads the initial engine for an empty main chat and returns no revision. |
+| `readRuntime` | `threadId` | The chat engine, opaque revision, registered choices and runtime descriptors, plus the retained Codex connection. |
+| `selectRuntime` | `threadId`, `runtime`, `expectedRevision`, `shareHistory` | Select `codex`, `agy_acp` or `claude_acp` for one idle chat with explicit permission to share recent text. Returns the committed owner and revision. |
+| `readConnection` | None. | `{mode,model,models,running,message,version,agy,claude,codexModel}` and the engine descriptors described below. Reconciles composer options with the selected connection. |
+| `selectCodexConnection` | `mode`, `model` | Trusted. Apply ChatGPT (`openai`, empty model) or an exact catalog ID (`magpie`) to all Codex conversations. Preserves an AGY or Claude default. |
+| `selectConnection` | `mode`, `model` | Default for new chats. `agy_acp` requires an offered AGY model. `openai` and `claude_acp` require an empty model. Claude Code must already be signed in. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
 | `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
 | `readLimits` | None. | `limits` and `usage` arrays of `{key,label,value}`. Each array projects supported limit or usage fields. An unavailable request has `limitsError` or `usageError` instead. |
 | `readJev` | None. | The existing Jev catalog with `models`, `selected`, and `enabled`. Runs the existing legacy credential and model migration before reading. |
@@ -82,7 +86,10 @@ and `updated_by`. Common scenes are `assistant`, `jev`, `memory.text`, `ime.visi
 Memory group. Select IDs from the actual catalog. Missing models remain visible
 as unavailable and are not silently replaced.
 
-Magpie management owns provider credentials and routing configuration. The Expo
+In Taku AI → Chat engines → Codex connection, the trusted credential operations
+`accounts/modelServices` and `accounts/saveModelService` list and add API services.
+See the open-access guide for their arguments and private descriptor contract.
+Magpie management owns advanced provider credentials and routing configuration. The Expo
 page opens it in TakuAgent's console screen, never in a browser. ChatGPT sign-in and OpenRouter keys are
 handled on the same Expo page, under `/system-ai?section=account`, through the
 `accounts/*` methods in the installed open-access guide. `manageSystemAi` does not
@@ -339,3 +346,36 @@ microphone access reports `PERMISSION_DENIED`, and disabled/unavailable policy
 reports `POLICY_DISABLED`. Do not replace model files through an Agent action;
 model upgrades are sealed ROM/component releases. GUI reading preferences and
 voice enablement use the shared Audio settings endpoint above.
+
+## Discovering chat engines
+
+`readConnection` returns `defaultRuntime`, `defaultName`, `choices` and `runtimes`.
+`readRuntime` also lists the registered engines. `readChatEngine` is a lightweight binding read.
+Each descriptor has `id`, `name`, `subtitle`, `transport`, `setup`, `connections`, `capabilities`,
+`modelSelection` and `state`. Only use capabilities advertised on the device.
+`chat` selects the scope of an existing thread. `default` applies at creation.
+For `modelSelection:"native"` pass an empty model. For `catalog` select an offered model.
+Codex uses `openai` or `magpie` as its connection mode. A `configured` route still needs an
+account or model connection. For an unavailable or unsigned provisioned bridge, leave the chat unchanged.
+A `checking` state means the background probe is pending. Refresh the list after a short delay.
+Selection and sending verify the target independently. No descriptor includes credentials or launch parameters.
+
+## Changing the engine for the main chat
+
+Use a trusted caller. Read the main chat ID through `manageAssistant` with `{"operation":"mainThread/get"}`.
+If none is set, open a conversation first. Read the engine before changing it. Only submit a change
+after the user consents to carrying recent visible chat excerpts to that engine. Use the exact ID
+and revision just returned, then read back the same chat. Taku AI → Chat engines → This chat uses the ID of the main chat or task that opened settings.
+New chats sets the initial engine for new tasks and a fresh main chat only. Opening settings directly
+without a chat target exposes only the default. Do not substitute a main thread for an open task.
+
+```sh
+content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readRuntime","threadId":"THREAD_UUID"}'
+content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"selectRuntime","threadId":"THREAD_UUID","runtime":"agy_acp","expectedRevision":"REVISION","shareHistory":true}'
+```
+
+A switch during execution or while queued fails with `RUNTIME_BUSY`. Let the current turn finish,
+including this requesting turn, before applying a change. On `RUNTIME_CHANGED`, read again before
+asking the user to retry. Do not resend a prompt to recover a switch. `AGY_SIGN_IN_REQUIRED`,
+`CLAUDE_SIGN_IN_REQUIRED` and `CODEX_SIGN_IN_REQUIRED` leave the chat unchanged. Claude Code
+uses a separately provisioned profile. This interface does not sign into Claude Code.

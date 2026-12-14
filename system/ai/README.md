@@ -15,11 +15,11 @@ See the [System AI data contract](../../docs/system-ai-data-contract.md) for the
 
 At most 32 recent call records retain only source, model, time, duration, status, and fixed error types, without request text, images, or replies. Tap a record for its failure category. Subscription limits reuse the native account usage page. Credentials stay in existing private Magpie / Codex storage.
 
-## Gemini through Magpie (agy)
+## Gemini (Antigravity), direct
 
-The main assistant can use Gemini while Codex keeps running every turn: Codex → local Magpie → `agy acp` (Google Antigravity CLI) → Gemini. Taku AI → Accounts and model services → **Gemini (Antigravity)** signs agy in with Google (agy prints Google's page; the code Google shows is entered in a native secure field and written to agy's stdin) and switches the assistant to `taku-agy/<model>`. The broker op is `agyGemini` (`AgyGemini.java`); the projection safety rules for any `acp` provider are in `AgyAcpPolicy.java` and the [data contract](../../docs/system-ai-data-contract.md#agent-acp-providers). Commands are in the `taku-open-access` skill (*Gemini through Magpie (agy)*).
+The main assistant can use Gemini with the user's own Google subscription through connection mode `agy_acp`: the broker runs Google's Antigravity CLI itself in its default ACP mode (`agy acp`) from a trusted path and speaks ACP over stdio (`AgyAcpRuntime.java`, `AgyAcpChat.java`); no Magpie process or endpoint is involved. Command lines are fixed (`[agy, "acp"]`, `[agy, "acp", "--login"]`, `[agy, "--version"]`) and `--agent` is refused, so conversations stay on the default ACP rate. Taku AI → Accounts and model services → **Gemini (Antigravity)** shows the trusted path, `agy --version`, the ACP handshake and the session's models and thinking levels, signs agy in (`agy acp --login`, private profile `/data/local/agentos/acp/home`) and switches the assistant to `agy_acp`. The broker op is `agyGemini` (`AgyGemini.java`); the selected engine and each adapter’s native session ID are stored per thread (`AgyAcpSessions.java`). Commands are in the `taku-open-access` skill (*Gemini (Antigravity), direct `agy acp`*).
 
-Requirements outside this repository: a Magpie runtime with the agy-acp bridge (the pinned 0.1.2204 answers `unsupported`) and an agy executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`.
+Requirements outside this repository: an agy executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`.
 
 ## Reuse from other apps
 
@@ -84,3 +84,75 @@ python3 system/ai/capture-baseline.py DEVICE_SERIAL --allow-physical \
 The script reads current models, app permissions, input-method settings, Memory toggles, and active APK metadata. It checks only account-file permissions, not contents, and makes no model calls, installations, or settings changes. It refuses to save if configuration, boot ID, or active APKs change during capture, and never overwrites a baseline. Historical acceptance baselines cannot substitute for this upgrade's state.
 
 After formal ROM installation and a full reboot, run `cold-check.py` with this `before.json`, the actual new build number, and the image's `system-ai-rom.json`. Only after that passes, run `tests/cold-ui.py` and the input method's real-model UI regression. Supplementary APK installs, temporary runtime mounts, or manually started services cannot establish successful cold-start acceptance.
+
+## Codex connections
+
+Open **Taku AI → Chat engines → Codex connection**. This full-screen page offers:
+
+- **Official account** uses the existing ChatGPT sign-in flow.
+- **Official API key** uses OpenAI at `https://api.openai.com/v1` through the on-device gateway.
+- **Custom API** accepts an HTTPS API root without credentials, query, fragment or method
+  suffix. Select Chat Completions or Responses. Leave the model ID blank to discover models,
+  or enter the upstream ID explicitly for services without a catalog.
+
+The native secret field submits the key directly to the trusted assistant. Saving a service
+leaves the active connection intact. Choose a model and confirm to switch all Codex chats.
+The selection keeps AGY and Claude threads and a direct new-chat default unchanged.
+Account login requires Codex as the default. Advanced management opens the local console
+for providers, key management and routing groups. Catalog visibility is not an inference test.
+A custom operator receives model requests including the context needed for the turn.
+
+## Switching chat engines
+
+In the sidebar of the chat or task you want to change, open Settings → Taku AI → **Chat engines**.
+**This chat** shows the originating conversation's name and changes only that thread.
+**New chats** sets the initial engine for new tasks and a fresh main chat. Opening settings directly
+or before a thread exists offers only the default. The initial default is
+Codex via ChatGPT. Existing chats keep their engine. **Models and connections** contains the ChatGPT
+and Magpie routes for Codex and available Gemini models. All Codex threads share their configured route. The existing TaskBroker owns admission, cancellation, phone tools and approvals.
+The trusted Agent entry points are documented in [the system settings skill](../assistant/assets/skills/taku-system-ai-settings/SKILL.md).
+
+A switch requires an idle chat and consent to carry recent visible conversation text. The same chat ID,
+local draft and screen history remain. Codex keeps the native thread ID. AGY and Claude Code use distinct
+ACP processes, profiles and session IDs. On the first turn after a change, the broker includes a bounded
+selection of completed visible text since the target last handled the chat. A fresh ACP session receives
+bounded history. Tools, pending approvals, attachments and drafts are excluded. The text budget is 12,000
+UTF-16 units of serialized pairs plus framing. A failed first turn keeps the need for context. Never infer
+that a failed turn had no external effect. There is no automatic fallback to another account.
+
+Claude Code requires a compatible, provisioned `claude-agent-acp` executable and its companion `claude`
+in `/system_ext/bin`, or on a development emulator in the root-managed `/data/local/agentos/acp/bin`.
+The broker uses an isolated `/data/local/agentos/acp/claude-home` and ACP v1. Readiness requires an
+`initialize` handshake and an authenticated `auth/status` response. No login action, API key, copied profile
+or arbitrary launch command is accepted. Linux ARM64 binaries may require a compatible loader and libraries.
+The adapters are not bundled or downloaded by this change. Code signing, driver packaging and real signed-in
+acceptance are separate from the host tests.
+
+Run `bash system/assistant/test-agy-acp-host.sh` from the repository root for protocol and transition tests.
+
+### Registering another runtime
+
+The broker compiles the product allowlist in [RuntimeRegistry](../assistant/broker/org/agentos/lab/RuntimeRegistry.java).
+[RuntimeAdapter](../assistant/broker/org/agentos/lab/RuntimeAdapter.java) defines each engine's identity, invocation,
+private profile and supported connections. Settings reads the public descriptors from
+`manageSystemAi` → `readConnection.runtimes`. The order of registration is the picker order.
+The chat engine and the Live Talk audio provider remain independent.
+
+For an argument-free ACP v1 bridge with native model selection and a pre-provisioned account,
+add one `RuntimeAdapter.provisioned(id, displayName, executableName)` entry to the compiled registry.
+The ID must end in `_acp`. Keep it stable across upgrades. Use a distinct executable basename and
+package it under the trusted system path with the correct image label, pinned provenance and license.
+A test-only registration exercises this path in `RuntimeRegistryTest`. No runtime can be installed or
+registered through a setting, a URL, or a command from a model.
+
+The bridge must advertise `auth/status` and report `authenticated` on the actual connection before
+receiving a session ID, MCP grants or history. The generic profile does not initiate sign-in.
+An adapter with a different authentication flow, CLI arguments, model catalog or wire protocol
+needs explicit implementation and tests. Native Codex still allocates Taku thread IDs. Keep the
+existing admission and removal fences, transport-specific interruption and one-time approval rules.
+The v1 store retains `acpSessionId` and `claudeSessionId` for existing chats. Additional bridges receive
+a separate `session_<id>` field and their own history cursor. An unknown saved owner blocks routing.
+
+Before enabling another adapter, run `bash system/assistant/test-agy-acp-host.sh`, the agent-app
+tests and device trials for sign-in, a real tool, approval, stop, a restart and a round trip with an
+existing conversation. An in-process test agent establishes protocol behavior only.

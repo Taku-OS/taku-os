@@ -5,8 +5,11 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-const broker = read('system/assistant/broker/org/agentos/lab/TaskBroker.java');
-const runtime = read('system/assistant/broker/org/agentos/lab/CodexAppServer.java');
+// The image-size diagnostic interpolates the shared limit in both the producer and the lookup.
+const normalize = source => source.replace(/" \+ \(AgyAcpPrompt\.MAX_TURN_IMAGE_BYTES \/ \(1024 \* 1024\)\)\s*\+\s*"/g, '{limit}');
+const broker = normalize(read('system/assistant/broker/org/agentos/lab/TaskBroker.java'));
+const runtime = read('system/assistant/broker/org/agentos/lab/CodexAppServer.java')
+  + normalize(read('system/assistant/broker/org/agentos/lab/AgyAcpChat.java'));
 const gui = read('system/agent-app/src/model/taskMessage.ts');
 
 const entries = [...broker.matchAll(/Map\.entry\("((?:[^"\\]|\\.)*)", "([A-Z_]+)"\)/g)].map(([, message, code]) => ({message, code}));

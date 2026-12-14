@@ -145,7 +145,7 @@ class SepolicyContractTests(unittest.TestCase):
             r'/data/local/agentos/private(/.*)?',
         ):
             self.assertRegex(fc, re.escape(secret_dir) + r'\s+u:object_r:taku_secret_file:s0')
-        for codex_bin in ('codex', 'codex-aarch64-unknown-linux-musl', 'codex-code-mode-host'):
+        for codex_bin in ('claude', 'claude-agent-acp', 'agy', 'codex', 'codex-aarch64-unknown-linux-musl', 'codex-code-mode-host'):
             self.assertRegex(
                 fc,
                 r'/\(system_ext\|system/system_ext\)/bin/' + re.escape(codex_bin) + r'\s+u:object_r:taku_codex_exec:s0',

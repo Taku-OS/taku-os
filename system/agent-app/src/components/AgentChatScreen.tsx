@@ -1,3 +1,4 @@
+import {approvalTitle, connectionTextFor, engineFailure} from '../i18n/connections';
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewStyle} from 'react-native';
@@ -22,7 +23,8 @@ import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
-import {callAgent, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
+import {rememberSettingsChat} from '../model/engineSettings';
+import {callAgent, newRequestId, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
@@ -381,7 +383,7 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
   let description = string(args.summary), options: {label: string; response: Json; primary?: boolean}[] = [];
   if (method === 'phone/askUser') options = list(args.options).filter(v => typeof v === 'string').map((label, optionIndex) => ({label: string(label), response: {optionIndex}, primary: optionIndex === 0}));
   if (method === 'phone/confirmAction') options = [{label: string(args.confirmLabel) || t('confirm'), response: {decision: 'confirm'}, primary: true}, {label: t('editDetails'), response: {decision: 'modify'}}, {label: t('notNow'), response: {decision: 'cancel'}}];
-  if (method === 'phone/action/requestApproval') { title = string(question.params.reason) || t('needsYou'); options = [{label: t('allowOnce'), response: {decision: 'accept'}, primary: true}, {label: t('decline'), response: {decision: 'decline'}}]; }
+  if (method === 'phone/action/requestApproval') { title = approvalTitle(language, question.runtime, string(question.params.tool), string(question.params.reason), string(question.params.engineName)) || t('needsYou'); options = [{label: t('allowOnce'), response: {decision: 'accept'}, primary: true}, {label: t('decline'), response: {decision: 'decline'}}]; }
   const questions = method === 'item/tool/requestUserInput' ? list(question.params.questions).map(record) : [];
   const supported = options.length > 0 || questions.length > 0;
   const submitAnswers = () => onAnswer(question.key, {answers: Object.fromEntries(questions.map(q => [string(q.id), {answers: [answers[string(q.id)].trim()]}]))});
@@ -600,7 +602,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const draftReady = props.draftReady ?? true;
   // A runtime turn error is summarized and capped, its full text behind Show details; app errors
   // (props.error) are already localized and shown in full (BUG-0055).
-  const banner = !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh');
+  const banner = !error ? null : props.error ? {summary: engineFailure(props.error, connectionTextFor(language)) ?? props.error, detail: ''} : turnError(error, language === 'zh');
   const [errorExpanded, setErrorExpanded] = useState(false);
   const [errorHeight, setErrorHeight] = useState(0);
   const [previousError, setPreviousError] = useState(error);
@@ -1279,7 +1281,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openThread: id => { live.stop(); selectTaskThread(id); closeSidebar(); },
           openMainChat: () => { live.stop(); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
           newChat: () => { live.stop(); createIndependentTask(); closeSidebar(); },
-          openSettings: () => { setLayer(null); router.push('/system-ai'); },
+          openSettings: () => {
+            const chatKey = rememberSettingsChat(newRequestId(), {
+              threadId: props.draftSessionId, title: pageTitle, main: isMainChat,
+            });
+            setLayer(null);
+            router.push({pathname: '/system-ai', params: {chatKey}});
+          },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
           openConnectors: () => { setLayer(null); router.push('/connectors'); },

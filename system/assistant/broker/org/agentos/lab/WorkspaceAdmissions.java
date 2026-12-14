@@ -79,9 +79,22 @@ final class WorkspaceAdmissions {
     }
     synchronized void endSkillMaintenance(){skillMaintenance=false;}
     synchronized int pending(String thread){int count=0;for(Ticket ticket:pending)if(ticket.thread.equals(thread))count++;return count;}
+    synchronized void requireSwitchable(String thread) throws IOException {
+        if (reservations.containsKey(thread) || pending(thread) != 0 || realtime.containsKey(thread))
+            throw new IOException("RUNTIME_BUSY");
+    }
     synchronized boolean realtimeActive(String thread){return realtime.containsKey(thread);}
     synchronized void realtimeStopped(String thread){realtime.remove(thread);}
     // Delivery uncertainty survives a native transport restart; only a reconciled
     // receipt may release its reservation.
     synchronized void clear(){pending.clear();sent.clear();realtime.clear();}
+    /**
+     * A native transport restart: clears the tickets of every conversation except those [keep] names
+     * (conversations of another runtime, which the restart did not touch).
+     */
+    synchronized void clear(java.util.function.Predicate<String> keep){
+        pending.removeIf(ticket->!keep.test(ticket.thread));
+        sent.values().removeIf(ticket->!keep.test(ticket.thread));
+        realtime.keySet().removeIf(thread->!keep.test(thread));
+    }
 }

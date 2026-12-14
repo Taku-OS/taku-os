@@ -1,3 +1,4 @@
+import {connectionTextFor} from '../i18n/connections.ts';
 import type {Language} from '../i18n';
 
 /**
@@ -5,7 +6,29 @@ import type {Language} from '../i18n';
  * English `message` text, which the Agent and CLI read, plus a stable `messageCode`. A message
  * without a known code (a model's own task result, or an older broker) is shown as written.
  */
+const en = connectionTextFor('en'), zh = connectionTextFor('zh');
 const MESSAGES: Record<string, [string, string]> = {
+  CLAUDE_SIGN_IN_REQUIRED: [en('errorClaudeSignIn'), zh('errorClaudeSignIn')],
+  CLAUDE_UNAVAILABLE: [en('errorClaudeUnavailable'), zh('errorClaudeUnavailable')],
+  CLAUDE_REFUSED: [en('errorClaudeRefused'), zh('errorClaudeRefused')],
+  CLAUDE_MODEL_UNAVAILABLE: [en('errorClaudeModel'), zh('errorClaudeModel')],
+  CLAUDE_AGENT_ERROR: [en('errorClaudeStopped'), zh('errorClaudeStopped')],
+  AGY_SIGN_IN_REQUIRED: [en('errorAgySignIn'), zh('errorAgySignIn')],
+  AGY_STOP_UNCONFIRMED: [en('errorStop'), zh('errorStop')],
+  AGY_REFUSED: [en('errorRefused'), zh('errorRefused')],
+  AGY_MODEL_UNAVAILABLE: [en('errorAgyModel'), zh('errorAgyModel')],
+  ACP_ARGV_FORBIDDEN: [en('errorTrust'), zh('errorTrust')],
+  AGY_PROTOCOL_UNSUPPORTED: [en('errorProtocol'), zh('errorProtocol')],
+  AGY_STOPPED_EARLY: [en('errorInterrupted'), zh('errorInterrupted')],
+  AGY_THREAD_REMOVED: [en('errorRemoved'), zh('errorRemoved')],
+  AGY_CONTEXT_UNAVAILABLE: [en('errorContext'), zh('errorContext')],
+  AGY_AGENT_ERROR: [en('errorTurn'), zh('errorTurn')],
+  CLAUDE_DISCONNECTED: [en('errorClaudeDisconnected'), zh('errorClaudeDisconnected')],
+  AGY_NOT_INSTALLED: [en('errorAgyMissing'), zh('errorAgyMissing')],
+  ACP_AI_DISABLED: [en('errorDisabled'), zh('errorDisabled')],
+  ACP_SCREEN_BUSY: [en('errorScreen'), zh('errorScreen')],
+  ACP_ATTACHMENT_FAILURE: [en('errorAttachment'), zh('errorAttachment')],
+  AGY_IMAGES_TOO_LARGE: [en('errorImages'), zh('errorImages')],
   TURN_FAILED: ['This turn failed. Please retry.', '本轮请求失败，请重试。'],
   TURN_TIMED_OUT: ['Execution timed out. Check the results of any actions.', '执行超时，请检查已执行操作的结果。'],
   TURN_STOPPED: ['Stopped. Completed actions will not be automatically undone.', '已停止。已完成的操作不会自动撤销。'],
@@ -37,9 +60,9 @@ const NOTES: Record<string, [string, string]> = {
 };
 
 export function taskMessage(language: Language, code: string | undefined, message: string, notes: readonly string[] = []): string {
-  const known = code ? MESSAGES[code] : undefined;
+  const known = code && Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : undefined;
   // An unknown code or note (a newer broker) shows the broker's own text rather than part of it.
-  if (!known || notes.some(note => !NOTES[note])) return message;
+  if (!known || notes.some(note => !Object.hasOwn(NOTES, note))) return message;
   const index = language === 'zh' ? 1 : 0;
   return [known[index], ...notes.map(note => NOTES[note][index])].join(index ? '' : ' ');
 }

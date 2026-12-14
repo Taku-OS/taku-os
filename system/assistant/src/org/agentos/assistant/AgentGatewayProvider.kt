@@ -267,6 +267,10 @@ class AgentGatewayProvider : ContentProvider() {
                 val resumed = TaskRequests.control("thread/read", JSONObject().put("threadId", thread))
                 if (resumed.optBoolean("threadUnavailable") || !resumed.optBoolean("loaded") || thread != resumed.optString("threadId"))
                     throw IOException("THREAD_UNAVAILABLE")
+                // createThread's in-memory history proof is lost on a provider restart.
+                // Only a broker-confirmed fresh thread can restore it without a native
+                // history fetch (Codex has no saved rollout before the first turn).
+                if (resumed.optBoolean("freshEmpty")) completeHistory.putIfAbsent(thread, emptySet())
                 val selected = snapshot(thread, false)
                 if (!preferences().edit().putString("conversation", thread).commit()) throw IOException("SELECTION_SAVE_FAILED")
                 return selected

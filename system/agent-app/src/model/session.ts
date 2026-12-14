@@ -83,6 +83,7 @@ export function parseQuoteNote(value: string): MessageQuote | null {
   return {kind: match[2] as MessageQuote['kind'], id: match[3], ...(match[1] ? {title: match[1]} : {}), text: match[4]};
 }
 export interface PendingQuestion {
+  runtime?: string;
   key: string;
   method: string;
   params: Json;
@@ -436,7 +437,8 @@ export function projectSession(value: unknown): SessionView {
   return {
     id, title: label(thread.name) || label(thread.preview), blocks,
     questions: list(native.requests).map(record).filter(q => label(q.key) && id && record(q.params).threadId === id)
-      .map(q => ({key: string(q.key), method: string(q.method), params: record(q.params)})),
+      .map(q => ({key: string(q.key), method: string(q.method), params: record(q.params),
+        ...(typeof q.runtime === 'string' && /^[a-z][a-z0-9_]{0,41}_acp$/.test(q.runtime) ? {runtime: q.runtime} : {})})),
     running, activeTurnId, ready: native.ready === true,
     turnIds: turns.map((raw, turnIndex) => label(record(raw).id) || `turn-${turnIndex}`),
     error: string(native.error), historyComplete: complete, knownEmpty,

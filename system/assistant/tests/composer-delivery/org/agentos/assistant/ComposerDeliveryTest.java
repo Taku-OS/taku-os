@@ -39,6 +39,10 @@ public final class ComposerDeliveryTest {
                 .put("requestId", UUID.randomUUID().toString()).put("revision", revision).put("attachmentIds", new JSONArray().put("menu.jpg"));
         var steerParams = new AtomicReference<JSONObject>();
         NativeClient.transport = request -> {
+            if ("runtimeBinding".equals(request.getString("op"))) {
+                check(thread.equals(request.getString("threadId")), "engine binding belongs to this conversation");
+                return new JSONObject().put("threadId", thread).put("runtime","codex").put("revision","0");
+            }
             if ("state".equals(request.getString("op")))
                 return new JSONObject().put("ready", true).put("activeTurnId", active ? "turn-a" : "");
             JSONObject params = request.getJSONObject("params");

@@ -59,6 +59,20 @@ internal object AssistantAccounts {
         "accounts/cancel" -> { PanelProtocol.exact(input, emptySet()); cancel(); status(challenge) }
         "accounts/openMagpie" -> { PanelProtocol.exact(input, emptySet()); openMagpie(context); JSONObject().put("opened", true) }
         "accounts/keys" -> { PanelProtocol.exact(input, emptySet()); keys() }
+        "accounts/modelServices" -> {
+            PanelProtocol.exact(input, emptySet())
+            NativeClient.exchange(JSONObject().put("op", "byok").put("action", "modelServices"))
+        }
+        "accounts/saveModelService" -> {
+            PanelProtocol.exact(input, setOf("kind", "protocol", "baseUrl", "model", "key"))
+            val key = secret(input, "key", extras)
+            val command = JSONObject().put("op", "byok").put("action", "saveModelService")
+            for (field in listOf("kind", "baseUrl", "model", "protocol")) {
+                if (input.has(field)) command.put(field, input.opt(field) as? String ?: throw IOException("INVALID_ARGUMENT"))
+            }
+            try { NativeClient.exchange(command.put("key", key)) }
+            finally { command.remove("key") }
+        }
         "accounts/removeKey" -> { PanelProtocol.exact(input, setOf("id", "ref")); removeKey(input.getString("id"), input.getString("ref")) }
         "accounts/saveKey" -> {
             PanelProtocol.exact(input, setOf("id", "ref", "key"))
@@ -66,7 +80,7 @@ internal object AssistantAccounts {
             val ref = if (input.has("ref")) input.getString("ref") else ""
             saveKey(secret(input, "key", extras), id, ref)
         }
-        // Gemini through Magpie's agy provider; see AgyGemini in the broker.
+        // Gemini through Taku's own `agy acp` (no Magpie); see AgyGemini in the broker.
         "accounts/agyRead" -> { PanelProtocol.exact(input, emptySet()); agy(JSONObject().put("action", "read"), challenge) }
         "accounts/agyRefresh" -> { PanelProtocol.exact(input, emptySet()); agy(JSONObject().put("action", "refresh"), challenge) }
         "accounts/agySignIn" -> { PanelProtocol.exact(input, emptySet()); agy(JSONObject().put("action", "signIn"), challenge) }
@@ -80,15 +94,21 @@ internal object AssistantAccounts {
             PanelProtocol.exact(input, setOf("model"))
             val model = if (input.has("model")) input.getString("model") else ""
             if (model.isNotEmpty() && !model.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))) throw IOException("INVALID_ARGUMENT")
-            agy(JSONObject().put("action", "use").put("model", model), challenge)
+            // Keep a prepared composer submission from crossing a connection change.
+            val selected = model.ifEmpty {
+                val status = agy(JSONObject().put("action", "read"), challenge)
+                status.optString("currentModel").ifEmpty { status.optJSONArray("models")?.optString(0).orEmpty() }
+            }
+            if (selected.isBlank()) throw IOException("AGY_MODEL_UNAVAILABLE")
+            ComposerOptions.switchConnection(context, "agy_acp", selected)
+            agy(JSONObject().put("action", "read"), challenge)
         }
         else -> throw IOException("UNKNOWN_METHOD")
     }
 
     /** Known failure codes of the broker's agyGemini op; anything else is reported generically. */
-    private val agyErrors = setOf("AGY_NOT_INSTALLED", "AGY_SIGN_IN_REQUIRED", "AGY_STATUS_CHECKING", "AGY_UNAVAILABLE",
-        "AGY_MODEL_UNAVAILABLE", "MAGPIE_AGY_UNSUPPORTED", "SIGN_IN_NOT_PENDING", "SECRET_EMPTY", "INVALID_CREDENTIAL",
-        "INVALID_ARGUMENT", "SETTINGS_CHANGED")
+    private val agyErrors = setOf("AGY_NOT_INSTALLED", "AGY_BINARY_UNTRUSTED", "AGY_SIGN_IN_REQUIRED", "AGY_STATUS_CHECKING", "AGY_UNAVAILABLE",
+        "AGY_MODEL_UNAVAILABLE", "SIGN_IN_NOT_PENDING", "SECRET_EMPTY", "INVALID_CREDENTIAL", "INVALID_ARGUMENT")
 
     /**
      * The Gemini (agy) view. While a sign-in waits for its code, a caller allowed the [challenge]

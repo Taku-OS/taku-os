@@ -1,3 +1,4 @@
+import { connectionError, connectionErrorKey, connectionTextFor, type ConnectionText, type ConnectionKey } from "../i18n/connections";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -31,6 +32,7 @@ import { proactiveTextFor } from "../i18n/proactive";
 import { routingTextFor } from "../i18n/routing";
 import {
   systemAiTextFor,
+  metricLabel,
   type SystemAiScene,
   type SystemAiText,
 } from "../i18n/systemAi";
@@ -49,7 +51,11 @@ import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
 import { readCardImageFetch, saveCardImageFetch } from "../native/cardImageFetch";
 import { useTakuFonts } from "../theme/useTakuFonts";
+import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, defaultEngine, defaultSelection, engineName, isDirect, runtimeDescriptors, codexConnections, type ChatEngineBinding, type AssistantConnection } from "../model/assistantConnection";
 import { colors } from "../theme";
+import { currentSelection, settingsChat, switchRequest, type EngineScope } from "../model/engineSettings";
+import { CodexConnections } from "../settings/CodexConnections";
+import { EnginePicker, readEngineChoices } from "../settings/EnginePicker";
 
 type Model = {
   id: string;
@@ -62,6 +68,7 @@ type Group = { id: string; name?: string; members: string[] };
 type State = {
   enabled: boolean;
   assistScreenshotsEnabled: boolean;
+  defaultName?: string;
   assistantMode: string;
   jevEnabled: boolean;
   models: Model[];
@@ -84,7 +91,7 @@ type UsageRecord = {
   code?: string;
 };
 type Section = "connection" | "account" | "usage" | "jev";
-type Connection = { mode: string; model: string; models: Model[]; running: boolean; message: string; version: string };
+type Connection = AssistantConnection;
 type Account = { connected: boolean; type: string; planType: string; requiresOpenaiAuth: boolean };
 type Metric = { key: string; label: string; value: string | number | boolean };
 type Limits = { limits?: Metric[]; usage?: Metric[]; limitsError?: string; usageError?: string };
@@ -94,51 +101,40 @@ type Details =
   | { section: "account"; value: Account }
   | { section: "usage"; value: Limits }
   | { section: "jev"; value: Jev };
-const sectionTitles: Record<Section, string> = {
-  connection: "Main assistant connection",
-  account: "Accounts and model services",
-  usage: "Limits and token usage",
-  jev: "Jev decision model",
+const sectionTitles: Record<Section, ConnectionKey> = {
+  connection: "chatEngines",
+  account: "accountServices",
+  usage: "usageTitle",
+  jev: "jevTitle",
 };
 const detailOperations: Record<Section, string> = {
   connection: "readConnection", account: "readAccount", usage: "readLimits", jev: "readJev",
 };
-function failure(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  const known: Record<string, string> = {
-    INVALID_ARGUMENT: "Check the settings and try again.",
-    INVALID_CONNECTION: "Choose an available connection and model.",
-    APP_NOT_FOUND: "This app is no longer registered for system AI.",
-    FEATURE_UNAVAILABLE: "Install or enable the corresponding Taku app first.",
-    ASSISTANT_MODE_NOT_MAGPIE: "Switch the main assistant to a model service first.",
-    SETTINGS_CHANGED: "These settings changed. Refresh before trying again.",
-  };
-  return known[message] ?? message;
+function consumerName(consumer: string, t: SystemAiText, fallback = consumer): string {
+  switch (consumer) {
+    case "ime": return t("consumerIme");
+    case "memory": return t("consumerMemory");
+    case "agent-ui": return t("consumerCards");
+    case "org.agentos.audio": return t("consumerVoice");
+    default: return fallback;
+  }
 }
-function consumerName(consumer: string): string {
-  return ({ ime: "Input method", memory: "Memory", "agent-ui": "Agent UI cards", "org.agentos.audio": "Voice translation" } as Record<string, string>)[consumer] ?? consumer;
+function usageReason(record: UsageRecord, t: SystemAiText): string {
+  switch (record.code) {
+    case "auth_required": return t("reasonSignIn");
+    case "quota": return t("reasonQuota");
+    case "timeout": return t("reasonTimeout");
+    case "rate_limited": return t("reasonRate");
+    case "disabled": return t("reasonPaused");
+    case "invalid_request": return t("reasonInput");
+    default: return t(record.status === "completed" ? "completed" : record.status === "canceled" ? "canceled" : "reasonUnknown");
+  }
 }
-function usageReason(record: UsageRecord): string {
-  const reasons: Record<string, string> = {
-    auth_required: "Account sign-in expired. Reconnect the account.",
-    quota: "The model quota or rate limit was reached.",
-    timeout: "The model response timed out.",
-    rate_limited: "Too many calls. Retry later.",
-    disabled: "System AI permission for this feature is paused.",
-    invalid_request: "The model does not support this input.",
-  };
-  return reasons[record.code ?? ""] ?? (record.status === "completed" ? "Completed" : record.status === "canceled" ? "Canceled" : "Connection temporarily unavailable");
-}
-function metricLabel(value: string): string {
-  return value.replace(/rateLimitsByLimitId/g, "Limit groups").replace(/rateLimits/g, "Account limits")
-    .replace(/primary/g, "Short window").replace(/secondary/g, "Long window")
-    .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\./g, " · ");
-}
-function metricValue(metric: Metric): string {
+function metricValue(metric: Metric, t: SystemAiText): string {
   if (metric.key === "resetsAt" && typeof metric.value === "number") return new Date(metric.value * 1000).toLocaleString();
-  if (metric.key === "usedPercent") return `${metric.value}% used`;
-  if (metric.key === "windowDurationMins") return `${metric.value} minutes`;
-  if (typeof metric.value === "boolean") return metric.value ? "Yes" : "No";
+  if (metric.key === "usedPercent" || metric.key === "windowDurationMins")
+    return t(metric.key === "usedPercent" ? "usedPercent" : "minutes", {value: String(metric.value)});
+  if (typeof metric.value === "boolean") return t(metric.value ? "yes" : "no");
   return String(metric.value);
 }
 const featureScenes: { scene: SystemAiScene; icon: string }[] = [
@@ -311,6 +307,7 @@ function Row({
 function FeatureIcon({ name, color }: { name: string; color: string }) {
   const common = { stroke: color, strokeWidth: 1.7, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, fill: "none" };
   const paths: Record<string, React.ReactNode> = {
+    engines: <><Rect x="5" y="5" width="14" height="14" rx="3"/><Rect x="9" y="9" width="6" height="6" rx="1"/><Path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></>,
     assistant: <Path d="M4 5h16v11H9l-5 4V5Z" />,
     vision: <><Rect x="3" y="4" width="18" height="16" rx="2" /><Circle cx="9" cy="9" r="1.5" /><Path d="m4 18 5-5 3 3 3-4 5 6" /></>,
     screen: <><Rect x="3" y="4" width="18" height="14" rx="2" /><Path d="M8 21h8M12 18v3M7 9h10M7 13h7" /></>,
@@ -324,17 +321,47 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
 }
-function ManagementDetails({ section, palette, accountText, onUpdated, onManagement, onSelectJev }: {
+async function readSettingsBinding(chatKey?: string) {
+  const chat = settingsChat(chatKey);
+  if (!chat) return undefined;
+  const binding = await callAgent<ChatEngineBinding>("manageSystemAi", {operation: "readChatEngine", threadId: chat.threadId});
+  return currentSelection(chatKey, binding);
+}
+
+function engineSummary(mode: string | undefined, text: ConnectionText, binding?: ChatEngineBinding, defaultName?: string) {
+  const engine = defaultEngine(mode);
+  if (!engine) return text("defaultUnavailable");
+  const name = engineName(engine, defaultName);
+  if (!binding) return text("defaultSummary", {name});
+  const current = engineName(binding.runtime, binding.runtimeName);
+  return binding.runtime === engine ? text("sameEngine", {name}) : text("differentEngines", {current, name});
+}
+
+function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, onManagement, onSelectJev, onOpenAccounts, onOpenCodex, assistantMode }: {
   section: Section;
+  chatKey?: string;
+  /** The default connection; Gemini (direct) hides Codex and Magpie status. */
+  assistantMode?: string;
+  onOpenAccounts?: () => void;
+  onOpenCodex?: () => void;
   palette: Palette;
   accountText: AccountText;
   onUpdated: () => void;
   onManagement: () => void;
   onSelectJev: () => void;
 }) {
+  const language = languageFor(useLocales()[0]?.languageTag);
+  const text = connectionTextFor(language);
+  const t = systemAiTextFor(language);
+  const chat = settingsChat(chatKey);
+  const [scope, setScope] = useState<EngineScope>(chat ? "chat" : "default");
+  const [binding, setBinding] = useState<ChatEngineBinding>();
+  const current = currentSelection(chatKey, binding);
+  const chatName = chat?.main ? text("mainChat") : chat?.title || text("task");
+  const [showModels, setShowModels] = useState(false);
   const [details, setDetails] = useState<Details | null>(null);
-  const [error, setError] = useState("");
-  const [operationError, setOperationError] = useState("");
+  const [error, setError] = useState<ConnectionKey | "">("");
+  const [operationError, setOperationError] = useState<ConnectionKey | "">("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const active = useRef(true);
@@ -347,8 +374,11 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
     try {
       switch (section) {
         case "connection": {
-          const value = await callAgent<Connection>("manageSystemAi", { operation: detailOperations[section] });
-          if (active.current) setDetails({ section, value });
+          const [value, selected] = await Promise.all([readEngineChoices(), readSettingsBinding(chatKey).catch(() => undefined)]);
+          if (active.current) {
+            setBinding(selected);
+            setDetails({ section, value });
+          }
           break;
         }
         case "account": {
@@ -357,7 +387,8 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
           break;
         }
         case "usage": {
-          const value = await callAgent<Limits>("manageSystemAi", { operation: detailOperations[section] });
+          // Gemini (direct) has no Codex limits to read; its errors must not show here.
+          const value = isDirect(assistantMode) ? {} : await callAgent<Limits>("manageSystemAi", { operation: detailOperations[section] });
           if (active.current) setDetails({ section, value });
           break;
         }
@@ -369,12 +400,12 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       }
       if (active.current) setError("");
     } catch (problem) {
-      if (active.current) setError(failure(problem));
+      if (active.current) setError(connectionErrorKey(problem));
     } finally {
       loading.current = false;
       if (active.current) setBusy(false);
     }
-  }, [section]);
+  }, [section, assistantMode, chatKey]);
   useEffect(() => {
     active.current = true;
     // Read the owning service when this sheet opens or its native flow returns.
@@ -383,45 +414,102 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
     const subscription = AppState.addEventListener("change", (state) => { if (state === "active") void refresh(); });
     return () => { active.current = false; subscription.remove(); };
   }, [refresh]);
+  const connection = details?.section === "connection" ? details.value : null;
+  const probeReads = useRef(0);
+  const checking = connection && runtimeDescriptors(connection).some(driver => driver.state === "checking");
+  useEffect(() => {
+    if (!checking) { probeReads.current = 0; return; }
+    if (busy || error || probeReads.current >= 5) return;
+    const timer = setTimeout(() => { probeReads.current++; void refresh(); }, 1800);
+    return () => clearTimeout(timer);
+  }, [checking, busy, error, refresh]);
   const change = async (params: Record<string, unknown>) => {
-    if (changing.current || loading.current) return;
+    if (!active.current || changing.current || loading.current) return;
     changing.current = true;
     setBusy(true);
     setNotice("");
     setOperationError("");
     try {
       await callAgent("manageSystemAi", params);
-      if (active.current) setNotice(params.operation === "testJev" ? "Connected. The synthetic text test completed." : "Updated");
+      if (active.current) setNotice(params.operation === "testJev" ? t("testDone") : text("updated"));
       onUpdated();
     } catch (problem) {
-      if (active.current) setOperationError(failure(problem));
+      if (active.current) setOperationError(connectionErrorKey(problem));
     } finally {
       changing.current = false;
       if (active.current) { setBusy(false); void refresh(); }
     }
   };
   return <View style={{ gap: 12 }}>
-    {error ? <Label color="#CC2A4A" size={14}>{error}</Label> : null}
-    {operationError ? <Label color="#CC2A4A" size={14}>{operationError}</Label> : null}
+    {error ? <Label color="#CC2A4A" size={14}>{text(error)}</Label> : null}
+    {operationError ? <Label color="#CC2A4A" size={14}>{text(operationError)}</Label> : null}
     {notice ? <Label color={palette.ink} size={14}>{notice}</Label> : null}
     {!details && !error ? <ActivityIndicator color={colors.brand} /> : null}
-    {details?.section === "connection" ? <>
-      <Label color={palette.sub} size={14}>{details.value.message}</Label>
-      <Label color={palette.sub} size={13}>Magpie {details.value.version} · {details.value.running ? "Available" : "Unavailable"}</Label>
-      <Row palette={palette} title="ChatGPT subscription" sub="Use the connected ChatGPT account" trailing={details.value.mode === "openai" ? "✓" : ""}
-        onPress={() => { if (!busy) void change({ operation: "selectConnection", mode: "openai", model: "" }); }} />
-      {details.value.models.map((model) => <Row key={model.id} palette={palette} title={model.name || model.id} sub="Magpie model service"
-        trailing={details.value.mode === "magpie" && details.value.model === model.id ? "✓" : ""}
-        onPress={() => { if (!busy) void change({ operation: "selectConnection", mode: "magpie", model: model.id }); }} />)}
-      {!details.value.models.length ? <Label color={palette.sub} size={14}>No models are available. Add a service in Magpie, then refresh.</Label> : null}
-      {details.value.mode === "magpie" && !details.value.models.some((model) => model.id === details.value.model)
-        ? <Label color="#CC2A4A" size={14}>The selected model is unavailable. Your selection is preserved.</Label> : null}
-      <Label color={palette.sub} size={13}>The new connection applies to the next turn. Finish running and queued tasks before switching.</Label>
-      <Row palette={palette} title="Manage models and providers" onPress={onManagement} />
+    {connection ? <>
+      {chat && <View style={{flexDirection: "row", padding: 4, borderRadius: 15, backgroundColor: palette.soft}}>
+        {(["chat", "default"] as const).map(value => {
+          const selected = scope === value;
+          return <Pressable key={value} testID={"engine-scope-" + value} accessibilityRole="tab"
+            accessibilityState={{selected}} onPress={() => {
+              if (changing.current || selected) return;
+              setScope(value); setOperationError(""); setNotice(""); setShowModels(false);
+            }} style={{flex: 1, alignItems: "center", justifyContent: "center", minHeight: 42, borderRadius: 12,
+              backgroundColor: selected ? palette.card : "transparent"}}>
+            <Label color={selected ? palette.ink : palette.sub} size={15} medium={selected}>
+              {value === "chat" ? text("thisChat") : text("newChats")}
+            </Label>
+          </Pressable>;
+        })}
+      </View>}
+      {scope === "chat" ?
+        <Text numberOfLines={1} style={{color: palette.sub, fontFamily: "TakuChinese", fontSize: 14, includeFontPadding: false}}>
+          {text("onlyFor", {name: chatName})}
+        </Text> :
+        <Label color={palette.sub} size={14}>{text(chat ? "newOnly" : "fromSidebar")}</Label>}
+      {scope === "chat" && !current ?
+        <Label color={palette.sub} size={14}>{text("readFailed")}</Label> :
+        <EnginePicker connection={connection} scope={scope} selected={scope === "chat" ? current?.runtime : connection.defaultRuntime ?? defaultEngine(connection.mode)}
+          text={text} palette={palette} busy={busy || !!error} openAccounts={() => onOpenAccounts?.()} openCodex={() => onOpenCodex?.()} onChoose={(engine, name) => {
+            if (scope === "default") {
+              const selection = defaultSelection(engine, connection);
+              if (!selection) { setShowModels(true); return; }
+              void change({operation: "selectConnection", ...selection});
+              return;
+            }
+            if (!current) return;
+            Alert.alert(text("switchChat", {name}),
+              text("switchChatBody"),
+              [{text: text("cancel"), style: "cancel"}, {text: text("switchAction"), onPress: () => {
+                const request = switchRequest(chatKey, current, engine);
+                if (request) void change(request);
+                else if (active.current) setOperationError("reopen");
+              }}]);
+          }} />}
+      {codexConnections(connection).length > 0 && <Row palette={palette} title={text("codexTitle")}
+        sub={text("codexSubtitle")} onPress={() => onOpenCodex?.()} />}
+      {scope === "chat" ?
+        <Row palette={palette} title={text("accountServices")} onPress={() => onOpenAccounts?.()} /> : <>
+      <Row palette={palette} title={text("modelsTitle")}
+        trailing={showModels ? "−" : "+"} onPress={() => setShowModels(value => !value)} />
+      {showModels ? <>
+        <Label color={palette.sub} size={13}>{text("modelsHint")}</Label>
+        {connectionChoices(connection, text).filter(choice => choice.select).map(choice =>
+          <Row key={choice.key} palette={palette} title={choice.title} sub={choice.sub}
+            trailing={choice.selected ? "✓" : "›"} onPress={() => {
+              if (busy || !choice.select || choice.selected) return;
+              const selection = choice.select;
+              Alert.alert(choice.title, text("confirmDefault"),
+                [{text: text("cancel"), style: "cancel"},
+                  {text: text("confirm"), onPress: () => void change({ operation: "selectConnection", ...selection })}]);
+            }} />)}
+        {connectionWarnings(connection, text).map(warning => <Label key={warning} color={palette.sub} size={14}>{warning}</Label>)}
+        <Row palette={palette} title={text("manageModels")} onPress={onManagement} />
+      </> : null}
+      </>}
     </> : null}
     {section === "account" ? <>
       <ChatGptAccount palette={palette} t={accountText} onChanged={onUpdated} />
-      {details?.section === "account" && details.value.type ? <Label color={palette.sub} size={14}>Account type · {details.value.type}</Label> : null}
+      {details?.section === "account" && details.value.type ? <Label color={palette.sub} size={14}>{text("accountType", {type: details.value.type})}</Label> : null}
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <AgyGeminiAccount palette={palette} t={accountText} onChanged={onUpdated} />
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
@@ -429,49 +517,55 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <TakuCreditsAccount palette={palette} t={accountText} onChanged={onUpdated} />
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
-      <Row palette={palette} title="Manage Magpie services" sub="Manage provider credentials and model routing in the Magpie console" onPress={onManagement} />
+      <Row palette={palette} title={text("manageGateway")} sub={text("gatewayHint")} onPress={onManagement} />
     </> : null}
-    {details?.section === "usage" ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
-      <Label color={palette.ink} medium>{kind === "limits" ? "Account limits" : "Token usage"}</Label>
-      {details.value[`${kind}Error`] ? <Label color="#CC2A4A" size={14}>{details.value[`${kind}Error`]}</Label>
+    {details?.section === "usage" && isDirect(assistantMode) ? <Label color={palette.sub} size={14}>
+      {assistantMode === "agy_acp" ? t("geminiUsage") : t("externalUsage")}
+    </Label> : null}
+    {details?.section === "usage" && !isDirect(assistantMode) ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
+      <Label color={palette.ink} medium>{kind === "limits" ? t("limitHeading") : t("usageHeading")}</Label>
+      {details.value[`${kind}Error`] ? <Label color="#CC2A4A" size={14}>{t("usageUnavailable")}</Label>
         : details.value[kind]?.length ? details.value[kind]?.map((metric, index) => <View key={`${metric.label}-${index}`} style={{ paddingVertical: 8 }}>
-          <Label color={palette.sub} size={13}>{metricLabel(metric.label)}</Label>
-          <Label color={palette.ink} size={16} style={{ marginTop: 4 }}>{metricValue(metric)}</Label>
-        </View>) : <Label color={palette.sub} size={14}>The account service has not provided {kind === "limits" ? "limit values" : "token usage"}.</Label>}
+          <Label color={palette.sub} size={13}>{metricLabel(metric.label, t)}</Label>
+          <Label color={palette.ink} size={16} style={{ marginTop: 4 }}>{metricValue(metric, t)}</Label>
+        </View>) : <Label color={palette.sub} size={14}>{t(kind === "limits" ? "missingLimits" : "missingUsage")}</Label>}
     </View>) : null}
     {details?.section === "jev" ? <>
       <View style={styles.switchRow}>
-        <Label color={palette.ink} medium style={{ flex: 1 }}>Enable Jev</Label>
-        <Switch accessibilityLabel="Enable Jev decision model" disabled={busy} value={details.value.enabled}
+        <Label color={palette.ink} medium style={{ flex: 1 }}>{t("jevEnabled")}</Label>
+        <Switch accessibilityLabel={t("jevToggle")} disabled={busy} value={details.value.enabled}
           onValueChange={(enabled) => void change({ operation: "setJev", enabled })}
           trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
       </View>
       <Label color={palette.sub} size={14}>{details.value.models.some((model) => model.id === details.value.selected)
-        ? `Selected · ${details.value.models.find((model) => model.id === details.value.selected)?.name || details.value.selected}`
-        : "Select an available decision model. The previous selection is preserved."}</Label>
-      <Row palette={palette} title="Decision model group" sub="Select the Jev scene routing group" onPress={onSelectJev} />
-      <Row palette={palette} title="Test connection" sub="Send synthetic text. This uses a small amount of model quota."
-        onPress={() => { if (!busy) Alert.alert("Test Jev connection", "Send synthetic text through the selected decision model? This uses model quota.", [
-          { text: "Cancel", style: "cancel" }, { text: "Test", onPress: () => void change({ operation: "testJev" }) },
+        ? t("jevSelected", {model: details.value.models.find((model) => model.id === details.value.selected)?.name || details.value.selected})
+        : t("jevUnavailable")}</Label>
+      <Row palette={palette} title={t("jevGroup")} sub={t("jevRoute")} onPress={onSelectJev} />
+      <Row palette={palette} title={t("testConnection")} sub={t("testHint")}
+        onPress={() => { if (!busy) Alert.alert(t("testJev"), t("testQuestion"), [
+          { text: text("cancel"), style: "cancel" }, { text: t("testAction"), onPress: () => void change({ operation: "testJev" }) },
         ]); }} />
-      <Label color={palette.sub} size={13}>Jev runs on explicit screen requests. Enabling it does not continuously observe your screen.</Label>
+      <Label color={palette.sub} size={13}>{t("jevExplain")}</Label>
     </> : null}
-    {busy ? <ActivityIndicator color={colors.brand} /> : null}
+    {busy && details ? <ActivityIndicator color={colors.brand} /> : null}
     <Pressable accessibilityRole="button" disabled={busy} style={styles.managementLink} onPress={() => void refresh()}>
-      <Label color={palette.ink} medium>Refresh</Label>
+      <Label color={palette.ink} medium>{text("refresh")}</Label>
     </Pressable>
   </View>;
 }
 export default function SystemAiScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ section?: string }>();
+  const params = useLocalSearchParams<{ section?: string; chatKey?: string }>();
+  const chatKey = typeof params.chatKey === "string" ? params.chatKey : undefined;
+  const [binding, setBinding] = useState<ChatEngineBinding>();
   const section = typeof params.section === "string" && Object.hasOwn(sectionTitles, params.section) ? params.section as Section : null;
-  const setSection = useCallback((next: Section | "routing" | null) => router.setParams({ section: next ?? "" }), [router]);
+  const setSection = useCallback((next: Section | "routing" | "codex" | null) => router.setParams({ section: next ?? "" }), [router]);
   const [fonts, fontError] = useTakuFonts();
   const insets = useSafeAreaInsets();
   const palette = useColorScheme() === "dark" ? dark : light;
   const language = languageFor(useLocales()[0]?.languageTag);
   const t = systemAiTextFor(language);
+  const text = connectionTextFor(language);
   // The chat's background (Settings.Secure taku_chat_appearance); Dark is the default.
   const chatAppearance = useChatAppearance();
   // Photos fetched from public pages for cards (Settings.Secure taku_card_image_fetch); on by default.
@@ -485,8 +579,17 @@ export default function SystemAiScreen() {
   const sheetSection = accountPage ? null : section;
   // Hand-edited model groups and scene bindings are a page of this screen too.
   const routingPage = params.section === "routing";
+  const codexPage = params.section === "codex";
+  useEffect(() => {
+    if (section || routingPage) return;
+    let active = true;
+    void readSettingsBinding(chatKey).then(value => {
+      if (active) setBinding(value);
+    }, () => { if (active) setBinding(undefined); });
+    return () => { active = false; };
+  }, [chatKey, section, routingPage]);
   const routingText = routingTextFor(language);
-  const subPage = accountPage || routingPage;
+  const subPage = accountPage || routingPage || codexPage;
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
@@ -654,7 +757,7 @@ export default function SystemAiScreen() {
   };
   const openFeature = async (feature: "audio" | "ime" | "memory") => {
     try { await callAgent("manageSystemAi", { operation: "openFeature", feature }); }
-    catch (problem) { ToastAndroid.show(failure(problem), ToastAndroid.LONG); }
+    catch (problem) { ToastAndroid.show(connectionError(problem, text), ToastAndroid.LONG); }
   };
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -662,6 +765,7 @@ export default function SystemAiScreen() {
         setScene(null);
         return true;
       }
+      if (codexPage) { setSection("connection"); return true; }
       if (section || routingPage) {
         setSection(null);
         return true;
@@ -670,7 +774,7 @@ export default function SystemAiScreen() {
       return true;
     });
     return () => sub.remove();
-  }, [back, routingPage, scene, section, setSection]);
+  }, [back, codexPage, routingPage, scene, section, setSection]);
   if ((!fonts && !fontError) || (!data && !error))
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: palette.bg }]}>
@@ -704,7 +808,7 @@ export default function SystemAiScreen() {
       />
       <View style={styles.header}>
         <Pressable
-          onPress={subPage ? () => setSection(null) : back}
+          onPress={subPage ? () => setSection(codexPage ? "connection" : null) : back}
           accessibilityRole="button"
           accessibilityLabel={t("back")}
           style={styles.back}
@@ -712,14 +816,23 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {accountPage ? sectionTitles.account : routingPage ? routingText("title") : t("title")}
+          {codexPage ? text("codexTitle") : accountPage ? text(sectionTitles.account) : routingPage ? routingText("title") : t("title")}
         </Label>
       </View>
-      {accountPage ? (
+      {codexPage ? (
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
-              <ManagementDetails key="account" section="account" palette={palette} accountText={accountText}
+              <CodexConnections palette={palette} text={text} t={accountText}
+                onChanged={() => void refresh()} onManage={() => void openManagement()} />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      ) : accountPage ? (
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
+              <ManagementDetails key="account" section="account" palette={palette} accountText={accountText} assistantMode={data.assistantMode}
                 onUpdated={() => void refresh()} onManagement={() => void openManagement()} onSelectJev={() => undefined} />
             </View>
           </ScrollView>
@@ -768,6 +881,9 @@ export default function SystemAiScreen() {
               </View>
             </View>
             <View style={[styles.card, styles.manage, { backgroundColor: palette.card }]}>
+              <Row palette={palette} title={text("chatEngines")} icon="engines"
+                sub={engineSummary(data.assistantMode, text, currentSelection(chatKey, binding), data.defaultName)}
+                onPress={() => setSection("connection")} />
               <Row
                 palette={palette}
                 title={permissionText("title")}
@@ -802,6 +918,7 @@ export default function SystemAiScreen() {
                     f.scene === "assistant" && data.assistantMode !== "magpie"
                       ? data.assistantMode === "openai"
                         ? data.assistantModel ? `ChatGPT · ${data.assistantModel}` : t("chatGptSubscription")
+                        : isDirect(data.assistantMode) ? connectionSummary(data.assistantMode, data.assistantModel, text, data.defaultName)
                         : featureGroup(data, f.scene, t)
                       : featureGroup(data, f.scene, t)
                   }
@@ -858,19 +975,16 @@ export default function SystemAiScreen() {
               </View>
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>Account and connection</Label>
+              <Label color={palette.ink} size={18} medium>{t("accountHeading")}</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
-              <Row palette={palette} title="Main assistant connection"
-                sub={data.assistantMode === "magpie" ? "Magpie model service" : data.assistantMode === "openai" ? "ChatGPT subscription" : "Connection status unavailable"}
-                onPress={() => setSection("connection")} />
-              <Row palette={palette} title="Accounts and model services"
-                sub={data.connected ? "Magpie connected · ChatGPT sign-in and API keys" : "Magpie unavailable · ChatGPT sign-in and API keys"}
+              <Row palette={palette} title={text("accountServices")}
+                sub={accountsSummary(data.assistantMode, data.connected, text, data.defaultName)}
                 onPress={() => setSection("account")} />
-              <Row palette={palette} title="Subscription limits and usage" sub="Read account limits and native token activity" onPress={() => setSection("usage")} />
+              <Row palette={palette} title={t("subscriptionUsage")} sub={t("usageHint")} onPress={() => setSection("usage")} />
               {data.providers.map((provider, index) => <View key={`${provider.name}-${index}`} style={styles.switchRow}>
                 <Label color={palette.ink} size={14} style={{ flex: 1 }}>{provider.name}</Label>
-                <Label color={palette.sub} size={13}>{provider.configured ? "Credential configured" : "No credential"}</Label>
+                <Label color={palette.sub} size={13}>{provider.configured ? t("hasKey") : t("missingKey")}</Label>
               </View>)}
             </View>
             <View style={[styles.card, { backgroundColor: palette.card, marginTop: 12 }]}>
@@ -884,48 +998,48 @@ export default function SystemAiScreen() {
               />
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>Apps and features</Label>
+              <Label color={palette.ink} size={18} medium>{t("appsHeading")}</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               {data.apps.map((app) => <View key={app.id} style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
-                  <Label color={palette.ink} medium>Allow {app.name} to use AI</Label>
-                  <Label color={palette.sub} size={13}>{app.id === "ime" ? "Screenshot app permissions remain in input method settings"
-                    : app.id === "memory" ? "Recording and analysis settings remain independent"
-                    : app.id === "agent-ui" ? "Lay out the supplied card data"
-                    : "Process content explicitly submitted by this app"}</Label>
+                  <Label color={palette.ink} medium>{t("allowApp", {app: consumerName(app.id, t, app.name)})}</Label>
+                  <Label color={palette.sub} size={13}>{app.id === "ime" ? t("imeHint")
+                    : app.id === "memory" ? t("memoryHint")
+                    : app.id === "agent-ui" ? t("cardHint")
+                    : t("appHint")}</Label>
                 </View>
-                <Switch accessibilityLabel={`Allow ${app.name} to use AI`} disabled={busy} value={app.enabled}
+                <Switch accessibilityLabel={t("allowApp", {app: consumerName(app.id, t, app.name)})} disabled={busy} value={app.enabled}
                   onValueChange={(enabled) => void mutate("manageSystemAi", { operation: "setApp", app: app.id, enabled })}
                   trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
               </View>)}
-              <Row palette={palette} title="Input method settings" sub="Reply suggestions and apps allowed for screenshots" onPress={() => void openFeature("ime")} />
-              <Row palette={palette} title="Memory settings" sub="Recording sources, analysis, and retention" onPress={() => void openFeature("memory")} />
-              <Row palette={palette} title="Taku Audio" sub={data.audioAvailable ? "Voice, models, translation, and local reading" : "Install or enable Taku Audio first"} onPress={() => void openFeature("audio")} />
-              <Row palette={palette} title="Background workspaces" sub="Preview, take over, pause, and release task screens" onPress={() => router.push("/workspaces")} />
+              <Row palette={palette} title={t("inputSettings")} sub={t("inputHint")} onPress={() => void openFeature("ime")} />
+              <Row palette={palette} title={t("memorySettings")} sub={t("memorySources")} onPress={() => void openFeature("memory")} />
+              <Row palette={palette} title="Taku Audio" sub={data.audioAvailable ? t("voiceHint") : t("voiceDisabled")} onPress={() => void openFeature("audio")} />
+              <Row palette={palette} title={t("workspaces")} sub={t("workspaceHint")} onPress={() => router.push("/workspaces")} />
               <View style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
-                  <Label color={palette.ink} medium>Allow assistant screenshots</Label>
-                  <Label color={palette.sub} size={13}>Android supplies a screenshot when requested. Protected screens remain hidden.</Label>
+                  <Label color={palette.ink} medium>{t("screenshots")}</Label>
+                  <Label color={palette.sub} size={13}>{t("screenshotHint")}</Label>
                 </View>
-                <Switch accessibilityLabel="Allow assistant screenshots" disabled={busy} value={data.assistScreenshotsEnabled}
+                <Switch accessibilityLabel={t("screenshots")} disabled={busy} value={data.assistScreenshotsEnabled}
                   onValueChange={(enabled) => void mutate("manageSystemAi", { operation: "setAssistScreenshots", enabled })}
                   trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
               </View>
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>Recent calls</Label>
-              <Label color={palette.sub} size={13} style={{ marginTop: 4 }}>Call source, model, duration, status, and error type.</Label>
+              <Label color={palette.ink} size={18} medium>{t("recentCalls")}</Label>
+              <Label color={palette.sub} size={13} style={{ marginTop: 4 }}>{t("callsHint")}</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               {data.usage.length ? data.usage.slice().reverse().map((record, index) => <Row key={`${record.at}-${index}`} palette={palette}
-                title={`${consumerName(record.consumer)} · ${record.status === "completed" ? "Completed" : record.status === "canceled" ? "Canceled" : "Incomplete"}`}
-                sub={`${modelName(record.model, data.models, t)} · ${(record.elapsedMs / 1000).toFixed(1)} seconds`}
-                onPress={() => Alert.alert("Call details", `${consumerName(record.consumer)}\n${modelName(record.model, data.models, t)}\n${new Date(record.at).toLocaleString()}\n${usageReason(record)}`)} />)
-                : <View style={styles.empty}><Label color={palette.sub} size={14}>No system AI call records yet.</Label></View>}
+                title={`${consumerName(record.consumer, t)} · ${t(record.status === "completed" ? "completed" : record.status === "canceled" ? "canceled" : "incomplete")}`}
+                sub={`${modelName(record.model, data.models, t)} · ${t("seconds", {value: (record.elapsedMs / 1000).toFixed(1)})}`}
+                onPress={() => Alert.alert(t("callDetails"), `${consumerName(record.consumer, t)}\n${modelName(record.model, data.models, t)}\n${new Date(record.at).toLocaleString()}\n${usageReason(record, t)}`)} />)
+                : <View style={styles.empty}><Label color={palette.sub} size={14}>{t("noCalls")}</Label></View>}
             </View>
             <Pressable accessibilityRole="button" style={styles.managementLink} onPress={() => void refresh()}>
-              <Label color={palette.ink} medium>Refresh connection and calls</Label>
+              <Label color={palette.ink} medium>{t("refreshCalls")}</Label>
             </Pressable>
       </ScrollView>
       )}
@@ -1023,15 +1137,19 @@ export default function SystemAiScreen() {
       </Modal>
       <Modal visible={sheetSection !== null} transparent animationType="slide" onRequestClose={() => setSection(null)}>
         <View style={[styles.modal, { backgroundColor: palette.overlay }]}>
-          <Pressable accessibilityLabel="Close settings details" style={{ flex: 1 }} onPress={() => setSection(null)} />
+          <Pressable accessibilityLabel={text("closeDetails")} style={{ flex: 1 }} onPress={() => setSection(null)} />
           <View style={[styles.sheet, { backgroundColor: palette.card, maxHeight: "85%", paddingBottom: Math.max(insets.bottom, 16) + 20 }]}>
             <View style={[styles.grabber, { backgroundColor: palette.line }]} />
             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
-              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection ? sectionTitles[sheetSection] : ""}</Label>
-              <Pressable accessibilityRole="button" style={{ padding: 10 }} onPress={() => setSection(null)}><Label color={palette.ink} size={14}>Done</Label></Pressable>
+              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection === "connection"
+                ? (settingsChat(chatKey) ? text("chatEngines")
+                  : text("defaultTitle"))
+                : sheetSection ? text(sectionTitles[sheetSection]) : ""}</Label>
+              <Pressable accessibilityRole="button" style={{ padding: 10 }} onPress={() => setSection(null)}><Label color={palette.ink} size={14}>{text("done")}</Label></Pressable>
             </View>
             <ScrollView>
-              {sheetSection ? <ManagementDetails key={sheetSection} section={sheetSection} palette={palette} accountText={accountText} onUpdated={() => void refresh()}
+              {sheetSection ? <ManagementDetails key={sheetSection + (chatKey ?? "")} chatKey={chatKey} section={sheetSection} palette={palette} accountText={accountText} onUpdated={() => void refresh()}
+                assistantMode={data.assistantMode} onOpenAccounts={() => setSection("account")} onOpenCodex={() => setSection("codex")}
                 onManagement={() => void openManagement()} onSelectJev={() => { setSection(null); setScene("jev"); }} /> : null}
             </ScrollView>
           </View>

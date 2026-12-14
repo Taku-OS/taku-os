@@ -10,7 +10,7 @@ final class AgentAccount {
     private static String url = "", code = "", message = "Checking account connection…";
     private static String completedId = "";
     private static boolean completedSuccessfully;
-    static boolean refreshRequested;
+    static volatile boolean refreshRequested;
 
     static String snapshot() {
         return view;
@@ -28,6 +28,23 @@ final class AgentAccount {
         publish();
     }
 
+    /** The default connection is Gemini through {@code agy acp} directly: its sign-in is the account shown. */
+    static void agyDirect(boolean ready, String detail) throws Exception {
+        clearChallenge();
+        connected = ready; kind = AgyAcpPolicy.DIRECT_MODE; plan = "";
+        phase = ready ? "connected" : "disconnected";
+        message = ready ? "Gemini (Antigravity) is signed in on this phone." : detail;
+        publish();
+    }
+
+    static void provisioned(String id, String name, boolean ready) throws Exception {
+        clearChallenge();
+        connected = ready; kind = id; plan = "";
+        phase = ready ? "connected" : "disconnected";
+        message = name + (ready ? " is connected." : " is unavailable or not signed in.");
+        publish();
+    }
+
     private static void publish() throws Exception {
         view =
                 new JSONObject()
@@ -35,6 +52,7 @@ final class AgentAccount {
                         .put("phase", phase)
                         .put("plan", plan)
                         .put("kind", kind)
+                        .put("directRuntime", RuntimeRegistry.BUILTINS.acp(kind))
                         .put("url", url)
                         .put("code", code)
                         .put("message", message)

@@ -24,6 +24,14 @@ final class ByokProviders {
     synchronized JSONObject control(JSONObject request) throws Exception {
         String action = request.optString("action", "read");
         if (action.equals("read")) return status();
+        if (action.equals("modelServices") || action.equals("saveModelService")) {
+            try {
+                return action.equals("modelServices") ? CodexServices.list() :
+                        CodexServices.save(request, body -> admin("/api/provider/list", body, true));
+            } catch (CodexServices.Failure known) { throw known; }
+            catch (Exception ignored) { throw new IOException("MODEL_SERVICE_UNAVAILABLE"); }
+            finally { request.remove("key"); }
+        }
         if (action.equals("falSettings")) return falControl(new JSONObject().put("action", "read"));
         if (action.equals("selectFalModel")) return falControl(new JSONObject().put("action", action).put("model", request.opt("model")));
         String provider = request.optString("provider");
@@ -293,6 +301,10 @@ final class ByokProviders {
         return ref.toString();
     }
     private void admin(String path, JSONObject body) throws Exception {
+        admin(path, body, false);
+    }
+
+    private JSONObject admin(String path, JSONObject body, boolean readModels) throws Exception {
         HttpURLConnection c = null; int status = 0;
         try {
             String token = new String(Files.readAllBytes(new File(magpie, "web.key").toPath()), StandardCharsets.UTF_8).trim();
@@ -307,7 +319,11 @@ final class ByokProviders {
             status = c.getResponseCode();
             if (status < 200 || status >= 300) throw new IOException("Magpie did not save the changes");
             // The management response can contain account details; never forward or log it.
-            c.getInputStream().close();
+            try (InputStream in = c.getInputStream()) {
+                if (!readModels) return null;
+                if (!"/api/provider/list".equals(path)) throw new IOException("INVALID_ARGUMENT");
+                return new JSONObject(NativeBridge.read(in, 1048576));
+            }
         } catch (SocketTimeoutException e) {
             throw new IOException("Magpie response timed out. Refresh to confirm whether changes were saved");
         } catch (IOException e) {
