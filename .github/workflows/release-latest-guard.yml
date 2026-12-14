@@ -1,0 +1,75 @@
+name: release-latest-guard
+
+on:
+  release:
+    types: [published, edited, released]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-latest-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify releases/latest points to a full Taku OS ROM release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.request
+
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+          url = f"https://api.github.com/repos/{repo}/releases/latest"
+          req = urllib.request.Request(
+              url,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "User-Agent": "taku-os-release-latest-guard",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              release = json.loads(resp.read().decode("utf-8"))
+
+          tag = release.get("tag_name", "")
+          assets = {a.get("name", "") for a in release.get("assets", [])}
+          required_assets = {
+              "latest.json",
+              "TakuOS-tokay-recovery.zip",
+              "TakuOS-emulator-arm64-images.tar.gz",
+              "TakuOS-emulator-arm64-images.tar.gz.sha256",
+          }
+
+          errors = []
+          if not re.match(r"^v\d+\.\d+\.\d+", tag):
+              errors.append(
+                  f"Latest release tag '{tag}' is not a full Taku OS ROM tag (^vX.Y.Z). "
+                  "Non-ROM releases (e.g. app-kit-toolchain-*, agent-ui-*, emulator-x86_64-*) "
+                  "must be published with --latest=false (or --prerelease)."
+              )
+
+          missing = sorted(required_assets - assets)
+          if missing:
+              errors.append(
+                  f"Latest release '{tag}' is missing required evergreen assets: {', '.join(missing)}"
+              )
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              print(
+                  f"Remediation: gh release edit <latest-vX.Y.Z-rom-tag> -R {repo} --latest",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"OK: releases/latest -> {tag} with all required evergreen assets.")
+          PY
