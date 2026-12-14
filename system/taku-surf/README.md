@@ -33,6 +33,8 @@ Surf exposes `content://org.taku.surf.open-access` with session management (`ses
 - `agent/execute` and `agent/revoke` require `UID 0` (Broker identity).
 - Ordinary third-party apps (`UID >= 10000`) are governed by the central App Permission Center (`content://org.agentos.assistant.permissions`, default `deny`), requiring `taku.control` for read-only methods and `taku.root` for state-changing, script, and session operations. Bookmarks, history and `data/clear` are the owner's browsing data and are refused to these apps whatever they were granted.
 
+`data/clear` (**Clear cache & cookies**) clears the HTTP cache, stored site icons, every cookie and the site storage of the JavaScript storage APIs (`localStorage`, IndexedDB, Web SQL and the other origin storage WebView's `WebStorage.deleteAllData` removes). An open page still holds what it already loaded and can write it back, so reload or close signed-in tabs after clearing. History, bookmarks, tabs and installed websites are kept.
+
 Full on-device Agent commands and error codes are documented in the preinstalled [taku-open-access skill](../assistant/assets/skills/taku-open-access/SKILL.md#taku-surf).
 
 ## Standalone build

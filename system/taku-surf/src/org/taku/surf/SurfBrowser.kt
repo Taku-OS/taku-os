@@ -12,6 +12,7 @@ import android.os.Process
 import android.view.Display
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -262,6 +263,8 @@ internal class SurfBrowser private constructor(private val context: Context) {
         // The cache belongs to the app, not to a tab, but only a WebView can clear it.
         val live = targets.values.firstOrNull()?.view
         if (live != null) live.clearCache(true) else WebView(context).run { clearCache(true); destroy() }
+        // Many sites keep their sign-in in Web Storage or IndexedDB rather than in a cookie.
+        WebStorage.getInstance().deleteAllData()
         SurfFavicons.get(context).clear()
         val cookies = CookieManager.getInstance()
         cookies.removeAllCookies {
