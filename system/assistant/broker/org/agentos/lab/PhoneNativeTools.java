@@ -6,6 +6,7 @@ import java.util.Base64;
 final class PhoneNativeTools {
  static JSONArray definitions()throws Exception {
   JSONArray tools=new JSONArray();
+  tools.put(MailBridge.definition());
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
   tools.put(tool("ask_user","Ask one necessary clarification or confirmation using Taku's bottom system surface, without opening chat. Supply 1-3 concise real options; wait for the user's choice. Never ask for passwords or verification codes."+returnTo,new JSONObject()
@@ -243,6 +244,11 @@ final class PhoneNativeTools {
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
+  if(toolName(call).equals("mail")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   String permission=NativeBridge.phonePermissions.getOrDefault(call.optString("threadId"),"full");
+   return () -> MailBridge.execute(new JSONObject(snapshot),permission,approved);
+  }
   return () -> {
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
    try{return execute(call,booking,observation);}

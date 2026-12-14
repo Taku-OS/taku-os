@@ -577,6 +577,7 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(matchesTool(tool,"mail"))observation=mailReadOnly(params.optJSONObject("arguments"));
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
@@ -614,6 +615,9 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ static boolean mailReadOnly(JSONObject args){
+  return args!=null&&"extract_signals".equals(args.optString("action"));
+ }
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";

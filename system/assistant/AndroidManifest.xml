@@ -41,6 +41,8 @@
   </receiver>
   <provider android:name=".AgentOpenAccessProvider" android:authorities="org.agentos.assistant.open-access" android:exported="true"/>
   <provider android:name=".AppPermissionProvider" android:authorities="org.agentos.assistant.permissions" android:exported="true"/>
+  <!-- Private to the root task broker. MailProvider also verifies the caller UID. -->
+  <provider android:name=".MailProvider" android:authorities="org.agentos.assistant.mail" android:exported="false"/>
   <!-- First-party proactive event producers (platform-signed Taku APKs); the provider verifies the caller's signature in code. -->
   <provider android:name=".CalendarProvider" android:authorities="org.agentos.assistant.calendar" android:exported="true"/>
   <provider android:name=".MediaDeliveryProvider" android:authorities="org.agentos.assistant.media-delivery" android:exported="true"/>
