@@ -306,6 +306,16 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         } catch (ComposerState.RevisionConflict conflict) {
             out.putString("result", error("DRAFT_REVISION_CONFLICT", conflict.getRevision()).toString());
             return out;
+        } catch (TakuServiceBridge.ServiceFailure svcFailure) {
+            String code = svcFailure.getCode();
+            if (code == null || !code.matches("[A-Z][A-Z_]{2,80}")) code = "SOURCE_UNAVAILABLE";
+            JSONObject env = error(code);
+            String detail = svcFailure.getDetail();
+            if (detail != null && !detail.isBlank()) {
+                try { env.put("message", detail); } catch (Exception ignored) { }
+            }
+            out.putString("result", env.toString());
+            return out;
         } catch (Exception failure) {
             String code = failure instanceof SQLiteException ? "STORAGE_ERROR" : failure.getMessage();
             if (failure instanceof org.json.JSONException) code = "INVALID_ARGUMENT";

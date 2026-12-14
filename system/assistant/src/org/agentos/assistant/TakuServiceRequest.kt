@@ -88,9 +88,11 @@ internal object TakuServiceRequest {
         } else if (path.startsWith("/service/")) {
             throw IOException("INVALID_ARGUMENT")
         }
-        if (path.isEmpty() || path.length > 200 || !path.startsWith("/") ||
-            path.contains("..") || path.contains("\\") || path.contains("?") || path.contains("#") ||
-            path.any { it.code <= 0x20 || it.code >= 0x7f }
+        if (path.length < 2 || path.length > 200 || !path.startsWith("/") || path.endsWith("/") ||
+            path.contains("//") || path.contains("..") || path.contains("\\") ||
+            path.contains("?") || path.contains("#") || path.contains("%") || path.contains(";") ||
+            path.any { it.code <= 0x20 || it.code >= 0x7f } ||
+            path.substring(1).split("/").any { it.isEmpty() || it == "." || it == ".." }
         ) {
             throw IOException("INVALID_ARGUMENT")
         }

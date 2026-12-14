@@ -82,8 +82,10 @@ public final class TakuServicesTest {
         volatile boolean rodinLongError;
         volatile boolean dropRodin;
         volatile boolean dropAudioMidStream;
+        volatile boolean audioPartial206;
         volatile String audioDispositionFilename;
         volatile byte[] customAudioBytes;
+        volatile String customRodinRawBody;
         volatile boolean getPaidAlreadyStarted409;
         volatile boolean failPreview500;
         volatile boolean trickleStatus;
@@ -214,6 +216,11 @@ public final class TakuServicesTest {
                     sendText(exchange, 500, "cdn failed");
                     return;
                 }
+                if (path.startsWith("/cdn/partial206")) {
+                    exchange.getResponseHeaders().set("Content-Range", "bytes 0-9/100");
+                    sendBytes(exchange, 206, "application/octet-stream", "0123456789".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
                 if (path.startsWith("/cdn/trickle")) {
                     exchange.getResponseHeaders().set("Content-Type", "image/png");
                     exchange.sendResponseHeaders(200, 0);
@@ -275,6 +282,11 @@ public final class TakuServicesTest {
                             CountDownLatch release = holdRelease;
                             if (entered != null) entered.countDown();
                             if (release != null) release.await(10, TimeUnit.SECONDS);
+                        }
+                        if (customRodinRawBody != null) {
+                            sendBytes(exchange, rodinStatus, "application/json",
+                                    customRodinRawBody.getBytes(StandardCharsets.UTF_8));
+                            return;
                         }
                         String respUuid = customRodinUuid != null
                                 ? customRodinUuid
@@ -362,6 +374,11 @@ public final class TakuServicesTest {
                     if (path.startsWith("/service/audio/raw")) {
                         String cdName = audioDispositionFilename != null ? audioDispositionFilename : "clip.mp3";
                         exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + cdName + "\"");
+                        if (audioPartial206) {
+                            exchange.getResponseHeaders().set("Content-Range", "bytes 0-9/100");
+                            sendBytes(exchange, 206, "audio/mpeg", "0123456789".getBytes(StandardCharsets.UTF_8));
+                            return;
+                        }
                         if (dropAudioMidStream) {
                             exchange.getResponseHeaders().set("Content-Type", "audio/mpeg");
                             exchange.sendResponseHeaders(200, 10000);
@@ -428,6 +445,34 @@ public final class TakuServicesTest {
                                 .put(new JSONObject().put("file_name", "good.png").put("url", base() + "/cdn/model"))
                                 .put(new JSONObject().put("file_name", "bad.png"));
                         sendJson(exchange, 200, new JSONObject().put("uuid", "img-mal-1").put("images", imgs));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/emptylist-images")) {
+                        JSONArray imgs = new JSONArray()
+                                .put(new JSONObject().put("file_name", "fallback_pic.png").put("url", base() + "/cdn/model"));
+                        sendJson(exchange, 200, new JSONObject().put("list", new JSONArray()).put("images", imgs));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/emptyimages-url")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("images", new JSONArray())
+                                .put("url", base() + "/cdn/model?sig=urlFallbackSecret"));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/nuljson")) {
+                        sendBytes(exchange, 200, "application/json",
+                                "{}\u0000garbage".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/singlequotejson")) {
+                        sendBytes(exchange, 200, "application/json",
+                                "{'images':[]}".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/apostrophe-url")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("url", "https://example.invalid/jane's.png?sig=APOSTROPHE999&exp=1")
+                                .put("note", "see 'https://example.invalid/jane's.png?sig=PROSE888'"));
                         return;
                     }
                     sendJson(exchange, 404, new JSONObject().put("error", "not found"));
@@ -1492,6 +1537,203 @@ public final class TakuServicesTest {
                     && pubCancelRec.has("incomplete")
                     && expectedIncomplete.equals(pubCancelRec.getJSONArray("incomplete").getString(0)),
                     "publish-stage cancellation records incomplete path in save_failed receipt");
+
+            // R7 P2 #1: Replacing the published file with a different-length OR same-length file is detected by digest verification
+            Path swapFileDir = allowedDir.resolve("audio-file-swap");
+            Files.createDirectories(swapFileDir);
+            JSONObject swapDiffLenIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", swapFileDir.toString()).put("requestId", "req-audio-swap-difflen");
+            TakuServices.PreparedCall swapDiffLenPrep = services.prepareCall(swapDiffLenIn);
+            services.testAfterPublishCopyHook = () -> {
+                try {
+                    Path tmpOther = allowedDir.resolve("attacker-other-16k.bin");
+                    Files.write(tmpOther, new byte[16_137]);
+                    Files.move(tmpOther, swapFileDir.resolve("clip.mp3"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException ignored) {
+                }
+            };
+            expectFailure(() -> services.control(new JSONObject(swapDiffLenIn.toString())
+                    .put("confirmed", true).put("pin", swapDiffLenPrep.pin)),
+                    "PAID_SAVE_FAILED", "replacing published file with different-length file fails");
+            services.testAfterPublishCopyHook = null;
+            JSONObject swapDiffRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-audio-swap-difflen"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(swapDiffRec.getString("state"))
+                    && (!swapDiffRec.has("saved") || swapDiffRec.getJSONArray("saved").length() == 0),
+                    "replaced different-length published file records save_failed with zero saved paths");
+
+            Path swapSameLenDir = allowedDir.resolve("audio-file-swap-samelen");
+            Files.createDirectories(swapSameLenDir);
+            JSONObject swapSameLenIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", swapSameLenDir.toString()).put("requestId", "req-audio-swap-samelen");
+            TakuServices.PreparedCall swapSameLenPrep = services.prepareCall(swapSameLenIn);
+            services.testAfterPublishCopyHook = () -> {
+                try {
+                    Path tmpOther = allowedDir.resolve("attacker-samelen.bin");
+                    // Exact same length as "MP3-RAW-BYTES-OK" (16 bytes), different content.
+                    Files.writeString(tmpOther, "MP3-REPLACED-999");
+                    Files.move(tmpOther, swapSameLenDir.resolve("clip.mp3"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException ignored) {
+                }
+            };
+            expectFailure(() -> services.control(new JSONObject(swapSameLenIn.toString())
+                    .put("confirmed", true).put("pin", swapSameLenPrep.pin)),
+                    "PAID_SAVE_FAILED", "replacing published file with same-length different-content file fails SHA-256 verification");
+            services.testAfterPublishCopyHook = null;
+
+            // R7 P2 #2: Empty 'list' / 'images' arrays fall through to other supported artifact download formats
+            Path fbImagesDir = allowedDir.resolve("images/empty-list-fallback");
+            JSONObject fbImagesIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/emptylist-images")
+                    .put("saveDir", fbImagesDir.toString()).put("requestId", "req-emptylist-images");
+            JSONObject fbImagesRes = services.control(new JSONObject(fbImagesIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(fbImagesIn).pin));
+            check("fallback_pic.png".equals(fbImagesRes.getJSONArray("saved").getJSONObject(0).getString("name"))
+                    && Files.exists(fbImagesDir.resolve("fallback_pic.png")),
+                    "empty list:[] falls through to images array and downloads file");
+
+            Path fbUrlDir = allowedDir.resolve("images/empty-images-url-fallback");
+            JSONObject fbUrlIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/emptyimages-url")
+                    .put("saveDir", fbUrlDir.toString()).put("requestId", "req-emptyimages-url");
+            JSONObject fbUrlRes = services.control(new JSONObject(fbUrlIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(fbUrlIn).pin));
+            check(fbUrlRes.getJSONArray("saved").length() == 1
+                    && !fbUrlRes.toString().contains("urlFallbackSecret"),
+                    "empty images:[] falls through to top-level url and downloads file without leaking query");
+
+            // R7 P2 #3: Default Hyper3D /rodin (no saveDir) validates strict JSON and required credentials
+            for (String[] rodinBadCase : new String[][]{
+                    {"req-rodin-empty-json", "   "},
+                    {"req-rodin-trailing-json", "{}garbage"},
+                    {"req-rodin-missing-creds", "{\"uuid\":\"only-uuid\"}"}
+            }) {
+                gateway.customRodinRawBody = rodinBadCase[1];
+                JSONObject badRodinIn = new JSONObject(rodinInput.toString()).put("requestId", rodinBadCase[0]);
+                TakuServices.PreparedCall badRodinPrep = services.prepareCall(badRodinIn);
+                expectFailure(() -> services.control(new JSONObject(badRodinIn.toString())
+                        .put("confirmed", true).put("pin", badRodinPrep.pin)),
+                        "PAID_SAVE_FAILED", "default /rodin rejects malformed/incomplete JSON: " + rodinBadCase[0]);
+                gateway.customRodinRawBody = null;
+                JSONObject badRodinRec = services.control(new JSONObject().put("action", "receipts").put("requestId", rodinBadCase[0]))
+                        .getJSONArray("receipts").getJSONObject(0);
+                check("save_failed".equals(badRodinRec.getString("state")),
+                        "default /rodin malformed/incomplete JSON records save_failed: " + rodinBadCase[0]);
+            }
+
+            // R7 P2 #4: Strict RFC 8259 JSON validation rejects embedded NUL and loose single-quoted syntax
+            for (String badRfcPath : Arrays.asList("/nuljson", "/singlequotejson")) {
+                Path pDir = allowedDir.resolve("images/" + badRfcPath.substring(1));
+                String reqId = "req-rfc-" + badRfcPath.substring(1);
+                JSONObject rfcIn = new JSONObject()
+                        .put("action", "call").put("service", "images").put("method", "POST").put("path", badRfcPath)
+                        .put("saveDir", pDir.toString()).put("requestId", reqId);
+                TakuServices.PreparedCall rfcPrep = services.prepareCall(rfcIn);
+                expectFailure(() -> services.control(new JSONObject(rfcIn.toString())
+                        .put("confirmed", true).put("pin", rfcPrep.pin)),
+                        "PAID_SAVE_FAILED", "strict RFC 8259 JSON rejects " + badRfcPath);
+                JSONObject rfcRec = services.control(new JSONObject().put("action", "receipts").put("requestId", reqId))
+                        .getJSONArray("receipts").getJSONObject(0);
+                check("save_failed".equals(rfcRec.getString("state")),
+                        "strict RFC 8259 JSON rejection records save_failed for " + badRfcPath);
+            }
+
+            // R7 P2 #5: Apostrophe in URL paths and queries is redacted cleanly in standalone URLs and error prose
+            check("https://example.invalid/jane's.png?[redacted]".equals(
+                    TakuServices.redactSignedUrls("https://example.invalid/jane's.png?sig=TEST")),
+                    "redactSignedUrls redacts standalone URL containing apostrophe in path");
+            check("err 'https://example.invalid/jane's.png?[redacted]' done".equals(
+                    TakuServices.redactSignedUrls("err 'https://example.invalid/jane's.png?sig=TEST' done")),
+                    "redactSignedUrls redacts single-quoted prose URL with apostrophe in path");
+            check(!TakuServices.redactSignedUrls("https://example.invalid/x?note=o'reilly&sig=SECRET").contains("SECRET"),
+                    "redactSignedUrls redacts query containing apostrophe");
+            JSONObject aposIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/apostrophe-url")
+                    .put("requestId", "req-apostrophe-url");
+            JSONObject aposRes = services.control(new JSONObject(aposIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(aposIn).pin));
+            check(!aposRes.toString().contains("APOSTROPHE999") && !aposRes.toString().contains("PROSE888"),
+                    "scrubResponseValue redacts signed URLs containing apostrophes");
+
+            // R7 P2 #6: HTTP 206 Partial Content is rejected for external artifact downloads and direct binary responses
+            Path p206FreeDir = allowedDir.resolve("3d/partial-206");
+            gateway.customDownloadManifest = new JSONObject()
+                    .put("list", new JSONArray().put(new JSONObject()
+                            .put("name", "part.glb").put("url", gateway.base() + "/cdn/partial206")))
+                    .toString();
+            expectFailure(() -> services.control(new JSONObject()
+                    .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                    .put("body", new JSONObject().put("task_uuid", "task-uuid-42"))
+                    .put("saveDir", p206FreeDir.toString())),
+                    "DOWNLOAD_FAILED", "external HTTP 206 Partial Content is rejected");
+            gateway.customDownloadManifest = null;
+            check(!Files.exists(p206FreeDir), "rejected HTTP 206 external download leaves saveDir untouched");
+
+            Path p206BinDir = allowedDir.resolve("audio-partial-206");
+            gateway.audioPartial206 = true;
+            JSONObject p206BinIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", p206BinDir.toString()).put("requestId", "req-audio-206");
+            TakuServices.PreparedCall p206BinPrep = services.prepareCall(p206BinIn);
+            expectFailure(() -> services.control(new JSONObject(p206BinIn.toString())
+                    .put("confirmed", true).put("pin", p206BinPrep.pin)),
+                    "PAID_SAVE_FAILED", "direct binary HTTP 206 Partial Content fails as PAID_SAVE_FAILED");
+            gateway.audioPartial206 = false;
+            check(!Files.exists(p206BinDir), "rejected HTTP 206 binary response leaves saveDir untouched");
+
+            // R7 P3 #7: Free /download timeout during publish preserves both already-published and incomplete paths
+            Path freeTimeoutPubDir = allowedDir.resolve("3d/free-timeout-publish");
+            Files.createDirectories(freeTimeoutPubDir);
+            byte[] origPreview = gateway.previewBytes;
+            byte[] bigPreview = new byte[64 * 1024];
+            Arrays.fill(bigPreview, (byte) 'B');
+            gateway.previewBytes = bigPreview;
+            // Artifact 0 publishes & verifies cleanly; on artifact 1 sleep past the 1s deadline so
+            // deadlineExpired fires during publish verification of artifact 1!
+            AtomicInteger pubHookCount = new AtomicInteger(0);
+            services.testAfterPublishCopyHook = () -> {
+                if (pubHookCount.incrementAndGet() == 2) {
+                    try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
+                }
+            };
+            TakuServices.Failure freePubTimeout = expectFailure(() -> services.control(new JSONObject()
+                    .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                    .put("body", new JSONObject().put("task_uuid", "task-uuid-42"))
+                    .put("saveDir", freeTimeoutPubDir.toString())
+                    .put("deadlineMs", 1000)),
+                    "TIMEOUT", "free /download timing out during publish returns TIMEOUT");
+            services.testAfterPublishCopyHook = null;
+            gateway.previewBytes = origPreview;
+            check(freePubTimeout.getMessage().contains("already published:")
+                    && freePubTimeout.getMessage().contains("base_basic_pbr.glb")
+                    && freePubTimeout.getMessage().contains("incomplete file(s):")
+                    && freePubTimeout.getMessage().contains("preview.webp"),
+                    "free /download timeout preserves both already-published and incomplete paths: "
+                            + freePubTimeout.getMessage());
+
+            // R7 P3 #8: Free endpoints reject concatenated/loose/NUL JSON strings and re-serialize canonical JSON
+            for (String badFreeBody : Arrays.asList(
+                    "{\"subscription_key\":\"test\"}{\"other\":1}",
+                    "{'subscription_key':'test'}",
+                    "{\"subscription_key\":\"test\"}\u0000")) {
+                expectFailure(() -> services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                        .put("body", badFreeBody)),
+                        "INVALID_ARGUMENT", "free /status rejects non-strict JSON string: " + badFreeBody);
+            }
+            TakuServices.PreparedCall canonStatusPrep = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", "  { \"subscription_key\" : \" sub-canon-1 \" }  "));
+            check("{\"subscription_key\":\"sub-canon-1\"}".equals(canonStatusPrep.jsonBody),
+                    "free /status re-serializes validated canonical JSON object: " + canonStatusPrep.jsonBody);
+            expectIoError(() -> TakuServiceRequest.request("call", new JSONObject()
+                    .put("service", "hyper3d").put("path", "/./status")),
+                    "INVALID_ARGUMENT", "TakuServiceRequest rejects non-canonical /./status");
+            expectIoError(() -> TakuServiceRequest.request("call", new JSONObject()
+                    .put("service", "hyper3d").put("path", "/status/")),
+                    "INVALID_ARGUMENT", "TakuServiceRequest rejects trailing-slash /status/");
 
             // Writer and loader enforce the same 256 KiB serialized receipt cap without discarding newest entries (R3 #3)
             java.util.LinkedHashMap<String, JSONObject> oversized = new java.util.LinkedHashMap<>();

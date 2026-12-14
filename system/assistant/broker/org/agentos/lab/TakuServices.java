@@ -65,11 +65,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.SocketFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 /**
  * Broker-owned gateway client for Taku Proxy services ({@code https://worker.taku.ai/service/...}).
@@ -126,8 +126,9 @@ final class TakuServices {
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:~-]{1,240}");
     private static final Pattern TASK_UUID = Pattern.compile("[A-Za-z0-9._-]{1,160}");
     private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,80}");
-    // Redact the entire query string of any HTTP/HTTPS URL so no signed token format can leak.
-    private static final Pattern ANY_URL_QUERY = Pattern.compile("(?i)(https?://[^\\s\"'<>?#]+)\\?[^\\s\"'<>#]*");
+    // Redact the entire query string of any HTTP/HTTPS URL (allowing RFC 3986 sub-delims such as
+    // apostrophe '\'' in URL paths and queries) so no signed token format can leak.
+    private static final Pattern ANY_URL_QUERY = Pattern.compile("(?i)(https?://[^\\s\"<>?#]+)\\?[^\\s\"<>#]*");
 
     interface DnsResolver {
         InetAddress[] resolve(String host) throws UnknownHostException;
@@ -573,8 +574,8 @@ final class TakuServices {
             if (rawBody instanceof JSONObject || rawBody instanceof JSONArray) {
                 jsonBody = rawBody.toString();
             } else if (rawBody instanceof String) {
-                String trimmed = ((String) rawBody).trim();
-                if (!trimmed.isEmpty()) jsonBody = trimmed;
+                String rawStr = (String) rawBody;
+                if (!isOnlyJsonWhitespace(rawStr)) jsonBody = rawStr;
             } else {
                 throw new Failure("INVALID_ARGUMENT", "body must be a JSON object, array, or string");
             }
@@ -600,7 +601,9 @@ final class TakuServices {
 
         boolean free = isFreeEndpoint(service, method, path);
         if (free) {
-            validateFreeEndpointContract(service, path, query, jsonBody, fields, input.opt("files"), saveDir);
+            jsonBody = validateFreeEndpointContract(service, path, query, jsonBody, fields, input.opt("files"), saveDir);
+        } else if (jsonBody != null && parseStrictJsonValue(jsonBody) == null) {
+            throw new Failure("INVALID_ARGUMENT", "Malformed JSON body");
         }
 
         if ("GET".equals(method) && (jsonBody != null || !fields.isEmpty() || hasFiles(input.opt("files")))) {
@@ -742,7 +745,7 @@ final class TakuServices {
         return DEFAULT_CALL_DEADLINE_MS;
     }
 
-    private static void validateFreeEndpointContract(
+    private static String validateFreeEndpointContract(
             String service,
             String path,
             Map<String, String> query,
@@ -753,33 +756,38 @@ final class TakuServices {
         if (!query.isEmpty() || !fields.isEmpty() || hasFiles(rawFiles)) {
             throw new Failure("INVALID_ARGUMENT", "Free endpoint /service/" + service + path + " only accepts a JSON body");
         }
-        if (jsonBody == null || !jsonBody.startsWith("{")) {
+        if (jsonBody == null) {
             throw new Failure("INVALID_ARGUMENT", "Free endpoint /service/" + service + path + " requires a JSON object body");
         }
-        JSONObject obj;
-        try {
-            obj = new JSONObject(jsonBody);
-        } catch (Exception bad) {
+        Object strict = parseStrictJsonValue(jsonBody);
+        if (!(strict instanceof JSONObject)) {
             throw new Failure("INVALID_ARGUMENT", "Malformed JSON body");
         }
-        if ("hyper3d".equals(service) && "/status".equals(path)) {
-            if (saveDir != null) {
-                throw new Failure("INVALID_ARGUMENT", "/service/hyper3d/status does not accept saveDir");
+        JSONObject obj = (JSONObject) strict;
+        try {
+            if ("hyper3d".equals(service) && "/status".equals(path)) {
+                if (saveDir != null) {
+                    throw new Failure("INVALID_ARGUMENT", "/service/hyper3d/status does not accept saveDir");
+                }
+                String subKey = requireSingleStringField(obj, "subscription_key");
+                return new JSONObject().put("subscription_key", subKey).toString();
             }
-            requireSingleStringField(obj, "subscription_key");
-            return;
-        }
-        if ("hyper3d".equals(service) && "/download".equals(path)) {
-            if (saveDir == null) {
-                throw new Failure("INVALID_ARGUMENT", "saveDir is required for /service/hyper3d/download");
+            if ("hyper3d".equals(service) && "/download".equals(path)) {
+                if (saveDir == null) {
+                    throw new Failure("INVALID_ARGUMENT", "saveDir is required for /service/hyper3d/download");
+                }
+                String taskUuid = requireSingleStringField(obj, "task_uuid");
+                return new JSONObject().put("task_uuid", taskUuid).toString();
             }
-            requireSingleStringField(obj, "task_uuid");
-            return;
+        } catch (Failure f) {
+            throw f;
+        } catch (Exception jsonErr) {
+            throw new Failure("INVALID_ARGUMENT", "Malformed JSON body");
         }
         throw new Failure("INVALID_ARGUMENT", "Unsupported free endpoint contract");
     }
 
-    private static void requireSingleStringField(JSONObject obj, String key) throws Failure {
+    private static String requireSingleStringField(JSONObject obj, String key) throws Failure {
         if (obj.length() != 1 || !obj.has(key)) {
             throw new Failure("INVALID_ARGUMENT", "Body must contain only '" + key + "'");
         }
@@ -791,6 +799,7 @@ final class TakuServices {
         if (str.isEmpty() || str.length() > 256) {
             throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be 1..256 characters");
         }
+        return str;
     }
 
     JSONObject catalog(String rawQuery, int rawLimit) throws Exception {
@@ -1655,21 +1664,23 @@ final class TakuServices {
                                 msg.append(" Do not resubmit the paid request");
                                 throw new Failure("PAID_SAVE_FAILED", msg.toString());
                             }
+                            String freePathsSuffix = buildFreePathSuffix(partialSaved, incompletePaths);
                             if (deadlineExpired.get()) {
-                                String timeoutMsg = "Taku service request timed out";
-                                if (!incompletePaths.isEmpty()) {
-                                    timeoutMsg += " (incomplete file(s): " + String.join(", ", incompletePaths) + ")";
-                                }
-                                throw new Failure("TIMEOUT", timeoutMsg);
+                                throw new Failure("TIMEOUT", "Taku service request timed out" + freePathsSuffix);
                             }
-                            if (!incompletePaths.isEmpty() && saveFailure instanceof Failure) {
+                            if (!freePathsSuffix.isEmpty() && saveFailure instanceof Failure) {
                                 Failure f = (Failure) saveFailure;
                                 String fMsg = f.getMessage() == null ? f.code : f.getMessage();
-                                if (!fMsg.contains("incomplete file(s):")) {
-                                    throw new Failure(
-                                            f.code,
-                                            fMsg + " (incomplete file(s): " + String.join(", ", incompletePaths) + ")");
+                                StringBuilder merged = new StringBuilder(fMsg);
+                                if (!partialSaved.isEmpty() && !fMsg.contains("already published:")) {
+                                    merged.append(buildAlreadyPublishedSuffix(partialSaved));
                                 }
+                                if (!incompletePaths.isEmpty() && !fMsg.contains("incomplete file(s):")) {
+                                    merged.append(" (incomplete file(s): ")
+                                            .append(String.join(", ", incompletePaths))
+                                            .append(')');
+                                }
+                                throw new Failure(f.code, merged.toString());
                             }
                             throw saveFailure;
                         }
@@ -1735,7 +1746,13 @@ final class TakuServices {
                         finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", status == 401 ? 401 : 0, failure.code, null, null, "");
                         receiptSettled = true;
                     }
-                    if (call.free && deadlineExpired.get() && !"TURN_NOT_ACTIVE".equals(failure.code)) {
+                    if (call.free && deadlineExpired.get()
+                            && !"TURN_NOT_ACTIVE".equals(failure.code)
+                            && !"TIMEOUT".equals(failure.code)) {
+                        String msg = failure.getMessage();
+                        if (msg != null && (msg.contains("already published:") || msg.contains("incomplete file(s):"))) {
+                            throw new Failure("TIMEOUT", "Taku service request timed out: " + msg);
+                        }
                         throw new Failure("TIMEOUT", "Taku service request timed out");
                     }
                     throw failure;
@@ -1838,6 +1855,9 @@ final class TakuServices {
 
         if (call.saveDir != null && !artifactEndpoint && isBinaryContentType(contentType)) {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out before saving response");
+            if (status == 206 || status == 204 || conn.getHeaderField("Content-Range") != null) {
+                throw new Failure("DOWNLOAD_FAILED", "Unexpected partial content response (HTTP " + status + ")");
+            }
             long expectedBytes = expectedIdentityLength(conn);
             if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
                 throw new Failure("FILE_TOO_LARGE", "Response exceeds 128 MiB limit");
@@ -1848,10 +1868,10 @@ final class TakuServices {
             File stageDir = createStageDirectory("dl-" + UUID.randomUUID());
             try {
                 File staged = new File(stageDir, "response.bin");
-                long total = stageStreamToFile(
+                StagedCopy stagedCopy = stageStreamToFile(
                         conn.getInputStream(), staged, expectedBytes, deadlineNanos, cancelled);
                 SavedFile saved = publishStagedFileToDir(
-                        call.saveDir, safeName, staged, total, deadlineNanos, cancelled, incompletePaths);
+                        call.saveDir, safeName, staged, stagedCopy, deadlineNanos, cancelled, incompletePaths);
                 partialSaved.add(saved);
                 return new JSONObject()
                         .put("status", status)
@@ -1872,10 +1892,10 @@ final class TakuServices {
         }
         String text = new String(body.bytes, StandardCharsets.UTF_8);
         String trimmedText = text.trim();
-        Object strictJson = parseStrictJsonValue(trimmedText);
+        Object strictJson = parseStrictJsonValue(text);
         Object parsed = strictJson != null ? strictJson : parseJsonOrString(text);
-        if (parsed instanceof JSONObject) {
-            String uuid = sanitizeReceiptUuid(((JSONObject) parsed).opt("uuid"));
+        if (strictJson instanceof JSONObject) {
+            String uuid = sanitizeReceiptUuid(((JSONObject) strictJson).opt("uuid"));
             if (!uuid.isEmpty()) capturedTaskUuid[0] = uuid;
         }
 
@@ -1919,6 +1939,30 @@ final class TakuServices {
                     .put("saved", saved);
         }
 
+        if ("hyper3d".equals(call.service) && "POST".equals(call.method) && "/rodin".equals(call.path)) {
+            if (body.truncated || !(strictJson instanceof JSONObject)) {
+                throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin returned truncated or malformed JSON response");
+            }
+            JSONObject rodin = (JSONObject) strictJson;
+            Object rawUuid = rodin.opt("uuid");
+            JSONObject jobs = rodin.optJSONObject("jobs");
+            Object rawSubKey = jobs == null ? null : jobs.opt("subscription_key");
+            if (!(rawUuid instanceof String) || ((String) rawUuid).trim().isEmpty()
+                    || !(rawSubKey instanceof String) || ((String) rawSubKey).trim().isEmpty()) {
+                throw new Failure(
+                        "UPSTREAM_ERROR",
+                        "Hyper3D /rodin response is missing required task credentials (uuid / jobs.subscription_key)");
+            }
+        } else if ("hyper3d".equals(call.service) && "POST".equals(call.method) && "/status".equals(call.path)) {
+            if (body.truncated || !(strictJson instanceof JSONObject)) {
+                throw new Failure("UPSTREAM_ERROR", "Hyper3D /status returned truncated or malformed JSON response");
+            }
+        } else if (!call.free && isJsonContentType(contentType) && (body.truncated || strictJson == null)) {
+            throw new Failure(
+                    "UPSTREAM_ERROR",
+                    "Paid service returned truncated, empty, or malformed JSON response");
+        }
+
         if (call.saveDir != null) {
             if (body.truncated) {
                 throw new Failure(
@@ -1954,6 +1998,22 @@ final class TakuServices {
                 .put("truncated", body.truncated);
     }
 
+    private static String buildAlreadyPublishedSuffix(List<SavedFile> partialSaved) {
+        if (partialSaved == null || partialSaved.isEmpty()) return "";
+        List<String> paths = new ArrayList<>(partialSaved.size());
+        for (SavedFile sf : partialSaved) paths.add(sf.displayPath);
+        return " (already published: " + String.join(", ", paths) + ")";
+    }
+
+    private static String buildFreePathSuffix(List<SavedFile> partialSaved, List<String> incompletePaths) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(buildAlreadyPublishedSuffix(partialSaved));
+        if (incompletePaths != null && !incompletePaths.isEmpty()) {
+            sb.append(" (incomplete file(s): ").append(String.join(", ", incompletePaths)).append(')');
+        }
+        return sb.toString();
+    }
+
     private static JSONArray toSavedJsonArray(List<SavedFile> files) throws Exception {
         JSONArray arr = new JSONArray();
         for (SavedFile file : files) {
@@ -1985,10 +2045,8 @@ final class TakuServices {
             List<String> incompletePaths) throws Exception {
         List<DownloadSpec> specs = new ArrayList<>();
         String malformedError = null;
-        boolean recognizedManifest = false;
 
         if (payload.has("list") && !payload.isNull("list")) {
-            recognizedManifest = true;
             Object rawList = payload.opt("list");
             if (!(rawList instanceof JSONArray)) {
                 throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'list' field");
@@ -2013,8 +2071,9 @@ final class TakuServices {
                 String name = item.opt("name") instanceof String ? ((String) item.opt("name")).trim() : "";
                 specs.add(new DownloadSpec(name, ((String) rawUrl).trim()));
             }
-        } else if (payload.has("images") && !payload.isNull("images")) {
-            recognizedManifest = true;
+        }
+        // Empty 'list' falls through to 'images'; malformed non-empty 'list' does not.
+        if (specs.isEmpty() && malformedError == null && payload.has("images") && !payload.isNull("images")) {
             Object rawImages = payload.opt("images");
             if (!(rawImages instanceof JSONArray)) {
                 throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'images' field");
@@ -2043,7 +2102,8 @@ final class TakuServices {
             }
         }
 
-        if (!recognizedManifest) {
+        // Empty 'list'/'images' falls through to single-URL keys; malformed non-empty arrays do not.
+        if (specs.isEmpty() && malformedError == null) {
             for (String key : Arrays.asList("model_url", "file_url", "url")) {
                 String url = payload.optString(key, "").trim();
                 if (!url.isEmpty()) {
@@ -2079,35 +2139,33 @@ final class TakuServices {
                 // Two-phase free batch: download every artifact into broker-exclusive 0700 staging first
                 // so network/manifest failures leave saveDir completely untouched with zero deletes needed.
                 List<File> stagedFiles = new ArrayList<>(specs.size());
-                List<Long> stagedSizes = new ArrayList<>(specs.size());
+                List<StagedCopy> stagedCopies = new ArrayList<>(specs.size());
                 List<String> baseNames = new ArrayList<>(specs.size());
                 for (int i = 0; i < specs.size(); i++) {
                     checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
                     DownloadSpec spec = specs.get(i);
                     String baseName = sanitizeFilename(spec.name, spec.url, i);
                     File staged = new File(batchDir, "artifact_" + i + ".bin");
-                    long bytes = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
+                    StagedCopy copy = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
                     stagedFiles.add(staged);
-                    stagedSizes.add(bytes);
+                    stagedCopies.add(copy);
                     baseNames.add(baseName);
                 }
                 try {
                     for (int i = 0; i < stagedFiles.size(); i++) {
                         checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded files");
                         SavedFile published = publishStagedFileToDir(
-                                saveDir, baseNames.get(i), stagedFiles.get(i), stagedSizes.get(i),
+                                saveDir, baseNames.get(i), stagedFiles.get(i), stagedCopies.get(i),
                                 deadlineNanos, cancelled, incompletePaths);
                         partialSaved.add(published);
                     }
                     return toSavedJsonArray(partialSaved);
                 } catch (Exception publishFailed) {
                     if (!partialSaved.isEmpty() && publishFailed instanceof Failure) {
-                        List<String> publishedPaths = new ArrayList<>(partialSaved.size());
-                        for (SavedFile sf : partialSaved) publishedPaths.add(sf.displayPath);
                         Failure f = (Failure) publishFailed;
                         throw new Failure(
                                 f.code,
-                                f.getMessage() + " (already published: " + String.join(", ", publishedPaths) + ")");
+                                f.getMessage() + buildAlreadyPublishedSuffix(partialSaved));
                     }
                     throw publishFailed;
                 }
@@ -2118,9 +2176,9 @@ final class TakuServices {
                 String baseName = sanitizeFilename(spec.name, spec.url, i);
                 File staged = new File(batchDir, "artifact_" + i + ".bin");
                 try {
-                    long bytes = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
+                    StagedCopy copy = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
                     SavedFile file = publishStagedFileToDir(
-                            saveDir, baseName, staged, bytes, deadlineNanos, cancelled, incompletePaths);
+                            saveDir, baseName, staged, copy, deadlineNanos, cancelled, incompletePaths);
                     partialSaved.add(file);
                 } finally {
                     staged.delete();
@@ -2132,7 +2190,7 @@ final class TakuServices {
         }
     }
 
-    private static long stageStreamToFile(
+    private static StagedCopy stageStreamToFile(
             InputStream input,
             File destFile,
             long expectedBytes,
@@ -2140,20 +2198,20 @@ final class TakuServices {
             BooleanSupplier cancelled) throws Exception {
         if (input == null) throw new Failure("DOWNLOAD_FAILED", "Empty response stream");
         createFile0600(destFile);
-        long total;
+        StagedCopy copy;
         try (SeekableByteChannel ch = FileChannel.open(destFile.toPath(), StandardOpenOption.WRITE)) {
-            total = copyBoundedToChannel(input, ch, MAX_DOWNLOAD_FILE_BYTES, deadlineNanos, cancelled);
+            copy = copyBoundedToChannelWithDigest(input, ch, MAX_DOWNLOAD_FILE_BYTES, deadlineNanos, cancelled);
         }
-        if (total == 0) throw new Failure("DOWNLOAD_FAILED", "Downloaded artifact was empty");
-        if (expectedBytes >= 0 && total != expectedBytes) {
+        if (copy.bytes == 0) throw new Failure("DOWNLOAD_FAILED", "Downloaded artifact was empty");
+        if (expectedBytes >= 0 && copy.bytes != expectedBytes) {
             throw new Failure(
                     "DOWNLOAD_FAILED",
-                    "Downloaded artifact was truncated (" + total + " of " + expectedBytes + " bytes)");
+                    "Downloaded artifact was truncated (" + copy.bytes + " of " + expectedBytes + " bytes)");
         }
-        return total;
+        return copy;
     }
 
-    private long downloadExternalUrlToFile(
+    private StagedCopy downloadExternalUrlToFile(
             String initialUrl,
             File destFile,
             long deadlineNanos,
@@ -2181,8 +2239,12 @@ final class TakuServices {
                     current = target.uri.resolve(location).toString();
                     continue;
                 }
-                if (status < 200 || status >= 300) {
-                    throw new Failure("DOWNLOAD_FAILED", "Artifact download returned HTTP " + status);
+                if (status != 200 || conn.getHeaderField("Content-Range") != null) {
+                    throw new Failure(
+                            "DOWNLOAD_FAILED",
+                            status == 206 || conn.getHeaderField("Content-Range") != null
+                                    ? "Unexpected partial content response (HTTP " + status + ") downloading artifact"
+                                    : "Artifact download returned HTTP " + status);
                 }
                 long expectedBytes = expectedIdentityLength(conn);
                 if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
@@ -2692,7 +2754,7 @@ final class TakuServices {
             ResolvedPath saveDir,
             String baseName,
             File stagedFile,
-            long expectedBytes,
+            StagedCopy expected,
             long deadlineNanos,
             BooleanSupplier cancelled,
             List<String> incompletePaths) throws Exception {
@@ -2722,7 +2784,7 @@ final class TakuServices {
                         saveDir.root.pinnedFileKey,
                         baseName,
                         stagedFile,
-                        expectedBytes,
+                        expected,
                         deadlineNanos,
                         cancelled,
                         incompletePaths);
@@ -2769,7 +2831,7 @@ final class TakuServices {
             throw new Failure("PATH_NOT_ALLOWED", "saveDir changed before publish");
         }
         return publishFallback(
-                current, realDir, currentKey, stagedFile, baseName, expectedBytes,
+                current, realDir, currentKey, stagedFile, baseName, expected,
                 deadlineNanos, cancelled, incompletePaths);
     }
 
@@ -2801,7 +2863,7 @@ final class TakuServices {
             Object expectedRootKey,
             String baseName,
             File stagedFile,
-            long expectedBytes,
+            StagedCopy expected,
             long deadlineNanos,
             BooleanSupplier cancelled,
             List<String> incompletePaths) throws Exception {
@@ -2815,7 +2877,7 @@ final class TakuServices {
                 }
                 return publishIntoSecureDir(
                         child, nextPath, childKey, segments, index + 1, rootBoundaryIndex, expectedRootKey,
-                        baseName, stagedFile, expectedBytes, deadlineNanos, cancelled, incompletePaths);
+                        baseName, stagedFile, expected, deadlineNanos, cancelled, incompletePaths);
             }
         }
         Set<OpenOption> createOpts = new HashSet<>(Arrays.asList(
@@ -2838,10 +2900,10 @@ final class TakuServices {
             try (SeekableByteChannel outCh = createdOut;
                     SeekableByteChannel inCh = FileChannel.open(stagedFile.toPath(), readOpts)) {
                 written = copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
-                if (written != expectedBytes) {
+                if (written != expected.bytes) {
                     throw new Failure(
                             "STORAGE_ERROR",
-                            "Published file size mismatch (" + written + " of " + expectedBytes + " bytes)");
+                            "Published file size mismatch (" + written + " of " + expected.bytes + " bytes)");
                 }
                 incomplete = false;
             } catch (Failure f) {
@@ -2855,20 +2917,40 @@ final class TakuServices {
             }
             Runnable hook = testAfterPublishCopyHook;
             if (hook != null) hook.run();
-            // Re-verify that currentPath still resolves to the exact open directory and file
-            // so a concurrent directory rename/move never yields a stale saved.path.
+            // Re-verify directory identity, inode identity, length, and SHA-256 content digest
+            // so neither a directory move nor a same-name file replacement can return a mismatched file.
             verifyDirIdentity(currentPath, currentKey);
             try {
-                BasicFileAttributes dirEntryAttrs = dir.getFileAttributeView(
+                BasicFileAttributes dirEntryBefore = dir.getFileAttributeView(
                         candidateRel, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
-                BasicFileAttributes pathAttrs = Files.readAttributes(
+                BasicFileAttributes pathAttrsBefore = Files.readAttributes(
                         candidateAbs, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (!dirEntryAttrs.isRegularFile() || dirEntryAttrs.isSymbolicLink()
-                        || !pathAttrs.isRegularFile() || pathAttrs.isSymbolicLink()
-                        || (dirEntryAttrs.fileKey() != null && !dirEntryAttrs.fileKey().equals(pathAttrs.fileKey()))) {
+                if (!dirEntryBefore.isRegularFile() || dirEntryBefore.isSymbolicLink()
+                        || !pathAttrsBefore.isRegularFile() || pathAttrsBefore.isSymbolicLink()
+                        || dirEntryBefore.size() != expected.bytes
+                        || pathAttrsBefore.size() != expected.bytes
+                        || (dirEntryBefore.fileKey() != null && !dirEntryBefore.fileKey().equals(pathAttrsBefore.fileKey()))) {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file or directory changed during publish");
                 }
+                try (SeekableByteChannel verifyCh = dir.newByteChannel(candidateRel, readOpts)) {
+                    verifyPublishedDigest(verifyCh, expected, deadlineNanos, cancelled);
+                }
+                verifyDirIdentity(currentPath, currentKey);
+                BasicFileAttributes dirEntryAfter = dir.getFileAttributeView(
+                        candidateRel, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+                BasicFileAttributes pathAttrsAfter = Files.readAttributes(
+                        candidateAbs, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!dirEntryAfter.isRegularFile() || dirEntryAfter.isSymbolicLink()
+                        || !pathAttrsAfter.isRegularFile() || pathAttrsAfter.isSymbolicLink()
+                        || (dirEntryBefore.fileKey() != null
+                                && (!dirEntryBefore.fileKey().equals(dirEntryAfter.fileKey())
+                                        || !dirEntryBefore.fileKey().equals(pathAttrsAfter.fileKey())))) {
+                    throw new Failure("PATH_NOT_ALLOWED", "Target file or directory changed during publish verification");
+                }
             } catch (Failure f) {
+                if (("TIMEOUT".equals(f.code) || "TURN_NOT_ACTIVE".equals(f.code)) && incompletePaths != null) {
+                    incompletePaths.add(candidateAbs.toString());
+                }
                 throw f;
             } catch (IOException io) {
                 throw new Failure("PATH_NOT_ALLOWED", "Target path could not be verified after publish: " + safeMessage(io));
@@ -2884,7 +2966,7 @@ final class TakuServices {
             Object dirKey,
             File stagedFile,
             String baseName,
-            long expectedBytes,
+            StagedCopy expected,
             long deadlineNanos,
             BooleanSupplier cancelled,
             List<String> incompletePaths) throws Exception {
@@ -2908,10 +2990,10 @@ final class TakuServices {
             try (SeekableByteChannel outCh = createdOut;
                     SeekableByteChannel inCh = FileChannel.open(stagedFile.toPath(), readOpts)) {
                 written = copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
-                if (written != expectedBytes) {
+                if (written != expected.bytes) {
                     throw new Failure(
                             "STORAGE_ERROR",
-                            "Published file size mismatch (" + written + " of " + expectedBytes + " bytes)");
+                            "Published file size mismatch (" + written + " of " + expected.bytes + " bytes)");
                 }
                 incomplete = false;
             } catch (Failure f) {
@@ -2930,12 +3012,27 @@ final class TakuServices {
                 if (!dir.toRealPath().equals(realDir)) {
                     throw new Failure("PATH_NOT_ALLOWED", "Target directory changed during publish");
                 }
-                BasicFileAttributes pathAttrs = Files.readAttributes(
+                BasicFileAttributes attrsBefore = Files.readAttributes(
                         candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (!pathAttrs.isRegularFile() || pathAttrs.isSymbolicLink()) {
+                if (!attrsBefore.isRegularFile() || attrsBefore.isSymbolicLink()
+                        || attrsBefore.size() != expected.bytes) {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file changed during publish");
                 }
+                try (SeekableByteChannel verifyCh = FileChannel.open(candidatePath, readOpts)) {
+                    verifyPublishedDigest(verifyCh, expected, deadlineNanos, cancelled);
+                }
+                verifyDirIdentity(dir, dirKey);
+                BasicFileAttributes attrsAfter = Files.readAttributes(
+                        candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!dir.toRealPath().equals(realDir)
+                        || !attrsAfter.isRegularFile() || attrsAfter.isSymbolicLink()
+                        || (attrsBefore.fileKey() != null && !attrsBefore.fileKey().equals(attrsAfter.fileKey()))) {
+                    throw new Failure("PATH_NOT_ALLOWED", "Target file changed during publish verification");
+                }
             } catch (Failure f) {
+                if (("TIMEOUT".equals(f.code) || "TURN_NOT_ACTIVE".equals(f.code)) && incompletePaths != null) {
+                    incompletePaths.add(candidateDisplay.toString());
+                }
                 throw f;
             } catch (IOException io) {
                 throw new Failure("PATH_NOT_ALLOWED", "Target path could not be verified after publish: " + safeMessage(io));
@@ -2943,6 +3040,29 @@ final class TakuServices {
             return new SavedFile(candidateName, candidateDisplay.toString(), written);
         }
         throw new Failure("STORAGE_ERROR", "Too many existing files with name " + baseName);
+    }
+
+    private static void verifyPublishedDigest(
+            SeekableByteChannel channel,
+            StagedCopy expected,
+            long deadlineNanos,
+            BooleanSupplier cancelled) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[8192];
+        long total = 0;
+        InputStream in = Channels.newInputStream(channel);
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out verifying published file");
+            total += n;
+            if (total > expected.bytes) {
+                throw new Failure("PATH_NOT_ALLOWED", "Target file was replaced or modified during publish");
+            }
+            md.update(buf, 0, n);
+        }
+        if (total != expected.bytes || !expected.sha256.equals(toHex(md.digest()))) {
+            throw new Failure("PATH_NOT_ALLOWED", "Target file was replaced or modified during publish");
+        }
     }
 
     private static Object fileKeyNoFollow(Path dir) throws Failure {
@@ -2967,12 +3087,13 @@ final class TakuServices {
         }
     }
 
-    private static long copyBoundedToChannel(
+    private static StagedCopy copyBoundedToChannelWithDigest(
             InputStream input,
             SeekableByteChannel outCh,
             long maxBytes,
             long deadlineNanos,
             BooleanSupplier cancelled) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
         byte[] buf = new byte[8192];
         long total = 0;
         try (InputStream in = new BufferedInputStream(input)) {
@@ -2983,11 +3104,12 @@ final class TakuServices {
                 if (total > maxBytes) {
                     throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
                 }
+                md.update(buf, 0, n);
                 ByteBuffer bb = ByteBuffer.wrap(buf, 0, n);
                 while (bb.hasRemaining()) outCh.write(bb);
             }
         }
-        return total;
+        return new StagedCopy(total, toHex(md.digest()));
     }
 
     private static long copyChannelToChannel(
@@ -3399,7 +3521,40 @@ final class TakuServices {
 
     static String redactSignedUrls(String text) {
         if (text == null || text.isEmpty()) return "";
-        return ANY_URL_QUERY.matcher(text).replaceAll("$1?[redacted]");
+        String trimmed = text.trim();
+        if (isStandaloneHttpUrl(trimmed)) {
+            int q = trimmed.indexOf('?');
+            if (q >= 0) {
+                int h = trimmed.indexOf('#', q);
+                String tail = h >= 0 ? trimmed.substring(h) : "";
+                return trimmed.substring(0, q) + "?[redacted]" + tail;
+            }
+            return text;
+        }
+        Matcher m = ANY_URL_QUERY.matcher(text);
+        if (!m.find()) return text;
+        StringBuffer sb = new StringBuffer();
+        do {
+            String fullMatch = m.group(0);
+            String base = m.group(1);
+            boolean wrappedInSingleQuotes = m.start() > 0
+                    && text.charAt(m.start() - 1) == '\''
+                    && fullMatch.endsWith("'");
+            String replacement = base + "?[redacted]" + (wrappedInSingleQuotes ? "'" : "");
+            m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        } while (m.find());
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static boolean isStandaloneHttpUrl(String trimmed) {
+        if (trimmed.isEmpty()) return false;
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.isWhitespace(trimmed.charAt(i))) return false;
+        }
+        return true;
     }
 
     private static Object scrubResponseValue(Object value) throws Exception {
@@ -3424,34 +3579,215 @@ final class TakuServices {
         return value;
     }
 
+    private static boolean isOnlyJsonWhitespace(String s) {
+        if (s == null || s.isEmpty()) return true;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return false;
+        }
+        return true;
+    }
+
+    /**
+     * Strictly validates RFC 8259 JSON object/array syntax across the entire input string
+     * (rejecting embedded NULs, trailing tokens, comments, single-quoted strings, unquoted keys,
+     * and trailing commas that Android's {@code org.json.JSONTokener} otherwise accepts).
+     */
     private static Object parseStrictJsonValue(String text) {
-        String trimmed = text == null ? "" : text.trim();
-        if (trimmed.isEmpty()) return null;
-        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+        if (text == null || !new StrictJsonValidator(text).isValidContainer()) {
+            return null;
+        }
+        String trimmed = text.trim();
         try {
-            JSONTokener tokener = new JSONTokener(trimmed);
-            Object val = tokener.nextValue();
-            if (!(val instanceof JSONObject) && !(val instanceof JSONArray)) {
-                return null;
+            if (trimmed.startsWith("{")) return new JSONObject(trimmed);
+            if (trimmed.startsWith("[")) return new JSONArray(trimmed);
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static final class StrictJsonValidator {
+        private static final int MAX_DEPTH = 64;
+        private final String s;
+        private final int len;
+        private int pos;
+
+        StrictJsonValidator(String s) {
+            this.s = s;
+            this.len = s.length();
+        }
+
+        boolean isValidContainer() {
+            skipWs();
+            if (pos >= len) return false;
+            char c = s.charAt(pos);
+            if (c != '{' && c != '[') return false;
+            if (!parseValue(0)) return false;
+            skipWs();
+            return pos == len;
+        }
+
+        private void skipWs() {
+            while (pos < len) {
+                char c = s.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') pos++;
+                else break;
             }
-            // Reject trailing tokens or concatenated values; Android JSONObject stops after value 1.
+        }
+
+        private boolean parseValue(int depth) {
+            if (depth > MAX_DEPTH || pos >= len) return false;
+            char c = s.charAt(pos);
+            switch (c) {
+                case '{':
+                    return parseObject(depth + 1);
+                case '[':
+                    return parseArray(depth + 1);
+                case '"':
+                    return parseString();
+                case 't':
+                    return consumeLiteral("true");
+                case 'f':
+                    return consumeLiteral("false");
+                case 'n':
+                    return consumeLiteral("null");
+                default:
+                    return parseNumber();
+            }
+        }
+
+        private boolean parseObject(int depth) {
+            pos++;
+            skipWs();
+            if (pos < len && s.charAt(pos) == '}') {
+                pos++;
+                return true;
+            }
             while (true) {
-                char trailing = tokener.next();
-                if (trailing == 0) break;
-                if (trailing != ' ' && trailing != '\t' && trailing != '\r' && trailing != '\n') {
-                    return null;
+                if (pos >= len || s.charAt(pos) != '"') return false;
+                if (!parseString()) return false;
+                skipWs();
+                if (pos >= len || s.charAt(pos) != ':') return false;
+                pos++;
+                skipWs();
+                if (!parseValue(depth)) return false;
+                skipWs();
+                if (pos >= len) return false;
+                char sep = s.charAt(pos);
+                if (sep == '}') {
+                    pos++;
+                    return true;
+                }
+                if (sep != ',') return false;
+                pos++;
+                skipWs();
+            }
+        }
+
+        private boolean parseArray(int depth) {
+            pos++;
+            skipWs();
+            if (pos < len && s.charAt(pos) == ']') {
+                pos++;
+                return true;
+            }
+            while (true) {
+                if (!parseValue(depth)) return false;
+                skipWs();
+                if (pos >= len) return false;
+                char sep = s.charAt(pos);
+                if (sep == ']') {
+                    pos++;
+                    return true;
+                }
+                if (sep != ',') return false;
+                pos++;
+                skipWs();
+            }
+        }
+
+        private boolean parseString() {
+            if (pos >= len || s.charAt(pos) != '"') return false;
+            pos++;
+            while (pos < len) {
+                char c = s.charAt(pos++);
+                if (c == '"') return true;
+                if (c < 0x20) return false;
+                if (c == '\\') {
+                    if (pos >= len) return false;
+                    char esc = s.charAt(pos++);
+                    switch (esc) {
+                        case '"':
+                        case '\\':
+                        case '/':
+                        case 'b':
+                        case 'f':
+                        case 'n':
+                        case 'r':
+                        case 't':
+                            break;
+                        case 'u':
+                            if (pos + 4 > len) return false;
+                            for (int i = 0; i < 4; i++) {
+                                if (!isHexDigit(s.charAt(pos++))) return false;
+                            }
+                            break;
+                        default:
+                            return false;
+                    }
                 }
             }
-            return val;
-        } catch (Exception ignored) {
-            return null;
+            return false;
+        }
+
+        private boolean parseNumber() {
+            if (pos < len && s.charAt(pos) == '-') pos++;
+            if (pos >= len) return false;
+            char first = s.charAt(pos);
+            if (first == '0') {
+                pos++;
+            } else if (first >= '1' && first <= '9') {
+                pos++;
+                while (pos < len && isDigit(s.charAt(pos))) pos++;
+            } else {
+                return false;
+            }
+            if (pos < len && s.charAt(pos) == '.') {
+                pos++;
+                if (pos >= len || !isDigit(s.charAt(pos))) return false;
+                while (pos < len && isDigit(s.charAt(pos))) pos++;
+            }
+            if (pos < len && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
+                pos++;
+                if (pos < len && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) pos++;
+                if (pos >= len || !isDigit(s.charAt(pos))) return false;
+                while (pos < len && isDigit(s.charAt(pos))) pos++;
+            }
+            return true;
+        }
+
+        private boolean consumeLiteral(String lit) {
+            if (pos + lit.length() > len) return false;
+            for (int i = 0; i < lit.length(); i++) {
+                if (s.charAt(pos + i) != lit.charAt(i)) return false;
+            }
+            pos += lit.length();
+            return true;
+        }
+
+        private static boolean isDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static boolean isHexDigit(char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
         }
     }
 
     private static Object parseJsonOrString(String text) {
         String trimmed = text.trim();
         if (trimmed.isEmpty()) return new JSONObject();
-        Object strict = parseStrictJsonValue(trimmed);
+        Object strict = parseStrictJsonValue(text);
         return strict != null ? strict : trimmed;
     }
 
