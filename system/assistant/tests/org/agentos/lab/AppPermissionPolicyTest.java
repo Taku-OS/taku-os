@@ -131,6 +131,12 @@ public final class AppPermissionPolicyTest {
             check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
                     "trusted caller may reach event validation: " + method);
         }
+        check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", false)),
+                "an app's root scope cannot use the owner's MCP credentials");
+        check(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", true) == null,
+                "trusted callers can reach MCP tool authorization");
+        check(AgentOpenAccessPolicy.managementDenial("plugin/list", false) == null,
+                "ordinary management operations still use their existing scope");
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).
