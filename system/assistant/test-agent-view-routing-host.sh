@@ -42,6 +42,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/broker/org/agentos/lab/Connectors.java \
+ system/assistant/broker/org/agentos/lab/OffDevicePolicy.java \
  system/assistant/broker/org/agentos/lab/ConnectorTools.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \

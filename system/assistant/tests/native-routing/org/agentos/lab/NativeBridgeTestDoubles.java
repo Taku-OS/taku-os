@@ -327,3 +327,15 @@ final class ThreadActivity {
         throw new AssertionError("Thread activity is outside this fixture");
     }
 }
+/** OffDevicePolicy keeps its record in a temporary directory that is removed when the test exits. */
+final class PrivateReadsForTest {
+    static void isolate() throws Exception {
+        java.nio.file.Path directory=java.nio.file.Files.createTempDirectory("private-reads-");
+        OffDevicePolicy.useForTest(new OffDevicePolicy(directory.toFile()));
+        Runtime.getRuntime().addShutdownHook(new Thread(()->{
+            try(java.util.stream.Stream<java.nio.file.Path> files=java.nio.file.Files.walk(directory)){
+                files.sorted(java.util.Comparator.reverseOrder()).forEach(path->path.toFile().delete());
+            }catch(IOException ignored){}
+        }));
+    }
+}

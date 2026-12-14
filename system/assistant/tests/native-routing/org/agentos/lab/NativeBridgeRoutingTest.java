@@ -348,6 +348,77 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    /**
+     * Tools that send model-written text to an online service are never read-only, and a read-only
+     * conversation that has read anything from the phone no longer fetches a web address.
+     */
+    private static void offDevicePermissions(CodexAppServer server) throws Exception {
+        String thread = "egress-thread", turn = "egress-turn";
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        int id = 860, before = PhoneNativeTools.executions.get();
+        JSONObject image = new JSONObject().put("pageUrl", "https://example.org/hotel").put("entity", "Hotel");
+        for (String tool : new String[]{"card_layout_guide", "fetch_card_image"}) {
+            int request = id++;
+            NativeBridge.request(server, call(request, thread, turn, "taku_phone." + tool, tool.equals("fetch_card_image") ? image : new JSONObject()));
+            awaitReply(server, request);
+            check(server.replies.get(request).getBoolean("success"), tool + " runs in a read-only conversation that holds nothing private");
+        }
+        awaitCleanup();
+        JSONObject query = new JSONObject().put("query", "my home address is 1 Private Lane");
+        for (String tool : new String[]{"public_discussion", "shopping_compare", "understand_video"}) {
+            int request = id++;
+            NativeBridge.request(server, call(request, thread, turn, "taku_phone__" + tool, query));
+            check(!server.replies.get(request).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
+                    tool + " sends model-written text, so a read-only conversation refuses it");
+        }
+        check(PhoneNativeTools.executions.get() == before + 2, "No off-device text tool reached the runtime");
+        int read = id++;
+        NativeBridge.request(server, call(read, thread, turn, "taku_phone.apps", new JSONObject()));
+        awaitReply(server, read);
+        awaitCleanup();
+        int fetch = id++;
+        NativeBridge.request(server, call(fetch, thread, turn, "taku_phone.fetch_card_image", image));
+        check(!server.replies.get(fetch).getBoolean("success") && PhoneNativeTools.executions.get() == before + 3,
+                "After a phone read a read-only conversation fetches no web address");
+
+        // Any tool not known to return nothing private counts as a read, in any mode, and the record outlives the mode.
+        String other = "egress-other";
+        start(other, turn);
+        NativeBridge.setPhonePermission(other, "full");
+        int location = id++;
+        NativeBridge.request(server, call(location, other, turn, "taku_phone.location", new JSONObject().put("action", "current")));
+        awaitReply(server, location);
+        awaitCleanup();
+        NativeBridge.setPhonePermission(other, "readOnly");
+        int later = id++;
+        NativeBridge.request(server, call(later, other, turn, "taku_phone.fetch_card_image", image));
+        check(!server.replies.get(later).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
+                "A read made before the conversation became read-only still blocks the fetch");
+
+        NativeBridge.setPhonePermission(thread, "ask");
+        int asked = id++;
+        NativeBridge.request(server, call(asked, thread, turn, "taku_phone.public_discussion", query));
+        JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+        check(!server.replies.containsKey(asked) && pending.getString("method").equals("phone/action/requestApproval")
+                && pending.getJSONObject("params").getString("reason").contains("1 Private Lane"),
+                "In an ask conversation the card shows the text that would leave the device");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(asked).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
+                "Declining keeps the text on the device");
+
+        NativeBridge.setPhonePermission(thread, "full");
+        int full = id++;
+        NativeBridge.request(server, call(full, thread, turn, "taku_phone.shopping_compare", query));
+        awaitReply(server, full);
+        awaitCleanup();
+        check(server.replies.get(full).getBoolean("success") && PhoneNativeTools.executions.get() == before + 5,
+                "A full-access conversation runs the lookup directly");
+        complete(thread, turn);
+        complete(other, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
     private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
         NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
@@ -415,6 +486,7 @@ public final class NativeBridgeRoutingTest {
     }
 
     public static void main(String[] unused) throws Exception {
+        PrivateReadsForTest.isolate();
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
         try {
@@ -426,6 +498,7 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
+            offDevicePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);
             JSONObject original=args(),event=call(1,THREAD,TURN,"confirm_action",original);

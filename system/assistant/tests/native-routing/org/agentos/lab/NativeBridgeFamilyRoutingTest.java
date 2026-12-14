@@ -39,6 +39,7 @@ public final class NativeBridgeFamilyRoutingTest {
         check(NativeBridge.hasPhoneQuestion(thread),"pending phone card exists before acceptance");
     }
     public static void main(String[] args)throws Exception{
+        PrivateReadsForTest.isolate();
         CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
         DedicatedScreens registry=DedicatedScreensOnDevice.shared();
         registry.family=List.of(id(1),id(2),id(3));

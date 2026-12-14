@@ -577,14 +577,17 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   // Text the model wrote does not leave the device from a read-only turn or without the card (OffDevicePolicy).
+   if(OffDevicePolicy.sendsModelText(tool))observation=false;
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
    }
-   // A read-only conversation that has read from a connected app may hold the user's mail or files:
-   // it does not then contact a web address of the model's choosing, which could carry them away.
-   if(mode.equals("readOnly")&&matchesTool(tool,"fetch_card_image")&&Connectors.shared().usedIn(params.optString("threadId"))){
-    server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This read-only conversation has read from a connected app, so it cannot fetch a web address"));return;
+   // A read-only conversation that has read from the phone or a connected app may hold the user's data
+   // (location, app usage, mail): it does not then contact a web address of the model's choosing, which could carry it away.
+   if(mode.equals("readOnly")&&matchesTool(tool,"fetch_card_image")
+     &&(OffDevicePolicy.shared().holdsPrivateData(params.optString("threadId"))||Connectors.shared().usedIn(params.optString("threadId")))){
+    server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This read-only conversation has read data from the phone or a connected app, so it cannot fetch a web address"));return;
    }
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
@@ -630,6 +633,11 @@ final class NativeBridge {
   if(matchesTool(tool,"notebook_edit"))return "Allow updating this Notebook item?";
   if(matchesTool(tool,"notebook_batch"))return args!=null&&args.optString("operation").equals("delete")
       ? "Allow deleting the selected Notebook items?" : "Allow moving the selected Notebook items?";
+  if(OffDevicePolicy.sendsModelText(tool)){
+   String sent=args==null?"{}":args.toString();
+   return "Allow sending this text to an online service ("+tool+")? It leaves the device and may use account credits: "
+     +(sent.length()>600?sent.substring(0,600)+"…":sent);
+  }
   return "Allow this phone operation on the independent background screen: "+tool+"?";
  }
  private static void queuePhoneCard(Object id, String method, JSONObject params) throws JSONException {
@@ -725,6 +733,8 @@ final class NativeBridge {
   String tool=params.optString("tool");
   if(!phoneTurnActive(params)){try{server.nativeReply(id,inactivePhoneTool(params,"This execution turn has stopped; the phone operation was not performed"));}catch(Exception ignored){}return;}
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
+  // Whatever this returns may be the user's data; a read-only conversation then fetches no web address (OffDevicePolicy).
+  if(OffDevicePolicy.readsPrivateData(tool))OffDevicePolicy.shared().recordPrivateRead(params.optString("threadId"));
   boolean inspectTool=matchesTool(tool,"inspect_ui");
   if(inspectTool&&phonePolicyChanges.containsKey(owner)){
    try{server.nativeReply(id,WorkspaceInspection.toolFailure("PERMISSION_DENIED"));}catch(Exception ignored){}
