@@ -36,11 +36,9 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
-                // Trusted callers only (see denial); the root scope is what is left if that check is ever bypassed.
-                || method.startsWith("connectors/")
-                || method.startsWith("shortcuts/") || method.startsWith("recordings/")
-                // Event bindings can let an event start an agent turn, and buffers hold outside content.
-                || method.startsWith("events/");
+                // Trusted callers only (see denial).
+                || method.startsWith("connectors/") || method.startsWith("events/")
+                || method.startsWith("shortcuts/") || method.startsWith("recordings/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
@@ -53,7 +51,7 @@ public final class AgentOpenAccessPolicy {
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
-                method.startsWith("matter/") || method.equals("reply/read")) {
+                method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/")) {
             return trusted ? null : "PERMISSION_DENIED";
         }
         // Connectors reach the phone owner's accounts in other services: their mail, files and
