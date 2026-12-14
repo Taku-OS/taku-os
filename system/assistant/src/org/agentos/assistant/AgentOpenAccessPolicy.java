@@ -61,4 +61,9 @@ public final class AgentOpenAccessPolicy {
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
+
+    public static String managementDenial(String operation, boolean trusted) {
+        // The native MCP call uses the phone owner's shared credentials and conversation.
+        return !trusted && operation.equals("mcpServer/tool/call") ? "PERMISSION_DENIED" : null;
+    }
 }
