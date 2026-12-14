@@ -136,6 +136,7 @@ public final class NotebookStore {
 
     public static final class Entry {
         public final String id;
+        public final String kind;
         public final String title;
         public final String category;
         public final String sourcePackage;
@@ -164,6 +165,15 @@ public final class NotebookStore {
                 String summary, String listId, String description, long savedAt,
                 boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
                 String sourceZone, boolean filingPending, String sourceEvidence) {
+            this(id, title, category, sourcePackage, sourceLabel, sourceUrl, capturedAt, sha256, mimeType, sizeBytes, summary, listId, description, savedAt, titleEdited, listEdited, sourceResolution, sourceAttempts, sourceZone, filingPending, sourceEvidence, "screenshot");
+        }
+
+        Entry(String id, String title, String category, String sourcePackage, String sourceLabel,
+                String sourceUrl, long capturedAt, String sha256, String mimeType, long sizeBytes,
+                String summary, String listId, String description, long savedAt,
+                boolean titleEdited, boolean listEdited, String sourceResolution, int sourceAttempts,
+                String sourceZone, boolean filingPending, String sourceEvidence, String kind) {
+            this.kind = kind;
             this.id = id;
             this.title = title;
             this.category = category;
@@ -191,7 +201,10 @@ public final class NotebookStore {
             imageUri = URI.buildUpon().appendPath("images").appendPath(id).build();
         }
 
+        boolean hasImage() { return mimeType.startsWith("image/"); }
+
         boolean needsSourceEvidence() {
+            if (!hasImage()) return false;
             return sourceHandle.isEmpty() && !NotebookPostEvidence.accountRead(sourceEvidence)
                     && NotebookPostEvidence.supportsAccount(sourcePackage,
                             NotebookPostEvidence.platform(sourcePackage, sourceUrl));
@@ -203,12 +216,32 @@ public final class NotebookStore {
                     .put("sourcePackage", sourcePackage).put("sourceLabel", sourceLabel)
                     .put("sourceHandle", sourceHandle)
                     .put("sourceUrl", sourceUrl == null ? JSONObject.NULL : sourceUrl)
-                    .put("capturedAt", capturedAt).put("imageUri", imageUri.toString())
+                    .put("capturedAt", capturedAt).put("kind", kind).put("hasImage", hasImage())
+                    .put("imageUri", hasImage() ? imageUri.toString() : JSONObject.NULL)
                     .put("sha256", sha256).put("mimeType", mimeType).put("sizeBytes", sizeBytes)
                     .put("summary", summary).put("listId", filingPending ? JSONObject.NULL : listId)
                     .put("description", description).put("savedAt", savedAt)
                     .put("sourceResolution", sourceResolution).put("filingPending", filingPending);
         }
+    }
+
+    Entry saveNote(JSONObject input) throws IOException {
+        NotebookNoteRequest note = NotebookNoteRequest.parse(input);
+        return withCatalog(catalog -> {
+            String listId = note.listId();
+            if (!input.has("listId") && catalog.getList(listId) == null) listId = INBOX_ID;
+            SavedList list = requireList(catalog, listId);
+            long now = System.currentTimeMillis();
+            String id = hex(sha256().digest(UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)));
+            Entry entry = new Entry(id, note.title(), list.name, "", "Note",
+                    note.sourceUrl().isEmpty() ? null : note.sourceUrl(), now, "", "text/plain", 0,
+                    note.summary(), list.id, note.description(), now, true, true,
+                    note.sourceUrl().isEmpty() ? SOURCE_NOT_FOUND : SOURCE_LINKED, 0,
+                    ZoneId.systemDefault().getId(), false, "", note.kind());
+            catalog.insertEntry(entry);
+            notifyEntryChanges(List.of(id), true);
+            return entry;
+        });
     }
 
     public Entry save(Uri original, String title, String category, String sourcePackage,
@@ -729,7 +762,7 @@ public final class NotebookStore {
     ParcelFileDescriptor openImage(String id) throws IOException {
         requireEntryId(id);
         return withCatalog(catalog -> {
-            requireEntry(catalog, id);
+            if (!requireEntry(catalog, id).hasImage()) throw new IOException("IMAGE_UNAVAILABLE");
             return openImageFile(id);
         });
     }

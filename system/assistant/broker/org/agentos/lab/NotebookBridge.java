@@ -61,7 +61,7 @@ final class NotebookBridge {
         for (int i = 0; i < source.length() && items.length() < limit; i++) {
             JSONObject entry = source.getJSONObject(i);
             String id = entry.getString("id");
-            if (i < MAX_REFERENCE_GRANTS) {
+            if (i < MAX_REFERENCE_GRANTS && !Boolean.FALSE.equals(entry.opt("hasImage"))) {
                 try {
                     // The same provider re-reads this ID and grants only its immutable image to the UI.
                     entry = provider(user, "reference", new JSONObject().put("id", id));
@@ -76,7 +76,7 @@ final class NotebookBridge {
         }
         JSONObject response = PhoneNativeTools.text(new JSONObject().put("schema", SCHEMA)
                 .put("androidUserId", user).put("items", items).toString());
-        if (items.length() > 0) {
+        if (items.length() > 0 && !Boolean.FALSE.equals(items.getJSONObject(0).opt("hasImage"))) {
             try {
                 response.getJSONArray("contentItems").put(new JSONObject().put("type", "inputImage")
                         .put("imageUrl", imagePreview(user, items.getJSONObject(0))));
@@ -161,6 +161,7 @@ final class NotebookBridge {
                     if (hasOwner && payload.optInt("androidUserId", -1) != user) continue;
                     for (int r = 0; r < refs.length() && remaining > 0; r++) {
                         JSONObject saved = refs.getJSONObject(r);
+                        if (Boolean.FALSE.equals(saved.opt("hasImage"))) continue;
                         String id = saved.getString("id");
                         ReferenceGrant grant = new ReferenceGrant(user, id);
                         synchronized (granted) { if (granted.contains(grant)) continue; }

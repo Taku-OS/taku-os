@@ -30,6 +30,8 @@ Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏�
 
 Notebook 界面和 Agent 读写同一份本机收藏。先用 `taku_phone.notebook_recall` 或 `taku_phone.notebook_query` 取得条目的 `id`、`sourceUrl` 和 `sourceResolution`。来源状态分别为 `pending`（查找中）、`linked`（已有核实链接）、`not_found`（未核实到匹配）和 `unavailable`（查询服务暂不可用）。用户要求打开时，把原条目 ID 交给 `taku_phone.notebook_open`，`destination=source` 打开原帖，`destination=detail` 打开收藏。
 
+用 `taku_phone.notebook_save_note` 保存文字知识笔记。标题必填，可附摘要及来源链接，类型为 `knowledge`。只读会话禁止写入，其他会话都需要用户确认。新笔记保存在 `inbox`，可按返回的条目 ID 查询。文字笔记的 `hasImage` 为 `false`，没有图片或姿势参考。此时 `linked` 表示保存了提供的链接，内容真实性仍需核对。
+
 列表管理用 `notebook_lists`、`notebook_create_list` 和 `notebook_edit_list`。用 `notebook_edit` 修改标题、列表或追加用户备注，用 `notebook_batch` 批量移动或删除明确指定的条目。用户备注字段为 `description`，自动摘要为 `summary`。
 
 系统集成可通过 `content://org.agentos.notebook` 调用以下接口。Agent、ADB shell 和平台签名组件可直接调用。普通 App 必须有权限中心的 `taku.control` 授权。第三方只读图片可以使用用户分享时授予的单个 URI 读取权限。调用的 JSON 对象放在字符串参数，返回结果位于 `Bundle.result`。后台屏恢复原帖的内部接口仅供 root Broker 调用。
@@ -37,6 +39,7 @@ Notebook 界面和 Agent 读写同一份本机收藏。先用 `taku_phone.notebo
 | 用途 | 方法 |
 | --- | --- |
 | 读条目及列表 | `get`、`recall`、`queryEntries`、`lists` |
+| 保存文字知识笔记 | `saveNote`，传入 `title` 和可选的 `summary`、`sourceUrl`、`kind` |
 | 管理收藏与列表 | `editEntry`、`batchEntries`、`createList`、`updateList` |
 | 查看及重试原帖 | `open`、`openSource`、`retrySource`、`copySource` |
 | 使用姿势参考 | `recall` 参数 `purpose=pose_reference`，`openPose` 按 ID 打开 |

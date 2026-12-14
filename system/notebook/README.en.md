@@ -29,6 +29,7 @@ System integrations call `content://org.agentos.notebook` (direct access for Age
 | Purpose | Methods |
 | --- | --- |
 | Read entries and lists | `get`, `recall`, `queryEntries`, `lists` |
+| Save text/link notes | `saveNote` (title required, optional summary, sourceUrl and kind=knowledge) |
 | Manage entries and lists | `editEntry`, `batchEntries`, `createList`, `updateList` |
 | Open and retry source links | `open`, `openSource`, `retrySource`, `copySource` |
 | Pose reference | `recall` with `purpose=pose_reference`, `openPose` |
@@ -42,3 +43,13 @@ System integrations call `content://org.agentos.notebook` (direct access for Age
 4. Enable arrival reminders and save a post mentioning a specific place. Verify location resolution via `placeReminderIntent`, inject locations on an isolated emulator moving from outside the geofence to inside it, wait for the arrival notification, and verify **View post** and **Go there** (authenticating first if a secure lock screen is enabled).
 
 For full arrival geofence radii, fallback statuses, and camera pose-reference details, see [README.md](README.md) (Chinese).
+
+Text/link notes share the catalog and list/editor UI with screenshot entries.
+They have `hasImage:false`, `imageUri:null`, `mimeType:text/plain` and a persisted
+kind. They never run screenshot filing or fabricate pose references. The phone
+`notebook_save_note` tool always requests native confirmation; provider access
+continues to use the central permission policy above. See the preinstalled
+[TikTok skill](../assistant/assets/skills/taku-tiktok/SKILL.md#save-a-knowledge-note)
+for exact fields, limits, list defaults, commands and errors.
+
+Run the host checks with `bash system/notebook/test-host.sh`.

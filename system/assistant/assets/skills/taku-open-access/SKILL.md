@@ -258,6 +258,12 @@ Use `taku_phone.notebook_recall` or `taku_phone.notebook_query` to retrieve a sa
 For a saved pose, pass `purpose="pose_reference"` with a direct `query` or `category` match.
 Omit `queryAliases` in pose mode. The combination returns `INVALID_ARGUMENT`.
 
+For a knowledge note without an image, `taku_phone.notebook_save_note` takes
+a required title and optional summary, sourceUrl and kind (`knowledge`).
+It is blocked in read-only conversations and requires native confirmation
+in both ask and full modes. Use `notebook_query` to search by title and
+match the returned ID, or pass the ID directly to provider `get`. See the [input limits and examples](../taku-tiktok/SKILL.md#save-a-knowledge-note).
+
 The phone tools call the same provider the Notebook GUI uses. Use the current Android user in shell calls.
 
 ```sh
@@ -276,6 +282,7 @@ Use the same `content call` form with the following methods and JSON arguments. 
 | Method | Arguments | Result and method-specific errors |
 | --- | --- | --- |
 | `status`, `setEnabled` | `{}` to read or `{"enabled":true}` / `{"enabled":false}` to change screenshot actions | Reports `enabled`, `accessibilityConnected`, `imageAccess`, `observing`, `state` and available capture/actions. Observation requires the accessibility service and photo permission. Read `status` again after changing the switch to confirm observation. |
+| `saveNote` | `{"title":"Lesson","summary":"An attributed claim","kind":"knowledge"}` | Saves an image-free note in the default list (`inbox`). Returns the saved entry, including its ID. Invalid fields return `INVALID_NOTE_ARGUMENT`. |
 | `save` | `{}` | Saves the pending screenshot and returns the entry. `NO_PENDING_SCREENSHOT` or `NOTEBOOK_SCREENSHOT_SERVICE_UNAVAILABLE` if there is no actionable capture or service. |
 | `runAction` | `{"action":"save"}`, `send`, `edit`, `preview` or `go_to_notebook` in the same field | Returns `action`. Send opens the share UI. `go_to_notebook` requires a saved capture. Errors include `NO_PENDING_SCREENSHOT`, `NO_SAVED_SCREENSHOT`, `NOTEBOOK_ACTION_UNAVAILABLE` and `NOTEBOOK_SCREENSHOT_SERVICE_UNAVAILABLE`. |
 | `attachSource`, `retrySource` | `{"id":"ENTRY_ID","url":"https://..."}` to attach or `{"id":"ENTRY_ID"}` to retry | Returns the entry. Errors include `SOURCE_ALREADY_SET`, `SOURCE_AUTOMATIC_ONLY` for platforms with automatic lookup, `INVALID_SOURCE_URL` and `SOURCE_RETRY_UNAVAILABLE`. |

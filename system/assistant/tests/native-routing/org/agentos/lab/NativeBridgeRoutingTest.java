@@ -326,13 +326,23 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
+        for (String tool : new String[]{"notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
         }
         awaitCleanup();
         check(PhoneNativeTools.executions.get() == before + 4, "Only Notebook reads reached the runtime");
+        for (String permission : new String[]{"ask", "full"}) {
+            NativeBridge.setPhonePermission(thread, permission);
+            int save = request++;
+            NativeBridge.request(server, call(save, thread, turn, "notebook_save_note", new JSONObject().put("title", "Note")));
+            JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+            check(!server.replies.containsKey(save) && pending.getString("method").equals("phone/action/requestApproval"),
+                    "text save needs native confirmation in " + permission);
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+            check(!server.replies.get(save).getBoolean("success"), "declined text save never executes");
+        }
         NativeBridge.setPhonePermission(thread, "ask");
         int open = request++;
         JSONObject source = new JSONObject().put("id", "a".repeat(64)).put("destination", "source");
