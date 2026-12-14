@@ -296,7 +296,8 @@ final class VideoUnderstandClient {
     private JSONObject obtainSupadata(JobKey key, Job job, boolean transcript) throws Exception {
         String endpoint = SUPADATA_BASE + (transcript ? "/v1/transcript" : "/v1/extract");
         Map<String, String> headers = Map.of("x-api-key", key.apiKey(), "Accept", "application/json");
-        if (job.id == null) {
+        boolean newlyCreated = job.id == null;
+        if (newlyCreated) {
             HttpResponse initial;
             if (transcript) {
                 String query = "?url=" + URLEncoder.encode(key.url(), StandardCharsets.UTF_8)
@@ -316,6 +317,13 @@ final class VideoUnderstandClient {
             job.id = id;
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(pollTimeoutMs);
+        // Space out the initial poll after POST /v1/extract so 1 req/s provider plans do not
+        // reject the first status check with HTTP 429 in the same second as job creation.
+        if (newlyCreated && pollIntervalMs > 0) {
+            long initialWait = Math.min(TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()), pollIntervalMs);
+            if (initialWait > 0) Thread.sleep(initialWait);
+        }
+        int consecutiveRateLimits = 0;
         for (boolean first = true; first || deadline - System.nanoTime() > 0; first = false) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             HttpResponse poll;
@@ -327,6 +335,18 @@ final class VideoUnderstandClient {
                 throw failure;
             }
             if (poll.status() == 408 || poll.status() == 504) return null;
+            if (poll.status() == 429) {
+                consecutiveRateLimits++;
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (consecutiveRateLimits <= 3 && remainingMs > 0) {
+                    if (pollIntervalMs > 0) {
+                        Thread.sleep(Math.min(remainingMs, pollIntervalMs * consecutiveRateLimits));
+                    }
+                    continue;
+                }
+                return null;
+            }
+            consecutiveRateLimits = 0;
             checkStatus(poll, true);
             JSONObject payload = parseJson(poll.body());
             String status = payload.optString("status", "").toLowerCase(Locale.ROOT);
