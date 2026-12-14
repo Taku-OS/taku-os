@@ -1,11 +1,16 @@
 package org.agentos.agent.home.assistant
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
+import android.view.Gravity
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Toast
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +45,7 @@ import org.agentos.agent.home.menuscan.MenuCapture
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /** The bottom AI entry's open input: none, press-and-hold voice (1-1) or the text field (1-3). */
 enum class EntryMode { None, Voice, Text }
@@ -825,25 +831,38 @@ class AssistantSession private constructor(private val context: Context, private
     if (privacy.read(context) != null) return false
     if (voiceDeviceUnavailable() || livePrivacyDialog != null) return true
     val activity = resumedChat ?: return true
-    val labels = arrayOf(
-      activity.getString(org.agentos.agent.home.R.string.live_privacy_locked_read),
-      activity.getString(org.agentos.agent.home.R.string.live_privacy_screen_share),
-    )
-    val choices = intArrayOf(privacy.ALLOW_LOCKED_READ, privacy.SHARE_SCREEN_BY_DEFAULT)
-    var selected = 0
-    val dialog = android.app.AlertDialog.Builder(activity)
+    fun dp(value: Int) = (value * activity.resources.displayMetrics.density).roundToInt()
+    val options = LinearLayout(activity).apply {
+      orientation = LinearLayout.VERTICAL
+      setPaddingRelative(dp(20), dp(8), dp(24), dp(8))
+    }
+    val lockedRead = CheckBox(activity).apply {
+      setText(org.agentos.agent.home.R.string.live_privacy_locked_read)
+    }
+    val screenShare = CheckBox(activity).apply {
+      setText(org.agentos.agent.home.R.string.live_privacy_screen_share)
+    }
+    for (option in listOf(lockedRead, screenShare)) {
+      option.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+      option.minHeight = dp(48)
+      option.setPaddingRelative(0, dp(8), 0, dp(8))
+      options.addView(option, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+    val content = ScrollView(activity).apply { addView(options) }
+    val dialog = AlertDialog.Builder(activity)
       .setTitle(org.agentos.agent.home.R.string.live_privacy_title)
-      .setMultiChoiceItems(labels, booleanArrayOf(false, false)) { _, index, enabled ->
-        selected = if (enabled) selected or choices[index] else selected and choices[index].inv()
-      }
+      .setView(content)
       .setPositiveButton(org.agentos.agent.home.R.string.live_privacy_continue, null)
       .setCancelable(false)
       .create()
     livePrivacyDialog = dialog
     dialog.setOnDismissListener { if (livePrivacyDialog === dialog) livePrivacyDialog = null }
     dialog.show()
-    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
       if (voiceDeviceUnavailable()) return@setOnClickListener
+      val selected = (if (lockedRead.isChecked) privacy.ALLOW_LOCKED_READ else 0) or
+        (if (screenShare.isChecked) privacy.SHARE_SCREEN_BY_DEFAULT else 0)
       if (!privacy.save(context, selected)) {
         android.widget.Toast.makeText(activity, org.agentos.agent.home.R.string.live_privacy_save_failed,
           android.widget.Toast.LENGTH_SHORT).show()
