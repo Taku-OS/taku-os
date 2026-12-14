@@ -12,10 +12,17 @@ import org.json.JSONObject
  * by the user on a trusted UI surface via the `taku_service` native tool.
  */
 internal object TakuServiceRequest {
-    @JvmField val OPERATIONS: Set<String> = setOf("catalog", "docs", "call")
+    @JvmField val OPERATIONS: Set<String> = setOf("catalog", "docs", "receipts", "call")
+    private const val SHELL_UID = 2000
+    private const val MAX_JSON_BODY_BYTES = 32 * 1024
     private val SERVICE_ID = Regex("[a-z0-9][a-z0-9_-]{0,63}")
     private val REQUEST_ID = Regex("[A-Za-z0-9._:~-]{1,240}")
     private val CALL_KEYS = setOf("service", "method", "path", "query", "body", "fields", "files", "saveDir", "requestId")
+
+    /** Only external root/shell CLI callers may reach OpenAccess `taku_service/…` directly. */
+    @JvmStatic
+    fun isAllowedOpenAccessCaller(callerUid: Int): Boolean =
+        callerUid == 0 || callerUid == SHELL_UID
 
     @JvmStatic
     @Throws(IOException::class)
@@ -24,6 +31,7 @@ internal object TakuServiceRequest {
         val allowed = when (operation) {
             "catalog" -> setOf("query", "limit")
             "docs" -> setOf("service")
+            "receipts" -> setOf("requestId")
             else -> CALL_KEYS
         }
         for (key in input.keys()) if (key !in allowed) throw IOException("UNSUPPORTED_PARAMETER")
@@ -48,6 +56,15 @@ internal object TakuServiceRequest {
                 val svc = input.opt("service") as? String ?: throw IOException("INVALID_ARGUMENT")
                 if (svc.isNotEmpty() && !SERVICE_ID.matches(svc)) throw IOException("INVALID_ARGUMENT")
                 out.put("service", svc)
+            }
+            return out
+        }
+
+        if (operation == "receipts") {
+            if (input.has("requestId")) {
+                val reqId = input.opt("requestId") as? String ?: throw IOException("INVALID_ARGUMENT")
+                if (reqId.isNotEmpty() && !REQUEST_ID.matches(reqId)) throw IOException("INVALID_ARGUMENT")
+                out.put("requestId", reqId)
             }
             return out
         }
@@ -87,7 +104,7 @@ internal object TakuServiceRequest {
         if (input.has("body") && !input.isNull("body")) {
             val body = input.get("body")
             if (body !is JSONObject && body !is JSONArray && body !is String) throw IOException("INVALID_ARGUMENT")
-            if (body.toString().length > 32_000) throw IOException("PAYLOAD_TOO_LARGE")
+            if (body.toString().toByteArray(Charsets.UTF_8).size > MAX_JSON_BODY_BYTES) throw IOException("PAYLOAD_TOO_LARGE")
             out.put("body", body)
         }
         if (input.has("fields")) {

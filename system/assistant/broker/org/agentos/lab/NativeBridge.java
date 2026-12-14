@@ -231,8 +231,9 @@ final class NativeBridge {
    case "takuAccount":answer=TakuProxyRelay.control(input);break;
    // Only a card the user confirmed (connectorConfirmed) vouches for a change; no caller of this socket can.
    case "connectors":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");input.remove("confirmed");answer=Connectors.shared().control(input);break;
-   // Only a card the user confirmed via trusted UI (serviceConfirmed) vouches for a billable call; no socket caller can.
-   case "takuService":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");input.remove("confirmed");input.remove("pin");input.remove("stageId");answer=TakuServices.shared().control(input);break;
+   // Broker-owned Taku Proxy services: only org.agentos.assistant (taku_system_app) acting for an
+   // external root/shell OpenAccess caller can mint the one-time openAccessVoucher via taku-account-token.
+   case "takuService":answer=handleTakuServiceSocket(uid,input);break;
    case "ui":answer=SystemAi.ui(input);break;
    case "matter":answer=MatterBridge.control(input);break;
    case "matterAudio":answer=AudioBridge.control(input);break;
@@ -284,6 +285,7 @@ final class NativeBridge {
     if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
     if(cause instanceof Connectors.Failure connector)error.put("code",connector.code);
     if(cause instanceof TakuServices.Failure serviceFailure)error.put("code",serviceFailure.code);
+    if(cause instanceof SecurityException && "PERMISSION_DENIED".equals(cause.getMessage()))error.put("code","PERMISSION_DENIED");
     if(cause instanceof IOException && "UI_CONFIRMATION_REQUIRED".equals(cause.getMessage()))error.put("code","UI_CONFIRMATION_REQUIRED");
     if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
             && "rate_limited".equals(ai.code))error.put("code",ai.code);
@@ -730,6 +732,23 @@ final class NativeBridge {
   if (!stageId.isEmpty()) TakuServices.shared().releaseStage(stageId);
  }
 
+ static JSONObject handleTakuServiceSocket(int uid, JSONObject input) throws Exception {
+  if (uid != 0 && uid != 1000) throw new SecurityException("PERMISSION_DENIED");
+  input.remove("confirmed");
+  input.remove("pin");
+  input.remove("stageId");
+  String svcAction = input.optString("action").trim();
+  String oaKey = input.optString("openAccessKey", "");
+  String oaVoucher = input.optString("openAccessVoucher", "");
+  input.remove("openAccessKey");
+  input.remove("openAccessVoucher");
+  if (oaKey.isEmpty() || svcAction.isEmpty()
+      || !uiVoucherVerifier.consume(oaKey, "open-access", "", "takuService:" + svcAction, oaVoucher)) {
+   throw new SecurityException("PERMISSION_DENIED");
+  }
+  return TakuServices.shared().control(input);
+ }
+
  /**
   * A taku_service call (caller holds the lock). Runs off-lock on a tracked worker thread; billable
   * calls (and disk-writing calls in ask mode) present a native confirmation card pinning exact
@@ -742,20 +761,30 @@ final class NativeBridge {
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   java.util.function.BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
   serviceWorker(server,id,params,()->{
+   if("readOnly".equals(mode)&&!"list_receipts".equals(name)&&Connectors.shared().usedIn(threadId)){
+    return PhoneNativeTools.failure("This read-only conversation has read from a connected app, so it cannot call an external service");
+   }
    if(name.equals("call")){
-    if("readOnly".equals(mode)&&Connectors.shared().usedIn(threadId)){
-     return PhoneNativeTools.failure("This read-only conversation has read from a connected app, so it cannot call an external service");
-    }
     JSONObject callControl=TakuServiceTools.toCallControl(input);
-    TakuServices.PreparedCall prepared=TakuServices.shared().prepareCall(callControl,true,cancelled);
-    boolean handedOffToCard=false;
-    try{
-     String refusal=TakuServiceTools.refusal(mode,prepared);
-     if(refusal!=null)return PhoneNativeTools.failure(refusal);
-     if(TakuServiceTools.requiresConfirmation(mode,prepared)){
+    TakuServices.CallIntent intent=TakuServices.inspectIntent(callControl);
+    String preRefusal=TakuServiceTools.refusal(mode,intent);
+    if(preRefusal!=null)return PhoneNativeTools.failure(preRefusal);
+    if(TakuServiceTools.requiresConfirmation(mode,intent)){
+     try(CleanupWork.Held held=lock()){
+      if(!phoneTurnActive(params))return null;
+      if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
+     }
+     TakuServices.PreparedCall prepared=TakuServices.shared().prepareCall(callControl,true,cancelled);
+     boolean handedOffToCard=false;
+     try{
+      String refusal=TakuServiceTools.refusal(mode,prepared);
+      if(refusal!=null)return PhoneNativeTools.failure(refusal);
       JSONObject card=PhoneConfirmation.validate(TakuServiceTools.card(prepared));
       try(CleanupWork.Held held=lock()){
        if(!phoneTurnActive(params))return null;
+       String liveMode=phonePermissions.getOrDefault(threadId,"full");
+       String liveRefusal=TakuServiceTools.refusal(liveMode,prepared);
+       if(liveRefusal!=null)return PhoneNativeTools.failure(liveRefusal);
        if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
        JSONObject serviceSnapshot=new JSONObject()
          .put("call",callControl)
@@ -768,9 +797,9 @@ final class NativeBridge {
        handedOffToCard=true;
       }
       return null;
+     }finally{
+      if(!handedOffToCard&&!prepared.stageId.isEmpty())TakuServices.shared().releaseStage(prepared.stageId);
      }
-    }finally{
-     if(!handedOffToCard&&!prepared.stageId.isEmpty())TakuServices.shared().releaseStage(prepared.stageId);
     }
    }
    try(CleanupWork.Held held=lock()){if(!phoneTurnActive(params))return null;}

@@ -5,7 +5,7 @@ description: Generate 3D models (GLB / PBR meshes) from text prompts or phone ph
 
 # Hyper3D Rodin v2 on Taku
 
-Use the built-in `taku_service` tools (`list_services`, `read_docs`, `call`) to run Hyper3D Rodin v2 through `https://worker.taku.ai/service/hyper3d/*` with the user's signed-in Taku account. Never ask for or store a Hyper3D API key on the device.
+Use the built-in `taku_service` tools (`list_services`, `read_docs`, `list_receipts`, `call`) to run Hyper3D Rodin v2 through `https://worker.taku.ai/service/hyper3d/*` with the user's signed-in Taku account. Never ask for or store a Hyper3D API key on the device.
 
 Threads retain the dynamic tools they received at creation. If an older resumed conversation does not expose `taku_service`, ask the user to start a new conversation rather than trying to call Hyper3D directly.
 
@@ -74,8 +74,9 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 
 ## Error handling and safety
 
-- `OUTCOME_UNKNOWN`: A paid request was transmitted and failed with a timeout, dropped socket, or 5xx before a clear reply arrived. **Never auto-retry `/rodin`.** Report the `requestId` and tell the user to verify credit usage before trying again.
-- `REQUEST_CONFLICT`: The gateway reported HTTP 409 for an existing or in-flight `requestId`; do not resubmit unchanged.
+- `OUTCOME_UNKNOWN`: A paid request was transmitted and failed with a timeout, dropped socket, or 5xx before a clear reply arrived. **Never auto-retry `/rodin`.** Call `taku_service.list_receipts` with `request_id` (or report the `requestId`) and tell the user to verify credit usage before trying again.
+- `PAID_SAVE_FAILED`: A paid request succeeded upstream (HTTP 2xx) and charged credits, but reading or saving the response locally failed. **Never resubmit the paid request.** Check `taku_service.list_receipts` and report the `requestId`.
+- `REQUEST_CONFLICT`: The gateway reported an HTTP 409 idempotency conflict for an existing or in-flight `requestId`; do not resubmit unchanged. (`CONFLICT` is a non-idempotency business HTTP 409, such as an upstream asset not yet ready.)
 - `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Taku AI settings.
 - `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits (108 credits required for `Gen-2.5-High`). Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.

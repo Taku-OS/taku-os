@@ -21,7 +21,12 @@ public final class UiConfirmationVouchers {
     private static final long TTL_NANOS = TimeUnit.SECONDS.toNanos(60);
     private static final int MAX_LIVE = 64;
     private static final SecureRandom RNG = new SecureRandom();
-    private static final LinkedHashMap<String, Entry> LIVE = new LinkedHashMap<>();
+    private static final LinkedHashMap<String, Entry> LIVE_UI = new LinkedHashMap<>();
+    private static final LinkedHashMap<String, Entry> LIVE_OPEN_ACCESS = new LinkedHashMap<>();
+
+    private static LinkedHashMap<String, Entry> bucketFor(String threadId) {
+        return "open-access".equals(threadId) ? LIVE_OPEN_ACCESS : LIVE_UI;
+    }
 
     private static final class Entry {
         final String threadId;
@@ -46,17 +51,18 @@ public final class UiConfirmationVouchers {
             throw new IllegalArgumentException("key and decision required");
         }
         long now = System.nanoTime();
-        pruneExpired(now);
+        LinkedHashMap<String, Entry> bucket = bucketFor(threadId);
+        pruneExpired(bucket, now);
         byte[] raw = new byte[32];
         RNG.nextBytes(raw);
         String token = toHex(raw);
-        while (LIVE.size() >= MAX_LIVE) {
-            Iterator<String> oldest = LIVE.keySet().iterator();
+        while (bucket.size() >= MAX_LIVE) {
+            Iterator<String> oldest = bucket.keySet().iterator();
             if (!oldest.hasNext()) break;
             oldest.next();
             oldest.remove();
         }
-        LIVE.put(key, new Entry(
+        bucket.put(key, new Entry(
                 threadId == null ? "" : threadId,
                 turnId == null ? "" : turnId,
                 decision,
@@ -68,12 +74,13 @@ public final class UiConfirmationVouchers {
     public static synchronized boolean consume(
             String key, String threadId, String turnId, String decision, String voucher) {
         long now = System.nanoTime();
-        pruneExpired(now);
+        LinkedHashMap<String, Entry> bucket = bucketFor(threadId);
+        pruneExpired(bucket, now);
         if (key == null || key.isEmpty() || decision == null || decision.isEmpty()
                 || voucher == null || voucher.isEmpty()) {
             return false;
         }
-        Entry entry = LIVE.get(key);
+        Entry entry = bucket.get(key);
         if (entry == null) return false;
         String t = threadId == null ? "" : threadId;
         String turn = turnId == null ? "" : turnId;
@@ -84,12 +91,12 @@ public final class UiConfirmationVouchers {
         if (!MessageDigest.isEqual(entry.tokenUtf8, supplied)) {
             return false;
         }
-        LIVE.remove(key);
+        bucket.remove(key);
         return true;
     }
 
-    private static void pruneExpired(long now) {
-        Iterator<Map.Entry<String, Entry>> it = LIVE.entrySet().iterator();
+    private static void pruneExpired(LinkedHashMap<String, Entry> bucket, long now) {
+        Iterator<Map.Entry<String, Entry>> it = bucket.entrySet().iterator();
         while (it.hasNext()) {
             if (it.next().getValue().expiresAtNanos <= now) it.remove();
         }

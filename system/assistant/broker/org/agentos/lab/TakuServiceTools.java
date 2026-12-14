@@ -1,9 +1,9 @@
 package org.agentos.lab;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,15 +16,24 @@ import org.json.JSONObject;
  *
  * <p>Discovery ({@code list_services}, {@code read_docs}) and read-only free endpoints
  * ({@code hyper3d POST /status}) run directly. Billable calls always show a native
- * {@link PhoneConfirmation} card displaying every executed parameter and staged file source/hash
- * in full, and refuse with {@code TOO_LARGE_TO_CONFIRM} rather than hiding any argument.
- * Disk-writing free endpoints ({@code hyper3d POST /download}) are refused in {@code readOnly}
- * mode and confirmed in {@code ask} mode.
+ * {@link PhoneConfirmation} card displaying every executed parameter (preserving raw key names,
+ * parameter sources, and empty values) and staged file source/hash in full, refusing with
+ * {@code TOO_LARGE_TO_CONFIRM} rather than hiding any argument.
  */
 final class TakuServiceTools {
     static final String NAMESPACE = "taku_service";
     private static final int CARD_FIELDS = 8;
     private static final int FIELD_CHARS = 500;
+
+    private static final class CardEntry {
+        final String key;
+        final String value;
+
+        CardEntry(String key, String value) {
+            this.key = key;
+            this.value = value;
+        }
+    }
 
     private TakuServiceTools() {}
 
@@ -40,13 +49,18 @@ final class TakuServiceTools {
                 new JSONObject()
                         .put("service", new JSONObject().put("type", "string").put("maxLength", 64)
                                 .put("description", "Service id from list_services (e.g. hyper3d), or empty string for index"))));
+        tools.put(tool("list_receipts",
+                "List recent paid Taku Proxy service call receipts recorded locally by the broker for the signed-in account (requestId, service, path, state, httpStatus, taskUuid, saved). Use after OUTCOME_UNKNOWN or PAID_SAVE_FAILED before considering another paid call. Free, local only.",
+                new JSONObject()
+                        .put("request_id", new JSONObject().put("type", "string").put("maxLength", 240)
+                                .put("description", "Optional X-Request-Id filter, or empty string for all recent receipts"))));
         tools.put(tool("call",
                 "Call an endpoint on https://worker.taku.ai/service/<service><path> using the phone owner's Taku account. "
                         + "Read docs first. Free read endpoints (hyper3d /status) run immediately; hyper3d /download requires save_dir and downloads artifacts directly to disk without exposing signed URLs; "
                         + "billable endpoints (such as hyper3d /rodin, 108 credits) show a native confirmation card with every executed argument in full and run only after the user taps Confirm. "
-                        + "Pass either json_body (max 32,000 chars) OR fields_json/files_json (for multipart/form-data uploads from allowed phone paths). "
+                        + "Pass either json_body (max 32 KiB UTF-8) OR fields_json/files_json (for multipart/form-data uploads from allowed phone paths). "
                         + "Pass save_dir to save artifact manifests or raw binary responses directly into an allowed workspace directory. "
-                        + "Never retry a billable call after OUTCOME_UNKNOWN without checking status first.",
+                        + "Never retry a billable call after OUTCOME_UNKNOWN or PAID_SAVE_FAILED without checking status/receipts first.",
                 new JSONObject()
                         .put("service", new JSONObject().put("type", "string").put("maxLength", 64)
                                 .put("description", "Service id, e.g. hyper3d"))
@@ -54,8 +68,8 @@ final class TakuServiceTools {
                                 .put("description", "HTTP method: POST or GET"))
                         .put("path", new JSONObject().put("type", "string").put("maxLength", 200)
                                 .put("description", "Endpoint path starting with /, e.g. /rodin, /status, /download"))
-                        .put("json_body", new JSONObject().put("type", "string").put("maxLength", 32000)
-                                .put("description", "JSON object string for application/json calls, or empty string when using multipart/GET"))
+                        .put("json_body", new JSONObject().put("type", "string").put("maxLength", 32768)
+                                .put("description", "JSON object string (max 32 KiB UTF-8) for application/json calls, or empty string when using multipart/GET"))
                         .put("fields_json", new JSONObject().put("type", "string").put("maxLength", 16000)
                                 .put("description", "JSON object of multipart form fields (e.g. {\"tier\":\"Gen-2.5-High\",\"prompt\":\"...\"}), or empty string"))
                         .put("files_json", new JSONObject().put("type", "string").put("maxLength", 8000)
@@ -96,7 +110,7 @@ final class TakuServiceTools {
                 || tool.startsWith(NAMESPACE + "__");
     }
 
-    /** {@code list_services}, {@code read_docs}, or {@code call}; empty for anything else. */
+    /** {@code list_services}, {@code read_docs}, {@code list_receipts}, or {@code call}; empty for anything else. */
     static String name(JSONObject call) {
         String tool = call.optString("tool");
         if (tool.startsWith(NAMESPACE + ".") || tool.startsWith(NAMESPACE + "/")) {
@@ -106,7 +120,8 @@ final class TakuServiceTools {
         } else if (!NAMESPACE.equals(call.optString("namespace"))) {
             return "";
         }
-        return "list_services".equals(tool) || "read_docs".equals(tool) || "call".equals(tool) ? tool : "";
+        return "list_services".equals(tool) || "read_docs".equals(tool)
+                || "list_receipts".equals(tool) || "call".equals(tool) ? tool : "";
     }
 
     /** Converts flat model tool arguments into the structured broker control input for {@code call}. */
@@ -120,6 +135,9 @@ final class TakuServiceTools {
 
         String jsonBody = input.optString("json_body", "").trim();
         if (!jsonBody.isEmpty()) {
+            if (jsonBody.getBytes(StandardCharsets.UTF_8).length > TakuServices.MAX_JSON_BODY_BYTES) {
+                throw new TakuServices.Failure("PAYLOAD_TOO_LARGE", "json_body exceeds 32 KiB UTF-8 limit");
+            }
             out.put("body", parseJsonValue(jsonBody, "json_body"));
         }
         String fieldsJson = input.optString("fields_json", "").trim();
@@ -161,6 +179,10 @@ final class TakuServiceTools {
                 return services.control(new JSONObject()
                         .put("action", "docs")
                         .put("service", input.optString("service", "")), cancelled);
+            case "list_receipts":
+                return services.control(new JSONObject()
+                        .put("action", "receipts")
+                        .put("requestId", input.optString("request_id", "")), cancelled);
             case "call":
                 JSONObject call = toCallControl(input);
                 if (confirmed) {
@@ -173,16 +195,29 @@ final class TakuServiceTools {
         }
     }
 
+    static String refusal(String mode, TakuServices.CallIntent intent) {
+        return refusal(mode, intent.free, intent.writesDisk, intent.uploadsFiles, intent.service, intent.path);
+    }
+
     static String refusal(String mode, TakuServices.PreparedCall call) {
+        return refusal(mode, call.free, call.writesDisk, call.uploadsFiles, call.service, call.path);
+    }
+
+    static String refusal(String mode, boolean free, boolean writesDisk, boolean uploadsFiles, String service, String path) {
         if ("readOnly".equals(mode)) {
-            if (!call.free) {
-                return "This conversation is read-only; billable call /service/" + call.service + call.path + " was blocked. Nothing was charged";
+            if (!free) {
+                return "This conversation is read-only; billable call /service/" + service + path + " was blocked. Nothing was charged";
             }
-            if (call.writesDisk || call.uploadsFiles) {
-                return "This conversation is read-only; service call /service/" + call.service + call.path + " writes or uploads files and was blocked";
+            if (writesDisk || uploadsFiles) {
+                return "This conversation is read-only; service call /service/" + service + path + " writes or uploads files and was blocked";
             }
         }
         return null;
+    }
+
+    static boolean requiresConfirmation(String mode, TakuServices.CallIntent intent) {
+        if (!intent.free) return true;
+        return "ask".equals(mode) && (intent.writesDisk || intent.uploadsFiles);
     }
 
     static boolean requiresConfirmation(String mode, TakuServices.PreparedCall call) {
@@ -191,33 +226,24 @@ final class TakuServiceTools {
     }
 
     /**
-     * Builds the native confirmation card showing every executed parameter in full.
-     *
-     * <p>Reserves 2 rows for {@code Estimated cost} and {@code Endpoint}, then displays all query
-     * parameters, body/multipart fields, staged file source paths + digests, and {@code saveDir}
-     * using multi-field continuation. Refuses with {@code TOO_LARGE_TO_CONFIRM} rather than hiding
-     * or truncating any executed parameter.
+     * Builds the native confirmation card showing every executed parameter in full without losing
+     * duplicate formatted keys, query/field collisions, long parameter names, or empty values.
      */
     static JSONObject card(TakuServices.PreparedCall call) throws Exception {
         String title = cap(clean("Run " + call.service + " " + call.path), 120);
         String acct = clean(call.accountLabel).isEmpty() ? "" : " (" + cap(clean(call.accountLabel), 100) + ")";
         String summary = cap(clean("Taku will call /service/" + call.service + call.path + " on your Taku account" + acct + "."), 300);
 
-        LinkedHashMap<String, String> details = new LinkedHashMap<>();
-        if (!call.query.isEmpty()) {
-            JSONObject q = new JSONObject();
-            for (Map.Entry<String, String> entry : call.query.entrySet()) {
-                q.put(entry.getKey(), entry.getValue());
-            }
-            details.put("Query", clean(q.toString()));
+        // Ordered list preserving exact parameter source + raw key name + empty/whitespace values.
+        List<CardEntry> entries = new ArrayList<>();
+        for (Map.Entry<String, String> entry : call.query.entrySet()) {
+            entries.add(new CardEntry("Query." + clean(entry.getKey()), displayValue(entry.getValue())));
         }
-        if (!call.fields.isEmpty()) {
-            for (Map.Entry<String, String> entry : call.fields.entrySet()) {
-                String val = clean(entry.getValue());
-                if (!val.isEmpty()) details.put(label(entry.getKey()), val);
-            }
-        } else if (call.jsonBody != null && !call.jsonBody.isEmpty()) {
-            details.put("Body", clean(call.jsonBody));
+        for (Map.Entry<String, String> entry : call.fields.entrySet()) {
+            entries.add(new CardEntry("Field." + clean(entry.getKey()), displayValue(entry.getValue())));
+        }
+        if (call.jsonBody != null && !call.jsonBody.isEmpty()) {
+            entries.add(new CardEntry("Body", displayValue(call.jsonBody)));
         }
         if (!call.files.isEmpty()) {
             StringBuilder filesDesc = new StringBuilder();
@@ -231,10 +257,10 @@ final class TakuServiceTools {
                         .append(" (").append(clean(f.contentType)).append(", ")
                         .append(formatBytes(f.length)).append(", sha256:").append(shortHash).append(")");
             }
-            details.put("Files", filesDesc.toString());
+            entries.add(new CardEntry("Files", filesDesc.toString()));
         }
         if (call.saveDir != null) {
-            details.put("Save to", clean(call.saveDir.displayPath));
+            entries.add(new CardEntry("Save to", clean(call.saveDir.displayPath)));
         }
 
         List<JSONObject> headerRows = new ArrayList<>();
@@ -242,25 +268,25 @@ final class TakuServiceTools {
         headerRows.add(row("Endpoint", clean(call.method + " /service/" + call.service + call.path), "fact"));
         int capacity = CARD_FIELDS - headerRows.size();
 
-        List<String> keys = new ArrayList<>(details.keySet());
         long totalChars = 0;
-        for (String k : keys) totalChars += details.get(k).length();
+        for (CardEntry e : entries) totalChars += e.value.length();
 
         List<JSONObject> detailRows = null;
-        if (keys.isEmpty()) {
+        if (entries.isEmpty()) {
             detailRows = Collections.emptyList();
         } else if (totalChars <= (long) capacity * FIELD_CHARS) {
-            for (int own = keys.size(); own >= 0 && detailRows == null; own--) {
+            for (int own = entries.size(); own >= 0 && detailRows == null; own--) {
                 List<JSONObject> attempt = new ArrayList<>();
                 for (int i = 0; i < own; i++) {
-                    String k = keys.get(i);
-                    addContinuationFields(attempt, k, details.get(k));
+                    CardEntry e = entries.get(i);
+                    addContinuationFields(attempt, e.key, e.value);
                 }
-                if (own < keys.size()) {
-                    JSONObject rest = new JSONObject();
-                    for (int i = own; i < keys.size(); i++) {
-                        String k = keys.get(i);
-                        rest.put(k, details.get(k));
+                if (own < entries.size()) {
+                    // Use an ordered JSONArray so duplicate or colliding keys are never overwritten.
+                    JSONArray rest = new JSONArray();
+                    for (int i = own; i < entries.size(); i++) {
+                        CardEntry e = entries.get(i);
+                        rest.put(new JSONObject().put("param", e.key).put("value", e.value));
                     }
                     addContinuationFields(attempt, "Other details", clean(rest.toString()));
                 }
@@ -284,13 +310,27 @@ final class TakuServiceTools {
                 .put("confirmLabel", "Confirm");
     }
 
+    private static String displayValue(String raw) {
+        if (raw == null || raw.isEmpty()) return "(empty)";
+        String cleaned = clean(raw);
+        return cleaned.isEmpty() ? "(whitespace, " + raw.length() + " chars)" : cleaned;
+    }
+
     private static void addContinuationFields(List<JSONObject> rows, String label, String text) throws Exception {
-        String name = cap(clean(label).isEmpty() ? "Value" : clean(label), 70);
-        for (int start = 0, part = 1; start < text.length(); part++) {
-            int end = Math.min(start + FIELD_CHARS, text.length());
-            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
-            String partLabel = part == 1 ? name : cap(name, 62) + " (" + part + ")";
-            rows.add(row(partLabel, text.substring(start, end), "fact"));
+        String rawLabel = clean(label).isEmpty() ? "Value" : clean(label);
+        String name = rawLabel;
+        String body = text;
+        // Preserve full raw parameter names when they would otherwise exceed the 62-char continuation label budget.
+        if (rawLabel.length() > 62) {
+            name = rawLabel.startsWith("Query.") ? "Query parameter"
+                    : rawLabel.startsWith("Field.") ? "Form field" : "Parameter";
+            body = rawLabel + " = " + text;
+        }
+        for (int start = 0, part = 1; start < body.length(); part++) {
+            int end = Math.min(start + FIELD_CHARS, body.length());
+            if (end < body.length() && Character.isHighSurrogate(body.charAt(end - 1))) end--;
+            String partLabel = part == 1 ? name : name + " (" + part + ")";
+            rows.add(row(partLabel, body.substring(start, end), "fact"));
             start = end;
         }
     }
@@ -321,11 +361,6 @@ final class TakuServiceTools {
     private static JSONObject row(String label, String value, String style) throws Exception {
         String safeVal = value == null || value.isBlank() ? "(empty)" : value;
         return new JSONObject().put("label", label).put("value", safeVal).put("style", style);
-    }
-
-    private static String label(String key) {
-        String words = key.replaceAll("([a-z0-9])([A-Z])", "$1 $2").replace('_', ' ').trim().toLowerCase(Locale.ROOT);
-        return words.isEmpty() ? key : words.substring(0, 1).toUpperCase(Locale.ROOT) + words.substring(1);
     }
 
     private static Object parseJsonValue(String raw, String name) throws TakuServices.Failure {

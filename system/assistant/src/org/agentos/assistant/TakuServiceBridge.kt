@@ -2,12 +2,17 @@ package org.agentos.assistant
 
 import android.content.Context
 import java.io.IOException
+import java.util.UUID
 import org.json.JSONObject
 
 /**
- * Trusted OpenAccess bridge into the broker's `TakuServices` gateway client.
- * Ensures the Taku account token socket is running before forwarding to `taku_broker`
- * and propagates a bounded end-to-end deadline shorter than the IPC socket timeout.
+ * External root/shell OpenAccess bridge into the broker's `TakuServices` gateway client.
+ *
+ * `taku_agent_worker` (running as `SYSTEM_UID`) is rejected here so on-device Agent turns must
+ * invoke the conversation's `taku_service` dynamic tools where `readOnly`, `ask`, connector-use
+ * isolation, and turn-lifecycle fences apply. Allowed root/shell CLI callers receive a one-time
+ * voucher minted in `org.agentos.assistant` (`taku_system_app`) and verified by `taku_broker` over
+ * the SELinux-protected `taku-account-token` socket.
  */
 internal object TakuServiceBridge {
     private const val CALL_DEADLINE_MS = 150_000
@@ -16,10 +21,17 @@ internal object TakuServiceBridge {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun execute(context: Context, operation: String, input: JSONObject): JSONObject {
+    fun execute(context: Context, operation: String, input: JSONObject, callerUid: Int): JSONObject {
+        if (!TakuServiceRequest.isAllowedOpenAccessCaller(callerUid)) {
+            throw IOException("PERMISSION_DENIED")
+        }
         val request = TakuServiceRequest.request(operation, input)
+        TakuAccountTokenServer.ensureStarted(context)
+        val voucherKey = "oa:" + UUID.randomUUID().toString()
+        val voucher = UiConfirmationVouchers.issue(voucherKey, "open-access", "", "takuService:$operation")
+        request.put("openAccessKey", voucherKey)
+        request.put("openAccessVoucher", voucher)
         if (operation == "call") {
-            TakuAccountTokenServer.ensureStarted(context)
             request.put("deadlineMs", CALL_DEADLINE_MS)
         }
         val timeoutMs = if (operation == "call") CALL_IPC_TIMEOUT_MS else META_IPC_TIMEOUT_MS
