@@ -134,10 +134,13 @@ final class ModelConnection {
                 if (!token.matches("[a-f0-9]{64}")) throw new IOException("The Magpie management endpoint is not ready");
                 // Only the UID-scoped memory socket returns this URL; never queue/project it.
                 return new JSONObject().put("url", "http://127.0.0.1:3430/?k=" + token);
+            case "selectCodex":
             case "select":
                 if (busy()) throw new IOException("Tasks are still running or queued. Switch model connections after they finish.");
                 String mode = params.getString("mode"), model = params.optString("model");
-                if (!ModelConnectionFile.MODES.contains(mode)) throw new IOException("Unknown model connection");
+                boolean codexOnly = "selectCodex".equals(params.optString("action"));
+                if (!ModelConnectionFile.MODES.contains(mode) || codexOnly && !ModelConnectionFile.CODEX_ROUTES.contains(mode))
+                    throw new IOException("Unknown model connection");
                 if (ModelConnectionFile.direct(mode)) {
                     // Direct engines leave the Codex connection and Magpie scene alone.
                     if (mode.equals(ModelConnectionFile.CLAUDE)) ClaudeCode.requireReady();
@@ -156,9 +159,13 @@ final class ModelConnection {
                         found |= model.equals(models.getJSONObject(i).getString("id"));
                     if (!found) throw new IOException("Add a model service first, then select a model or routing group from the catalog.");
                 } else model = "";
-                if(mode.equals("magpie")) model=MagpieSettings.bindModel("assistant",model,true);
-                JSONObject next = new JSONObject().put("mode", mode).put("model", model);
-                write(new JSONObject().put("mode",mode));
+                JSONObject prior = codexOnly ? settings() : null;
+                boolean retainDefault = prior != null && ModelConnectionFile.direct(prior.getString("mode"));
+                JSONObject record = retainDefault ? ModelConnectionFile.next(prior.getString("mode"), prior.getString("model"), mode)
+                        : new JSONObject().put("mode",mode);
+                if (mode.equals("magpie")) model=MagpieSettings.bindModel("assistant",model,true,()->write(record));
+                else write(record);
+                JSONObject next = retainDefault ? record : new JSONObject().put("mode",mode).put("model",model);
                 if (CodexAppServer.shared != null) { CodexAppServer.shared.close(); CodexAppServer.shared = null; }
                 AgentAccount.refreshRequested = true;
                 return next;

@@ -85,6 +85,23 @@ The script reads current models, app permissions, input-method settings, Memory 
 
 After formal ROM installation and a full reboot, run `cold-check.py` with this `before.json`, the actual new build number, and the image's `system-ai-rom.json`. Only after that passes, run `tests/cold-ui.py` and the input method's real-model UI regression. Supplementary APK installs, temporary runtime mounts, or manually started services cannot establish successful cold-start acceptance.
 
+## Codex connections
+
+Open **Taku AI → Chat engines → Codex connection**. This full-screen page offers:
+
+- **Official account** uses the existing ChatGPT sign-in flow.
+- **Official API key** uses OpenAI at `https://api.openai.com/v1` through the on-device gateway.
+- **Custom API** accepts an HTTPS API root without credentials, query, fragment or method
+  suffix. Select Chat Completions or Responses. Leave the model ID blank to discover models,
+  or enter the upstream ID explicitly for services without a catalog.
+
+The native secret field submits the key directly to the trusted assistant. Saving a service
+leaves the active connection intact. Choose a model and confirm to switch all Codex chats.
+The selection keeps AGY and Claude threads and a direct new-chat default unchanged.
+Account login requires Codex as the default. Advanced management opens the local console
+for providers, key management and routing groups. Catalog visibility is not an inference test.
+A custom operator receives model requests including the context needed for the turn.
+
 ## Switching chat engines
 
 In the sidebar of the chat or task you want to change, open Settings → Taku AI → **Chat engines**.

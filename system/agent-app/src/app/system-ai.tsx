@@ -52,6 +52,7 @@ import { useTakuFonts } from "../theme/useTakuFonts";
 import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, defaultEngine, defaultSelection, engineName, isDirect, type ChatEngineBinding, type AssistantConnection } from "../model/assistantConnection";
 import { colors } from "../theme";
 import { currentSelection, settingsChat, switchRequest, type EngineScope } from "../model/engineSettings";
+import { CodexConnections } from "../settings/CodexConnections";
 import { EnginePicker, readEngineChoices } from "../settings/EnginePicker";
 
 type Model = {
@@ -356,12 +357,13 @@ function engineSummary(mode: string | undefined, zh: boolean, binding?: ChatEngi
   return zh ? "当前 " + current + " · 默认 " + name : "This chat · " + current + "    Default · " + name;
 }
 
-function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, onManagement, onSelectJev, onOpenAccounts, assistantMode }: {
+function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, onManagement, onSelectJev, onOpenAccounts, onOpenCodex, assistantMode }: {
   section: Section;
   chatKey?: string;
   /** The default connection; Gemini (direct) hides Codex and Magpie status. */
   assistantMode?: string;
   onOpenAccounts?: () => void;
+  onOpenCodex?: () => void;
   palette: Palette;
   accountText: AccountText;
   onUpdated: () => void;
@@ -487,7 +489,7 @@ function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, 
       {scope === "chat" && !current ?
         <Label color={palette.sub} size={14}>{zh ? "暂时无法读取这条对话的引擎，请刷新。" : "Cannot read the engine for this chat. Refresh to retry."}</Label> :
         <EnginePicker connection={connection} selected={scope === "chat" ? current?.runtime : defaultEngine(connection.mode)}
-          zh={zh} palette={palette} busy={busy || !!error} openAccounts={() => onOpenAccounts?.()} onChoose={(engine, name) => {
+          zh={zh} palette={palette} busy={busy || !!error} openAccounts={() => onOpenAccounts?.()} openCodex={() => onOpenCodex?.()} onChoose={(engine, name) => {
             if (scope === "default") {
               const selection = defaultSelection(engine, connection);
               if (!selection) { setShowModels(true); return; }
@@ -504,6 +506,8 @@ function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, 
                 else if (active.current) setOperationError(zh ? "对话已变更，请重新打开设置。" : "The chat changed. Reopen settings.");
               }}]);
           }} />}
+      <Row palette={palette} title={zh ? "Codex 连接" : "Codex connection"}
+        sub={zh ? "官方账号、官方 API Key 或自定义 API" : "Official account, OpenAI key or custom API"} onPress={() => onOpenCodex?.()} />
       {scope === "chat" ?
         <Row palette={palette} title={zh ? "账号与模型服务" : "Accounts and model services"} onPress={() => onOpenAccounts?.()} /> : <>
       <Row palette={palette} title={zh ? "模型与连接设置" : "Models and connections"}
@@ -576,7 +580,7 @@ export default function SystemAiScreen() {
   const chatKey = typeof params.chatKey === "string" ? params.chatKey : undefined;
   const [binding, setBinding] = useState<ChatEngineBinding>();
   const section = typeof params.section === "string" && Object.hasOwn(sectionTitles, params.section) ? params.section as Section : null;
-  const setSection = useCallback((next: Section | "routing" | null) => router.setParams({ section: next ?? "" }), [router]);
+  const setSection = useCallback((next: Section | "routing" | "codex" | null) => router.setParams({ section: next ?? "" }), [router]);
   const [fonts, fontError] = useTakuFonts();
   const insets = useSafeAreaInsets();
   const palette = useColorScheme() === "dark" ? dark : light;
@@ -595,6 +599,7 @@ export default function SystemAiScreen() {
   const sheetSection = accountPage ? null : section;
   // Hand-edited model groups and scene bindings are a page of this screen too.
   const routingPage = params.section === "routing";
+  const codexPage = params.section === "codex";
   useEffect(() => {
     if (section || routingPage) return;
     let active = true;
@@ -604,7 +609,7 @@ export default function SystemAiScreen() {
     return () => { active = false; };
   }, [chatKey, section, routingPage]);
   const routingText = routingTextFor(language);
-  const subPage = accountPage || routingPage;
+  const subPage = accountPage || routingPage || codexPage;
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
@@ -780,6 +785,7 @@ export default function SystemAiScreen() {
         setScene(null);
         return true;
       }
+      if (codexPage) { setSection("connection"); return true; }
       if (section || routingPage) {
         setSection(null);
         return true;
@@ -788,7 +794,7 @@ export default function SystemAiScreen() {
       return true;
     });
     return () => sub.remove();
-  }, [back, routingPage, scene, section, setSection]);
+  }, [back, codexPage, routingPage, scene, section, setSection]);
   if ((!fonts && !fontError) || (!data && !error))
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: palette.bg }]}>
@@ -822,7 +828,7 @@ export default function SystemAiScreen() {
       />
       <View style={styles.header}>
         <Pressable
-          onPress={subPage ? () => setSection(null) : back}
+          onPress={subPage ? () => setSection(codexPage ? "connection" : null) : back}
           accessibilityRole="button"
           accessibilityLabel={t("back")}
           style={styles.back}
@@ -830,10 +836,19 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {accountPage ? sectionTitles.account : routingPage ? routingText("title") : t("title")}
+          {codexPage ? (language === "zh" ? "Codex 连接" : "Codex connection") : accountPage ? sectionTitles.account : routingPage ? routingText("title") : t("title")}
         </Label>
       </View>
-      {accountPage ? (
+      {codexPage ? (
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
+              <CodexConnections palette={palette} zh={language === "zh"} t={accountText}
+                onChanged={() => void refresh()} onManage={() => void openManagement()} />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      ) : accountPage ? (
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
@@ -1154,7 +1169,7 @@ export default function SystemAiScreen() {
             </View>
             <ScrollView>
               {sheetSection ? <ManagementDetails key={sheetSection + (chatKey ?? "")} chatKey={chatKey} section={sheetSection} palette={palette} accountText={accountText} onUpdated={() => void refresh()}
-                assistantMode={data.assistantMode} onOpenAccounts={() => setSection("account")}
+                assistantMode={data.assistantMode} onOpenAccounts={() => setSection("account")} onOpenCodex={() => setSection("codex")}
                 onManagement={() => void openManagement()} onSelectJev={() => { setSection(null); setScene("jev"); }} /> : null}
             </ScrollView>
           </View>

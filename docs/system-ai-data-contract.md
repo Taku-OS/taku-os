@@ -19,10 +19,13 @@ its snapshot checks.
 
 Credentials, headers, tokens, URL userinfo and URL query parameters must never
 be put in Settings. The current `credentialRef` names a store private to the task service;
-there is **no supported general UI API yet** to create or update credentials.
-The UI must not invent one or expose values from `providers.json`. The existing
-legacy credential import is a narrowly scoped task service operation, not a
-general editor.
+only the trusted credential operations may write it. The Codex editor accepts a native
+secret field for the official OpenAI service or one explicit HTTPS Chat Completions
+or Responses endpoint. The private key is bound to the provider ID, protocol and endpoints.
+Changing destinations requires a new credential. Public settings contain only the
+credential reference, public service metadata and model IDs. The editor never receives
+credentials or the private `providers.json`. Model discovery checks a catalog only.
+Saving does not select a model or establish that inference will work.
 
 Scene bindings reference group IDs, and model group members use the model IDs
 returned by the actual Magpie catalog. A group can be absent or its models can

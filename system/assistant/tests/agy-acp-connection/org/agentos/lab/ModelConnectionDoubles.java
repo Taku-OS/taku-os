@@ -23,6 +23,11 @@ final class MagpieSettings {
     /** Settings.Global stand-in for the Magpie scene bindings. */
     static final Map<String, String> scenes = new HashMap<>();
     static final List<String> binds = new ArrayList<>();
+    interface Commit { void save() throws Exception; }
+    static String bindModel(String scene, String model, boolean replace, Commit commit) throws Exception {
+        String result = bindModel(scene, model, replace);
+        commit.save(); return result;
+    }
     static String bindModel(String scene, String model, boolean replace) { binds.add(scene + "=" + model); scenes.put(scene, "group/route-" + scene); return scenes.get(scene); }
     static String scene(String scene) { return scenes.getOrDefault(scene, ""); }
 }

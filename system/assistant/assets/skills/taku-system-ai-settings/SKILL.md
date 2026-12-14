@@ -42,6 +42,7 @@ every voice model is ready.
 | `readRuntime` | `threadId` | The chat engine, opaque revision, choices, AGY status, Claude Code adapter status and retained Codex connection. |
 | `selectRuntime` | `threadId`, `runtime`, `expectedRevision`, `shareHistory` | Select `codex`, `agy_acp` or `claude_acp` for one idle chat with explicit permission to share recent text. Returns the committed owner and revision. |
 | `readConnection` | None. | `{mode,model,models,running,message,version,agy,claude,codexModel}` from the current broker. Reconciles composer options with the selected connection. |
+| `selectCodexConnection` | `mode`, `model` | Trusted. Apply ChatGPT (`openai`, empty model) or an exact catalog ID (`magpie`) to all Codex conversations. Preserves an AGY or Claude default. |
 | `selectConnection` | `mode`, `model` | Default for new chats. `agy_acp` requires an offered AGY model. `openai` and `claude_acp` require an empty model. Claude Code must already be signed in. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
 | `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
 | `readLimits` | None. | `limits` and `usage` arrays of `{key,label,value}`. Each array projects supported limit or usage fields. An unavailable request has `limitsError` or `usageError` instead. |
@@ -85,7 +86,10 @@ and `updated_by`. Common scenes are `assistant`, `jev`, `memory.text`, `ime.visi
 Memory group. Select IDs from the actual catalog. Missing models remain visible
 as unavailable and are not silently replaced.
 
-Magpie management owns provider credentials and routing configuration. The Expo
+In Taku AI → Chat engines → Codex connection, the trusted credential operations
+`accounts/modelServices` and `accounts/saveModelService` list and add API services.
+See the open-access guide for their arguments and private descriptor contract.
+Magpie management owns advanced provider credentials and routing configuration. The Expo
 page opens it in TakuAgent's console screen, never in a browser. ChatGPT sign-in and OpenRouter keys are
 handled on the same Expo page, under `/system-ai?section=account`, through the
 `accounts/*` methods in the installed open-access guide. `manageSystemAi` does not

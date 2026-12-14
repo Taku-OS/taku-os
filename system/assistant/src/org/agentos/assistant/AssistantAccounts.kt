@@ -59,6 +59,20 @@ internal object AssistantAccounts {
         "accounts/cancel" -> { PanelProtocol.exact(input, emptySet()); cancel(); status(challenge) }
         "accounts/openMagpie" -> { PanelProtocol.exact(input, emptySet()); openMagpie(context); JSONObject().put("opened", true) }
         "accounts/keys" -> { PanelProtocol.exact(input, emptySet()); keys() }
+        "accounts/modelServices" -> {
+            PanelProtocol.exact(input, emptySet())
+            NativeClient.exchange(JSONObject().put("op", "byok").put("action", "modelServices"))
+        }
+        "accounts/saveModelService" -> {
+            PanelProtocol.exact(input, setOf("kind", "protocol", "baseUrl", "model", "key"))
+            val key = secret(input, "key", extras)
+            val command = JSONObject().put("op", "byok").put("action", "saveModelService")
+            for (field in listOf("kind", "baseUrl", "model", "protocol")) {
+                if (input.has(field)) command.put(field, input.opt(field) as? String ?: throw IOException("INVALID_ARGUMENT"))
+            }
+            try { NativeClient.exchange(command.put("key", key)) }
+            finally { command.remove("key") }
+        }
         "accounts/removeKey" -> { PanelProtocol.exact(input, setOf("id", "ref")); removeKey(input.getString("id"), input.getString("ref")) }
         "accounts/saveKey" -> {
             PanelProtocol.exact(input, setOf("id", "ref", "key"))

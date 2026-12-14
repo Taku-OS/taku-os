@@ -108,6 +108,13 @@ public final class ModelConnectionTest {
         try { ModelConnectionFile.next("claude_acp","untrusted"); throw new AssertionError("foreign model"); }
         catch (IOException invalid) { check("INVALID_ARGUMENT".equals(invalid.getMessage()),"no model override for Claude"); }
 
+        ModelConnection.control(new JSONObject().put("action","selectCodex").put("mode","openai"));
+        check(ModelConnection.mode().equals("claude_acp") && !ModelConnection.local(),"Codex account change preserves the Claude default");
+        ModelConnection.control(new JSONObject().put("action","select").put("mode","agy_acp").put("model","gemini-4-pro"));
+        ModelConnection.control(new JSONObject().put("action","selectCodex").put("mode","openai"));
+        check(ModelConnection.agyDefault() && ModelConnection.settings().getString("model").equals("gemini-4-pro"),"Codex route preserves AGY and its model");
+        try {ModelConnection.control(new JSONObject().put("action","selectCodex").put("mode","claude_acp")); throw new AssertionError("foreign runtime");}
+        catch (IOException expected) {check(ModelConnection.agyDefault(),"Codex-only route refuses ACP targets");}
         // File rules.
         try { ModelConnectionFile.next("agy_acp", "bad model!"); throw new AssertionError("invalid id"); }
         catch (IOException expected) { check(true, "invalid agy model id refused"); }

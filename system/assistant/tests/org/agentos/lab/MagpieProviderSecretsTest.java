@@ -18,6 +18,15 @@ public final class MagpieProviderSecretsTest {
   JSONObject bare=new JSONObject("{\"proxy\":\"user:bare-password@proxy.example:8080\",\"accountProxies\":{\"a\":\"user:other-password@proxy.example:8080\"}}");JSONObject bareSecret=new JSONObject();MagpieProviderSecrets.split(bare,bareSecret);check(!bare.toString().contains("password"),"schemeless proxy credentials hidden");check(bare.getString("proxy").equals("proxy.example:8080"),"schemeless proxy address");MagpieProviderSecrets.restore(bare,bareSecret);check(bare.getString("proxy").contains("bare-password"),"schemeless proxy restored");
   boolean failed=false;try{MagpieProviderSecrets.split(new JSONObject("{\"proxy\":\"http://user:bad password@proxy\"}"),new JSONObject());}catch(IllegalArgumentException e){failed=true;}
   check(failed,"invalid URL fails closed");
+  JSONObject service=new JSONObject().put("id","fixture").put("responses","https://api.example/v1");
+  JSONObject pin=MagpieProviderSecrets.bind(service,"fixture-token");
+  for(String changedField:new String[]{"id","credentialRef","responses","chat","modelsURL","proxy","headers","catalog","insecureTLS"}){
+   JSONObject replaced=new JSONObject(service.toString()).put(changedField,"changed");
+   try{MagpieProviderSecrets.restore(replaced,pin);throw new AssertionError("accepted changed "+changedField);}
+   catch(java.io.IOException expected){check(!replaced.has("key"),"no key after "+changedField);}
+  }
+  MagpieProviderSecrets.restore(service,pin);
+  check("fixture-token".equals(service.getString("key"))&&!service.has("takuCodexBinding"),"only credential restored");
   System.out.println("Magpie provider secret tests passed");
  }
 }

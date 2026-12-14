@@ -184,13 +184,14 @@ export function ChatGptAccount({palette, t, onChanged}: Shared) {
     void Linking.openURL(page).catch(() => { if (mounted.current) setError(t('browserRequired')); });
   };
 
-  const summary = !status ? '' : status.connected
+  const otherEngine = status?.kind === 'agy_acp' || status?.kind === 'claude_acp';
+  const summary = !status ? '' : otherEngine ? t('phaseOtherEngine') : status.connected
     ? status.kind === 'magpie' ? t('phaseMagpie') : status.plan ? t('phaseConnectedPlan', {plan: status.plan}) : t('phaseConnected')
     : status.phase === 'starting' ? t('phaseStarting')
       : pending ? t('phasePending')
         : status.phase === 'verifying' ? t('phaseVerifying')
           : status.phase === 'failed' ? t('phaseFailed') : t('phaseDisconnected');
-  const idle = !!status && !status.connected && !pending && status.phase !== 'starting' && status.phase !== 'verifying';
+  const idle = !!status && !otherEngine && !status.connected && !pending && status.phase !== 'starting' && status.phase !== 'verifying';
 
   return <View style={styles.block}>
     <Copy color={palette.ink} size={16} medium>{t('chatGptTitle')}</Copy>

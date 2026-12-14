@@ -17,7 +17,7 @@ export async function readEngineChoices(): Promise<AssistantConnection> {
 }
 
 /** The parent supplies exactly one selection and one action. This list never writes either scope. */
-export function EnginePicker({connection, selected, palette, zh, busy, onChoose, openAccounts}: {
+export function EnginePicker({connection, selected, palette, zh, busy, onChoose, openAccounts, openCodex}: {
   connection: AssistantConnection;
   selected?: Engine;
   palette: EnginePalette;
@@ -25,14 +25,16 @@ export function EnginePicker({connection, selected, palette, zh, busy, onChoose,
   busy: boolean;
   onChoose: (engine: Engine, name: string) => void;
   openAccounts: () => void;
+  openCodex: () => void;
 }) {
   return <View>{engineRows(connection, selected).map(({engine, title, state, subtitle, checked}) => {
-    const sub = state === 'ready' ? subtitle : (state === 'needs_login' ?
+    const sub = state === 'ready' ? (subtitle === 'Magpie' ? (zh ? 'API 连接' : 'API connection') : subtitle) : (state === 'needs_login' ?
       (engine === 'claude_acp' ? (zh ? '未登录' : 'Not signed in') : subtitle + (zh ? ' · 未登录' : ' · Sign in')) :
       state === 'missing' || state === 'agy_missing' ? (zh ? '未安装' : 'Not installed') :
       state === 'checking' ? (zh ? '检查中…' : 'Checking…') : (zh ? '暂不可用' : 'Unavailable'));
     const select = () => {
       if (busy) return;
+      if (engine === 'codex' && (checked || state === 'needs_login')) { openCodex(); return; }
       if (state !== 'ready') {
         if (state === 'needs_login' && engine !== 'claude_acp') { openAccounts(); return; }
         Alert.alert(title, sub + (zh ? '。引擎设置保持不变。' : '. Your engine settings are unchanged.'),

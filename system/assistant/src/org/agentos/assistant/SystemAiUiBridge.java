@@ -417,6 +417,13 @@ final class SystemAiUiBridge {
       case "readConnection":
         fields(input);
         return ComposerOptions.readConnection(c);
+      case "selectCodexConnection": {
+        fields(input, "mode", "model");
+        String mode = string(input, "mode"), model = string(input, "model");
+        if (!("openai".equals(mode) && model.isEmpty() || "magpie".equals(mode) && !model.isBlank()))
+          throw new IOException("INVALID_CONNECTION");
+        return ComposerOptions.switchConnection(c, mode, model, true);
+      }
       case "selectConnection": {
         fields(input, "mode", "model");
         String mode = string(input, "mode"), model = string(input, "model");

@@ -120,12 +120,30 @@ final class MagpieSettings {
   JSONArray confirmed=new JSONArray(SystemAi.SETTINGS.get(PROVIDERS));for(int i=0;i<confirmed.length();i++){JSONObject p=confirmed.getJSONObject(i);if(id.equals(p.optString("id"))&&id.equals(p.optString("credentialRef")))return id;}
   throw new IOException("Magpie settings changed; credentials were preserved");
  }
+ interface Commit { void save() throws Exception; }
  static synchronized String bindModel(String scene,String model,boolean overwrite)throws Exception{
+  return bindModel(scene,model,overwrite,()->{});
+ }
+ static synchronized String bindModel(String scene,String model,boolean overwrite,Commit commit)throws Exception{
   migrate();String snapshot=SystemAi.SETTINGS.get(SystemAiSettings.CONFIG);JSONObject config=new JSONObject(snapshot);JSONArray groups=config.getJSONArray("groups");JSONObject bindings=config.getJSONObject("scenes");
   if(!overwrite&&bindings.has(scene))return bindings.getString(scene);
   String target=SystemAiSettings.legacyGroup(groups,model,"route-"+scene.replaceAll("[^a-zA-Z0-9_-]","-"));bindings.put(scene,target);
   if(!snapshot.equals(SystemAi.SETTINGS.get(SystemAiSettings.CONFIG)))throw new IOException("configuration changed during scene update");
-  config.put("groups",groups).put("scenes",bindings).put("updated_at",System.currentTimeMillis()).put("updated_by","taku");SystemAi.SETTINGS.put(SystemAiSettings.CONFIG,config.toString());sync();return target;
+  String updated=config.put("groups",groups).put("scenes",bindings).put("updated_at",System.currentTimeMillis()).put("updated_by","taku").toString();
+  try{
+   SystemAi.SETTINGS.put(SystemAiSettings.CONFIG,updated);
+   sync();
+   if(!updated.equals(SystemAi.SETTINGS.get(SystemAiSettings.CONFIG)))throw new IOException("SETTINGS_CHANGED");
+   commit.save();
+   return target;
+  }catch(Exception failure){
+   // Restore only our own scene update, never overwrite a concurrent settings edit.
+   if(updated.equals(SystemAi.SETTINGS.get(SystemAiSettings.CONFIG))){
+    SystemAi.SETTINGS.put(SystemAiSettings.CONFIG,snapshot);
+    sync();
+   }
+   throw failure;
+  }
  }
  static String scene(String scene)throws Exception{String raw=SystemAi.SETTINGS.get(SCENES);return raw==null?"":new JSONObject(raw).optString(scene,"");}
  static String binding(String app, String role) throws Exception {

@@ -404,6 +404,30 @@ taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 
 Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
 
+**Codex connections.** Only trusted callers can use `accounts/modelServices` and
+`accounts/saveModelService`. The first takes no fields and returns `services` with safe
+`id`, `kind`, `host`, `protocol`, and `activeModel` (empty if inactive).
+For save, pass a UTF-8 key through a read-only regular file descriptor in
+`extras["credential"]` to ContentResolver.call, or have the user enter it in Taku AI →
+Chat engines → Codex connection. The alternate `key` JSON field is mutually exclusive
+with the descriptor. Never put a real key in shell arguments, history, chat or logs.
+
+- Official OpenAI accepts `{"kind":"openai"}` and fixes the destination.
+- Custom accepts `{"kind":"custom","baseUrl":"https://api.example.com/v1","protocol":"chat"}`.
+  Use `responses` for a Responses service. No URL credentials, query, fragment or method suffix.
+  Optional `model` is the upstream model ID. Supplying it skips discovery and does not verify the key.
+- Save returns `id`, `count`, `discovered`. It does not switch or send conversation history.
+  `INVALID_BASE_URL`, `INVALID_CREDENTIAL`, `INVALID_MODEL_ID`, `MODEL_DISCOVERY_FAILED`,
+  `NO_MODELS_FOUND`, `MODEL_CATALOG_TOO_LARGE`, `SETTINGS_CHANGED`, or
+  `MODEL_SERVICE_UNAVAILABLE` require correcting the input or refreshing before retrying.
+- Read `manageSystemAi` with `{"operation":"readConnection"}`. Choose an actual
+  `models[].id` under the returned provider ID. With explicit consent to send future
+  Codex requests to that service, call `manageSystemAi` with
+  `{"operation":"selectCodexConnection","mode":"magpie","model":"CATALOG_ID"}`.
+  For ChatGPT use `mode:"openai",model:""`. Running and queued work blocks switching.
+  Read back both settings. All Codex chats share this connection. The default engine stays unchanged.
+  Manage or remove existing providers in advanced management.
+
 `accounts/keys` and save/remove use masked summaries. For new keys omit `id,ref`; for replacement/removal use both from the list. Instead of `key` in JSON, a `ContentResolver.call` client can pass a regular read-only UTF-8 FD in `extras["credential"]`. Errors: `KEY_SOURCE_AMBIGUOUS` (both), `KEY_SOURCE_REQUIRED` (neither), `INVALID_CREDENTIAL`, `INVALID_KEY_REFERENCE`, `KEY_OPERATION_FAILED`. Plaintext keys are never read back. `accounts/openMagpie` opens the Magpie console in TakuAgent's own console screen (not a browser) without revealing the console URL; the console's admin key changes every time Magpie starts, and port 3430 accepts only root, system and TakuAgent. `MAGPIE_MANAGEMENT_UNAVAILABLE` on failure.
 
 ### Gemini (Antigravity), direct `agy acp`

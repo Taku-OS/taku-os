@@ -56,7 +56,30 @@ final class MagpieProviderSecrets {
    else if(value instanceof String){String safe=publicUrl((String)value,p);if(!safe.equals(value)){values.put(p,new JSONObject().put("public",safe).put("private",value));array.put(i,safe);}}
   }
  }
+ // User-added Codex keys are bound to a specific provider and transport. Public
+ // settings can select models but may not silently redirect an already stored key.
+ private static final String BINDING="takuCodexBinding";
+ static JSONObject bind(JSONObject provider, String key) throws Exception {
+  JSONObject pin = new JSONObject(provider.toString());
+  for(String field : new String[]{"models","name","credentialRef"}) pin.remove(field);
+  return new JSONObject().put("key",key).put(BINDING,pin);
+ }
+ static boolean matchesBinding(JSONObject provider, JSONObject secret) {
+  JSONObject pin=secret.optJSONObject(BINDING);
+  if(pin==null)return false;
+  for(Iterator<String> it=pin.keys();it.hasNext();){
+   String field=it.next();
+   if(!(pin.opt(field) instanceof String)||!pin.opt(field).equals(provider.opt(field)))return false;
+  }
+  for(Iterator<String> it=provider.keys();it.hasNext();){
+   String field=it.next();
+   if(!pin.has(field)&&!java.util.Set.of("models","name","credentialRef","off","icon").contains(field))return false;
+  }
+  return !provider.has("credentialRef")||pin.optString("id").equals(provider.optString("credentialRef"));
+ }
  static void restore(JSONObject provider,JSONObject secret)throws Exception{
+  if(secret.has(BINDING)&&!matchesBinding(provider,secret))
+   throw new java.io.IOException("MODEL_SERVICE_ENDPOINT_CHANGED");
   for(String field:SECRET_FIELDS)if(secret.has(field))provider.put(field,secret.get(field));
   // Other recognized top-level credential names are kept in the same private store.
   for(Iterator<String> it=secret.keys();it.hasNext();){String key=it.next();if(secretField(key))provider.put(key,secret.get(key));}

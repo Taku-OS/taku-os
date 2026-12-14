@@ -56,6 +56,8 @@ compile_jvm "$task_out/broker" "$task_json:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/agy-acp/org/agentos/lab/RuntimeSwitchTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/CodexServicesTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpChatCatalogTest.java
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgyAcpChatCatalogTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.RuntimeSwitchTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexServicesTest | tee -a "$task_out/result.txt"

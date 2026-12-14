@@ -268,7 +268,8 @@ internal object ComposerOptions {
 
     @JvmStatic
     @Throws(Exception::class)
-    fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
+    @JvmOverloads
+    fun switchConnection(context: Context, mode: String, model: String, codexOnly: Boolean = false): JSONObject = synchronized(connectionLock) {
         if (mode !in setOf("openai", "magpie", "agy_acp", "claude_acp") ||
             (mode == "magpie" || mode == "agy_acp") != model.isNotBlank() || model.length > 256)
             invalid()
@@ -279,9 +280,11 @@ internal object ComposerOptions {
             connectionGeneration++
             cachedCatalog = null
             connectionUncertain = true
-            val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
+            val action = if (codexOnly) "selectCodex" else "select"
+            val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", action)
                 .put("mode", mode).put("model", model))
-            syncConnection(context, selected, resetModel = true)
+            // A direct default keeps its model preferences when the Codex route alone changes.
+            syncConnection(context, selected, resetModel = !codexOnly || selected.optString("mode") == mode)
             connectionUncertain = false
             selected
         }

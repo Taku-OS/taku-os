@@ -49,6 +49,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
     }
     /** Methods that hand out or replace a credential; trusted callers only. */
     private static final Set<String> CREDENTIAL_METHODS = new HashSet<>(Arrays.asList("account/login/start", "jev/connect",
+            "accounts/modelServices", "accounts/saveModelService",
             // Signing in or out moves the device's Taku Credits spending to another account.
             "taku_account/login_password", "taku_account_login_password",
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
@@ -241,8 +242,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                         : TaskRequests.cancelQueued(thread, validated.getString("taskId"));
             } else if (SYSTEM_AI.contains(method)) {
                 JSONObject ai = AgentGatewayProtocol.request(method, arg);
-                if (!trusted && (Set.of("selectRuntime", "readRuntime").contains(ai.optString("operation"))
-                        || "selectConnection".equals(ai.optString("operation")) && "agy_acp".equals(ai.optString("mode"))))
+                if (!trusted && Set.of("selectRuntime", "readRuntime", "selectCodexConnection", "selectConnection").contains(ai.optString("operation")))
                     throw new IOException("PERMISSION_DENIED");
                 result = SystemAiUiBridge.execute(context, method, ai);
             } else if (method.equals("taku_account/status") || method.equals("taku_account_status")) {
