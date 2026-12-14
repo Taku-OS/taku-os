@@ -139,7 +139,11 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(input.has("testNow")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));long t=input.getLong("testNow");if(t<0)throw new IllegalArgumentException(context.getString(R.string.error_invalid_test_time));e.putLong("testNow",t);}
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
-  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
+  long generation=prefs.getLong("generation",0)+1;
+  // Only opening both gates starts a new recording. Persist its identity atomically with the switches.
+  boolean chatsNext=input.optBoolean("enabled",prefs.getBoolean("enabled",false))&&input.optBoolean("takuChats",prefs.getBoolean("takuChats",false));
+  if(!chatsWere&&chatsNext)e.putLong("chatEpoch",generation);
+  e.putLong("generation",generation);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();
@@ -239,11 +243,17 @@ final class MemoryStore extends SQLiteOpenHelper {
   * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
   */
  JSONObject chat(JSONObject p)throws Exception{
-  // The hand-off check scans a week of reminders: done before taking the store's lock, which search and ingest wait on.
+  // A just-started or older Broker has no epoch yet. Pin even those calls before the slow hand-off scan.
+  long epoch=p.optLong("chatEpoch",chatEpoch());
   boolean handedOff=p.optString("speaker").equals("user")&&chatsOn()&&handoff(chatText(p));
-  return chat(p,handedOff);
+  synchronized(this){
+   long current=chatEpoch();
+   if(chatsOn()&&epoch!=current)return new JSONObject().put("stored",false).put("reason","stale").put("chatEpoch",current);
+   return chat(p,handedOff).put("chatEpoch",current);
+  }
  }
  static String chatText(JSONObject p){return bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);}
+ private long chatEpoch(){return prefs.getLong("chatEpoch",0);}
  /** Conversation memory is on: "Remember Taku conversations" and capture. The Broker is told when this changes (tellBroker). */
  boolean chatsOn(){return prefs.getBoolean("enabled",false)&&prefs.getBoolean("takuChats",false);}
  /**
@@ -259,7 +269,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  static final long[] SWITCH_RETRY_S={2,10,60};
  // configure() commits the flags and generation under this monitor. Release it before calling the Broker.
  synchronized JSONObject chatSwitchSnapshot()throws Exception{
-  return new JSONObject().put("on",chatsOn()).put("generation",prefs.getLong("generation",0));
+  return new JSONObject().put("on",chatsOn()).put("generation",prefs.getLong("generation",0)).put("chatEpoch",chatEpoch());
  }
  private void sendSwitch(int attempt){
   switchQueued.set(false);   // A change from here on queues another send, which reads the newer value.
@@ -269,7 +279,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    else android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);
   }
  }
- synchronized JSONObject chat(JSONObject p,boolean handedOff)throws Exception{
+ private JSONObject chat(JSONObject p,boolean handedOff)throws Exception{
   String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
   if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
   JSONObject no=new JSONObject().put("stored",false);

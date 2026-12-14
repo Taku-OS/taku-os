@@ -58,7 +58,7 @@ final class TakuChatMemory {
     }
 
     /** Thread -> the user's message of the turn just requested, until the runtime names the turn. */
-    private static final Map<String, Pending> pending = new ConcurrentHashMap<>();
+    private static final Map<String, Pending> pending = new HashMap<>();
     /** Thread and turn of turns whose message was sent -> Taku's latest message in that turn; the oldest are dropped. */
     private static final Map<String, String> replies = bounded(MAX_OPEN_TURNS);
     /** Threads started with their own developer instructions: not the Taku chat. */
@@ -70,6 +70,9 @@ final class TakuChatMemory {
     private static long switchRevision;
     // A settings generation orders notices from Memory. switchRevision also covers periodic or legacy notices.
     private static long lastSwitchGeneration = -1;
+    // Invalidate pending and queued work on disable, never on a periodic refresh. chatEpoch is Memory's
+    // persistent generation at the last enable. It also catches off/on transitions merged into one notice.
+    private static long recording, chatEpoch = -1;
     /** The clock; tests move it. */
     static java.util.function.LongSupplier clock = System::currentTimeMillis;
 
@@ -89,7 +92,11 @@ final class TakuChatMemory {
         switched(on, -1); // Older Memory builds did not send the settings generation.
     }
 
-    static synchronized void switched(boolean on, long generation) {
+    static void switched(boolean on, long generation) {
+        switched(on, generation, -1);
+    }
+
+    static synchronized void switched(boolean on, long generation, long epoch) {
         // Equal generations renew the off timeout during maintenance. A delayed older value cannot override a new one.
         if (generation >= 0 && generation < lastSwitchGeneration) return;
         if (generation >= 0) lastSwitchGeneration = generation;
@@ -98,11 +105,29 @@ final class TakuChatMemory {
             off();
             return;
         }
+        observeEpoch(epoch);
         state = ON;
         unreachableUntil = 0;
     }
 
+    // All turn state and recording changes share the class monitor. No provider calls under it.
+    private static void discardTurns() {
+        recording++;
+        pending.clear();
+        replies.clear();
+    }
+
+    private static void observeEpoch(long epoch) {
+        if (epoch < 0) return; // Older builds only tell us the effective switch.
+        if (chatEpoch >= 0 && epoch != chatEpoch) discardTurns();
+        chatEpoch = epoch;
+        // The provider can observe the enable before a delayed switch notification arrives.
+        lastSwitchGeneration = Math.max(lastSwitchGeneration, epoch);
+    }
+
     private static void off() {
+        discardTurns();
+        chatEpoch = -1;
         offAt = clock.getAsLong();
         state = OFF;
     }
@@ -126,7 +151,7 @@ final class TakuChatMemory {
     }
 
     /** Before the Broker starts a chat task's turn: remember the user's message (the task's prompt). */
-    static void taskTurn(JSONObject task, JSONObject params) {
+    static synchronized void taskTurn(JSONObject task, JSONObject params) {
         String thread = params.optString("threadId");
         long now = clock.getAsLong();
         pending.values().removeIf(p -> now - p.at > STALE_MS);
@@ -157,8 +182,14 @@ final class TakuChatMemory {
         if (text == null) return;
         // Only once the runtime took it (a refused steer is sent again as a new chat task, recorded then), and only into a
         // turn whose own message was sent: a turn left out (a dining step, memory's own task) keeps its reply out too.
+        long current;
+        synchronized (TakuChatMemory.class) {
+            current = recording;
+        }
         result.thenAccept(accepted -> {
-            if (replies.containsKey(thread + "\n" + turn)) send(thread, turn, "user", text);
+            synchronized (TakuChatMemory.class) {
+                if (current == recording && replies.containsKey(thread + "\n" + turn)) send(thread, turn, "user", text);
+            }
         });
     }
 
@@ -171,7 +202,7 @@ final class TakuChatMemory {
     }
 
     /** Every runtime event: turn/started sends the user's message, turn/completed sends Taku's final reply. */
-    static void event(JSONObject event) {
+    static synchronized void event(JSONObject event) {
         String method = event.optString("method");
         JSONObject p = event.optJSONObject("params");
         if (p == null) return;
@@ -192,11 +223,7 @@ final class TakuChatMemory {
             if (turn == null) return;
             String id = turn.optString("id"), text = replies.remove(thread + "\n" + id);
             if (text == null || text.isEmpty() || !"completed".equals(turn.optString("status")) || idle()) return;
-            // Parsing a long framed reply is left to the recorder's thread, not the runtime's event thread.
-            WORKER.execute(() -> {
-                String readable = readable(thread, id, text);
-                if (!readable.isBlank()) store(thread, id, "assistant", readable);
-            });
+            send(thread, id, "assistant", text);
         }
     }
 
@@ -218,22 +245,29 @@ final class TakuChatMemory {
     }
 
     private static void send(String thread, String turn, String speaker, String text) {
-        WORKER.execute(() -> store(thread, turn, speaker, text));
+        long current = recording;
+        WORKER.execute(() -> {
+            // Parse framed replies on the worker thread. Recheck the recording after parsing, before IPC.
+            String body = speaker.equals("assistant") ? readable(thread, turn, text) : text;
+            if (!body.isBlank()) store(thread, turn, speaker, body, current);
+        });
     }
 
     /** On the recorder's thread: one turn to memory; its answer says whether conversation memory is on. */
-    private static void store(String thread, String turn, String speaker, String text) {
+    private static void store(String thread, String turn, String speaker, String text, long current) {
         int cut = text.length() > MAX_TEXT ? (Character.isHighSurrogate(text.charAt(MAX_TEXT - 1)) ? MAX_TEXT - 1 : MAX_TEXT) : text.length();
-        long revision;
+        long revision, epoch;
         synchronized (TakuChatMemory.class) {
-            if (idle()) return; // The switch may have changed while this message waited on WORKER.
+            if (current != recording || idle()) return;
             revision = switchRevision;
+            epoch = chatEpoch;
         }
         // The provider can block. Switch notices must still be handled while it runs.
-        boolean disabled;
+        JSONObject result;
         try {
-            JSONObject r = MemoryBridge.provider("chat", new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", text.substring(0, cut)));
-            disabled = "off".equals(r.optString("reason"));
+            JSONObject params = new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", text.substring(0, cut));
+            if (epoch >= 0) params.put("chatEpoch", epoch);
+            result = MemoryBridge.provider("chat", params);
         } catch (Exception notKept) {
             synchronized (TakuChatMemory.class) {
                 if (revision == switchRevision) unreachableUntil = clock.getAsLong() + UNREACHABLE_MS;
@@ -242,8 +276,11 @@ final class TakuChatMemory {
         }
         synchronized (TakuChatMemory.class) {
             if (revision != switchRevision) return;
-            if (disabled) off();
-            else state = ON;
+            if ("off".equals(result.optString("reason"))) off();
+            else {
+                observeEpoch(result.optLong("chatEpoch", -1));
+                state = ON;
+            }
         }
     }
 }

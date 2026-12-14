@@ -11,7 +11,8 @@ public final class StoreTests extends Instrumentation {
  void check(boolean b,String name){checks++;if(!b)throw new AssertionError(name);}
  interface Failure{void run()throws Exception;}
  void fails(Failure f,String name)throws Exception{boolean failed=false;try{f.run();}catch(Exception expected){failed=true;}check(failed,name);}
- @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+ private boolean switchesOnly;
+ @Override public void onCreate(Bundle b){super.onCreate(b);switchesOnly=b!=null&&"chatSwitches".equals(b.getString("suite"));start();}
  /** 0.5: board and user card follow deletes and corrections, user edits stick, privacy and instruction guards, debug-only hooks, organize timing. */
  void derived(MemoryStore s,String source)throws Exception{
   long gen=s.config().getLong("generation");
@@ -242,6 +243,39 @@ public final class StoreTests extends Instrumentation {
   check(s.search("When is my dental appointment",10).length()==0,"every content word must be present, as with keywords");
   s.forget(dentist.getString("id"));s.forget(material.getString("id"));
  }
+ /** Exercise both write gates, SQLite deduplication and the separate Agent read gate with one synthetic turn. */
+ void chatSwitches(MemoryStore s)throws Exception{
+  boolean query=s.config().getBoolean("queryEnabled");
+  String a="The cobalt orchard meeting is on Monday",b="The amber orchard meeting is on Tuesday";
+  JSONObject message=new JSONObject().put("thread","switch-test").put("speaker","user").put("turn","a").put("text",a);
+  s.configure(new JSONObject().put("enabled",false).put("takuChats",true));
+  check(!s.chatSwitchSnapshot().getBoolean("on")&&s.chat(message).getString("reason").equals("off"),"capture off blocks A");
+  s.configure(new JSONObject().put("enabled",true).put("takuChats",false));
+  check(!s.chatSwitchSnapshot().getBoolean("on")&&s.chat(message).getString("reason").equals("off"),"conversation recording off blocks A");
+  s.configure(new JSONObject().put("takuChats",true).put("queryEnabled",true));
+  long epoch=s.chatSwitchSnapshot().getLong("chatEpoch");
+  JSONObject fresh=new JSONObject().put("thread","switch-test").put("speaker","user").put("turn","b").put("text",b).put("chatEpoch",epoch);
+  JSONObject stored=s.chat(fresh);
+  check(stored.getBoolean("stored")&&stored.getLong("chatEpoch")==epoch,"the first B after enabling is stored");
+  JSONObject id=new JSONObject().put("id",stored.getString("id"));
+  check(s.query("get",id,true,false).getString("text").contains(b),"B visible with Agent queries on");
+  s.configure(new JSONObject().put("queryEnabled",false));
+  check(s.chatSwitchSnapshot().getLong("chatEpoch")==epoch,"read gate does not reset recording");
+  try{s.query("get",id,true,false);throw new AssertionError("Agent could still read B");}
+  catch(SecurityException denied){checks++;}
+  check(s.query("get",id,false,true).getString("text").contains(b),"local UI can still read B");
+  s.configure(new JSONObject().put("enabled",false));
+  s.configure(new JSONObject().put("enabled",true));
+  long next=s.chatSwitchSnapshot().getLong("chatEpoch");
+  JSONObject late=s.chat(message.put("chatEpoch",epoch).put("turn","delayed"));
+  check(next>epoch&&!late.getBoolean("stored")&&late.getString("reason").equals("stale")&&late.getLong("chatEpoch")==next,"old delivery rejected after reopening");
+  check(s.chat(fresh.put("chatEpoch",next)).getString("reason").equals("known"),"retry of B is deduplicated across epochs");
+  try(android.database.Cursor rows=s.getReadableDatabase().rawQuery("SELECT body FROM memories WHERE source=? AND body IN (?,?)",new String[]{MemoryStore.CHAT_SOURCE,a,b})){
+   check(rows.moveToFirst()&&b.equals(rows.getString(0))&&!rows.moveToNext(),"SQLite contains no A and exactly one B");
+  }
+  s.forget(id.getString("id"));
+  s.configure(new JSONObject().put("takuChats",false).put("queryEnabled",query));
+ }
  /** 0.18: Taku conversations. What the user tells Taku is evidence; Taku's replies are kept for questions about them only. */
  void chats(MemoryStore s)throws Exception{
   check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED)&&Recall.TAKU_ASK_WORDS.keySet().equals(Lang.SUPPORTED),"the Taku-reply rules cover exactly the supported languages");
@@ -440,6 +474,12 @@ public final class StoreTests extends Instrumentation {
  @Override public void onStart(){Bundle out=new Bundle();try{
   getTargetContext().deleteDatabase("memories.db");getTargetContext().getSharedPreferences("memory",0).edit().clear().commit();
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
+  // The full suite also tests signed providers that exist only on a Taku image.
+  if(switchesOnly){
+   chatSwitches(s);
+   out.putString("result",new JSONObject().put("suite","chatSwitches").put("passed",true).put("checks",checks).toString());
+   finish(-1,out);return;
+  }
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
   check(s.ingest("org.other.app","p","Other","This must not be recorded",generation)==null,"source allowlist");
@@ -502,7 +542,7 @@ public final class StoreTests extends Instrumentation {
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);
-  agenda(s,source);proactive(s);languages(s,source);chats(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
+  agenda(s,source);proactive(s);languages(s,source);chatSwitches(s);chats(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
   long queryGeneration=s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false).put("sources",new JSONArray().put(source))).getLong("generation");
   JSONObject queryRecord=s.ingest(source,"query-policy","Original synthetic title","Old synthetic evidence must not leak from an edit receipt.",queryGeneration);
   String queryId=queryRecord.getString("id");
