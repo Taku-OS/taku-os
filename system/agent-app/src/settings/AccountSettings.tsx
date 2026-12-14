@@ -358,7 +358,7 @@ export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
     return () => { clearInterval(timer); subscription.remove(); };
   }, [mounted, running, show]);
 
-  const view = status ? agyView(status, picked) : null;
+  const view = status ? agyView(status, picked, t) : null;
   // Google's page and the code it shows must not reach screenshots or the recents preview.
   useSecureScreen(!!view?.signingIn);
 

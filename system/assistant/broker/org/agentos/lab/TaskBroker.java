@@ -139,6 +139,28 @@ public final class TaskBroker {
     private static final Map<String, String> NOTE_CODES = Map.of(HISTORY_UNSYNCED, "HISTORY_UNSYNCED", HARNESS_INCOMPLETE, "HARNESS_INCOMPLETE");
 
     private static final Map<String, String> MESSAGE_CODES = Map.ofEntries(
+            Map.entry("Claude Code is not signed in.", "CLAUDE_SIGN_IN_REQUIRED"),
+            Map.entry("Could not verify Claude Code on this phone.", "CLAUDE_UNAVAILABLE"),
+            Map.entry("Claude Code declined this request.", "CLAUDE_REFUSED"),
+            Map.entry("Choose an available Claude Code model.", "CLAUDE_MODEL_UNAVAILABLE"),
+            Map.entry("Claude Code stopped unexpectedly. Check the results of any actions before retrying.", "CLAUDE_AGENT_ERROR"),
+            Map.entry("Sign in to Gemini (Antigravity) in Taku AI → Accounts and model services, then send again.", "AGY_SIGN_IN_REQUIRED"),
+            Map.entry("Stopping was not confirmed by Gemini; its process was ended. Check the results of any actions.", "AGY_STOP_UNCONFIRMED"),
+            Map.entry("Gemini declined this request.", "AGY_REFUSED"),
+            Map.entry("The selected Gemini model is not offered right now. Choose another model.", "AGY_MODEL_UNAVAILABLE"),
+            Map.entry("The Antigravity CLI is not at a trusted system path.", "ACP_ARGV_FORBIDDEN"),
+            Map.entry("This Antigravity CLI speaks an unsupported ACP version.", "AGY_PROTOCOL_UNSUPPORTED"),
+            Map.entry("Gemini stopped early. Check the results of any actions.", "AGY_STOPPED_EARLY"),
+            Map.entry("This conversation was archived or deleted.", "AGY_THREAD_REMOVED"),
+            Map.entry("Taku could not prepare this conversation's context, so nothing was sent to Gemini. Try again.", "AGY_CONTEXT_UNAVAILABLE"),
+            Map.entry("Gemini (Antigravity) stopped unexpectedly. Check the results of any actions before retrying.", "AGY_AGENT_ERROR"),
+            Map.entry("Claude Code is not connected.", "CLAUDE_DISCONNECTED"),
+            Map.entry("The Antigravity CLI (agy) is not installed on this phone.", "AGY_NOT_INSTALLED"),
+            Map.entry("System AI is disabled.", "ACP_AI_DISABLED"),
+            Map.entry("You are using this conversation's background screen. Give control back to Taku, then send again.", "ACP_SCREEN_BUSY"),
+            Map.entry("An attachment could not be read. Remove it and send again.", "ACP_ATTACHMENT_FAILURE"),
+            Map.entry("The images in this message are too large together (over " + (AgyAcpPrompt.MAX_TURN_IMAGE_BYTES / (1024 * 1024))
+                    + " MB in all, screenshot included). Remove some images or send smaller ones, then send again.", "AGY_IMAGES_TOO_LARGE"),
             Map.entry("This turn failed. Please retry.", "TURN_FAILED"),
             Map.entry("Execution timed out. Check the results of any actions.", "TURN_TIMED_OUT"),
             Map.entry("Stopped. Completed actions will not be automatically undone.", "TURN_STOPPED"),

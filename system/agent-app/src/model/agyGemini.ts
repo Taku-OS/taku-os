@@ -1,3 +1,4 @@
+import {accountTextFor, type AccountText} from '../i18n/accounts.ts';
 /**
  * Gemini for the main assistant, direct: Taku runs Google's Antigravity CLI from a trusted system
  * path in its default ACP mode (`agy acp`), with its own Google sign-in in a private profile. No
@@ -87,15 +88,15 @@ export function agyModel(status: AgyStatus, picked?: string): string {
 }
 
 /** One line describing the ACP handshake, or '' before the first one. */
-export function acpLine(status: AgyStatus): string {
+export function acpLine(status: AgyStatus, t: AccountText = accountTextFor('en')): string {
   if (!status.protocolVersion || status.protocolVersion < 0) return '';
   const parts = [`ACP v${status.protocolVersion}`];
-  if (status.agentVersion) parts.push(`agent ${status.agentVersion}`);
-  if (status.loadSession) parts.push('session resume');
+  if (status.agentVersion) parts.push(t('agyVersionLine', {version: status.agentVersion}));
+  if (status.loadSession) parts.push(t('agyResume'));
   return parts.join(' · ');
 }
 
-export function agyView(status: AgyStatus, picked?: string): AgyView {
+export function agyView(status: AgyStatus, picked?: string, t?: AccountText): AgyView {
   const phase = status.signIn?.phase ?? 'idle';
   const signingIn = ['starting', 'pending', 'verifying'].includes(phase);
   const page = phase === 'pending' ? googleSignInPage(status.signIn.url) : null;
@@ -124,7 +125,7 @@ export function agyView(status: AgyStatus, picked?: string): AgyView {
     efforts: status.effortOptions?.length ? status.effortOptions : (status.efforts ?? []).map(id => ({id, name: id})),
     binary: status.binary ?? '',
     version: status.version ?? '',
-    acp: acpLine(status),
+    acp: acpLine(status, t),
     restingUntil: status.restingUntil,
   };
 }

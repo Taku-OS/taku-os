@@ -1,3 +1,4 @@
+import {connectionTextFor, engineFailure, type ConnectionKey} from '../i18n/connections.ts';
 /**
  * The chat banner's view of a failed turn (BUG-0055). The runtime keeps the provider's full
  * error, which the Agent and CLI read as is; the banner leads with a short localized summary and
@@ -27,14 +28,9 @@ const KINDS: [TurnErrorKind, RegExp][] = [
 ];
 
 // Each fits the banner's two lines on a phone.
-const SUMMARIES: Record<TurnErrorKind, [string, string]> = {
-  model: ['The selected model is unavailable. Choose another one in Taku AI settings.', '所选模型不可用，请在 Taku AI 设置中重新选择。'],
-  auth: ['The model service rejected the sign-in or API key. Check Taku AI settings.', '模型服务拒绝了登录或 API Key，请检查 AI 设置。'],
-  rateLimit: ['The model service is rate-limited or out of quota. Try again later.', '模型服务限流或额度不足，请稍后重试。'],
-  context: ['This conversation is too long for the model. Start a new one.', '会话超出模型上下文长度，请新建会话继续。'],
-  network: ['Could not reach the model service. Check the network and try again.', '无法连接模型服务，请检查网络后重试。'],
-  server: ['The model service ran into a problem. Try again later.', '模型服务出现异常，请稍后重试。'],
-  other: ['This turn failed. Try again, or show details.', '本轮请求失败，请重试或展开详情。'],
+const SUMMARIES: Record<TurnErrorKind, ConnectionKey> = {
+  model: 'turnModel', auth: 'turnAuth', rateLimit: 'turnRateLimit', context: 'turnContext',
+  network: 'turnNetwork', server: 'turnServer', other: 'turnOther',
 };
 
 export function turnErrorKind(raw: string): TurnErrorKind {
@@ -45,9 +41,12 @@ export function turnErrorKind(raw: string): TurnErrorKind {
 export function turnError(raw: string, zh: boolean): TurnError {
   const text = raw.trim();
   const kind = turnErrorKind(text);
+  const t = connectionTextFor(zh ? 'zh' : 'en');
+  const translated = engineFailure(text, t);
+  if (translated) return {kind, summary: translated, detail: ''};
   // Short, plain messages (often written by Taku itself) already read well.
   if (kind === 'other' && text.length <= SHORT_ERROR && !/https?:\/\/|\n/.test(text)) return {kind, summary: text, detail: ''};
-  return {kind, summary: SUMMARIES[kind][zh ? 1 : 0], detail: text};
+  return {kind, summary: t(SUMMARIES[kind]), detail: text};
 }
 
 /**

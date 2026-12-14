@@ -1,3 +1,4 @@
+import {connectionTextFor, type ConnectionText} from '../i18n/connections.ts';
 /**
  * The main assistant's connection as Taku AI settings show it: ChatGPT (Codex), Magpie (Codex
  * through the local gateway) or Gemini (Antigravity) run directly through `agy acp`. Pure view
@@ -44,55 +45,55 @@ export function showsMagpieStatus(mode: ConnectionMode | undefined): boolean {
 }
 
 /** One line for the "Main assistant connection" row. */
-export function connectionSummary(mode: ConnectionMode | undefined, model = ''): string {
+export function connectionSummary(mode: ConnectionMode | undefined, model = '', text: ConnectionText = connectionTextFor('en')): string {
   if (mode === 'claude_acp') return 'Claude Code';
-  if (isAgy(mode)) return model ? `Gemini (Antigravity) · ${model}` : 'Gemini (Antigravity) · direct';
-  if (mode === 'magpie') return 'Magpie model service';
-  if (mode === 'openai') return 'ChatGPT subscription';
-  return 'Connection status unavailable';
+  if (isAgy(mode)) return model ? `Gemini (Antigravity) · ${model}` : text('directGemini');
+  if (mode === 'magpie') return text('gatewayService');
+  if (mode === 'openai') return text('openaiSubscription');
+  return text('connectionUnknown');
 }
 
 /** The "Accounts and model services" row: no Magpie availability claim while Gemini runs directly. */
-export function accountsSummary(mode: ConnectionMode | undefined, magpieConnected: boolean): string {
-  if (mode === 'claude_acp') return 'Claude Code · ChatGPT sign-in and API keys';
-  if (isAgy(mode)) return 'Gemini (Antigravity) direct · ChatGPT sign-in and API keys';
-  return magpieConnected ? 'Magpie connected · ChatGPT sign-in and API keys' : 'Magpie unavailable · ChatGPT sign-in and API keys';
+export function accountsSummary(mode: ConnectionMode | undefined, magpieConnected: boolean, text: ConnectionText = connectionTextFor('en')): string {
+  if (mode === 'claude_acp') return text('claudeAccounts');
+  if (isAgy(mode)) return text('geminiAccounts');
+  return magpieConnected ? text('gatewayOnline') : text('gatewayOffline');
 }
 
 /** Every row the connection page offers, in order: ChatGPT, Gemini (direct), then Magpie models. */
-export function connectionChoices(connection: AssistantConnection): ConnectionChoice[] {
+export function connectionChoices(connection: AssistantConnection, text: ConnectionText = connectionTextFor('en')): ConnectionChoice[] {
   const rows: ConnectionChoice[] = [{
-    key: 'openai', title: 'ChatGPT subscription', sub: 'Use the connected ChatGPT account',
+    key: 'openai', title: text('openaiSubscription'), sub: text('useConnected'),
     selected: connection.mode === 'openai', select: {mode: 'openai', model: ''},
   }];
   const agy = connection.agy;
   const agyModels = agy?.models ?? [];
   if (agy?.installed && agy.state === 'ready' && agyModels.length) {
     for (const model of agyModels) rows.push({
-      key: `agy:${model.id}`, title: `Gemini · ${model.name || model.id}`, sub: 'Antigravity · Google subscription, direct',
+      key: `agy:${model.id}`, title: `Gemini · ${model.name || model.id}`, sub: text('directGoogle'),
       selected: isAgy(connection.mode) && connection.model === model.id, select: {mode: AGY_MODE, model: model.id},
     });
   } else if (isAgy(connection.mode) && connection.model) {
-    rows.push({key: `agy:${connection.model}`, title: `Gemini · ${connection.model}`, sub: 'Antigravity · Google subscription, direct',
+    rows.push({key: `agy:${connection.model}`, title: `Gemini · ${connection.model}`, sub: text('directGoogle'),
       selected: true, select: {mode: AGY_MODE, model: connection.model}});
   } else if (agy?.installed !== false) {
-    rows.push({key: 'agy', title: 'Gemini (Antigravity)', sub: agy?.state === 'checking' ? 'Checking the Google sign-in…' : 'Sign in under Accounts and model services',
+    rows.push({key: 'agy', title: 'Gemini (Antigravity)', sub: agy?.state === 'checking' ? text('checkingGoogle') : text('signInServices'),
       selected: false, select: null});
   }
   for (const model of connection.models) rows.push({
-    key: `magpie:${model.id}`, title: model.name || model.id, sub: 'Magpie model service',
+    key: `magpie:${model.id}`, title: model.name || model.id, sub: text('gatewayService'),
     selected: connection.mode === 'magpie' && connection.model === model.id, select: {mode: 'magpie', model: model.id},
   });
   return rows;
 }
 
 /** Magpie-only warnings: none while Gemini runs directly. */
-export function connectionWarnings(connection: AssistantConnection): string[] {
+export function connectionWarnings(connection: AssistantConnection, text: ConnectionText = connectionTextFor('en')): string[] {
   if (!showsMagpieStatus(connection.mode)) return [];
   const warnings: string[] = [];
-  if (!connection.models.length) warnings.push('No models are available. Add a service in Magpie, then refresh.');
+  if (!connection.models.length) warnings.push(text('noModels'));
   if (connection.mode === 'magpie' && !connection.models.some(model => model.id === connection.model))
-    warnings.push('The selected model is unavailable. Your selection is preserved.');
+    warnings.push(text('modelMissing'));
   return warnings;
 }
 
