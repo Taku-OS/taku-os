@@ -12,6 +12,8 @@ public final class LangPrivacyHostTests {
   String hiv="Remember у меня ВИЧ, appointment tomorrow at the clinic downtown";
   check(Lang.of(hiv).equals(java.util.Set.of("en")),"of() stays lenient: a short Cyrillic phrase in English text reads as English for date and reminder rules");
   check(!Lang.covered(hiv)&&Privacy.selfSensitive(hiv)&&Privacy.thirdPartySensitive(hiv),"but the privacy rules cannot read it: covered() fails closed and the text is sensitive");
+  check(!Lang.covered("Remember Мой Диагноз at the clinic tomorrow morning"),"adjacent capitalised words do not get a single name's exemption");
+  check(Lang.covered("Call Владимир and invite Σοφία tomorrow about the contract"),"separate names in English text stay readable");
   check(!Lang.covered("Remember ВИЧ test on Friday"),"an all-capitals word in another script is a word, not a name");
   check(!Lang.covered("Note: मुझे कैंसर है, see the doctor on Friday"),"Devanagari words stay whole across their vowel signs");
   check(!Lang.covered("Call 김민수 tomorrow about the contract"),"a word in a script without capitals cannot be told from a name, so it stays unreadable");

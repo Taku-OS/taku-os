@@ -51,7 +51,7 @@ tokenizer_bin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tokenizer_bin)
 # Converting the 34 MB tokenizer.json takes a while: redo it only when the source or the converter changed.
 stamp = out / 'tokenizer.bin.sha256'
-want = sha256(src / 'tokenizer.json') + ' ' + sha256(MEMORY / 'tools/tokenizer_bin.py')
+want = tokenizer_bin.stamp(src / 'tokenizer.json')
 if not (out / 'tokenizer.bin').exists() or not stamp.exists() or stamp.read_text().strip() != want:
     tokenizer_bin.convert(src / 'tokenizer.json', out / 'tokenizer.bin')
     stamp.write_text(want + '\n')

@@ -87,7 +87,7 @@ final class Lang {
  /**
   * Whether the privacy rules can read every language in the text. Text with no letters is covered. This decides what the
   * rules may judge, so it fails closed where of() is lenient: beyond the languages of() names, any word of two or more
-  * letters in a script without rules makes the text unreadable, however small its share, unless it is written as a name
+  * letters in a script without rules makes the text unreadable, however small its share, unless it is a single name
   * (a capitalised word in a cased script: "Владимир", "Σοφία"). "Call Владимир tomorrow" is covered; "Remember у меня
   * ВИЧ, appointment tomorrow" is not, though of() reads it as English. A single letter is a symbol ("β版", "10μg"). A name
   * in a script without capitals ("김민수") cannot be told from words, so such text stays unreadable; a card's person name
@@ -97,9 +97,13 @@ final class Lang {
  /** A word of two or more letters in a script without rules that is not written as a name (see covered). */
  static boolean unreadableWord(String s){
   if(s==null)return false;
+  boolean previousName=false;
   for(int i=0;i<s.length();){
    int cp=s.codePointAt(i);Character.UnicodeScript sc=Character.UnicodeScript.of(cp);
-   if(!Character.isLetter(cp)||!ruleless(sc)){i+=Character.charCount(cp);continue;}
+   if(!Character.isLetter(cp)||!ruleless(sc)){
+    if(!Character.isWhitespace(cp)&&!Character.isSpaceChar(cp))previousName=false;
+    i+=Character.charCount(cp);continue;
+   }
    // One word: letters of this script, with the combining marks between them (Devanagari vowel signs are marks, not letters).
    int letters=0;boolean title=Character.isUpperCase(cp)||Character.isTitleCase(cp);
    while(i<s.length()){
@@ -108,7 +112,9 @@ final class Lang {
     else if(!mark(c))break;
     i+=Character.charCount(c);
    }
-   if(letters>=2&&!title)return true;
+   // One capitalised token can be a name. Do not exempt a whole phrase in title case.
+   if(letters>=2&&(!title||previousName))return true;
+   previousName=letters>=2;
   }
   return false;
  }

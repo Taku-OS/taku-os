@@ -66,6 +66,10 @@ final class TakuChatMemory {
     /** Conversation memory as Taku Memory last said: UNKNOWN until it tells or answers. */
     static volatile int state = UNKNOWN;
     private static volatile long unreachableUntil, offAt;
+    // Protected by TakuChatMemory.class. A provider result may arrive after a newer chatsSwitch notice.
+    private static long switchRevision;
+    // A settings generation orders notices from Memory. switchRevision also covers periodic or legacy notices.
+    private static long lastSwitchGeneration = -1;
     /** The clock; tests move it. */
     static java.util.function.LongSupplier clock = System::currentTimeMillis;
 
@@ -82,6 +86,14 @@ final class TakuChatMemory {
 
     /** Taku Memory says conversation memory changed (MemoryBridge "chatsSwitch"): turns are sent, or not, from now on. */
     static void switched(boolean on) {
+        switched(on, -1); // Older Memory builds did not send the settings generation.
+    }
+
+    static synchronized void switched(boolean on, long generation) {
+        // Equal generations renew the off timeout during maintenance. A delayed older value cannot override a new one.
+        if (generation >= 0 && generation < lastSwitchGeneration) return;
+        if (generation >= 0) lastSwitchGeneration = generation;
+        switchRevision++;
         if (!on) {
             off();
             return;
@@ -212,12 +224,26 @@ final class TakuChatMemory {
     /** On the recorder's thread: one turn to memory; its answer says whether conversation memory is on. */
     private static void store(String thread, String turn, String speaker, String text) {
         int cut = text.length() > MAX_TEXT ? (Character.isHighSurrogate(text.charAt(MAX_TEXT - 1)) ? MAX_TEXT - 1 : MAX_TEXT) : text.length();
+        long revision;
+        synchronized (TakuChatMemory.class) {
+            if (idle()) return; // The switch may have changed while this message waited on WORKER.
+            revision = switchRevision;
+        }
+        // The provider can block. Switch notices must still be handled while it runs.
+        boolean disabled;
         try {
             JSONObject r = MemoryBridge.provider("chat", new JSONObject().put("thread", thread).put("turn", turn).put("speaker", speaker).put("text", text.substring(0, cut)));
-            if ("off".equals(r.optString("reason"))) off();
-            else state = ON;
+            disabled = "off".equals(r.optString("reason"));
         } catch (Exception notKept) {
-            unreachableUntil = clock.getAsLong() + UNREACHABLE_MS;
+            synchronized (TakuChatMemory.class) {
+                if (revision == switchRevision) unreachableUntil = clock.getAsLong() + UNREACHABLE_MS;
+            }
+            return;
+        }
+        synchronized (TakuChatMemory.class) {
+            if (revision != switchRevision) return;
+            if (disabled) off();
+            else state = ON;
         }
     }
 }
