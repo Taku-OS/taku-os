@@ -1,0 +1,49 @@
+package org.agentos.lab;
+
+import java.time.Instant;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Synthetic fixtures for the Instagram evidence and usage calculations. */
+public final class ContentSignalsTest {
+    static int checks; static final long NOW=Instant.parse("2026-12-08T04:00:00Z").toEpochMilli();
+    static final String PKG="com.instagram.android";
+    interface Action { void run() throws Exception; }
+    static void check(boolean value,String why) {checks++;if(!value)throw new AssertionError(why);}
+    static void rejects(Action fn) throws Exception {try{fn.run();}catch(IllegalArgumentException|SecurityException expected){checks++;return;}throw new AssertionError("expected rejection");}
+    static JSONObject proof(String quote) throws Exception {return new JSONObject().put("ref","observation:test-1").put("observedAt",NOW).put("quote",quote);}
+    static JSONObject usage() throws Exception {return new JSONObject().put("packageName",PKG).put("from",NOW-600_000).put("to",NOW).put("foregroundMs",300_000).put("sessionMs",120_000).put("coverage","lower_bound");}
+    static JSONObject budget() throws Exception {return new JSONObject().put("packageName",PKG).put("usage",usage()).put("policy",new JSONObject().put("userRuleRef","user-rule:1").put("windowBudgetMs",300_000));}
+    public static void main(String[] args) throws Exception {
+        windows(); entities(); budgets();
+        System.out.println("ContentSignalsTest: "+checks+" checks passed");
+    }
+    static void windows() {
+        AppUsageWindow w=new AppUsageWindow(100,1000);w.event(50,"a",1);w.event(200,"b",1);w.event(400,"a",2);w.event(500,"b",2);
+        check(w.foregroundMs()==400,"overlapping activity union, clipped left");check(w.sessionMs()==0,"closed session");
+        w.event(800,"a",1);check(w.foregroundMs()==600,"open session clipped right");check(w.sessionMs()==950,"short activity navigation keeps browsing session");
+        AppUsageWindow missing=new AppUsageWindow(100,1000);missing.event(200,"a",2);check(missing.foregroundMs()==0&&missing.missingPauseStart(),"missing left boundary never invented");
+        AppUsageWindow shutdown=new AppUsageWindow(100,1000);shutdown.event(100,"a",1);shutdown.event(400,null,26);check(shutdown.foregroundMs()==300&&shutdown.sessionMs()==0,"shutdown closes activity");
+        AppUsageWindow locked=new AppUsageWindow(100,1000);locked.event(100,"a",1);locked.event(300,null,18);check(locked.foregroundMs()==200,"keyguard ends observation");
+        check(w.coverage().equals("lower_bound"),"retention uncertainty exposed");
+    }
+    static void entities() throws Exception {
+        JSONArray entities=new JSONArray();for(String type:new String[]{"product","place","restaurant","music","knowledge"})entities.put(new JSONObject().put("type",type).put("label","sample").put("evidence",proof("Observed sample")));
+        JSONObject in=new JSONObject().put("packageName",PKG).put("entities",entities),out=ContentSignals.entities(in,NOW);
+        check(out.getJSONArray("entities").length()==5,"multi-entity routes retained");check(!out.getBoolean("actionsPerformed"),"no writes");
+        check(out.getJSONArray("entities").getJSONObject(2).getString("route").equals("maps_search"),"restaurant map route");
+        entities.getJSONObject(0).put("label","invented");rejects(()->ContentSignals.entities(in,NOW));
+        entities.getJSONObject(0).put("label","sample").put("type","person_location_guess");rejects(()->ContentSignals.entities(in,NOW));
+        rejects(()->ContentSignals.evidence(proof("stale").put("observedAt",NOW-8*ContentSignals.DAY),NOW,ContentSignals.DAY));
+        rejects(()->ContentSignals.evidence(proof("future").put("observedAt",NOW+1),NOW,ContentSignals.DAY));
+    }
+    static void budgets() throws Exception {
+        JSONObject in=budget(),out=ContentSignals.budget(in,NOW);check(out.getJSONArray("reasons").length()==1,"threshold equality triggers the budget");
+        in.getJSONObject("policy").put("windowBudgetMs",600_000);
+        check(ContentSignals.budget(in,NOW).getString("status").equals("incomplete_observation"),"lower bound is never compliance");
+        in.getJSONObject("usage").put("packageName","com.other.app");rejects(()->ContentSignals.budget(in,NOW));
+        JSONObject bad=budget();bad.getJSONObject("policy").put("windowBudgetMs",-1);rejects(()->ContentSignals.budget(bad,NOW));
+        bad.getJSONObject("policy").put("windowBudgetMs",1.5);rejects(()->ContentSignals.budget(bad,NOW));
+        JSONObject stale=budget();stale.getJSONObject("usage").put("to",NOW-100_000);rejects(()->ContentSignals.budget(stale,NOW));
+    }
+}

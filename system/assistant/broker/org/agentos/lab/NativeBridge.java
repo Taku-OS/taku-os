@@ -130,6 +130,7 @@ final class NativeBridge {
   phonePolicyChanges.computeIfAbsent(thread+"\n"+turn,k->new ArrayList<>()).add(notice);
   return notice;
  } }
+ static String phonePermission(String thread){try(CleanupWork.Held held=lock()){return phonePermissions.getOrDefault(thread,"full");}}
  static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
@@ -577,6 +578,8 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(matchesTool(tool,"app_usage")||matchesTool(tool,"content_assess"))observation=true;
+   if(matchesTool(tool,"content_wellbeing"))observation=params.optJSONObject("arguments")!=null && "evaluate".equals(params.getJSONObject("arguments").optString("action"));
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
@@ -594,7 +597,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval)){
+   if(!observation&&(mode.equals("ask")||calendarApproval||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -615,6 +618,7 @@ final class NativeBridge {
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"content_wellbeing"))return "Confirm Taku system app budget action "+(args==null?"":args.optString("action"))+" for "+(args==null?"":args.optString("packageName"))+" with the displayed settings? This does not change Instagram recommendations.";
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);

@@ -1,0 +1,40 @@
+package org.agentos.lab;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONObject;
+
+/** Screen-free bridge. Confirmation comes from the native approval receipt, never JSON arguments. */
+final class PhoneContentWellbeing {
+    static JSONObject execute(JSONObject call,boolean approved) throws Exception {
+        JSONObject args=new JSONObject(call.getJSONObject("arguments").toString());
+        String mode=NativeBridge.phonePermission(call.optString("threadId"));
+        boolean read=ContentWellbeingPolicy.observation(args);
+        if(!read)ContentWellbeingPolicy.gate(mode,approved);
+        if(args.has("packageName"))WorkspacePolicy.requireAppAllowed(ContentSignals.pkg(args));
+        args.put("permissionMode",mode).put("confirmed",approved);
+        return gateway(args);
+    }
+    static JSONObject gateway(JSONObject args) throws Exception {
+        int user=PhoneAppCatalog.currentUser();
+        Process process=new ProcessBuilder("/system/bin/content","call","--user",Integer.toString(user),"--uri",
+            "content://org.agentos.assistant.agent-gateway","--method","nativeContentWellbeing","--arg",args.toString()).redirectErrorStream(true).start();
+        FutureTask<String> read=new FutureTask<>(()->{
+            byte[] bytes=process.getInputStream().readNBytes(200001);
+            if(bytes.length>200000)throw new IOException("CONTENT_BUDGET_RESULT_TOO_LARGE");
+            return new String(bytes,StandardCharsets.UTF_8);
+        });
+        Thread thread=new Thread(read,"content-budget-gateway");thread.setDaemon(true);thread.start();
+        try {
+            if(!process.waitFor(10,TimeUnit.SECONDS))throw new IOException("CONTENT_BUDGET_TIMEOUT");
+            String output=read.get(1,TimeUnit.SECONDS);int start=output.indexOf("result="),end=output.lastIndexOf("}]");
+            if(process.exitValue()!=0||start<0||end<start)throw new IOException("CONTENT_BUDGET_UNAVAILABLE");
+            JSONObject envelope=new JSONObject(output.substring(start+7,end).trim());
+            if(!envelope.optBoolean("ok"))throw new IOException(envelope.optString("code","CONTENT_BUDGET_UNAVAILABLE"));
+            if(user!=PhoneAppCatalog.currentUser())throw new IOException("ANDROID_USER_CHANGED");
+            return envelope.getJSONObject("result");
+        } finally {process.destroyForcibly();read.cancel(true);}
+    }
+}

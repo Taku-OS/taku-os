@@ -132,7 +132,7 @@ class AgentGatewayProvider : ContentProvider() {
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method) {
+        if ("nativeContentWellbeing" == method || "nativeMatter" == method || "nativeAudio" == method) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
@@ -150,7 +150,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method) {
+            if ("nativeContentWellbeing" == method || "nativeMatter" == method || "nativeAudio" == method) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else request = AgentGatewayProtocol.request(method, arg)
@@ -218,6 +218,7 @@ class AgentGatewayProvider : ContentProvider() {
             "analyzeCameraFrame" -> return CameraGuide.analyze(input)
             "audioCapabilities" -> return AudioSessionBridge.get(context!!).capabilities()
             "audioCommand" -> return audioCommand(input)
+            "nativeContentWellbeing" -> return ContentBudgetManager.execute(context!!, input)
             "nativeAudio" -> {
                 val params = JSONObject(input.toString())
                 val operation = params.getString("action")

@@ -314,6 +314,28 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.closed(); server.replies.clear();
     }
 
+    private static void contentBudgetPermissions(CodexAppServer server) throws Exception {
+        String thread="content-budget-thread",turn="content-budget-turn";start(thread,turn);
+        int id=15600,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String tool:new String[]{"content_wellbeing","app_usage","content_assess"}) {
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,new JSONObject().put("action","evaluate")));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Instagram observation allowed "+tool);
+        }
+        for(String action:new String[]{"set_budget","clear_budget"}) {
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action",action).put("confirmed",true)));
+            check(!server.replies.get(request).getBoolean("success"),"readOnly budget mutation rejected "+action);
+        }
+        NativeBridge.setPhonePermission(thread,"full");
+        int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","set_budget").put("confirmed",true)));
+        check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
+        check(NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason").contains("system app budget"),"approval describes the system budget rather than a screen tap");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
+        check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only Instagram reads executed");
+        NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(before);
+    }
+
     private static void notebookPhonePermissions(CodexAppServer server) throws Exception {
         String thread = "notebook-thread", turn = "notebook-turn";
         start(thread, turn);
@@ -425,6 +447,7 @@ public final class NativeBridgeRoutingTest {
             archivedSessions();
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
+            contentBudgetPermissions(server);
             notebookPhonePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);
