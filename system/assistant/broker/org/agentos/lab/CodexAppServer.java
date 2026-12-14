@@ -385,7 +385,7 @@ public final class CodexAppServer implements AutoCloseable {
         NativeBridge.admissions.requireCurrent(call.admission);
         prepareExecution(call.method, call.params);
         if (call.workspaceGuard != null) call.workspaceGuard.check();
-        TakuChatMemory.request(call.method, call.params, call.fromClient, call.result);
+        TakuChatMemory.request(call.method, call.params, call.userWords, call.result);
         int id = nextId.incrementAndGet();
         NativeBridge.admissions.beforeSend(id, call.admission);
         NativeBridge.calls.put(id, call);
