@@ -24,6 +24,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
  system/assistant/broker/org/agentos/lab/AiPolicy.java \
  system/assistant/broker/org/agentos/lab/WorkspaceTextFiles.kt \
+ system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
+ system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
+ system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
