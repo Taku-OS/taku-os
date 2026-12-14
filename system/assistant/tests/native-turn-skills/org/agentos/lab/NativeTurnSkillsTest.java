@@ -20,7 +20,7 @@ public final class NativeTurnSkillsTest {
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar");
+            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar", "taku-tiktok");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -288,7 +288,9 @@ public final class NativeTurnSkillsTest {
                 Files.writeString(new File(root, "rpc.jsonl").toPath(), line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
                 String method = request.getString("method");
                 JSONObject response = new JSONObject().put("id", request.getInt("id")), result = new JSONObject();
-                if (method.equals("skills/list")) {
+                if (method.equals("config/read")) {
+                    result.put("config", new JSONObject()).put("layers", new JSONArray());
+                } else if (method.equals("skills/list")) {
                     if (new File(root, "fail-refresh").exists()) {
                         output.println(response.put("error", new JSONObject().put("code", -32000).put("message", "fixture discovery failure")));
                         continue;

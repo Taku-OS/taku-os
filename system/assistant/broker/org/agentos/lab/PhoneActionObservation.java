@@ -144,7 +144,7 @@ final class PhoneActionObservation {
         JSONObject result = receipt(action, frame == null ? "no_new_frame" : "fresh_frame");
         if (frame == null) return PhoneNativeTools.text(result.toString());
         result.put("frameSequence", frame.metadata().getLong("frameSequence")).put("frame", frame.metadata());
-        return PhoneNativeTools.image(result, frame.metadata().getString("mime"), frame.image());
+        return PhoneNativeTools.screenImage(result, frame.metadata().getString("mime"), frame.image());
     }
 
     JSONObject failed(String message) throws Exception {
