@@ -192,7 +192,15 @@ final class NativeBridge {
   * their text is never recorded as something the user said. The assistant sets the flag only for the signed Agent UI.
   */
  static boolean userWords(int uid, String peerDomain, JSONObject input) {
-  return uid == 1000 && input.optBoolean("userWords") && peerDomain != null && ASSISTANT_DOMAINS.contains(peerDomain);
+  return input.optBoolean("userWords") && assistantPeer(uid,peerDomain);
+ }
+ static boolean assistantPeer(int uid,String peerDomain) {
+  return uid == 1000 && peerDomain != null && ASSISTANT_DOMAINS.contains(peerDomain);
+ }
+ // Only the assistant's signature-gated MemoryGatewayProvider forwards settings from Taku Memory.
+ // Do not let other system processes set the recorder state or advance its settings generation.
+ static boolean memoryCaller(int uid,java.util.function.Supplier<String> peerDomain,JSONObject input) {
+  return !"chatsSwitch".equals(input.optString("action")) || assistantPeer(uid,peerDomain.get());
  }
  static final Set<String> ASSISTANT_DOMAINS = Set.of("taku_system_app", "system_app");
  /** The SELinux domain of a socket's peer ("taku_system_app" from "u:r:taku_system_app:s0:c512,c768"), or null if unreadable. */
@@ -246,7 +254,9 @@ final class NativeBridge {
    case "decision":if(input.optString("action").equals("decide")){long revision=SystemAi.config().getLong("revision");SystemAi.requireEnabled();answer=decisions.control(input);SystemAi.requireEnabled();if(revision!=SystemAi.config().getLong("revision"))throw new IOException("System AI settings changed; this result was cancelled");}else answer=decisions.control(input);break;
    case "skillCredential":answer=SkillCredentials.control(input);break;
    case "workspaceTextFiles":answer=WorkspaceTextFiles.control(input);break;
-   case "memory":answer=MemoryBridge.control(input);break;
+   case "memory":
+    if(!memoryCaller(uid,()->peerDomain(s),input))throw new SecurityException("PERMISSION_DENIED");
+    answer=MemoryBridge.control(input);break;
    case "proactiveEvents":if(uid!=0&&uid!=1000&&uid!=2000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().control(input);break;
    // First-party event producers: only the Assistant's signature-checked event-source provider (UID 1000) or root names a producer.
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;

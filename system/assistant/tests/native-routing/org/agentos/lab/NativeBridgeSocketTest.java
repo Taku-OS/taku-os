@@ -41,6 +41,17 @@ public final class NativeBridgeSocketTest {
         for (String worker : new String[]{"taku_agent_worker", "taku_broker", "su", "untrusted_app", null})
             check(!NativeBridge.userWords(1000, worker, steer), "the user's-words mark ignored from UID 1000 in domain " + worker);
 
+        JSONObject notice = new JSONObject().put("op", "memory").put("action", "chatsSwitch");
+        check(NativeBridge.memoryCaller(1000, () -> assistant, notice), "accept switch notices from the assistant");
+        check(NativeBridge.memoryCaller(1000, () -> "system_app", notice), "also accept the development assistant domain");
+        for (String other : new String[]{"taku_agent_worker", "taku_broker", "untrusted_app", null})
+            check(!NativeBridge.memoryCaller(1000, () -> other, notice), "reject switch notices from " + other);
+        for (int uid : new int[]{0, 2000, 10042})
+            check(!NativeBridge.memoryCaller(uid, () -> assistant, notice), "require system UID for switch notices");
+        check(NativeBridge.memoryCaller(1000, () -> { throw new AssertionError("unexpected domain lookup"); },
+                        new JSONObject().put("action", "models")),
+                "other authorized memory operations do not need the assistant domain");
+
         byte[] json = ("{}" + " ".repeat(1_999_998)).getBytes(StandardCharsets.UTF_8);
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(json), 0, unexpected).isEmpty(), "exact byte limit");
         // Apps are checked before anything is read and may send at most 64 KB.
@@ -62,6 +73,6 @@ public final class NativeBridgeSocketTest {
                 "unrecognized system service is refused without reading or a policy lookup");
         check(NativeBridge.readAuthorizedRequest(new ByteArrayInputStream(pluginBytes), 2000, unexpected) != null,
                 "shell plugin request needs no policy lookup");
-        System.out.println("NativeBridgeSocketTest passed (28 checks)");
+        System.out.println("NativeBridgeSocketTest passed (38 checks)");
     }
 }
