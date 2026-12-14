@@ -32,6 +32,53 @@ public final class NativeBridgeRoutingTest {
         if(pending.length()!=1)throw new AssertionError("Expected exactly one pending call for "+thread);
         return pending.getJSONObject(0).getString("key");
     }
+    private static void spotifyPermissions(CodexAppServer server) throws Exception {
+        String thread="spotify-thread", turn="spotify-turn", tool="taku_phone__spotify";
+        int id=9700, initial=PhoneNativeTools.executions.get();
+        start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.request(server,call(id,thread,turn,"media_playback",new JSONObject().put("packageName","com.spotify.music")));
+        awaitReply(server,id);awaitCleanup();
+        check(server.replies.get(id++).getBoolean("success"),"state read needs no action card");
+        for (JSONObject action : new JSONObject[]{
+                new JSONObject().put("action","local_control").put("command","play"),
+                new JSONObject().put("action","local_control").put("command","pause"),
+                new JSONObject().put("action","local_play_search").put("query","lo-fi beats").put("focus","playlist")}) {
+            int before=PhoneNativeTools.executions.get();
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.request(server,call(id,thread,turn,tool,action));awaitReply(server,id);
+            check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get()==before,"read-only rejects before approval");
+            for (String mode : new String[]{"ask","full"}) {
+                NativeBridge.setPhonePermission(thread,mode);
+                for (String decision : new String[]{"modify","cancel","confirm"}) {
+                    NativeBridge.request(server,call(id,thread,turn,tool,action));
+                    String key=key(thread);
+                    JSONObject pending=NativeBridge.requests.get(key);
+                    check(pending.getString("method").equals("phone/confirmAction") && !server.replies.containsKey(id),"confirmation required");
+                    JSONArray fields=pending.getJSONObject("params").getJSONObject("arguments").getJSONArray("fields");
+                    check(fields.length()==action.length(),"complete action displayed");
+                    for (int i=0;i<fields.length();i++) {
+                        JSONObject field=fields.getJSONObject(i);
+                        check(field.getString("value").equals(action.getString(field.getString("label"))),"exact field value");
+                    }
+                    NativeBridge.respond(key,new JSONObject().put("decision",decision));awaitReply(server,id++);awaitCleanup();
+                    if (decision.equals("confirm")) before++;
+                    check(PhoneNativeTools.executions.get()==before,"only an accepted card dispatches once");
+                    rejectReply(key,"confirm");
+                }
+            }
+            NativeBridge.request(server,call(id,thread,turn,tool,action));String key=key(thread);
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key,new JSONObject().put("decision","confirm"));awaitReply(server,id++);
+            check(PhoneNativeTools.executions.get()==before,"permission downgrade blocks pending dispatch");
+        }
+        NativeBridge.setPhonePermission(thread,"full");
+        NativeBridge.request(server,call(id,thread,turn,tool,new JSONObject().put("action","local_control").put("command","play").put("approved",true)));
+        awaitReply(server,id);
+        check(!server.replies.get(id).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),"no model-supplied approval");
+        complete(thread,turn);awaitCleanup();PhoneNativeTools.executions.set(initial);
+    }
+
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
         int[] codes={-32600,-32603,-32600,-32600};
@@ -424,6 +471,7 @@ public final class NativeBridgeRoutingTest {
             workspaceAdmissionRouting(server);
             archivedSessions();
             policyChangeNotices(server);
+            spotifyPermissions(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
