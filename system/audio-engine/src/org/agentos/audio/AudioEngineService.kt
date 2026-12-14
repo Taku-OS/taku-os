@@ -32,7 +32,9 @@ class AudioEngineService : Service(), LiveVideoHost {
             "LIVE_TALK" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
-                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this))
+                AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, openingWakeCapture, liveHttp, LiveConnectCue(this),
+                    shareScreenByDefault = { LivePrivacy.allows(this, LivePrivacy.SHARE_SCREEN_BY_DEFAULT) },
+                    allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)

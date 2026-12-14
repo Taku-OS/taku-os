@@ -31,7 +31,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** The engine-wide client (see [LiveConnectHttp.sharedClient]); this driver never shuts it down. */
     private val client: OkHttpClient = LiveConnectHttp.sharedClient(),
     /** Dialing pulse and connected haptic while connecting (see [LiveConnectCuePolicy]); none in host tests by default. */
-    private val cueSink: LiveConnectCuePolicy.Sink? = null) : AudioDriver {
+    private val cueSink: LiveConnectCuePolicy.Sink? = null,
+    private val shareScreenByDefault: () -> Boolean = { false },
+    private val allowLockedRead: () -> Boolean = { false }) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
@@ -57,6 +59,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val result: AtomicReference<String?> = AtomicReference(null), var delivered: Boolean = false, var sent: Boolean = false,
         /** A Live control receipt (standby): its confirmation asks for no spoken reply. */
         var control: Boolean = false,
+        var privacyBlocked: Boolean = false,
         /**
          * When a `taku_agent_submit` (async_effect) call arrived, or 0 for a synchronous call. Its result
          * comes when the task ends, so it never counts as an unanswered call that keeps Live active;
@@ -719,7 +722,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 Log.i("AudioLive", "provider=moss-live mediaConfigured rate=$outputRate codec=${videoCodec ?: "none"} playback=${event.playback.ifBlank { "none" }}")
                 handshake = Handshake.Updating
                 timing?.mark("updateSent")
-                send(MossWireProtocol.sessionUpdate(history.toList()))
+                send(MossWireProtocol.sessionUpdate(if (privateReadsBlocked()) emptyList() else history.toList()))
             }
             is MossWireProtocol.Event.SessionUpdated -> {
                 if(handshake != Handshake.Updating) return
@@ -898,11 +901,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         heldSpeech = null
         // A replacement connection restores the source chosen earlier in the conversation (none stays off);
-        // a new conversation shares the screen by default on system builds with CAPTURE_VIDEO_OUTPUT.
+        // A new conversation may share automatically only with opt-in and privileged capture.
         if(!initialVideoApplied) {
             initialVideoApplied = true
             val codec = videoCodec
-            val source = initialVideo ?: if(context.checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT) ==
+            val source = initialVideo ?: if(!deviceLocked() && shareScreenByDefault() && context.checkSelfPermission(LiveVideoIo.CAPTURE_VIDEO_OUTPUT) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED) "screen" else "none"
             if(videoWanted == "none" && source != "none" && codec != null) {
                 videoWanted = source
@@ -1030,7 +1033,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 if(it.async) { asyncReplyUntil = SystemClock.elapsedRealtime() + ASYNC_REPLY_HOLD_MS; markActivity() }
                 calls.remove(it.id)
                 // The provider holds this tool output now; Live Talk counts results it carried as reported.
-                emit(LiveAudioEvent.ToolDelivered(it.id))
+                if (it.privacyBlocked) emit(LiveAudioEvent.ToolCancelled(it.id, "UNLOCK_REQUIRED"))
+                else emit(LiveAudioEvent.ToolDelivered(it.id))
                 if(it.id == pendingColdCall) applyPendingCold()
             }
             is MossWireProtocol.Event.ToolCancelRequested -> {
@@ -1206,7 +1210,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is LiveAudioCommand.ToolResult -> calls[command.callId]?.let { call ->
                 call.sent = true
                 call.sentAt = SystemClock.elapsedRealtime()
-                send(MossWireProtocol.toolOutput(call.id, JSONObject(command.result)))
+                // The device can lock between the Home-side check and this worker sending the reply.
+                call.privacyBlocked = (call.action == "status" || call.action == "history") && privateReadsBlocked()
+                val result = if (call.privacyBlocked)
+                    JSONObject().put("state", "blocked").put("code", "UNLOCK_REQUIRED")
+                        .put("message", "Unlock the phone to read task status or conversation history.")
+                else JSONObject(command.result)
+                send(MossWireProtocol.toolOutput(call.id, result))
             }
             is LiveAudioCommand.SetVideo -> setVideo(command.source)
             is LiveAudioCommand.RequestKeyframe -> if(videoSending) video.requestKeyframe()
@@ -1219,6 +1229,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is LiveAudioCommand.Mute -> Unit
         }
     }
+
+    private fun privateReadsBlocked() = deviceLocked() && !allowLockedRead()
 
     private fun deviceLocked(): Boolean = keyguard.isKeyguardLocked || !power.isInteractive
 

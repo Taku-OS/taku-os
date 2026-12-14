@@ -18,8 +18,10 @@ private fun MossLiveDriver.drain() {
 private fun MossLiveDriver.sent(): List<JSONObject> = (get("socket") as WebSocket).messages.map(::JSONObject)
 /** Live events every test driver emitted, in order. */
 private val liveEvents = mutableListOf<LiveAudioEvent>()
-private fun readyDriver(video: String? = null, capture: StandbyVadEngine? = null): MossLiveDriver {
-  val driver = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = video), capture)
+private fun readyDriver(video: String? = null, capture: StandbyVadEngine? = null,
+  allowLockedRead: () -> Boolean = { false }): MossLiveDriver {
+  val driver = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = video), capture,
+    shareScreenByDefault = { true }, allowLockedRead = allowLockedRead)
   driver.set("sink", object : AudioDriver.Sink {
     override fun ready() {}; override fun text(text: String, final: Boolean) {}
     override fun completed() {}; override fun failed(code: String) { error(code) }; override fun released(restored: Boolean) {}
@@ -45,6 +47,26 @@ private fun List<JSONObject>.responseCreates() = filter { it.optString("action")
  * sockets and audio hardware are fakes under fakes/; this does not exercise real capture or playback.
  */
 fun main() {
+  for (allowed in listOf(false, true)) {
+    val driver = readyDriver("none", allowLockedRead = { allowed })
+    for (action in listOf("status", "history")) {
+      val id = "privacy-$action"
+      driver.invoke("conversation", MossWireProtocol.Event.InputTranscript("read-$action", "Read my latest update", true))
+      driver.invoke("conversation", MossWireProtocol.Event.ToolCall(id, "taku_agent", """{"action":"$action"}"""))
+      android.app.KeyguardManager.locked = true
+      try {
+        driver.invoke("handleCommand", LiveAudioCommand.ToolResult(id, """{"message":"PRIVATE_RESULT_AND_QUESTION"}"""))
+        val output = driver.sent().outputsFor(id).single().toString()
+        check(output.contains("PRIVATE_RESULT_AND_QUESTION") == allowed)
+        check(output.contains("UNLOCK_REQUIRED") != allowed)
+      } finally {
+        android.app.KeyguardManager.locked = false
+      }
+    }
+  }
+  liveEvents.clear()
+  println("PASS status/history provider payload with a lock at send time, with and without opt-in")
+
   val handoff=StandbyVadEngine(Context(),"",{}, {})
   val wake=readyDriver("none",handoff)
   check(handoff.taken && wake.get("standbyVad")==null)

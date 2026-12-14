@@ -44,6 +44,8 @@ class AudioHomeActivity : Activity() {
     private lateinit var wakeWords: TextView
     private lateinit var wakeStatus: TextView
     private lateinit var wakePause: TextView
+    private lateinit var lockedRead: Switch
+    private lateinit var screenShare: Switch
     private lateinit var lockWake: Switch
     private lateinit var standbyTimeouts: TextView
     private lateinit var refresh: TextView
@@ -106,6 +108,13 @@ class AudioHomeActivity : Activity() {
         ui.add(live, mossState, 14)
         saveMossKey = ui.action(live, ui.s("audio_home_add_moss_key"), "audio_save_moss_key", primary = true) { editKey(AudioLiveProvider.MOSS) }
         removeMossKey = ui.action(live, ui.s("audio_home_remove_moss_key"), "audio_remove_moss_key") { confirmRemoveKey(AudioLiveProvider.MOSS) }
+        ui.rule(live)
+        lockedRead = ui.toggle(live, ui.s("audio_live_locked_read"), ui.s("audio_live_locked_read_summary"), "audio_live_locked_read") {
+            updatePrivacy(LivePrivacy.ALLOW_LOCKED_READ, it)
+        }
+        screenShare = ui.toggle(live, ui.s("audio_live_screen_share"), ui.s("audio_live_screen_share_summary"), "audio_live_screen_share") {
+            updatePrivacy(LivePrivacy.SHARE_SCREEN_BY_DEFAULT, it)
+        }
         ui.rule(live)
         standby = ui.toggle(live, ui.s("audio_home_live_standby"), ui.s("audio_home_live_standby_summary"), "audio_live_standby") { enabled ->
             if (!rendering) snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureLiveStandby(it.copy(enabled = enabled))) }
@@ -195,7 +204,10 @@ class AudioHomeActivity : Activity() {
     // so re-read when it regains focus; an Agent or the notification may have changed settings meanwhile.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) requests.refreshOnFocus(shows = failure == null && snapshot != null)
+        if (hasFocus) {
+            render()
+            requests.refreshOnFocus(shows = failure == null && snapshot != null)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -315,6 +327,11 @@ class AudioHomeActivity : Activity() {
         saveMossKey.text = ui.s(if (mossHasKey) "audio_home_replace_moss_key" else "audio_home_add_moss_key")
         saveMossKey.isEnabled = editable
         removeMossKey.isEnabled = editable && mossHasKey
+        val privacy = LivePrivacy.read(this)
+        lockedRead.isChecked = ((privacy ?: 0) and LivePrivacy.ALLOW_LOCKED_READ) != 0
+        screenShare.isChecked = ((privacy ?: 0) and LivePrivacy.SHARE_SCREEN_BY_DEFAULT) != 0
+        lockedRead.isEnabled = privacy != null
+        screenShare.isEnabled = privacy != null
         val standbySettings = live?.standby
         alwaysWake.isChecked = standbySettings?.alwaysOnWake == true && AlwaysOnWake.effectiveState(true)!="rearm_required"
         wakeStatus.text = AlwaysOnWake.label(this@AudioHomeActivity,AlwaysOnWake.effectiveState(snapshot?.live?.standby?.alwaysOnWake==true))
@@ -333,6 +350,15 @@ class AudioHomeActivity : Activity() {
             ?: ui.s("audio_home_live_standby_timeouts")
         standbyTimeouts.isEnabled = editable && standbySettings?.enabled == true
         rendering = false
+    }
+
+    private fun updatePrivacy(choice: Int, enabled: Boolean) {
+        if (rendering) return
+        val current = LivePrivacy.read(this) ?: return render()
+        val next = if (enabled) current or choice else current and choice.inv()
+        if (!LivePrivacy.save(this, next))
+            android.widget.Toast.makeText(this, ui.s("audio_live_privacy_save_failed"), android.widget.Toast.LENGTH_SHORT).show()
+        render()
     }
 
     private fun editKey(provider: AudioLiveProvider) {

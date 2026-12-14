@@ -1,0 +1,7 @@
+<resources>
+    <string name="audio_live_locked_read">Allow reading while locked</string>
+    <string name="audio_live_locked_read_summary">Let Live Talk read task results, pending questions and chats and send them to the voice provider while locked.</string>
+    <string name="audio_live_screen_share">Share screen by default</string>
+    <string name="audio_live_screen_share_summary">Start new MOSS-Live conversations with screen sharing when unlocked.</string>
+    <string name="audio_live_privacy_save_failed">Could not save Live Talk privacy choices.</string>
+</resources>

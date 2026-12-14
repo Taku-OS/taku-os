@@ -192,6 +192,8 @@ class AssistantSession private constructor(private val context: Context, private
   private var handoffOperation: Long? = null
   private var handoffActivityLaunched = false
   private var handoffEditor: Editor? = null
+  private var resumedChat: android.app.Activity? = null
+  private var livePrivacyDialog: android.app.AlertDialog? = null
   private val startedChats = mutableSetOf<android.app.Activity>()
   private var screenOffHandled = false
   private val liveFlow = MutableStateFlow<LiveTalkSnapshot?>(null)
@@ -208,7 +210,8 @@ class AssistantSession private constructor(private val context: Context, private
     refreshLiveIsland()
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
-    endRequested = { endLiveTalk() })
+    endRequested = { endLiveTalk() },
+    allowLockedRead = { org.agentos.audio.LivePrivacy.allows(context, org.agentos.audio.LivePrivacy.ALLOW_LOCKED_READ) })
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -271,14 +274,20 @@ class AssistantSession private constructor(private val context: Context, private
       override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
       override fun onActivityResumed(activity: android.app.Activity) {
         if (activity.javaClass.name == CHAT_ACTIVITY) {
+          resumedChat = activity
           startedChats.add(activity)
           onChatVoiceFocus(ChatVoiceSession.get(context).visibleThread)
+          if (live.snapshot?.open == true) showLivePrivacyPrompt()
         }
         if (activity is AssistantOverlayActivity || activity.javaClass.name == "org.agentos.agent.home.HomeActivity") {
           if (flow.value.entry == EntryMode.Text) refreshDraft()
         }
       }
-      override fun onActivityPaused(activity: android.app.Activity) = Unit
+      override fun onActivityPaused(activity: android.app.Activity) {
+        if (resumedChat !== activity) return
+        resumedChat = null
+        livePrivacyDialog?.dismiss()
+      }
       override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
       override fun onActivityDestroyed(activity: android.app.Activity) { startedChats.remove(activity); refreshLiveIsland() }
     })
@@ -811,10 +820,46 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
+  private fun showLivePrivacyPrompt(): Boolean {
+    val privacy = org.agentos.audio.LivePrivacy
+    if (privacy.read(context) != null) return false
+    if (voiceDeviceUnavailable() || livePrivacyDialog != null) return true
+    val activity = resumedChat ?: return true
+    val labels = arrayOf(
+      activity.getString(org.agentos.agent.home.R.string.live_privacy_locked_read),
+      activity.getString(org.agentos.agent.home.R.string.live_privacy_screen_share),
+    )
+    val choices = intArrayOf(privacy.ALLOW_LOCKED_READ, privacy.SHARE_SCREEN_BY_DEFAULT)
+    var selected = 0
+    val dialog = android.app.AlertDialog.Builder(activity)
+      .setTitle(org.agentos.agent.home.R.string.live_privacy_title)
+      .setMultiChoiceItems(labels, booleanArrayOf(false, false)) { _, index, enabled ->
+        selected = if (enabled) selected or choices[index] else selected and choices[index].inv()
+      }
+      .setPositiveButton(org.agentos.agent.home.R.string.live_privacy_continue, null)
+      .setCancelable(false)
+      .create()
+    livePrivacyDialog = dialog
+    dialog.setOnDismissListener { if (livePrivacyDialog === dialog) livePrivacyDialog = null }
+    dialog.show()
+    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+      if (voiceDeviceUnavailable()) return@setOnClickListener
+      if (!privacy.save(context, selected)) {
+        android.widget.Toast.makeText(activity, org.agentos.agent.home.R.string.live_privacy_save_failed,
+          android.widget.Toast.LENGTH_SHORT).show()
+        return@setOnClickListener
+      }
+      dialog.dismiss()
+      connectLiveTalk()
+    }
+    return true
+  }
+
   private fun connectLiveTalk() {
     val current = live.snapshot ?: return
     if (handoffEditor != null && !handoffActivityLaunched) return
     if (live.handingOff || current.lifecycle != "connecting" || !chatVisible(current.threadId)) return
+    if (showLivePrivacyPrompt()) return
     val chat = ChatVoiceSession.get(context)
     chat.releaseForLive { released ->
       if (live.snapshot?.sessionId != current.sessionId || live.snapshot?.lifecycle != "connecting" ||
@@ -840,6 +885,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun endLiveTalk() {
     if (live.snapshot?.open != true) return
+    livePrivacyDialog?.dismiss()
     liveLaunchJob?.cancel(); liveLaunchJob = null
     live.close()
     handoffOperation = null

@@ -64,8 +64,15 @@ fun main() {
   println("PASS B2: route/AEC/track prepared on the worker during connect; capture only at ready; 24 kHz rebuilds the track only")
   println("PASS M3: tracker bound through the request tag; DNS/TCP/TLS/upgrade and handshake RTTs recorded")
 
-  // R1-m2: the default screen share starts inside ready(); its first key frame still completes videoStartMs.
-  val (shared, sharedSink) = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), null, http).let { d ->
+  val off = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), null, http)
+  off.assign("sink", Recorder())
+  off.call("openConnection", false)
+  off.handshake(codec = "h264")
+  check(off.field("videoWanted") == "none" && off.field("videoSending") == false)
+  println("PASS default screen share stays off without opt-in even with an available video codec")
+
+  // R1-m2: with opt-in, screen share starts inside ready(); its first key frame still completes videoStartMs.
+  val (shared, sharedSink) = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), null, http, shareScreenByDefault = { true }).let { d ->
     val r = Recorder(); d.assign("sink", r); d to r }
   shared.call("openConnection", false)
   shared.handshake(codec = "h264")

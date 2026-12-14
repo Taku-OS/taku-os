@@ -71,7 +71,7 @@ fun main() {
     check(instructions.contains("call taku_agent_submit once") && !instructions.contains("action=submit"), "instructions route new tasks to the async tool")
     check(instructions.contains("on-device inspection") && instructions.contains("never guess them from memory") &&
         instructions.contains("app versions"), "instructions delegate on-device inspection instead of guessing")
-    check(instructions.contains("action=history") && instructions.contains("nextCursor") && instructions.contains("while the phone is locked"), "instructions explain paged history and locked reads")
+    check(instructions.contains("action=history") && instructions.contains("nextCursor") && instructions.contains("allow locked reads"), "instructions explain paged history and locked-read opt-in")
     check(MossWireProtocol.instructions(List(24) { LiveHistoryTurn("user", "y".repeat(499) + "|") }).endsWith("|"), "a full history still fits after the instructions")
     check(instructions.length <= MossWireProtocol.INSTRUCTIONS_CHARS, "instructions within provider bound")
     val long = List(24) { LiveHistoryTurn("user", "x".repeat(500)) }

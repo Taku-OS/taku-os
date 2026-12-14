@@ -143,6 +143,7 @@ internal class LiveTalk(
    * and releases voice); without an owner it is [close].
    */
   private val endRequested: (() -> Unit)? = null,
+  private val allowLockedRead: () -> Boolean = { false },
 ) {
   private class Permit {
     @Volatile var valid = true
@@ -307,6 +308,7 @@ internal class LiveTalk(
     var preloadThread: String? = null
     /** The current engine session opened with [preloaded] in its history; otherwise every ready connection gets it as context. */
     var preloadInOpen = false
+    var restoreDeferred = false
     /** `history` query snapshots whose pages the model reads by cursor. */
     val historical = LiveHistoryContext()
     val seenInputs = HashSet<String>()
@@ -414,7 +416,7 @@ internal class LiveTalk(
         if (s.client !== client) return
         if (s.timing.boundAt == 0L) s.timing.boundAt = android.os.SystemClock.elapsedRealtime()
         // The conversation's earlier turns (when already read) come first, then what was said in this Live Talk.
-        s.preloadInOpen = attachTo == null && s.preloaded.isNotEmpty()
+        s.preloadInOpen = attachTo == null && !privateReadsBlocked() && s.preloaded.isNotEmpty()
         val restored = LiveHistoryContext.bounded((if (s.preloadInOpen) s.preloaded else emptyList()) + s.history)
         val history = JSONArray(restored.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
         s.openMuted = s.view.muted
@@ -1050,11 +1052,13 @@ internal class LiveTalk(
       input == null || (s.view.speech && !silentStop) || (textChecked && (delegatedText.isBlank() || delegatedText.length > AssistantSession.MAX_TEXT)) ||
         (!textChecked && input.text.length > AssistantSession.MAX_TEXT) ->
         toolReply(s, call, "notSent", "No confirmed user input belongs to this call.")
-      // Keyguard Action Gate: nothing that acts on the phone while it is locked; reading status and history is allowed.
+      // Phone actions always require unlocking. Private reads have their own opt-in.
       LiveVoiceAnswer.lockedGate(locked(), action, videoSource) != null -> {
         if (!s.view.lockScreenMode) update(s) { it.copy(lockScreenMode = true) }
         toolReply(s, call, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
       }
+      (action == "status" || action == "history") && privateReadsBlocked() ->
+        blockedReadReply(s, call)
       revised != null && action == "submit" ->
         if (revised.terminal && revision > revised.revision)
           toolReply(s, call, "unchanged", "That task already finished, so it was not changed. Report its actual outcome; ask the user before starting a new task.")
@@ -1570,14 +1574,20 @@ internal class LiveTalk(
     if (s.view.lockScreenMode == locked) return
     update(s) { it.copy(lockScreenMode = locked) }
     noteLock(s)
-    if (!locked) maybeAnnounce(s)
+    if (!locked) {
+      preload(s)
+      if (s.restoreDeferred) restoreContext(s)
+      maybeAnnounce(s)
+    }
   }
 
   private fun noteLock(s: Session) {
     val engine = s.engineId ?: return
     if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby == "cold_standby") return
     send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", if (s.view.lockScreenMode)
-      "The phone is now locked. Conversation, task status and history still work. Do not delegate phone actions (submit, steer, cancel, confirm) or turn on screen sharing; ask the user to unlock first."
+      "The phone is now locked. Conversation can continue. " +
+        "Task status and history require the user's locked-read setting. " +
+        "Do not delegate phone actions (submit, steer, cancel, confirm) or turn on screen sharing; ask the user to unlock first."
       else "The phone is unlocked again. Normal delegation is available."))
   }
 
@@ -1592,11 +1602,11 @@ internal class LiveTalk(
   /**
    * Reads the conversation's recent turns once, beside the connection and never delaying it. A read
    * done before the engine session opens goes into its history; a later one reaches the model as
-   * silent context ([restoreContext]). Locked or not, the conversation is restored the same way.
+   * silent context ([restoreContext]) when private reads are allowed.
    */
   private fun preload(s: Session) {
     val thread = s.view.threadId ?: return
-    if (s.preloadThread == thread) return
+    if (s.preloadThread == thread || privateReadsBlocked()) return
     s.preloadThread = thread
     scope.launch {
       val turns = try { delivery.recentHistory(thread) } catch (_: Exception) { return@launch }
@@ -1615,6 +1625,8 @@ internal class LiveTalk(
   private fun restoreContext(s: Session) {
     val engine = s.engineId ?: return
     if (session !== s || !s.view.open || !s.connected || s.view.muted || s.view.standby == "cold_standby") return
+    s.restoreDeferred = privateReadsBlocked()
+    if (s.restoreDeferred) return
     val notes = ArrayList<String>()
     if (!s.preloadInOpen && s.preloaded.isNotEmpty()) {
       val earlier = s.preloaded.joinToString("\n") { (role, text) -> "${if (role == "model") "Assistant" else "User"}: $text" }
@@ -1636,7 +1648,7 @@ internal class LiveTalk(
   /**
    * `taku_agent(action="history")`: earlier conversations (`threads`), one conversation (`session`,
    * the current one by default) or one task's full result and steps (`task`), read from the Agent
-   * gateway and returned in pages; `cursor` continues a query. Read-only, so a locked phone may ask too.
+   * gateway and returned in pages; `cursor` continues a query.
    */
   private fun handleHistoryTool(s: Session, callId: String, args: JSONObject) {
     val generation = s.view.generation
@@ -1661,17 +1673,25 @@ internal class LiveTalk(
     }
     if (missing != null) { toolReply(s, callId, "notSent", missing); return }
     scope.launch {
-      val text = try { delivery.history(kind, thread, task, limit, ::current) } catch (failure: Exception) {
+      val text = try { delivery.history(kind, thread, task, limit) { current() && !privateReadsBlocked() } } catch (failure: Exception) {
         if (failure is CancellationException) throw failure
-        if (current()) toolReply(s, callId, "failed", "History is unavailable right now (${(failure as? GatewayException)?.code ?: "GATEWAY_UNAVAILABLE"}).",
+        if (current() && privateReadsBlocked()) blockedReadReply(s, callId)
+        else if (current()) toolReply(s, callId, "failed", "History is unavailable right now (${(failure as? GatewayException)?.code ?: "GATEWAY_UNAVAILABLE"}).",
           (failure as? GatewayException)?.code ?: "GATEWAY_UNAVAILABLE")
         return@launch
       }
-      if (current()) historyReply(s, callId, s.historical.start(text))
+      if (current()) {
+        if (privateReadsBlocked()) blockedReadReply(s, callId)
+        else historyReply(s, callId, s.historical.start(text))
+      }
     }
   }
 
   private fun historyReply(s: Session, callId: String, page: JSONObject) {
+    if (privateReadsBlocked()) {
+      blockedReadReply(s, callId)
+      return
+    }
     val truncated = page.optBoolean("truncated")
     toolReply(s, callId, "history", when {
       page.optBoolean("hasMore") -> "One page of the history (JSON text). More follows: call history again with cursor=nextCursor; never treat this page as complete." +
@@ -1703,12 +1723,13 @@ internal class LiveTalk(
     scope.launch {
       kotlinx.coroutines.withTimeoutOrNull(STATUS_REFRESH_TIMEOUT_MS) {
         for (task in refreshable) {
-          if (session !== s || !s.view.open || !s.connected || !permit.valid) break
+          if (session !== s || !s.view.open || !s.connected || !permit.valid || privateReadsBlocked()) break
           if (task.receipt?.accepted != true) {
             val receipt = runCatching { reconcile(task) }.getOrNull() ?: continue
             if (session !== s || !s.view.open) break
             if (!receipt.accepted) { unaccepted(task, receipt); continue }
           }
+          if (privateReadsBlocked()) break
           val id = task.receipt?.taskId ?: continue
           val status = runCatching { delivery.task("live/task-read", task.request, id) }.getOrNull() ?: continue
           if (session !== s || !s.view.open) break
@@ -1728,6 +1749,10 @@ internal class LiveTalk(
    * their results are still announced afterwards.
    */
   private fun statusReply(s: Session, callId: String, summary: StatusSummary) {
+    if (privateReadsBlocked()) {
+      blockedReadReply(s, callId)
+      return
+    }
     // Only results the reply carries whole count as reported once confirmed; a shortened one is still announced.
     val delivered = summary.complete.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
     val id = toolReply(s, callId, "status", summary.text) ?: return
@@ -1995,6 +2020,11 @@ internal class LiveTalk(
 
   /** Locked or screen off, as the system reports it; the delegation gate and announcements follow it. */
   private fun locked(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)
+
+  private fun privateReadsBlocked() = locked() && !allowLockedRead()
+
+  private fun blockedReadReply(s: Session, callId: String) =
+    toolReply(s, callId, "blocked", "Unlock the phone to read task status or conversation history.", "UNLOCK_REQUIRED")
 
   /**
    * `hot` or `cold` enters that standby now; `wake` returns to the conversation. [callId] is the model's

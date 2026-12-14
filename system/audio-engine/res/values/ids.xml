@@ -21,6 +21,8 @@
  <item type="id" name="audio_save_moss_key"/>
  <item type="id" name="audio_remove_moss_key"/>
  <item type="id" name="audio_moss_key_input"/>
+ <item type="id" name="audio_live_locked_read"/>
+ <item type="id" name="audio_live_screen_share"/>
  <item type="id" name="audio_live_standby"/>
  <item type="id" name="audio_always_wake"/>
  <item type="id" name="audio_wake_mode"/>

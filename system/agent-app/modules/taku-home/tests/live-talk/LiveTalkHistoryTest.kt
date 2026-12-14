@@ -41,10 +41,11 @@ private fun turn(id: String, user: String, answer: String) = JSONObject().put("i
 private fun sessionOf(thread: String, vararg turns: JSONObject) =
   JSONObject().put("thread", JSONObject().put("id", thread).put("turns", JSONArray(turns.toList()))).put("historyComplete", true)
 
-private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = true, val provider: String = "moss-live") {
+private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = true, val provider: String = "moss-live",
+  var allowLockedRead: Boolean = false) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
-  val talk = LiveTalk(Context(), scope, delivery, {}, {})
+  val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { allowLockedRead })
   lateinit var open: JSONObject
   init {
     org.agentos.agent.home.ScreenState.isUsable = true
@@ -93,6 +94,7 @@ fun main() = runBlocking {
       check(contexts().single { it.startsWith("Earlier conversation") }.contains("User: Book dinner for two\nAssistant: Booked Luigi's at 7pm")) { "${contexts()}" }
       println("PASS late preload: open is not delayed; the turns arrive as silent context")
 
+      allowLockedRead = true
       org.agentos.agent.home.ScreenState.isUsable = false
       talk.refreshLock()
       historyEvent(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet"))
@@ -200,13 +202,16 @@ fun main() = runBlocking {
     } finally { close() }
   }
 
-  // 6. Locked: history is answered; submit and confirm still need unlocking.
+  // 6. Locked history is withheld until opted in. Phone actions still need unlocking.
   HistoryFixture().run {
     try {
       delivery.onGateway = { method, args -> if (method == "readSession") sessionOf(args.getString("threadId"), turn("t1", "Hi", "Hello")) else JSONObject() }
       org.agentos.agent.home.ScreenState.isUsable = false
       talk.refreshLock()
       input("u1", "What did I ask before?")
+      tool("blocked-history", "u1", "history", JSONObject().put("scope", "session").put("threadId", "another-chat"))
+      check(reply("blocked-history").getString("code") == "UNLOCK_REQUIRED" && !reply("blocked-history").has("page"))
+      allowLockedRead = true
       tool("lh", "u1", "history")
       check(reply("lh").getString("state") == "history" && reply("lh").getJSONObject("page").getString("content").contains("Hello")) { "${reply("lh")}" }
       tool("ls", "u1", "submit", text = "Call mom")
@@ -217,8 +222,8 @@ fun main() = runBlocking {
     } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
   }
 
-  // 7. CON509-M2: every provider gets a late preload on the connection that is already open, locked or
-  //    not. Only MOSS-Live, which has status/history, hears the task list; a closed session gets nothing.
+  // 7. A late preload is held while locked without opt-in and sent after unlock.
+  // Only MOSS-Live hears the task list; a closed session gets nothing.
   for (provider in listOf("gemini-live", "fal-grok")) {
     HistoryFixture(preload = false, provider = provider).run {
       try {
@@ -232,10 +237,13 @@ fun main() = runBlocking {
         talk.refreshLock()
         check(open.getJSONArray("history").length() == 0) { "open waited for the preload" }
         delivery.preloadGate!!.complete(Unit)
+        check(contexts().none { it.startsWith("Earlier conversation") })
+        org.agentos.agent.home.ScreenState.isUsable = true
+        talk.refreshLock()
         check(contexts().single { it.startsWith("Earlier conversation") }.contains("User: Book dinner for two\nAssistant: Booked Luigi's at 7pm")) {
           "$provider: ${contexts()}" }
         check(contexts().none { it.startsWith("Delegated Taku Agent tasks") }) { "$provider was told to use tools it does not have: ${contexts()}" }
-        println("PASS CON509-M2 $provider: a late preload reaches the open connection as silent context, locked too, without the task list")
+        println("PASS CON509-M2 $provider: a late preload is withheld while locked and reaches the open connection after unlock")
       } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
     }
     HistoryFixture(preload = false, provider = provider).run {

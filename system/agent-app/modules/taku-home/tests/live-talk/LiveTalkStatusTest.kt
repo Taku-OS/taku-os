@@ -29,11 +29,11 @@ private fun status(id: String, state: String = "running", progress: String = "Se
     .put("terminal", state == "completed").put("needsUser", state == "needs_user").put("progress", progress)
     .put("reply", if (state == "completed") "Found three coffee shops" else "")
 private fun results() = AudioClient.latest.calls.filter { it.method == "audio.live.result" }
-private class StatusFixture(profile: String = "moss-live") {
+private class StatusFixture(profile: String = "moss-live", allowLockedRead: Boolean = false) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
-  val talk = LiveTalk(Context(), scope, delivery, {}, {})
+  val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { allowLockedRead })
   init {
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
     org.agentos.agent.home.ScreenState.isUsable = true
@@ -143,21 +143,25 @@ fun main() = runBlocking {
     println("PASS R9-M1: a status query across mute/resume sends nothing for the ended call; the completion is announced")
   } finally { resumed.close() }
 
-  // CON-510: status is read-only, so a lock during the await still answers with the actual result.
-  val locked = StatusFixture()
-  try {
-    locked.submit("a"); locked.talk.step("observe")
-    val pending = CompletableDeferred<JSONObject>()
-    var nextRead = true
-    locked.delivery.onTask = { _, _, id -> if(nextRead) { nextRead=false; pending.await() } else locked.states.getValue(id) }
-    tool("locked-status", "a", "status", "")
-    org.agentos.agent.home.ScreenState.isUsable = false
-    locked.talk.refreshLock()
-    locked.states["t-1"] = terminalResult("Private result after unlocking")
-    pending.complete(locked.states.getValue("t-1"))
-    check(statusReply("locked-status")!!.params.getString("result").contains("Private result after unlocking"))
-    println("PASS: a lock during status refresh still returns the task's actual result (read-only while locked)")
-  } finally { org.agentos.agent.home.ScreenState.isUsable = true; locked.close() }
+  // A lock during a refresh must be rechecked before the result leaves Home.
+  for (allowed in listOf(false, true)) {
+    val locked = StatusFixture(allowLockedRead = allowed)
+    try {
+      locked.submit("a"); locked.talk.step("observe")
+      val pending = CompletableDeferred<JSONObject>()
+      var nextRead = true
+      locked.delivery.onTask = { _, _, id -> if(nextRead) { nextRead=false; pending.await() } else locked.states.getValue(id) }
+      tool("locked-status", "a", "status", "")
+      org.agentos.agent.home.ScreenState.isUsable = false
+      locked.talk.refreshLock()
+      locked.states["t-1"] = terminalResult("Private result after unlocking")
+      pending.complete(locked.states.getValue("t-1"))
+      val result = JSONObject(statusReply("locked-status")!!.params.getString("result"))
+      check(result.getString("message").contains("Private result after unlocking") == allowed)
+      if (!allowed) check(result.getString("code") == "UNLOCK_REQUIRED")
+      println("PASS: lock during a status refresh, locked-read opt-in=$allowed")
+    } finally { org.agentos.agent.home.ScreenState.isUsable = true; locked.close() }
+  }
 
   // Control: close while refreshing must not publish a reply into a closed conversation.
   val closed = StatusFixture()
