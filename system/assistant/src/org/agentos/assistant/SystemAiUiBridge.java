@@ -381,6 +381,23 @@ final class SystemAiUiBridge {
             .put("patch", new JSONObject().put("apps", new JSONObject().put(app, enabled))));
         return new JSONObject().put("app", app).put("enabled", enabled);
       }
+      // The chat title needs only the binding. Do not start/probe an external
+      // agent, read an account or fetch a model catalog just to open a chat.
+      case "readChatEngine": {
+        fields(input, "threadId");
+        String id = string(input, "threadId");
+        if (id.isEmpty()) {
+          String mode = ComposerOptions.readConnectionSettings(c).getString("mode");
+          String runtime = switch (mode) {
+            case "magpie", "openai" -> "codex";
+            case "agy_acp", "claude_acp" -> mode;
+            default -> throw new IOException("INVALID_RUNTIME");
+          };
+          return new JSONObject().put("threadId", "").put("runtime", runtime);
+        }
+        if (!AgentGatewayProtocol.Companion.isUuid(id)) throw new IOException("INVALID_THREAD_ID");
+        return NativeClient.exchange(new JSONObject().put("op", "runtimeBinding").put("threadId", id));
+      }
       case "readRuntime":
       case "selectRuntime": {
         boolean select = operation.equals("selectRuntime");

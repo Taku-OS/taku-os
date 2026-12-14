@@ -112,12 +112,18 @@ export function engineName(engine: Engine): string {
   return {codex: 'Codex', agy_acp: 'Antigravity', claude_acp: 'Claude Code'}[engine];
 }
 
-/** One row per engine. The two scopes are independent even when both select the same row. */
-export function engineRows(connection: AssistantConnection, current?: Engine) {
-  const next = defaultEngine(connection.mode);
-  return engines.map(engine => ({
-    engine, title: engineName(engine), current: current === engine, defaultForNew: next === engine,
-  }));
+export type ChatEngineBinding = {threadId: string; runtime: Engine; revision?: string};
+
+/** A task and TAKU are separate conversations. Only the selected ID can name the target. */
+export function engineRows(connection: AssistantConnection, selected?: Engine) {
+  const magpie = connection.codex === 'magpie' || connection.mode === 'magpie';
+  return engines.map(engine => {
+    const state = engine === 'claude_acp' ? connection.claude?.state :
+      engine === 'agy_acp' ? (connection.agy?.installed === false ? 'missing' : connection.agy?.state) :
+        !magpie && connection.chatgptConnected === false ? 'needs_login' : 'ready';
+    const subtitle = engine === 'codex' ? (magpie ? 'Magpie' : 'ChatGPT') : engine === 'agy_acp' ? 'Gemini' : 'Claude';
+    return {engine, title: engineName(engine), checked: selected === engine, subtitle, state};
+  });
 }
 
 /** Returning to Codex must preserve its provider. Never silently replace a missing Magpie model. */

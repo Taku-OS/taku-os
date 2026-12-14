@@ -38,6 +38,7 @@ every voice model is ready.
 | `bindScene` | `scene` (`[A-Za-z0-9_.-]{1,128}`), `group` id | Binds any scene id to an existing group. A built-in scene behaves exactly like `bindSystemAi` and returns its undo receipt; any other scene returns `{scene,binding}` without a compatibility check. |
 | `unbindScene` | `scene` | `{scene}`. Removes an added scene's binding. A built-in scene returns `INVALID_SCENE` and an unbound one `SCENE_NOT_FOUND`. |
 | `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy. |
+| `readChatEngine` | `threadId` | Read a specific chat’s engine and revision without a provider probe. An empty string reads the initial engine for an empty main chat and returns no revision. |
 | `readRuntime` | `threadId` | The chat engine, opaque revision, choices, AGY status, Claude Code adapter status and retained Codex connection. |
 | `selectRuntime` | `threadId`, `runtime`, `expectedRevision`, `shareHistory` | Select `codex`, `agy_acp` or `claude_acp` for one idle chat with explicit permission to share recent text. Returns the committed owner and revision. |
 | `readConnection` | None. | `{mode,model,models,running,message,version,agy,claude,codexModel}` from the current broker. Reconciles composer options with the selected connection. |
@@ -347,7 +348,7 @@ voice enablement use the shared Audio settings endpoint above.
 Use a trusted caller. Read the main chat ID through `manageAssistant` with `{"operation":"mainThread/get"}`.
 If none is set, open a conversation first. Read the engine before changing it. Only submit a change
 after the user consents to carrying recent visible chat excerpts to that engine. Use the exact ID
-and revision just returned, then read back the same chat. The system settings page uses these same operations.
+and revision just returned, then read back the same chat. The chat header uses the visible thread ID for this change. Taku AI → Default chat engine selects the initial engine for new tasks and a fresh main chat only.
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readRuntime","threadId":"THREAD_UUID"}'

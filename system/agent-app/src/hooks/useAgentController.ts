@@ -1,3 +1,4 @@
+import type {ChatEngineBinding, Engine} from '../model/assistantConnection';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState, BackHandler} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -726,7 +727,7 @@ export function useAgentController() {
   const clearQuote = useCallback(() => changePlugins(async ({threadId, revision, quote}) => quote
     ? parseComposerSnapshot(await callAgent('composer/quote/clear', {threadId, expectedRevision: revision}), threadId) : null), [changePlugins]);
 
-  const create = useCallback(async (move?: {revision: string; requestId: string}, asIndependentTask = false) => {
+  const create = useCallback(async (move?: {revision: string; requestId?: string}, asIndependentTask = false) => {
     const result = await callAgent('createThread');
     const id = string(record(result.thread).id);
     if (!id) throw new AgentGatewayError('Missing session ID');
@@ -734,13 +735,35 @@ export function useAgentController() {
       persistPrimaryThread(id);
     }
     const draft = move ? await composer('').move(move.revision, id) : null;
-    if (move) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
+    if (move?.requestId) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
     await select(id, Boolean(move));
     // Native follows the created conversation (intent, launch route, island reclaim), as for any selection.
     if (selectedRef.current === id) selectConversation(id);
     void loadThreads().catch(() => {});
     return {id, draft};
   }, [composer, loadThreads, persistPrimaryThread, select, updateOptimistic]);
+
+  // Serialize with sending, switching tasks and moving a never-sent main draft. The
+  // chat picker has no path to selectConnection, even when the current thread is empty.
+  const switchChatEngine = useCallback((target: ChatEngineBinding, engine: Engine) => {
+    if (target.threadId !== selectedRef.current || actionRunning.current || draftBlocked()) return;
+    void run(async () => {
+      let binding = target;
+      if (!binding.threadId) {
+        if (primaryThreadRef.current) throw new AgentGatewayError('RUNTIME_CHANGED');
+        const draft = await composer('').flush();
+        if (selectedRef.current || primaryThreadRef.current) throw new AgentGatewayError('RUNTIME_CHANGED');
+        const {id} = await create({revision: draft.revision});
+        binding = await callAgent<ChatEngineBinding>('manageSystemAi', {operation: 'readChatEngine', threadId: id});
+        if (binding.threadId !== id) throw new AgentGatewayError('RUNTIME_CHANGED');
+      }
+      if (!binding.revision || selectedRef.current !== binding.threadId) throw new AgentGatewayError('RUNTIME_CHANGED');
+      if (binding.runtime === engine) return;
+      await callAgent('manageSystemAi', {operation: 'selectRuntime', threadId: binding.threadId,
+        runtime: engine, expectedRevision: binding.revision, shareHistory: true});
+      setRefreshRevision(value => value + 1);
+    });
+  }, [composer, create, draftBlocked, run]);
 
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
@@ -1078,6 +1101,7 @@ export function useAgentController() {
     },
     onSelectMainChat: selectMainChat,
     onStartMainAfresh: startMainAfresh,
+    onSwitchChatEngine: switchChatEngine,
     onCreateTaskThread: createTaskThread,
     onCreateThread: createTaskThread,
     onRefresh: () => { void refresh(); },

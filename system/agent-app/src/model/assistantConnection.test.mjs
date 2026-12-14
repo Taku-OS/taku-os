@@ -49,17 +49,15 @@ test('summaries name the connection', () => {
   assert.equal(connectionSummary(undefined), 'Connection status unavailable');
 });
 
-test('one engine list shows current and new-chat choices independently', () => {
-  const rows = engineRows(connection(), 'codex');
-  assert.deepEqual(rows.map(r => r.title), ['Codex', 'Antigravity', 'Claude Code']);
-  assert.deepEqual(rows.filter(r => r.current && r.defaultForNew).map(r => r.engine), ['codex']);
-  for (const mode of ['openai', 'magpie', 'agy_acp', 'claude_acp']) {
-    for (const current of [undefined, 'codex', 'agy_acp', 'claude_acp']) {
-      const list = engineRows(connection({mode}), current);
-      assert.deepEqual(list.filter(r => r.current).map(r => r.engine), current ? [current] : []);
-      assert.deepEqual(list.filter(r => r.defaultForNew).map(r => r.engine), [defaultEngine(mode)]);
-    }
-  }
+test('one list has exactly one selection, scoped by the caller', () => {
+  const conn = connection({mode: 'openai', claude:{state:'needs_login'}});
+  const chat = engineRows(conn, 'agy_acp');
+  const defaults = engineRows(conn, defaultEngine(conn.mode));
+  assert.deepEqual(chat.map(r => r.title), ['Codex', 'Antigravity', 'Claude Code']);
+  assert.deepEqual(chat.filter(r => r.checked).map(r => r.engine), ['agy_acp']);
+  assert.deepEqual(defaults.filter(r => r.checked).map(r => r.engine), ['codex']);
+  assert.equal(chat[2].state, 'needs_login');
+  assert.equal(engineRows(conn, undefined).some(r => r.checked), false);
   assert.equal(defaultEngine('magpie'), 'codex');
   assert.equal(defaultEngine('unrecognized'), undefined);
 });

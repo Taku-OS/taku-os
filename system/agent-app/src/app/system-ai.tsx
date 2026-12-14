@@ -49,8 +49,9 @@ import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
 import { readCardImageFetch, saveCardImageFetch } from "../native/cardImageFetch";
 import { useTakuFonts } from "../theme/useTakuFonts";
-import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, defaultEngine, defaultSelection, engineName, engineRows, isDirect, type Engine, type AssistantConnection } from "../model/assistantConnection";
+import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, defaultEngine, defaultSelection, engineName, isDirect, type AssistantConnection } from "../model/assistantConnection";
 import { colors } from "../theme";
+import { EnginePicker, readEngineChoices } from "../settings/EnginePicker";
 
 type Model = {
   id: string;
@@ -86,14 +87,6 @@ type UsageRecord = {
 };
 type Section = "connection" | "account" | "usage" | "jev";
 type Connection = AssistantConnection;
-type ChatRuntime = {
-  threadId: string;
-  runtime: "codex" | "agy_acp" | "claude_acp";
-  claude: {installed: boolean; state: string; agentVersion?: string};
-  revision: string;
-  agyStatus: string;
-  codexConnection: "openai" | "magpie";
-};
 type Account = { connected: boolean; type: string; planType: string; requiresOpenaiAuth: boolean };
 type Metric = { key: string; label: string; value: string | number | boolean };
 type Limits = { limits?: Metric[]; usage?: Metric[]; limitsError?: string; usageError?: string };
@@ -104,7 +97,7 @@ type Details =
   | { section: "usage"; value: Limits }
   | { section: "jev"; value: Jev };
 const sectionTitles: Record<Section, string> = {
-  connection: "Chat engines",
+  connection: "Default chat engine",
   account: "Accounts and model services",
   usage: "Limits and token usage",
   jev: "Jev decision model",
@@ -348,94 +341,7 @@ function defaultEngineSummary(mode: string | undefined, zh: boolean) {
   const engine = defaultEngine(mode);
   if (!engine) return zh ? "未获取到默认引擎" : "Default engine unavailable";
   const name = engineName(engine);
-  return zh ? "新对话默认使用 " + name : "New chats use " + name + " by default";
-}
-
-function EnginePicker({connection, current, palette, zh, busy, change, openAccounts, openModels}: {
-  connection: Connection;
-  current: ChatRuntime | null;
-  palette: Palette;
-  zh: boolean;
-  busy: boolean;
-  change: (params: Record<string, unknown>) => Promise<void>;
-  openAccounts?: () => void;
-  openModels: () => void;
-}) {
-  const scopes = current ? ["current", "defaultForNew"] as const : ["defaultForNew"] as const;
-  const labels = { current: zh ? "当前对话" : "This chat", defaultForNew: zh ? "新对话默认" : "New chats" };
-  const width = zh ? 83 : 87;
-  const magpie = connection.codex === "magpie" || connection.mode === "magpie";
-  const stateOf = (engine: Engine) => {
-    if (engine === "claude_acp") return connection.claude?.state;
-    if (engine === "agy_acp") return connection.agy?.installed === false ? "missing" : connection.agy?.state;
-    return !magpie && connection.chatgptConnected === false ? "needs_login" : "ready";
-  };
-  const subtitle = (engine: Engine, state?: string) => {
-    if (state === "needs_login") {
-      if (engine === "codex") return zh ? "ChatGPT · 未登录" : "ChatGPT · Sign in";
-      if (engine === "agy_acp") return zh ? "Gemini · 未登录" : "Gemini · Sign in";
-      return zh ? "未登录" : "Not signed in";
-    }
-    if (state === "missing" || state === "agy_missing") return zh ? "未安装" : "Not installed";
-    if (state === "checking") return zh ? "检查中…" : "Checking…";
-    if (state !== "ready") return zh ? "不可用" : "Unavailable";
-    return engine === "codex" ? (magpie ? "Magpie" : "ChatGPT") : engine === "agy_acp" ? "Gemini" : "Claude";
-  };
-  return <View>
-    <View style={{flexDirection: "row", alignItems: "center", paddingBottom: 8}}>
-      <Label style={{flex: 1}} color={palette.sub} size={13}>{zh ? "引擎" : "Engine"}</Label>
-      {scopes.map(scope => <Label key={scope} style={{width, textAlign: "center"}} color={palette.sub} size={13}>{labels[scope]}</Label>)}
-    </View>
-    {engineRows(connection, current?.runtime).map(row => {
-      const state = stateOf(row.engine);
-      const sub = subtitle(row.engine, state);
-      const title = row.title;
-      const select = (scope: "current" | "defaultForNew") => {
-        if (busy) return;
-        if (state !== "ready") {
-          if (state === "needs_login" && row.engine !== "claude_acp") { openAccounts?.(); return; }
-          Alert.alert(title, sub + (zh ? "。引擎设置保持不变。" : ". Your engine settings are unchanged."), [{ text: zh ? "知道了" : "OK" }]);
-          return;
-        }
-        if (row[scope]) return;
-        const cancel = {text: zh ? "取消" : "Cancel", style: "cancel" as const};
-        if (scope === "current" && current) {
-          Alert.alert(zh ? "将当前对话切换到 " + title + "？" : "Switch this chat to " + title + "?",
-            zh ? "下一条消息会附上近期对话摘录。草稿留在本机，新对话默认引擎不变。"
-              : "Your next message shares recent chat excerpts with this engine. Drafts stay on this device. The default for new chats stays the same.",
-            [cancel, {text: zh ? "切换" : "Switch", onPress: () => void change({ operation: "selectRuntime",
-              threadId: current.threadId, runtime: row.engine, expectedRevision: current.revision, shareHistory: true })}]);
-        } else if (scope === "defaultForNew") {
-          const selection = defaultSelection(row.engine, connection);
-          if (!selection) { openModels(); return; }
-          Alert.alert(zh ? "新对话默认使用 " + title + "？" : "Use " + title + " for new chats?",
-            zh ? "已有对话继续使用各自的引擎。" : "Existing chats keep their engines.",
-            [cancel, {text: zh ? "设为默认" : "Set default", onPress: () => void change({ operation: "selectConnection", ...selection })}]);
-        }
-      };
-      return <View key={row.engine} style={{flexDirection: "row", alignItems: "center", minHeight: 76, borderTopColor: palette.line, borderTopWidth: StyleSheet.hairlineWidth}}>
-        <Pressable accessibilityRole="button" accessibilityLabel={title + ", " + sub} onPress={() => {
-          if (state !== "ready") select("defaultForNew");
-          else openModels();
-        }} style={{flex: 1, gap: 4, paddingVertical: 12}}>
-          <Label color={palette.ink} medium>{title}</Label>
-          <Label color={palette.sub} size={13}>{sub}</Label>
-        </Pressable>
-        {scopes.map(scope => {
-          const selected = row[scope];
-          return <Pressable key={scope} accessibilityRole="radio" accessibilityState={{checked: selected, disabled: busy}}
-            accessibilityLabel={labels[scope] + ", " + title + ", " + sub} disabled={busy} onPress={() => select(scope)}
-            style={({pressed}) => ({width, minHeight: 60, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.55 : !selected && state !== "ready" ? 0.55 : 1})}>
-            <View style={{width: 23, height: 23, borderRadius: 12, alignItems: "center", justifyContent: "center",
-              borderWidth: 1.5, borderColor: selected ? colors.brand : palette.sub}}>
-              {selected ? <View style={{width: 13, height: 13, borderRadius: 7, backgroundColor: colors.brand}} /> : null}
-            </View>
-          </Pressable>;
-        })}
-      </View>;
-    })}
-    <Label color={palette.sub} size={14} style={{paddingVertical: 10}}>{defaultEngineSummary(connection.mode, zh)}{zh ? "。已有对话不受影响。" : ". Existing chats keep their engines."}</Label>
-  </View>;
+  return zh ? name + " · 用于新对话" : name + " · For new chats";
 }
 
 function ManagementDetails({ section, palette, accountText, onUpdated, onManagement, onSelectJev, onOpenAccounts, assistantMode }: {
@@ -451,7 +357,6 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
 }) {
   const zh = languageFor(useLocales()[0]?.languageTag) === "zh";
   const [showModels, setShowModels] = useState(false);
-  const [chatRuntime, setChatRuntime] = useState<ChatRuntime | null>(null);
   const [details, setDetails] = useState<Details | null>(null);
   const [error, setError] = useState("");
   const [operationError, setOperationError] = useState("");
@@ -467,20 +372,7 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
     try {
       switch (section) {
         case "connection": {
-          const value = await callAgent<Connection>("manageSystemAi", { operation: detailOperations[section] });
-          const main = await callAgent("readMainThread");
-          const threadId = typeof main.threadId === "string" ? main.threadId : "";
-          const runtime = threadId ? await callAgent<ChatRuntime>("manageSystemAi", { operation: "readRuntime", threadId }) : null;
-          if (value.mode === "openai") {
-            const account = await callAgent<Account>("manageSystemAi", { operation: "readAccount" }).catch(() => null);
-            if (account) value.chatgptConnected = account.connected;
-          }
-          if (runtime) {
-            value.claude = runtime.claude;
-            value.codex = runtime.codexConnection;
-            if (value.agy) value.agy.state = runtime.agyStatus;
-          }
-          if (active.current) setChatRuntime(runtime);
+          const value = await readEngineChoices();
           if (active.current) setDetails({ section, value });
           break;
         }
@@ -549,8 +441,15 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
     {notice ? <Label color={palette.ink} size={14}>{notice}</Label> : null}
     {!details && !error ? <ActivityIndicator color={colors.brand} /> : null}
     {connection ? <>
-      <EnginePicker connection={connection} current={chatRuntime} zh={zh} palette={palette} busy={busy}
-        change={change} openAccounts={onOpenAccounts} openModels={() => setShowModels(true)} />
+      <Label color={palette.sub} size={14}>{zh
+        ? "只用于新对话。已有对话可在聊天顶部切换。"
+        : "For new chats only. Switch an existing chat from its header."}</Label>
+      <EnginePicker connection={connection} selected={defaultEngine(connection.mode)} zh={zh} palette={palette}
+        busy={busy} openAccounts={() => onOpenAccounts?.()} onChoose={engine => {
+          const selection = defaultSelection(engine, connection);
+          if (!selection) { setShowModels(true); return; }
+          void change({operation: "selectConnection", ...selection});
+        }} />
       <Row palette={palette} title={zh ? "模型与连接设置" : "Models and connections"}
         trailing={showModels ? "−" : "+"} onPress={() => setShowModels(value => !value)} />
       {showModels ? <>
@@ -1014,8 +913,8 @@ export default function SystemAiScreen() {
               <Label color={palette.ink} size={18} medium>Account and connection</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
-              <Row palette={palette} title={language === "zh" ? "对话引擎与默认连接" : "Chat engine and connection"}
-                sub={connectionSummary(data.assistantMode, isDirect(data.assistantMode) ? data.assistantModel : "")}
+              <Row palette={palette} title={language === "zh" ? "默认对话引擎" : "Default chat engine"}
+                sub={defaultEngineSummary(data.assistantMode, language === "zh")}
                 onPress={() => setSection("connection")} />
               <Row palette={palette} title="Accounts and model services"
                 sub={accountsSummary(data.assistantMode, data.connected)}
@@ -1180,7 +1079,7 @@ export default function SystemAiScreen() {
           <View style={[styles.sheet, { backgroundColor: palette.card, maxHeight: "85%", paddingBottom: Math.max(insets.bottom, 16) + 20 }]}>
             <View style={[styles.grabber, { backgroundColor: palette.line }]} />
             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
-              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection === "connection" && language === "zh" ? "对话引擎" : sheetSection ? sectionTitles[sheetSection] : ""}</Label>
+              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection === "connection" && language === "zh" ? "默认对话引擎" : sheetSection ? sectionTitles[sheetSection] : ""}</Label>
               <Pressable accessibilityRole="button" style={{ padding: 10 }} onPress={() => setSection(null)}><Label color={palette.ink} size={14}>{language === "zh" ? "完成" : "Done"}</Label></Pressable>
             </View>
             <ScrollView>
