@@ -319,7 +319,7 @@ final class TakuServices {
     }
 
     static File defaultStagingRoot() {
-        return new File("/data/local/agentos/secrets/service-uploads");
+        return new File("/data/local/agentos/private/service-uploads");
     }
 
     TakuServices(
@@ -1611,6 +1611,10 @@ final class TakuServices {
     }
 
     private File createStageDirectory(String stageId) throws Failure {
+        File parent = stagingRoot.getParentFile();
+        if (parent != null && Files.isSymbolicLink(parent.toPath())) {
+            throw new Failure("STORAGE_ERROR", "Broker upload staging parent must not be a symlink");
+        }
         if (!stagingRoot.exists() && !stagingRoot.mkdirs()) {
             throw new Failure("STORAGE_ERROR", "Cannot create broker upload staging directory");
         }
