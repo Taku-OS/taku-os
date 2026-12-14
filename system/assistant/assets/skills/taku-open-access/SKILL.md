@@ -406,9 +406,9 @@ Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accept
 
 `accounts/keys` and save/remove use masked summaries. For new keys omit `id,ref`; for replacement/removal use both from the list. Instead of `key` in JSON, a `ContentResolver.call` client can pass a regular read-only UTF-8 FD in `extras["credential"]`. Errors: `KEY_SOURCE_AMBIGUOUS` (both), `KEY_SOURCE_REQUIRED` (neither), `INVALID_CREDENTIAL`, `INVALID_KEY_REFERENCE`, `KEY_OPERATION_FAILED`. Plaintext keys are never read back. `accounts/openMagpie` opens the Magpie console in TakuAgent's own console screen (not a browser) without revealing the console URL; the console's admin key changes every time Magpie starts, and port 3430 accepts only root, system and TakuAgent. `MAGPIE_MANAGEMENT_UNAVAILABLE` on failure.
 
-### Gemini through Magpie (agy)
+### Gemini (Antigravity), direct `agy acp`
 
-The main assistant can use Gemini without leaving Codex: Codex calls the local Magpie gateway, and Magpie answers the `taku-agy` provider by running Google's Antigravity CLI (`agy acp`) with its own Google sign-in in `/data/local/agentos/magpie/agy-profile`. Taku never reads agy's sign-in. The page is Taku AI → Accounts and model services → **Gemini (Antigravity)**.
+The main assistant can run on Google's Antigravity CLI directly, with the user's own Google subscription: connection mode `agy_acp`. Taku's broker starts agy itself from a trusted path (`/system_ext/bin/agy`, else the root-only `/data/local/agentos/acp/bin/agy`) in its default ACP mode; no Magpie process or endpoint is involved. The command lines are fixed: `[agy, "acp"]` for conversations, `[agy, "acp", "--login"]` for sign-in, `[agy, "--version"]` for the version line; `--agent` and any other argument or caller-supplied environment are refused (`ACP_ARGV_FORBIDDEN`, `AGY_BINARY_UNTRUSTED`). agy keeps its Google sign-in in the private profile `/data/local/agentos/acp/home`; Taku never reads it. The page is Taku AI → Accounts and model services → **Gemini (Antigravity)**.
 
 ```sh
 taku_call "$D" accounts/agyRead
@@ -419,11 +419,34 @@ taku_call "$D" accounts/agyCancel
 taku_call "$D" accounts/agyUse '{"model":"gemini-3.8-flash"}'
 ```
 
-All return `{state,checking,installed,configured,models,efforts,plan,restingUntil,assistantModel,active,defaultModel,provider,signIn:{phase,url,error}}`. `state` is `agy_missing` (no executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`), `unsupported` (this Magpie has no agy-acp bridge), `not_configured`, `checking`, `needs_login`, `ready` or `unavailable`. agy's status probe starts the agent, so it is cached for 10 minutes and runs in the background; `accounts/agyRefresh` starts a new one; poll `accounts/agyRead` while `checking` is true.
+All return `{state,checking,installed,binary,version,protocolVersion,agentVersion,loadSession,image,authMethods,models,modelOptions,efforts,effortOptions,currentModel,currentEffort,plan,restingUntil,assistantModel,active,defaultModel,mode,signIn:{phase,url,error}}`. `state` is `agy_missing` (no executable at either trusted path), `checking`, `needs_login`, `ready` or `unavailable`. `binary` is the trusted path, `version` is `agy --version`, `protocolVersion`/`agentVersion`/`loadSession` come from the ACP `initialize` handshake, and `modelOptions`/`effortOptions` (`[{id,name}]`; `models`/`efforts` are the ids) are the models and thinking levels the ACP session offers. The handshake starts the agent, so it is cached for 10 minutes and runs in the background; `accounts/agyRefresh` restarts an idle agent and checks again; poll `accounts/agyRead` while `checking` is true.
 
-`accounts/agySignIn` adds the `taku-agy` provider when missing and runs `magpie agy-acp login`. `signIn.phase` goes `starting` → `pending` → `verifying` → `done` (or `failed`, `cancelled`). While `pending`, root/system/shell callers get Google's page in `signIn.url` (accounts.google.com only); third-party callers never do. Open it, finish Google's sign-in, then send the code Google's page shows (or the URL the browser landed on) with `accounts/agyCode`; a `ContentResolver.call` client can pass it as a read-only UTF-8 FD in `extras["credential"]` instead of `code`. Sign-in has a 10-minute budget. Avoid logging the page or the code.
+`accounts/agySignIn` runs `agy acp --login` in the private profile. `signIn.phase` goes `starting` → `pending` → `verifying` → `done` (or `failed`, `cancelled`). While `pending`, root/system/shell callers get Google's page in `signIn.url` (accounts.google.com only); third-party callers never do. Open it and finish Google's sign-in; if Google's page shows a code, send it (or the URL the browser landed on) with `accounts/agyCode`; a `ContentResolver.call` client can pass it as a read-only UTF-8 FD in `extras["credential"]` instead of `code`. Sign-in has a 10-minute budget. Avoid logging the page or the code.
 
-`accounts/agyUse` (default model `gemini-3.8-flash`, or one of `models`) requires `state:"ready"`, adds the model to the provider's picks, waits for Magpie's Codex catalog to list `taku-agy/<model>`, then performs the same switch as `selectConnection mode:"magpie"` (refused while tasks run; the assistant scene binds to `group/route-assistant`). `active` is true when the assistant's route starts with `taku-agy/`. Switch back with `selectConnection`. Errors: `AGY_NOT_INSTALLED`, `AGY_SIGN_IN_REQUIRED`, `AGY_STATUS_CHECKING`, `AGY_MODEL_UNAVAILABLE`, `MAGPIE_AGY_UNSUPPORTED`, `AGY_UNAVAILABLE`, `SIGN_IN_NOT_PENDING`, `SECRET_EMPTY`, `INVALID_CREDENTIAL`, `TASKS_RUNNING`, `AGY_OPERATION_FAILED`. `accounts/agyRead` needs `taku.control`; the rest need `taku.root`.
+`accounts/agyUse` (default `gemini-3.8-flash` when offered, else one of `models`) requires `state:"ready"` and switches the default connection to `agy_acp` (same as `selectConnection mode:"agy_acp" model:"<id>"`; refused while tasks run). `connection.json` then holds `{"mode":"agy_acp","model":"<agy model id>","codex":"openai"|"magpie"}`: `codex` is the route Codex keeps for the conversations it already owns (the connection in use before the switch), so earlier Magpie conversations keep running through Magpie and are never moved to the ChatGPT account; Codex is not restarted by the switch. The Magpie `assistant` scene binding is left unchanged, so `selectConnection mode:"magpie"` restores the previous Magpie route. `active` is true while the default connection is `agy_acp`. Errors: `AGY_NOT_INSTALLED`, `AGY_BINARY_UNTRUSTED`, `AGY_SIGN_IN_REQUIRED`, `AGY_STATUS_CHECKING`, `AGY_MODEL_UNAVAILABLE`, `AGY_UNAVAILABLE`, `SIGN_IN_NOT_PENDING`, `SECRET_EMPTY`, `INVALID_CREDENTIAL`, `TASKS_RUNNING`, `AGY_OPERATION_FAILED`. `accounts/agyRead` needs `taku.control`; the rest need `taku.root`.
+
+The default applies to new conversations. To continue one existing chat on another engine, use
+the same trusted operations as Settings → Taku AI → Chat engine and connection. First read the main
+thread and its current revision. Only when the user explicitly asks to share recent chat text with
+the chosen engine, use that revision in the change and read back the result.
+
+```sh
+taku_call "$D" manageAssistant '{"operation":"mainThread/get"}'
+taku_call "$D" manageSystemAi '{"operation":"readRuntime","threadId":"THREAD_UUID"}'
+taku_call "$D" manageSystemAi '{"operation":"selectRuntime","threadId":"THREAD_UUID","runtime":"codex","expectedRevision":"REVISION","shareHistory":true}'
+```
+
+Choices are `codex`, `agy_acp` and `claude_acp`. Use only installed and authenticated engines.
+The **New chats** column uses `manageSystemAi` with `readConnection` and `selectConnection`.
+Both `openai` and `magpie` are Codex connections. Preserve the Codex route when changing the default.
+Use `mode:"claude_acp",model:""` only when its status is ready. Changing the default never moves a chat.
+A Claude status check never starts login. `RUNTIME_BUSY` includes pending approval and active or queued
+work. Wait for idle. A stale revision returns `RUNTIME_CHANGED`. Read back after any uncertain response.
+Switching keeps the chat ID and draft. Each ACP driver has its own resume ID under
+`/data/local/agentos/runtime/agy-acp/sessions.json`. A damaged record prevents routing.
+Goals and queued turns must finish on Codex before switching.
+
+The older Magpie Gemini lane (Magpie's `taku-agy` provider) is no longer used by Taku's own screens; a provider record left in Settings stays as its owner wrote it.
 
 An `acp` provider object in `taku_system_ai_config` is projected to Magpie only when it is safe for root to run: keys limited to `binary,home,appDataDir,cwd,search`; `binary` empty or under `/system/bin/`, `/system_ext/bin/`, `/product/bin/`, `/vendor/bin/` or `/data/local/agentos/acp/bin/`; `home`/`cwd` under `/data/local/agentos/magpie/` or `/data/local/agentos/acp/`; `appDataDir` one plain name; no `env`. An unsafe provider stays in Settings but is left out of `providers.json` (the broker logs `provider <id> left out`).
 

@@ -73,6 +73,7 @@ internal object ComposerOptions {
         private val route: String?,
         private val deleted: (String) -> Boolean = { false },
         private val generation: Long = connectionGeneration,
+        private val binding: JSONObject? = null,
     ) {
         @Throws(Exception::class)
         fun apply(prefs: SharedPreferences, thread: String, request: JSONObject) {
@@ -80,7 +81,9 @@ internal object ComposerOptions {
                 // Mode, route and the global model all move with the generation, so a request is
                 // never built from one connection's preferences and another's catalog.
                 if (connectionUncertain || generation != connectionGeneration) throw ConnectionChanged()
+                if (binding != null && binding.getString("threadId") != thread) throw ConnectionChanged()
                 captureSubmission(prefs, thread, request)
+                if (binding != null) request.put("runtimeRevision", binding.getString("revision"))
                 // A conversation's model the catalog lacks is only replaced for this send
                 // ([resolve]). It is dropped, so the conversation follows the current selection
                 // again, only once the authority confirms it was deleted: a group chosen moments
@@ -124,16 +127,22 @@ internal object ComposerOptions {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun prepareSubmission(context: Context): SubmissionOptions = synchronized(connectionLock) {
+    @JvmOverloads
+    fun prepareSubmission(context: Context, thread: String? = null): SubmissionOptions = synchronized(connectionLock) {
         // Route, catalog and generation are one snapshot: a switch waits for it, and a send
         // prepared before a switch is refused by [SubmissionOptions.apply].
         if (connectionUncertain) readConnection(context)
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        val binding = binding(thread)
+        if (overridesDefault(prefs, binding)) {
+            val catalog = fetchCatalog(thread)
+            return@synchronized SubmissionOptions(catalog, null, { false }, connectionGeneration, binding)
+        }
         val route = assistantRoute(context, prefs)?.also { followRoute(prefs, it) }
         var catalog = currentCatalog(context, prefs)
         if (route != null && !catalog.has(route)) catalog = currentCatalog(context, prefs, refreshedFor(catalog))
         val magpie = prefs.getString("modelConnectionMode", "openai") == "magpie"
-        SubmissionOptions(catalog, route, { id -> magpie && groupDeleted(context, id) }, connectionGeneration)
+        SubmissionOptions(catalog, route, { id -> magpie && groupDeleted(context, id) }, connectionGeneration, binding)
     }
 
     /**
@@ -142,10 +151,11 @@ internal object ComposerOptions {
      */
     @JvmStatic
     @Throws(Exception::class)
-    fun <T> withSubmission(context: Context, block: (SubmissionOptions) -> T): T {
+    @JvmOverloads
+    fun <T> withSubmission(context: Context, thread: String? = null, block: (SubmissionOptions) -> T): T {
         var attempts = 0
         while (true) {
-            try { return block(prepareSubmission(context)) }
+            try { return block(prepareSubmission(context, thread)) }
             catch (changed: ConnectionChanged) { if (++attempts >= 3) throw changed }
         }
     }
@@ -243,8 +253,24 @@ internal object ComposerOptions {
 
     @JvmStatic
     @Throws(Exception::class)
+    fun runtime(context: Context, input: JSONObject): JSONObject = synchronized(connectionLock) {
+        synchronized(monitor) {
+            if (input.has("runtime")) {
+                val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+                if (prefs.contains(ComposerPreferences.key(input.getString("threadId"), "pendingRequest")))
+                    throw IOException("RUNTIME_BUSY")
+                connectionGeneration++
+                cachedCatalog = null
+            }
+            NativeClient.exchange(JSONObject(input.toString()).put("op", "modelConnection").put("action", "runtime"))
+        }
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
     fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
-        if (mode !in setOf("openai", "magpie") || (mode == "magpie") != model.isNotBlank() || model.length > 256)
+        if (mode !in setOf("openai", "magpie", "agy_acp", "claude_acp") ||
+            (mode == "magpie" || mode == "agy_acp") != model.isNotBlank() || model.length > 256)
             invalid()
         synchronized(monitor) {
             // Broker changes mode before select returns. Exclude send reservation throughout
@@ -270,6 +296,15 @@ internal object ComposerOptions {
             connectionUncertain = false
             state
         }
+    }
+
+    /** The connection's mode and model without the Magpie catalog: one cheap snapshot for overview screens. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun readConnectionSettings(context: Context): JSONObject = synchronized(connectionLock) {
+        val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "settings"))
+        syncConnection(context, state, resetModel = false)
+        state
     }
 
     private fun syncConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
@@ -299,7 +334,7 @@ internal object ComposerOptions {
             }
             editor.putString("modelSettings.$previous", saved.toString())
         }
-        if (mode == "magpie") {
+        if (mode == "magpie" || mode == "agy_acp" || mode == "claude_acp") {
             editor.putString("model", state.getString("model").takeUnless(String::isEmpty))
                 .remove("effort").remove("serviceTier")
         }
@@ -310,9 +345,10 @@ internal object ComposerOptions {
         val patch = options?.let(::parsePatch)
         if (connectionUncertain) readConnection(context)
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        val route = assistantRoute(context, prefs)
+        val different = overridesDefault(prefs, binding(thread))
+        val route = if (different) null else assistantRoute(context, prefs)
         if (route != null) followRoute(prefs, route)
-        val catalog = currentCatalog(context, prefs)
+        val catalog = if (different) fetchCatalog(thread) else currentCatalog(context, prefs)
         synchronized(monitor) {
             if (patch != null) write(prefs, thread, patch, catalog)
             snapshot(prefs, thread, catalog, route)
@@ -365,8 +401,20 @@ internal object ComposerOptions {
         }
     }
 
-    private fun fetchCatalog(): Catalog {
+    private fun binding(thread: String?): JSONObject? =
+        if (thread.isNullOrEmpty()) null
+        else NativeClient.exchange(JSONObject().put("op", "runtimeBinding").put("threadId", thread))
+
+    private fun overridesDefault(prefs: SharedPreferences, binding: JSONObject?): Boolean =
+        binding != null && binding.getString("runtime") !=
+            when (val mode = prefs.getString("modelConnectionMode", "openai")) {
+                "agy_acp", "claude_acp" -> mode
+                else -> "codex"
+            }
+
+    private fun fetchCatalog(thread: String? = null): Catalog {
         val params = JSONObject().put("limit", 100)
+        if (!thread.isNullOrEmpty()) params.put("threadId", thread)
         var result = NativeClient.rpcSync("model/list", params)
         val models = result.optJSONArray("data") ?: throw IOException("MODEL_CATALOG_INVALID")
         var cursor = result.string("nextCursor") ?: return Catalog(models)

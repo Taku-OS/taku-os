@@ -78,8 +78,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
-        String denied = AgentOpenAccessPolicy.denial(method,
-                AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
+        boolean trusted = AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
+        String denied = AgentOpenAccessPolicy.denial(method, trusted,
                 scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
         if (denied != null) {
             out.putString("result", error(denied).toString());
@@ -106,7 +106,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         // the Permission Center grants: a ChatGPT sign-in hands out its device code, a Jev key
         // replaces the user's own, and a Taku sign-in or sign-out changes whose Credits the device
         // spends, as Taku Audio refuses Fal key changes.
-        if (CREDENTIAL_METHODS.contains(method)
+        if ((CREDENTIAL_METHODS.contains(method) || method.equals("accounts/agyUse"))
                 && !AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
@@ -240,7 +240,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                         ? TaskRequests.interrupt(thread, validated.getString("turnId"))
                         : TaskRequests.cancelQueued(thread, validated.getString("taskId"));
             } else if (SYSTEM_AI.contains(method)) {
-                result = SystemAiUiBridge.execute(context, method, AgentGatewayProtocol.request(method, arg));
+                JSONObject ai = AgentGatewayProtocol.request(method, arg);
+                if (!trusted && (Set.of("selectRuntime", "readRuntime").contains(ai.optString("operation"))
+                        || "selectConnection".equals(ai.optString("operation")) && "agy_acp".equals(ai.optString("mode"))))
+                    throw new IOException("PERMISSION_DENIED");
+                result = SystemAiUiBridge.execute(context, method, ai);
             } else if (method.equals("taku_account/status") || method.equals("taku_account_status")) {
                 only(input);
                 TakuAccountTokenServer.ensureStarted(context);

@@ -79,7 +79,7 @@ internal object ComposerDelivery {
             val (request, created) = try {
                 // A replay needs no options; a new request is reserved with options prepared
                 // again if the model connection changes meanwhile (apply runs before any effect).
-                if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, reserve)
+                if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, thread, reserve)
             } catch (failure: Exception) {
                 synchronized(ComposerPreferences::class.java) {
                     if (ComposerState.submission(prefs, id) == null) AssistantInvocationCapture.discard(context, id)

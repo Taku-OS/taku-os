@@ -30,6 +30,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
     private JSONObject preflight(WorkspaceExecution.Request request,String target)throws Exception {
         SystemAi.requireEnabled();
         try (CleanupWork.Held bridgeHeld = NativeBridge.lock()){if(!AgentViews.threads.containsKey(target))throw new IOException("SCREEN_THREAD_NOT_LOADED");}
+        if(AgyWorkspace.owns(target))return AgyWorkspace.preflight(target);
         NativeBridge.Call call=new NativeBridge.Call("taku/workspacePreflight",new JSONObject()
                 .put("threadId",target).put("image",request.action.equals("returnAndResume")));
         if(!NativeBridge.enqueue(call))throw new IOException("WORKSPACE_RUNTIME_BUSY");
@@ -62,9 +63,12 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
         // Codex takes no app-server input for a sub-agent, so giving its screen back is relayed to
         // the session that spawned it (into its running turn, else a new one); that session wakes
         // the same sub-agent inside Codex.
-        JSONObject sub=request.action.equals("returnAndResume")?subAgent(request.thread):null;
+        // A direct agy conversation has no Codex sub-agents and is never looked up in Codex.
+        boolean agy=AgyWorkspace.owns(request.thread);
+        JSONObject sub=request.action.equals("returnAndResume")&&!agy?subAgent(request.thread):null;
         String target=sub==null?request.thread:sub.getString("parent");
         // Check the model before changing the human's control ownership.
+        String routing=AgyWorkspace.revision(target);
         JSONObject model=preflight(request,target);
         String settings=HarnessStore.canonical(ModelConnection.settings());
         PhoneExecutionScreens.Lease binding=registry.exact(request.thread,request.key,request.generation);
@@ -89,7 +93,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
                     WorkspaceControl.requireQuiescent(request.thread);
                     // The resumed agent observes its own screen after waking. A capture here
                     // can expire while native turn context is prepared, before it can run.
-                    verifyConfiguration(model,settings);
+                    verifyConfiguration(model,settings,target,routing);
                     registry.finishControl(request.thread,request.key,request.generation,"agent");
                     // The broker does not start the turn the parent wakes the sub-agent in: let it in.
                     if (sub != null) registry.resumeGranted(request.thread, request.key, request.generation);
@@ -132,7 +136,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
             if(method.equals("turn/steer"))params.put("expectedTurnId",expectedTurn);
             else params.put("model",model.getString("model")).put("turnTrigger","workspace_interaction");
             // Internal guards are separate from the public/native parameters.
-            JSONObject guard=new JSONObject().put("model",model).put("settings",settings);
+            JSONObject guard=new JSONObject().put("model",model).put("settings",settings).put("runtimeRevision",routing);
             retain=true;
             WorkspaceExecution.Prepared prepared=new WorkspaceExecution.Prepared(method,params,observation,revision,binding.controlLock()::unlock);
             prepared.runtimeGuard=guard;
@@ -155,7 +159,8 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
         registry.exact(request.thread,request.key,request.generation);
         if(registry.describe(request.thread).getLong("controlRevision")!=revision)throw new IOException("SCREEN_CONTROL_CHANGED");
     }
-    private static void verifyConfiguration(JSONObject model,String settings)throws Exception {
+    private static void verifyConfiguration(JSONObject model,String settings,String target,String routing)throws Exception {
+        if(!routing.equals(AgyWorkspace.revision(target)))throw new IOException("RUNTIME_CHANGED");
         SystemAi.requireEnabled();
         if(SystemAi.config().getLong("revision")!=model.getLong("systemRevision")
                 ||!HarnessStore.canonical(ModelConnection.settings()).equals(settings))throw new IOException("WORKSPACE_MODEL_CHANGED");
@@ -174,7 +179,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
         call.workspaceGuard=()->{
             requireRevision(request,prepared.controlRevision);
             if(!DedicatedScreensOnDevice.shared().agentAdmitted(request.thread))throw new IOException("SCREEN_AGENT_PAUSED");
-            verifyConfiguration(guard.getJSONObject("model"),guard.getString("settings"));
+            verifyConfiguration(guard.getJSONObject("model"),guard.getString("settings"),target,guard.getString("runtimeRevision"));
             JSONObject runtime=WorkspaceControl.runtime(target);
             if(runtime.optBoolean("waitingForUser"))throw new IOException("WORKSPACE_WAITING_FOR_USER");
             if(runtime.optBoolean("realtimeActive"))throw new IOException("WORKSPACE_RUNTIME_BUSY");
@@ -195,6 +200,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
         };
         // The native event-loop repeats this guard immediately before the write.
         requireRevision(request,prepared.controlRevision);
+        if(AgyWorkspace.owns(target))return AgyWorkspace.dispatch(call.workspaceRequestId,prepared.params,call.workspaceHandback,call.workspaceGuard);
         if(!NativeBridge.enqueue(call))throw new IOException("WORKSPACE_RUNTIME_BUSY");
         return new WorkspaceExecution.Dispatch(){
             public CompletableFuture<JSONObject> result(){return call.result;}

@@ -52,9 +52,12 @@ final class SystemAiUiBridge {
                           .put("name", p.optString("name", p.optString("preset", "Model service")))
                           .put("configured", !p.optString("credentialRef").isEmpty()));
         }
-        String assistantMode = "unknown";
+        // One snapshot of the connection (mode + model, no Magpie catalog request) serves the whole overview.
+        String assistantMode = "unknown", connectionModel = "";
         try {
-          assistantMode = ComposerOptions.readConnection(c).optString("mode", "unknown");
+          JSONObject connection = ComposerOptions.readConnectionSettings(c);
+          assistantMode = connection.optString("mode", "unknown");
+          connectionModel = connection.optString("model");
         } catch (Exception ignored) {
         }
         if ("openai".equals(assistantMode)) refreshAssistantModel(c);
@@ -66,7 +69,7 @@ final class SystemAiUiBridge {
         } catch (Exception ignored) {
         }
         return new JSONObject()
-            .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : "")
+            .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : "agy_acp".equals(assistantMode) ? connectionModel : "")
             .put("enabled", state.optBoolean("enabled"))
             .put("assistScreenshotsEnabled", Settings.Secure.getInt(c.getContentResolver(), ASSIST_SCREENSHOTS, 1) != 0)
             .put("apps", apps(c, state.getJSONObject("apps")))
@@ -378,13 +381,29 @@ final class SystemAiUiBridge {
             .put("patch", new JSONObject().put("apps", new JSONObject().put(app, enabled))));
         return new JSONObject().put("app", app).put("enabled", enabled);
       }
+      case "readRuntime":
+      case "selectRuntime": {
+        boolean select = operation.equals("selectRuntime");
+        if (select) fields(input, "threadId", "runtime", "expectedRevision", "shareHistory");
+        else fields(input, "threadId");
+        String id = string(input, "threadId");
+        if (!AgentGatewayProtocol.Companion.isUuid(id)) throw new IOException("INVALID_THREAD_ID");
+        JSONObject request = new JSONObject().put("threadId", id);
+        if (select) {
+          String runtime = string(input, "runtime");
+          if (!runtime.equals("codex") && !runtime.equals("agy_acp") && !runtime.equals("claude_acp")) throw new IOException("INVALID_RUNTIME");
+          request.put("runtime", runtime).put("expectedRevision", string(input, "expectedRevision"))
+              .put("shareHistory", bool(input, "shareHistory"));
+        }
+        return ComposerOptions.runtime(c, request);
+      }
       case "readConnection":
         fields(input);
         return ComposerOptions.readConnection(c);
       case "selectConnection": {
         fields(input, "mode", "model");
         String mode = string(input, "mode"), model = string(input, "model");
-        if (!(mode.equals("openai") && model.isEmpty() || mode.equals("magpie") && !model.isEmpty()))
+        if (!((mode.equals("openai") || mode.equals("claude_acp")) && model.isEmpty() || (mode.equals("magpie") || mode.equals("agy_acp")) && !model.isEmpty()))
           throw new IOException("INVALID_CONNECTION");
         return ComposerOptions.switchConnection(c, mode, model);
       }
@@ -548,7 +567,7 @@ final class SystemAiUiBridge {
     if (!scene.equals("assistant"))
       return;
     JSONObject connection =
-        NativeClient.exchange(new JSONObject().put("op", "modelConnection").put("action", "read"));
+        NativeClient.exchange(new JSONObject().put("op", "modelConnection").put("action", "settings"));
     if (!"magpie".equals(connection.optString("mode")))
       throw new IOException("ASSISTANT_MODE_NOT_MAGPIE");
   }

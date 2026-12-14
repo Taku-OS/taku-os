@@ -28,7 +28,14 @@ final class AgyAcpPolicy {
  static final String DEFAULT_MODEL="gemini-3.8-flash";
  /** Where an image ships agy, preferred when present. */
  static final String SYSTEM_BINARY="/system_ext/bin/agy";
- /** The dedicated, root-only agy directory used by development installs. */
+ /** Claude Code requires its own ACP executable and private profile. */
+ static final String CLAUDE_MODE="claude_acp";
+ static final String CLAUDE_BINARY="/system_ext/bin/claude-agent-acp";
+ static final String CLAUDE_DEV_BINARY="/data/local/agentos/acp/bin/claude-agent-acp";
+ static final String CLAUDE_HOME="/data/local/agentos/acp/claude-home";
+ static boolean claudeBinary(String binary) {
+  return CLAUDE_BINARY.equals(binary) || CLAUDE_DEV_BINARY.equals(binary);
+ }
  static final String DATA_BINARY="/data/local/agentos/acp/bin/agy";
  /** agy's HOME for the Taku provider: its Google sign-in lives in {@code <home>/.gemini}. */
  static final String HOME="/data/local/agentos/magpie/agy-profile";
@@ -38,6 +45,20 @@ final class AgyAcpPolicy {
  static final List<String> ACP_KEYS=Arrays.asList("binary","home","appDataDir","cwd","search");
  static final List<String> SIGN_IN_HOSTS=Arrays.asList("accounts.google.com");
  static final int MAX_CODE=4096;
+
+ // ---- Direct mode (Taku runs `agy acp` itself; no Magpie in the inference path) ----------------
+ /** The connection mode in which the main assistant talks to `agy acp` directly. */
+ static final String DIRECT_MODE="agy_acp";
+ /** agy's HOME in direct mode: a private profile, separate from Magpie's {@link #HOME}. */
+ static final String DIRECT_HOME="/data/local/agentos/acp/home";
+ /** The working directory every direct ACP session is opened in. */
+ static final String DIRECT_CWD="/data/local/agentos/work";
+
+ /**
+  * The only executables Taku starts as {@code agy}: the image's copy or the root-only development
+  * install. Anything else (PATH lookups, shell-writable locations, symlink tricks) is refused.
+  */
+ static boolean trustedBinary(String path){return SYSTEM_BINARY.equals(path)||DATA_BINARY.equals(path);}
 
  /** Throws when [provider]'s {@code acp} object must not reach the root-run Magpie. No acp: nothing to check. */
  static void requireSafe(JSONObject provider)throws IOException{

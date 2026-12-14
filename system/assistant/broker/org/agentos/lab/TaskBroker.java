@@ -280,6 +280,8 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         recoverInterrupted();
+        // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress).
+        AgyAcpChat.restoreViews();
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
@@ -371,12 +373,45 @@ public final class TaskBroker {
         }
     }
 
+    /** The task message when conversation ownership (agy-acp/sessions.json) cannot be read. */
+    static String ownershipUnreadable() {
+        return "This conversation's runtime record could not be read, so it was not sent to any model. Nothing was changed; the record is kept for recovery.";
+    }
+
     static void run(File dir) throws Exception {
         JSONObject r = new JSONObject(read(new File(dir, "request.json")));
         if ("agent_control".equals(r.optString("kind"))) {
             CodexAppServer.control(dir, r);
             return;
         }
+        // Read the committed owner at admission. The switch operation rejects queued and live turns.
+        if (r.has("conversationId")) {
+            String owner;
+            try { owner = NativeBridge.agySessions.runtime(r.optString("conversationId")); }
+            catch (IOException unreadable) {
+                // Ownership unknown: never guess Codex for what may be an agy conversation.
+                state(dir, r, "failed", ownershipUnreadable());
+                CodexAppServer.writePanelCompletion(dir, r, "failed");
+                finish(dir, "failed");
+                notifyUser(r.getString("id"));
+                return;
+            }
+            if (r.has("runtimeRevision") && !r.getString("runtimeRevision").equals(
+                    NativeBridge.agySessions.selection(r.getString("conversationId")).getString("revision"))) {
+                state(dir, r, "failed", "The chat engine changed. Check the current engine before sending again.");
+                CodexAppServer.writePanelCompletion(dir, r, "failed");
+                finish(dir, "failed");
+                notifyUser(r.getString("id"));
+                return;
+            }
+            if (AgyAcpSessions.isAcp(owner)) {
+                AgyAcpChat.run(dir, r);
+                notifyUser(r.getString("id"));
+                return;
+            }
+        }
+        // The composer's catalog follows the default connection; a Codex chat never receives an agy model.
+        if (r.has("conversationId") && !r.has("runtimeRevision") && ModelConnection.acpDefault()) { r.remove("model"); r.remove("effort"); }
         if (new File(dir, "cancel").exists()) {
             state(dir, r, "cancelled", "Cancelled before execution.");
             CodexAppServer.writePanelCompletion(dir, r, "cancelled");
