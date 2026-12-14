@@ -1,129 +1,74 @@
 package org.agentos.lab;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.util.LinkedHashSet;
+import java.util.Iterator;
 import java.util.Set;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
- * What a phone tool may carry off the device without the user's say.
+ * Which phone tools may run as observations: in read-only conversations, and without the approval card
+ * in ask conversations.
  *
- * <p>A read-only ("observation") tool runs in read-only conversations and without an approval card in
- * ask conversations. A tool that sends text the model wrote to a network service is never one, whatever
- * it returns: the text can hold anything the conversation has seen. {@link #sendsModelText} names them;
- * NativeBridge treats them as actions, so a read-only conversation refuses them and an ask conversation
- * shows the card.
- *
- * <p>{@code fetch_card_image} stays an observation so read-only cards can show a picture, but the address
- * it fetches is the model's choice. Once a conversation has read anything from the phone or a connected
- * app (location, app usage, the screen, memories, mail), it may hold the user's data, and a read-only
- * conversation then no longer fetches. Every phone tool counts as such a read except
- * {@link #PUBLIC_RESULTS}, so a new reader is covered without being listed. Kept across restarts, as the
- * conversation is.
+ * <p>A conversation always holds the user's data: every turn carries the memory card and board, buffered
+ * events (texts, notifications) and the screen in front of the user. So a tool that sends something the
+ * model wrote or chose to a server (a search query, a question, a web address) can carry that data away,
+ * and it is never an observation, whatever it returns. Only the tools in {@link #CONTAINED} can be
+ * observations; any other tool is an action, so a new tool that contacts a server asks first (ask) or is
+ * refused (read-only) until its author decides it sends nothing out.
  */
 final class OffDevicePolicy {
     /**
-     * Tools that send a model-written query, question or link to a cloud service: video analysis, and the
-     * searches that go through Taku Workers to SerpAPI.
+     * Reads whose calls send nothing the model wrote or chose off the device. {@code notebook_read_video}
+     * downloads the saved item's own source video; calendar, Surf, Shortcut, events, matter and audio
+     * calls are reads only where their own classifier says so (a FreeBusy lookup, for one, is not).
      */
-    private static final Set<String> MODEL_TEXT = Set.of("understand_video", "public_discussion", "shopping_compare");
-    /** Tools whose result holds nothing of the user's: rules, a picture reference, provider status. */
-    private static final Set<String> PUBLIC_RESULTS = Set.of("card_layout_guide", "fetch_card_image", "crop_card_image",
-            "video_provider_status");
-    /** At most this many conversations are remembered; the oldest is forgotten first. */
-    static final int MAX_THREADS = 512;
+    private static final Set<String> CONTAINED = Set.of("inspect_ui", "list_shortcuts", "device_info",
+            "crop_card_image", "card_layout_guide", "screen_status", "inspect_uber_upcoming", "observe_background",
+            "memory_search", "memory_get", "notebook_recall", "notebook_read_video", "video_provider_status",
+            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "calendar", "surf", "run_shortcut");
+    /**
+     * Tools whose arguments themselves go to a server: video analysis, card picture fetches, and the
+     * searches that go through Taku Workers to SerpAPI. Their approval card shows every argument in full.
+     */
+    private static final Set<String> SENDS_ARGUMENTS = Set.of("understand_video", "fetch_card_image",
+            "public_discussion", "shopping_compare");
+    /** The approval card shows at most this many detail blocks of at most this many characters. */
+    static final int DETAILS = 8, DETAIL_CHARS = 2000;
+    private static final int PART_CHARS = 1900, KEY_CHARS = 80;
 
-    private static volatile OffDevicePolicy shared;
+    private OffDevicePolicy() {}
 
-    private final File directory;
-    /** Guarded by {@code this}; null until first read from {@code threads.json}. */
-    private LinkedHashSet<String> threads;
+    /** Whether this tool may be an observation; any tool not declared contained is an action. */
+    static boolean contained(String tool) { return matches(tool, CONTAINED); }
 
-    OffDevicePolicy(File directory) { this.directory = directory; }
-
-    /** The broker's record, {@code /data/local/agentos/private-reads}. */
-    static OffDevicePolicy shared() {
-        OffDevicePolicy current = shared;
-        if (current == null) {
-            synchronized (OffDevicePolicy.class) {
-                current = shared;
-                if (current == null) shared = current = new OffDevicePolicy(new File("/data/local/agentos/private-reads"));
-            }
-        }
-        return current;
-    }
-
-    /** Host tests keep the record in their own directory. */
-    static void useForTest(OffDevicePolicy policy) { shared = policy; }
-
-    static boolean sendsModelText(String tool) { return matches(tool, MODEL_TEXT); }
-
-    /** Whether running this tool may put the user's data in the conversation. */
-    static boolean readsPrivateData(String tool) { return !matches(tool, PUBLIC_RESULTS); }
+    static boolean sendsArguments(String tool) { return matches(tool, SENDS_ARGUMENTS); }
 
     private static boolean matches(String tool, Set<String> names) {
         for (String name : names) if (NativeBridge.matchesTool(tool, name)) return true;
         return false;
     }
 
-    /** Remembers that this conversation ran a tool that may have returned the user's data. */
-    synchronized void recordPrivateRead(String thread) {
-        if (thread.isEmpty()) return;
-        LinkedHashSet<String> known = threadsLocked();
-        if (!known.add(thread)) return;
-        while (known.size() > MAX_THREADS) known.remove(known.iterator().next());
-        try {
-            write(new JSONArray(known).toString());
-        } catch (IOException unwritable) {
-            // Still remembered until the broker restarts.
-        }
-    }
-
-    /** Whether {@link #recordPrivateRead} was called for this conversation. */
-    synchronized boolean holdsPrivateData(String thread) { return threadsLocked().contains(thread); }
-
-    private LinkedHashSet<String> threadsLocked() {
-        if (threads == null) {
-            threads = new LinkedHashSet<>();
-            try {
-                File file = new File(directory, "threads.json");
-                if (file.isFile()) {
-                    JSONArray saved = new JSONArray(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-                    for (int i = 0; i < saved.length(); i++) if (!saved.optString(i).isEmpty()) threads.add(saved.optString(i));
-                }
-            } catch (Exception unreadable) {
-                // A damaged file starts the record again.
+    /**
+     * The approval card's details for a tool that sends its arguments off the device: every argument
+     * with a value, in full. A long value continues in the next block. Arguments that do not fit the card
+     * are refused ({@code TOO_LARGE_TO_CONFIRM}) rather than shown in part, as connector cards are.
+     */
+    static JSONArray approvalDetails(JSONObject args) throws IOException {
+        JSONArray details = new JSONArray();
+        if (args == null) return details;
+        for (Iterator<String> keys = args.keys(); keys.hasNext();) {
+            String key = keys.next();
+            Object value = args.opt(key);
+            String text = value instanceof String ? (String) value : String.valueOf(value);
+            if (value == null || value == JSONObject.NULL || text.isEmpty()) continue;
+            if (key.length() > KEY_CHARS) throw new IOException("TOO_LARGE_TO_CONFIRM");
+            for (int start = 0, part = 1; start < text.length(); start += PART_CHARS, part++) {
+                if (details.length() == DETAILS) throw new IOException("TOO_LARGE_TO_CONFIRM");
+                details.put(key + (part == 1 ? "" : " (" + part + ")") + ": "
+                        + text.substring(start, Math.min(text.length(), start + PART_CHARS)));
             }
         }
-        return threads;
-    }
-
-    /** Replaces the owner-only record in one step. */
-    private void write(String text) throws IOException {
-        Path root = directory.toPath();
-        Files.createDirectories(root);
-        try {
-            Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));
-        } catch (UnsupportedOperationException ignored) {
-            // Non-POSIX test file systems.
-        }
-        Path temp = Files.createTempFile(root, ".write-", ".tmp");
-        try {
-            try {
-                Files.setPosixFilePermissions(temp, PosixFilePermissions.fromString("rw-------"));
-            } catch (UnsupportedOperationException ignored) {
-                // Non-POSIX test file systems.
-            }
-            Files.write(temp, text.getBytes(StandardCharsets.UTF_8));
-            Files.move(temp, root.resolve("threads.json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        return details;
     }
 }

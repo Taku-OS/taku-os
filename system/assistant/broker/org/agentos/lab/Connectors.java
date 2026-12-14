@@ -31,8 +31,7 @@ import org.json.JSONObject;
  * short-lived access token from the assistant's token socket; the gateway takes the user from it.
  * What is stored here ({@code state.json}, owner-only) is the authorization page of a connection
  * the user started but has not finished, and the permissions the user chose for an app's tools.
- * It belongs to one Taku account: another account signing in starts from nothing. Beside it,
- * {@code threads.json} lists the conversations that ran a connected app's tool ({@link #recordUse}).
+ * It belongs to one Taku account: another account signing in starts from nothing.
  *
  * Gateway contract (Taku Workers, Composio gateway v1):
  * <ul>
@@ -596,52 +595,6 @@ final class Connectors {
 
     private static String pin(String account, String connection) {
         return sha256(account + "\n" + connection);
-    }
-
-    /** At most this many conversations are remembered as having used a connected app; the oldest is forgotten first. */
-    private static final int MAX_USED_THREADS = 512;
-    /** Guarded by {@code stateLock}; null until first read from {@code threads.json}. */
-    private java.util.LinkedHashSet<String> used;
-
-    /**
-     * Remembers that this conversation ran a connected app's tool, so it may hold the user's mail,
-     * files or calendar from then on. Kept across restarts, as the conversation is.
-     */
-    void recordUse(String thread) {
-        if (thread.isEmpty()) return;
-        synchronized (stateLock) {
-            java.util.LinkedHashSet<String> threads = usedLocked();
-            if (!threads.add(thread)) return;
-            while (threads.size() > MAX_USED_THREADS) threads.remove(threads.iterator().next());
-            try {
-                write("threads.json", new JSONArray(threads).toString());
-            } catch (IOException unwritable) {
-                // Still remembered until the broker restarts.
-            }
-        }
-    }
-
-    /** Whether {@link #recordUse} was called for this conversation. */
-    boolean usedIn(String thread) {
-        synchronized (stateLock) {
-            return usedLocked().contains(thread);
-        }
-    }
-
-    private java.util.LinkedHashSet<String> usedLocked() {
-        if (used == null) {
-            used = new java.util.LinkedHashSet<>();
-            try {
-                File file = new File(directory, "threads.json");
-                if (file.isFile()) {
-                    JSONArray saved = new JSONArray(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-                    for (int index = 0; index < saved.length(); index++) if (!saved.optString(index).isEmpty()) used.add(saved.optString(index));
-                }
-            } catch (Exception unreadable) {
-                // A damaged file starts the record again.
-            }
-        }
-        return used;
     }
 
     /** Whether the user is asked before the app's tools of this kind run. */
