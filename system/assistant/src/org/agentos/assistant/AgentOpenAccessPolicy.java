@@ -60,6 +60,9 @@ public final class AgentOpenAccessPolicy {
         // Connectors reach the phone owner's accounts in other services: their mail, files and
         // calendar, and which accounts are connected. No app's grant extends to them.
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
+        // Taku Vault's provider methods forwarded for the Agent (VaultOpenAccess). An app calls the
+        // Vault under its own UID instead, where it sees only its own packages' items.
+        if (method.startsWith("vault/")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 }

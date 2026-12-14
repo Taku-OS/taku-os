@@ -293,8 +293,16 @@ class SepolicyContractTests(unittest.TestCase):
             seapp,
             r'user=_app\s+seinfo=platform\s+name=org\.taku\.vault\s+domain=taku_vault_app\s+type=taku_vault_file',
         )
+        # installd, zygote and the clear-data paths label and mount /data/user*/<pkg> through
+        # app_data_file_type, so the Vault's data type must carry it.
+        self.assertRegex(vault_lines[0], r'\bapp_data_file_type\b')
         vault_te = self.read_te('taku_vault.te')
-        self.assertIn('neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:', vault_te)
+        # Content access only: base policy may grant getattr/search on app_data_file_type.
+        self.assertIn(
+            'neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:dir ~{ getattr search };', vault_te)
+        self.assertIn(
+            'neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:{ file lnk_file sock_file fifo_file } ~getattr;',
+            vault_te)
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
             if path.name in ('taku_vault.te', 'file.te'):
                 continue
@@ -303,6 +311,26 @@ class SepolicyContractTests(unittest.TestCase):
                 if not line or line.startswith('neverallow'):
                     continue
                 self.assertNotIn('taku_vault_file', line, f'{path.name}:{index} must not allow taku_vault_file')
+
+    def test_agent_worker_never_calls_the_vault_process(self):
+        """The Vault trusts UID 0 with internal/* (grants and plaintext resolve) and the Agent's
+        tools run as UID 0, so only taku_broker may call into taku_vault_app; the Agent uses the
+        Assistant's `vault/*` forwarding, which never forwards internal/*."""
+        vault_te = self.read_te('taku_vault.te')
+        self.assertIn('neverallow taku_agent_worker taku_vault_app:binder call;', vault_te)
+        self.assertIn('binder_call(shell, taku_vault_app)', vault_te)
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            text = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
+            for match in re.finditer(r'binder_call\(\s*([^,]+),\s*([^)]+)\)', text):
+                source, target = match.group(1), match.group(2)
+                if 'taku_agent_worker' in source:
+                    self.assertNotIn('taku_vault_app', target, f'{path.name}: the Agent must not call the Vault')
+                if 'taku_vault_app' in target and source.strip() not in ('taku_vault_app',):
+                    self.assertNotIn('taku_agent_worker', source, f'{path.name}: the Agent must not call the Vault')
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith('allow') and 'taku_agent_worker' in line.split()[1] and 'taku_vault_app' in line:
+                    self.fail(f'{path.name}: {line} lets the Agent reach the Vault process')
 
 
 if __name__ == '__main__':

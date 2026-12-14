@@ -54,6 +54,23 @@ public final class AppPermissionPolicyTest {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);
         }
+        // vault/* forwards Taku Vault's provider with the Assistant's own trust; apps call the
+        // Vault directly, where results are limited to their own packages.
+        for (String method : new String[]{"vault/capabilities", "vault/settings/read", "vault/settings/set",
+                "vault/items/list", "vault/items/delete", "vault/audit/list", "vault/internal/resolveFill"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "no scope grant opens the Vault forwarding: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted Vault access must not depend on a scope grant");
+            }) == null, "trusted Vault forwarding must remain available: " + method);
+        }
+        check("settings/set".equals(org.agentos.assistant.VaultOpenAccess.vaultMethod("vault/settings/set")),
+                "vault/<method> forwards <method> unchanged");
+        for (String method : new String[]{"vault/internal/resolveFill", "vault/internal/prepareFill", "vault/", "vault//internal/x",
+                "settings/read"}) {
+            check(org.agentos.assistant.VaultOpenAccess.vaultMethod(method) == null,
+                    "internal/* and malformed names are never forwarded to the Vault: " + method);
+        }
         // Leases are not owned by any app UID: reading another conversation's screen, its pixels
         // included, stays with trusted callers whatever the app was granted.
         for (String method : new String[]{"workspaces/list", "workspaces/inspectUi", "workspaces/frame",
