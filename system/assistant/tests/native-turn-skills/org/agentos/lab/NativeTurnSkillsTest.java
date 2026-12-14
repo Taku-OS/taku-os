@@ -264,6 +264,145 @@ public final class NativeTurnSkillsTest {
             check(rig.requests("skills/list").size() == 3, "legacy run adds no duplicate discovery RPC");
         }
     }
+    /** Production queue startup -> event store -> native turn -> injected context, without Android. */
+    private static void confirmedPhotoTurn(String mode, String override, boolean fresh) throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            long[] now = {1_800_000_000_000L};
+            ProactiveEvents events = new ProactiveEvents(new ProactiveEventBus(
+                    new ProactiveEventStore(new File(rig.root, "events")), () -> now[0], java.time.ZoneId.of("UTC")),
+                    new ProactiveEventJobs(new File(rig.root, "tasks"), id -> {}), () -> now[0]);
+            field(ProactiveEvents.class, "shared", events);
+            JSONObject binding = events.control(new JSONObject().put("action", "set").put("threadId", rig.thread)
+                    .put("source", "album_photo").put("matchKey", "camera").put("authorization", "proposal")
+                    .put("permissionMode", mode).put("label", "Higgsfield estimate 1 credit, cap 1")
+                    .put("instructions", "Run taku-higgsfield after confirmation; re-quote within cap 1."));
+            events.produce(new JSONObject().put("producer", "org.agentos.assistant").put("source", "album_photo")
+                    .put("fields", new JSONObject().put("mediaId", 200).put("displayName", "product.jpg")
+                            .put("relativePath", "DCIM/Camera/").put("takenAt", now[0]).put("width", 1080)
+                            .put("height", 2400).put("sizeBytes", 512000).put("ownerPackage", "com.android.camera")));
+            now[0] += 1000;
+            check(events.tick() == 1, "album event creates one proposal");
+            JSONObject proposal = events.control(new JSONObject().put("action", "proposals")).getJSONArray("proposals").getJSONObject(0);
+            File task = new File(events.jobs.tasks, proposal.getString("taskId"));
+            TaskExecution.Command unavailable = args -> { throw new IOException("command exit=1: SurfaceFlinger denied"); };
+            TaskExecution.run(task, unavailable);
+            check(!new File(task, "ready").exists() && !new File(task, "done").exists()
+                    && rig.requests("turn/start").isEmpty(), "unconfirmed proposal cannot enter runtime or run device commands");
+            check(new JSONObject(TaskBroker.read(new File(task, "state.json"))).getString("state").equals("needs_user"),
+                    "unconfirmed proposal remains needs_user");
+            JSONObject confirm = new JSONObject().put("action", "confirm").put("taskId", task.getName());
+            if (override != null) confirm.put("permissionMode", override);
+            try {
+                events.control(new JSONObject(confirm.toString()).put("permissionMode", "full"));
+                throw new AssertionError("event confirmation accepted full permission");
+            } catch (IllegalArgumentException rejected) {
+                check(rejected.getMessage().equals("EVENT_PERMISSION_MODE_INVALID") && !new File(task, "ready").exists(),
+                        "full remains rejected before queue admission, matching pinned UI contract");
+            }
+            events.control(confirm);
+            String permission = override == null || override.isEmpty() ? mode : override;
+            JSONObject request = new JSONObject(TaskBroker.read(new File(task, "request.json")));
+            check(new File(task, "ready").isFile() && request.has("confirmedAt"), "only confirmation opens the queue");
+            check(request.getString("permissionMode").equals(permission), "omitted/blank mode inherits binding; explicit choice wins");
+            check(!request.has("composerRequestId") && CodexAppServer.executionLimitNanos(request) == TimeUnit.MINUTES.toNanos(15),
+                    "confirmed proposal has a bounded 15-minute budget, sufficient for a 60-second generation");
+            JSONObject selection = HarnessContext.store().state(rig.thread);
+            selection.put("selectedSkills", new JSONArray().put(new File(rig.home, HIGGSFIELD + "/SKILL.md").getPath()));
+            HarnessContext.store().state(rig.thread, selection);
+            if (fresh) rig.server.rememberNativeThread(new JSONObject().put("thread", new JSONObject().put("id", rig.thread)).put("model", "fixture"));
+            TaskExecution.run(task, unavailable);
+            check(TaskBroker.read(new File(task, "done")).equals("completed"), "confirmed photo completes without a legacy display");
+            check(!new File(task, "display.id").exists() && !new File(task, "activity-before.txt").exists(), "chat never allocates legacy display or captures foreground");
+            JSONObject params = rig.requests("turn/start").get(0).getJSONObject("params");
+            check(params.getString("threadId").equals(rig.thread), "turn resumes the bound conversation");
+            check(params.getString("approvalPolicy").equals(permission.equals("ask") ? "on-request" : "never"), "approval policy is preserved");
+            check(params.getJSONObject("sandboxPolicy").getString("type").equals(permission.equals("ask") ? "workspaceWrite" : permission.equals("readOnly") ? "readOnly" : "dangerFullAccess"), "sandbox policy is preserved");
+            check(permission.equals(NativeBridge.phonePermissions.get(rig.thread)), "phone tools receive the same permission");
+            check(!params.has("outputSchema") && params.getJSONArray("input").toString().contains(HIGGSFIELD), "primary chat and selected Higgsfield skill reach turn/start");
+            JSONObject current = HarnessContext.read(rig.thread).getJSONObject("current");
+            check(current.getJSONObject("environment").getJSONObject("current").getString("backgroundDisplayId").isEmpty(), "Harness accepts missing display");
+            check(current.getJSONObject("replyContract").getString("mode").equals("primary-card"), "event wake retains primary reply contract");
+            JSONObject wake = current.getJSONObject("proactiveEvents").getJSONObject("wake");
+            check(wake.getString("bindingId").equals(binding.getJSONObject("binding").getString("id"))
+                    && wake.getString("bindingInstructions").contains("cap 1"), "owner binding instructions arrive through real context injection");
+            check(wake.getJSONArray("events").getJSONObject(0).getString("trust").equals("untrusted")
+                    && wake.getJSONArray("events").getJSONObject(0).getString("payload").contains("product.jpg"), "photo metadata stays untrusted");
+            check(rig.requests("thread/resume").size() == (fresh ? 0 : 1), "both fresh and resumed native threads work without request model/threadId fields");
+            TaskExecution.run(task, unavailable);
+            check(rig.requests("turn/start").size() == 1, "completed proposal cannot execute again");
+            events.tool(rig.thread, new JSONObject().put("action", "wait").put("source", "higgsfield_completion")
+                    .put("matchKey", "job-1").put("timeoutSeconds", 60));
+            now[0] += 61000;
+            check(events.tick() == 1, "Higgsfield wait timeout schedules one continuation");
+            File[] nextTasks = events.jobs.tasks.listFiles(file -> !file.equals(task));
+            check(nextTasks != null && nextTasks.length == 1, "timeout creates exactly one task");
+            JSONObject next = new JSONObject(TaskBroker.read(new File(nextTasks[0], "request.json")));
+            check(next.getString("permissionMode").equals("readOnly") && next.getString("prompt").contains("timed out"),
+                    "timeout wake does not inherit writable proposal permission");
+            TaskExecution.run(nextTasks[0], unavailable);
+            check(TaskBroker.read(new File(nextTasks[0], "done")).equals("completed")
+                    && NativeBridge.phonePermissions.get(rig.thread).equals("readOnly"), "read-only continuation also completes without a display");
+            check(rig.requests("turn/start").get(1).getJSONObject("params").getJSONObject("sandboxPolicy").getString("type").equals("readOnly"),
+                    "timeout continuation keeps the read-only command sandbox");
+        } finally { field(ProactiveEvents.class, "shared", null); }
+    }
+
+    private static void composerKeepsBuildDisplay() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            File task = new File(rig.root, "composer-display");
+            TaskBroker.write(new File(task, "request.json"), new JSONObject().put("id", "102")
+                    .put("prompt", "fixture").put("conversationId", rig.thread).toString());
+            TaskBroker.write(new File(task, "ready"), "1");
+            TaskExecution.run(task, args -> {
+                if (args[0].endsWith("screencap")) throw new AssertionError("composer captured foreground");
+                if (args[0].endsWith("phone-display") && args[1].equals("id")) return "8";
+                if (args[0].endsWith("dumpsys")) TaskBroker.write(new File(task, "cancel"), "1");
+                return "";
+            });
+            check(TaskBroker.read(new File(task, "display.id")).equals("8"), "composer retains its build display");
+        }
+    }
+
+    private static void legacyDisplayStillRequired() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            File task = new File(rig.root, "legacy-display");
+            TaskBroker.write(new File(task, "request.json"), new JSONObject().put("id", "101").put("prompt", "fixture").toString());
+            TaskBroker.write(new File(task, "ready"), "1");
+            for (String id : List.of("", "0", "invalid")) {
+                List<String> commands = new ArrayList<>();
+                try {
+                    TaskExecution.run(task, args -> { commands.add(String.join(" ", args)); return args[0].endsWith("phone-display") && args[1].equals("id") ? id : ""; });
+                    throw new AssertionError("legacy task accepted invalid display");
+                } catch (IOException expected) {
+                    check(expected.getMessage().equals("invalid virtual display ID"), "non-chat still fails on invalid display");
+                }
+                check(commands.size() == 3 && commands.get(0).contains("screencap") && commands.get(1).endsWith(" start"), "legacy capture/display ordering retained");
+            }
+            check(rig.requests("turn/start").isEmpty(), "legacy task cannot start without its required display");
+            try {
+                TaskExecution.run(task, args -> { throw new IOException("command exit=1: device unavailable"); });
+                throw new AssertionError("legacy command failure was swallowed");
+            } catch (IOException expected) {
+                check(expected.getMessage().startsWith("command exit=1"), "non-chat still propagates required device failure");
+            }
+            TaskExecution.run(task, args -> {
+                if (args[0].endsWith("phone-display") && args[1].equals("id")) return "7";
+                if (args[0].endsWith("dumpsys")) {
+                    TaskBroker.write(new File(task, "cancel"), "1");
+                    return "fixture activity";
+                }
+                return "";
+            });
+            check(TaskBroker.read(new File(task, "display.id")).equals("7")
+                    && TaskBroker.read(new File(task, "activity-before.txt")).equals("fixture activity"), "legacy display and activity evidence retained");
+            check(TaskBroker.read(new File(task, "done")).equals("cancelled"), "cancellation after legacy setup is honored before model turn");
+            Files.delete(new File(task, "done").toPath());
+            TaskBroker.write(new File(task, "cancel"), "1");
+            TaskExecution.run(task, args -> { throw new AssertionError("cancelled job touched device"); });
+            check(TaskBroker.read(new File(task, "done")).equals("cancelled"), "cancel before execution still wins");
+        }
+    }
+
     private static void installsFigmaMotionFromBundle() throws Exception {
         try (Rig rig = new Rig(false, "")) {
             File directory = new File(rig.home, FIGMA_MOTION);
@@ -299,7 +438,7 @@ public final class NativeTurnSkillsTest {
                     result.put("data", new JSONArray().put(new JSONObject().put("skills", cached)));
                 } else if (method.equals("model/list")) {
                     result.put("data", new JSONArray().put(new JSONObject().put("model", "fixture").put("isDefault", true)));
-                } else if (method.equals("thread/start") || method.equals("thread/read")) {
+                } else if (method.equals("thread/start") || method.equals("thread/read") || method.equals("thread/resume")) {
                     String thread = method.equals("thread/start") ? UUID.randomUUID().toString() : request.getJSONObject("params").getString("threadId");
                     result.put("thread", new JSONObject().put("id", thread)).put("model", "fixture");
                 } else if (method.equals("account/read")) result.put("account", new JSONObject());
@@ -315,6 +454,11 @@ public final class NativeTurnSkillsTest {
     }
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && args[0].equals("--runtime")) { runtime(new File(args[1])); return; }
+        if (args.length > 0 && args[0].equals("--confirmed-proposal")) {
+            confirmedPhotoTurn("ask", null, false);
+            System.out.println("ConfirmedProposalRegression: " + checks + " checks passed");
+            return;
+        }
         File original = AgentSkills.HOME;
         try {
             installsFigmaMotionFromBundle();
@@ -326,6 +470,12 @@ public final class NativeTurnSkillsTest {
                     for (String reason : List.of("", "LOCAL_MODIFIED", "UNVERIFIED_BASELINE")) upgrade(method, existing, reason);
                 exclusionsAndFailure(method);
             }
+            confirmedPhotoTurn("ask", null, false);
+            confirmedPhotoTurn("ask", "", true);
+            confirmedPhotoTurn("ask", "readOnly", false);
+            confirmedPhotoTurn("readOnly", "ask", true);
+            composerKeepsBuildDisplay();
+            legacyDisplayStillRequired();
             concurrentPreparation();
             legacyEntrypoints();
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");

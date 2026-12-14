@@ -21,8 +21,11 @@ final class TaskBroker {
         if (Arrays.equals(args, new String[]{"/system_ext/bin/phone-display", "id"})) return "fixture-display";
         throw new AssertionError("Unexpected device command");
     }
-    static void state(File directory, JSONObject request, String status, String message) {}
-    /** Production also publishes a `subagent` event; the bus is outside this test. */
+    static void notifyUser(String id) {}
+    static void state(File directory, JSONObject request, String status, String message) throws Exception {
+        write(new File(directory, "state.json"), new JSONObject().put("state", status).put("message", message).toString());
+    }
+    /** Event wakes suppress subagent publication; other tasks do not need that adapter here. */
     static void finish(File directory, String outcome) throws Exception { write(new File(directory, "done"), outcome); }
     static void controls() {} // The fixture has no queued control tasks.
 }
@@ -90,7 +93,7 @@ final class NativeBridge {
     static void event(JSONObject event) {}
     static void request(CodexAppServer server, JSONObject request) { throw new AssertionError("Unexpected server request"); }
     static void cancellation(String thread, JSONObject cleanup) {}
-    static void setPhonePermission(String thread, String permission) {}
+    static void setPhonePermission(String thread, String permission) { phonePermissions.put(thread, permission); }
     static void stopPhoneTurn(String thread, String turn) {}
     static JSONObject state(String thread) { return state.get(thread); }
     static JSONArray toolDefinitions() { return new JSONArray(); }
@@ -122,7 +125,8 @@ final class HarnessCatalog {
 }
 final class HarnessEnvironment {
     static JSONObject collect(JSONObject request) {
-        return new JSONObject().put("os", new JSONObject()).put("capabilities", new JSONObject());
+        return new JSONObject().put("os", new JSONObject()).put("capabilities", new JSONObject())
+                .put("current", new JSONObject().put("backgroundDisplayId", request.optString("displayId")));
     }
 }
 final class MemoryBridge {
