@@ -774,14 +774,14 @@ final class TakuServices {
                 if (saveDir != null) {
                     throw new Failure("INVALID_ARGUMENT", "/service/hyper3d/status does not accept saveDir");
                 }
-                String subKey = requireSingleStringField(obj, "subscription_key");
+                String subKey = requireSingleStringField(obj, "subscription_key", false);
                 return new JSONObject().put("subscription_key", subKey).toString();
             }
             if ("hyper3d".equals(service) && "/download".equals(path)) {
                 if (saveDir == null) {
                     throw new Failure("INVALID_ARGUMENT", "saveDir is required for /service/hyper3d/download");
                 }
-                String taskUuid = requireSingleStringField(obj, "task_uuid");
+                String taskUuid = requireSingleStringField(obj, "task_uuid", true);
                 return new JSONObject().put("task_uuid", taskUuid).toString();
             }
         } catch (Failure f) {
@@ -792,7 +792,7 @@ final class TakuServices {
         throw new Failure("INVALID_ARGUMENT", "Unsupported free endpoint contract");
     }
 
-    private static String requireSingleStringField(JSONObject obj, String key) throws Failure {
+    private static String requireSingleStringField(JSONObject obj, String key, boolean requireTaskUuid) throws Failure {
         if (obj.length() != 1 || !obj.has(key)) {
             throw new Failure("INVALID_ARGUMENT", "Body must contain only '" + key + "'");
         }
@@ -800,9 +800,13 @@ final class TakuServices {
         if (!(val instanceof String)) {
             throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a non-empty string");
         }
-        String str = ((String) val).trim();
-        if (str.isEmpty() || str.length() > 256) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be 1..256 characters");
+        String str = (String) val;
+        if (requireTaskUuid) {
+            if (!TASK_UUID.matcher(str).matches()) {
+                throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a valid task UUID (1..160 safe characters)");
+            }
+        } else if (!isValidCredentialToken(str, 256)) {
+            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be 1..256 non-whitespace printable characters");
         }
         return str;
     }
@@ -964,7 +968,7 @@ final class TakuServices {
 
     private static String sanitizeReceiptUuid(Object raw) {
         if (!(raw instanceof String)) return "";
-        String s = ((String) raw).trim();
+        String s = (String) raw;
         return TASK_UUID.matcher(s).matches() ? s : "";
     }
 
@@ -1881,7 +1885,7 @@ final class TakuServices {
             throw new Failure("UPSTREAM_ERROR", "Unexpected partial content response (HTTP " + status + ")");
         }
 
-        if (isBinaryContentType(contentType)) {
+        if (isBinaryResponseContentType(contentType)) {
             if (artifactEndpoint || isRodinEndpoint || isStatusEndpoint) {
                 throw new Failure(
                         "UPSTREAM_ERROR",
@@ -1928,12 +1932,14 @@ final class TakuServices {
                     "UPSTREAM_ERROR",
                     "Service response was truncated (" + body.bytes.length + " of " + expectedBodyBytes + " bytes)");
         }
-        String strictUtf8 = decodeStrictUtf8OrNull(body.bytes);
-        boolean invalidUtf8 = strictUtf8 == null;
-        String text = invalidUtf8 ? new String(body.bytes, StandardCharsets.UTF_8) : strictUtf8;
-        String trimmedText = text.trim();
-        Object strictAny = invalidUtf8 ? null : parseStrictJsonAny(strictUtf8);
-        Object parsed = strictAny != null ? strictAny : parseJsonOrString(text);
+        String strictUtf8 = decodeStrictUtf8OrNull(body.bytes, body.truncated);
+        if (strictUtf8 == null) {
+            throw new Failure("UPSTREAM_ERROR", "Service response contains invalid UTF-8 bytes");
+        }
+        String trimmedText = strictUtf8.trim();
+        boolean jsonCt = isJsonContentType(contentType);
+        Object strictAny = jsonCt ? parseStrictJsonAny(strictUtf8) : parseStrictJsonContainer(strictUtf8);
+        Object parsed = strictAny != null ? strictAny : (trimmedText.isEmpty() ? new JSONObject() : trimmedText);
         if (strictAny instanceof JSONObject) {
             String uuid = sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid"));
             if (!uuid.isEmpty()) capturedTaskUuid[0] = uuid;
@@ -1965,7 +1971,9 @@ final class TakuServices {
                     throw new Failure("UPSTREAM_ERROR", "Malformed artifact entry at index " + i);
                 }
                 Object rawUrl = item.opt("url");
-                if (!(rawUrl instanceof String) || ((String) rawUrl).trim().isEmpty()) {
+                if (!(rawUrl instanceof String)
+                        || ((String) rawUrl).trim().isEmpty()
+                        || containsControlChars((String) rawUrl)) {
                     throw new Failure("UPSTREAM_ERROR", "Missing artifact URL at index " + i);
                 }
                 String name = item.opt("name") instanceof String ? ((String) item.opt("name")).trim() : "";
@@ -1987,7 +1995,7 @@ final class TakuServices {
             String validatedUuid = sanitizeReceiptUuid(rodin.opt("uuid"));
             JSONObject jobs = rodin.optJSONObject("jobs");
             Object rawSubKey = jobs == null ? null : jobs.opt("subscription_key");
-            String subKey = rawSubKey instanceof String ? ((String) rawSubKey).trim() : "";
+            String subKey = rawSubKey instanceof String ? (String) rawSubKey : "";
             if (validatedUuid.isEmpty() || !isValidCredentialToken(subKey, 256)) {
                 throw new Failure(
                         "UPSTREAM_ERROR",
@@ -2075,6 +2083,44 @@ final class TakuServices {
         return arr;
     }
 
+    private static String parseAssetsArray(JSONArray assets, List<DownloadSpec> specs) throws Failure {
+        if (assets.length() > MAX_DOWNLOAD_FILES) {
+            throw new Failure(
+                    "UPSTREAM_ERROR",
+                    "Artifact assets list exceeds maximum of " + MAX_DOWNLOAD_FILES + " files");
+        }
+        String malformedError = null;
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject item = assets.optJSONObject(i);
+            if (item == null) {
+                if (malformedError == null) malformedError = "Malformed asset entry at index " + i;
+                continue;
+            }
+            Object rawUrl = item.opt("url");
+            if (!(rawUrl instanceof String)
+                    || ((String) rawUrl).trim().isEmpty()
+                    || containsControlChars((String) rawUrl)) {
+                if (malformedError == null) malformedError = "Missing asset URL at index " + i;
+                continue;
+            }
+            String url = ((String) rawUrl).trim();
+            String name = optStringStrict(item, "name", "").trim();
+            if (name.isEmpty()) name = optStringStrict(item, "file_name", "").trim();
+            if (name.isEmpty()) name = optStringStrict(item, "filename", "").trim();
+            if (name.isEmpty()) {
+                String fromUrl = extractPathBasename(stripQueryAndFragment(url));
+                String ct = optStringStrict(item, "content_type", "").trim();
+                if (fromUrl.isEmpty() && !ct.isEmpty()) {
+                    name = "asset_" + i + extensionForContentType(ct);
+                } else if (!fromUrl.isEmpty() && !fromUrl.contains(".") && !ct.isEmpty()) {
+                    name = fromUrl + extensionForContentType(ct);
+                }
+            }
+            specs.add(new DownloadSpec(name, url));
+        }
+        return malformedError;
+    }
+
     private JSONArray downloadGenericArtifactsFromJson(
             JSONObject payload,
             ResolvedPath saveDir,
@@ -2086,74 +2132,113 @@ final class TakuServices {
         List<DownloadSpec> specs = new ArrayList<>();
         String malformedError = null;
 
-        if (payload.has("list") && !payload.isNull("list")) {
-            Object rawList = payload.opt("list");
-            if (!(rawList instanceof JSONArray)) {
-                throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'list' field");
-            }
-            JSONArray list = (JSONArray) rawList;
-            if (list.length() > MAX_DOWNLOAD_FILES) {
-                throw new Failure(
-                        "UPSTREAM_ERROR",
-                        "Artifact list exceeds maximum of " + MAX_DOWNLOAD_FILES + " files");
-            }
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject item = list.optJSONObject(i);
-                if (item == null) {
-                    if (malformedError == null) malformedError = "Malformed artifact entry at index " + i;
-                    continue;
-                }
-                Object rawUrl = item.opt("url");
-                if (!(rawUrl instanceof String) || ((String) rawUrl).trim().isEmpty()) {
-                    if (malformedError == null) malformedError = "Missing artifact URL at index " + i;
-                    continue;
-                }
-                String name = item.opt("name") instanceof String ? ((String) item.opt("name")).trim() : "";
-                specs.add(new DownloadSpec(name, ((String) rawUrl).trim()));
-            }
-        }
-        // Empty 'list' falls through to 'images'; malformed non-empty 'list' does not.
-        if (specs.isEmpty() && malformedError == null && payload.has("images") && !payload.isNull("images")) {
-            Object rawImages = payload.opt("images");
-            if (!(rawImages instanceof JSONArray)) {
-                throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'images' field");
-            }
-            JSONArray images = (JSONArray) rawImages;
-            if (images.length() > MAX_DOWNLOAD_FILES) {
-                throw new Failure(
-                        "UPSTREAM_ERROR",
-                        "Artifact image list exceeds maximum of " + MAX_DOWNLOAD_FILES + " files");
-            }
-            for (int i = 0; i < images.length(); i++) {
-                JSONObject item = images.optJSONObject(i);
-                if (item == null) {
-                    if (malformedError == null) malformedError = "Malformed image entry at index " + i;
-                    continue;
-                }
-                Object rawUrl = item.opt("url");
-                if (!(rawUrl instanceof String) || ((String) rawUrl).trim().isEmpty()) {
-                    if (malformedError == null) malformedError = "Missing image URL at index " + i;
-                    continue;
-                }
-                String name = item.opt("file_name") instanceof String
-                        ? ((String) item.opt("file_name")).trim()
-                        : "image_" + i;
-                specs.add(new DownloadSpec(name, ((String) rawUrl).trim()));
+        JSONObject managedMediaObj = null;
+        if ("taku.managed-media-result.v1".equals(optStringStrict(payload, "schema_version", ""))) {
+            managedMediaObj = payload;
+        } else if (payload.opt("result") instanceof JSONObject) {
+            JSONObject resObj = (JSONObject) payload.opt("result");
+            if ("taku.managed-media-result.v1".equals(optStringStrict(resObj, "schema_version", ""))) {
+                managedMediaObj = resObj;
             }
         }
 
-        // Empty 'list'/'images' falls through to single-URL keys; malformed non-empty arrays do not.
-        // Check instanceof String explicitly because Android org.json.JSONObject.optString converts
-        // JSONObject.NULL to the literal string "null".
-        if (specs.isEmpty() && malformedError == null) {
-            for (String key : Arrays.asList("model_url", "file_url", "url")) {
-                Object raw = payload.opt(key);
-                if (raw instanceof String) {
-                    String url = ((String) raw).trim();
-                    if (!url.isEmpty()) {
-                        specs.add(new DownloadSpec("", url));
-                        break;
+        if (managedMediaObj != null) {
+            Object rawAssets = managedMediaObj.opt("assets");
+            if (!(rawAssets instanceof JSONArray) || ((JSONArray) rawAssets).length() == 0) {
+                throw new Failure("UPSTREAM_ERROR", "Managed media result is missing a non-empty 'assets' array");
+            }
+            malformedError = parseAssetsArray((JSONArray) rawAssets, specs);
+        } else {
+            if (payload.has("list") && !payload.isNull("list")) {
+                Object rawList = payload.opt("list");
+                if (!(rawList instanceof JSONArray)) {
+                    throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'list' field");
+                }
+                JSONArray list = (JSONArray) rawList;
+                if (list.length() > MAX_DOWNLOAD_FILES) {
+                    throw new Failure(
+                            "UPSTREAM_ERROR",
+                            "Artifact list exceeds maximum of " + MAX_DOWNLOAD_FILES + " files");
+                }
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item == null) {
+                        if (malformedError == null) malformedError = "Malformed artifact entry at index " + i;
+                        continue;
                     }
+                    Object rawUrl = item.opt("url");
+                    if (!(rawUrl instanceof String)
+                            || ((String) rawUrl).trim().isEmpty()
+                            || containsControlChars((String) rawUrl)) {
+                        if (malformedError == null) malformedError = "Missing artifact URL at index " + i;
+                        continue;
+                    }
+                    String name = item.opt("name") instanceof String ? ((String) item.opt("name")).trim() : "";
+                    specs.add(new DownloadSpec(name, ((String) rawUrl).trim()));
+                }
+            }
+            // Empty 'list' falls through to 'images'; malformed non-empty 'list' does not.
+            if (specs.isEmpty() && malformedError == null && payload.has("images") && !payload.isNull("images")) {
+                Object rawImages = payload.opt("images");
+                if (!(rawImages instanceof JSONArray)) {
+                    throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'images' field");
+                }
+                JSONArray images = (JSONArray) rawImages;
+                if (images.length() > MAX_DOWNLOAD_FILES) {
+                    throw new Failure(
+                            "UPSTREAM_ERROR",
+                            "Artifact image list exceeds maximum of " + MAX_DOWNLOAD_FILES + " files");
+                }
+                for (int i = 0; i < images.length(); i++) {
+                    JSONObject item = images.optJSONObject(i);
+                    if (item == null) {
+                        if (malformedError == null) malformedError = "Malformed image entry at index " + i;
+                        continue;
+                    }
+                    Object rawUrl = item.opt("url");
+                    if (!(rawUrl instanceof String)
+                            || ((String) rawUrl).trim().isEmpty()
+                            || containsControlChars((String) rawUrl)) {
+                        if (malformedError == null) malformedError = "Missing image URL at index " + i;
+                        continue;
+                    }
+                    String name = item.opt("file_name") instanceof String
+                            ? ((String) item.opt("file_name")).trim()
+                            : "image_" + i;
+                    specs.add(new DownloadSpec(name, ((String) rawUrl).trim()));
+                }
+            }
+            // Empty 'list'/'images' falls through to 'assets'; malformed non-empty arrays do not.
+            if (specs.isEmpty() && malformedError == null && payload.has("assets") && !payload.isNull("assets")) {
+                Object rawAssets = payload.opt("assets");
+                if (!(rawAssets instanceof JSONArray)) {
+                    throw new Failure("UPSTREAM_ERROR", "Malformed artifact 'assets' field");
+                }
+                malformedError = parseAssetsArray((JSONArray) rawAssets, specs);
+            }
+
+            // Empty 'list'/'images'/'assets' falls through to single-URL keys; malformed non-empty arrays do not.
+            // Explicit JSON null falls through; malformed non-null values fail unless a later key supplies a valid URL.
+            if (specs.isEmpty() && malformedError == null) {
+                String malformedSingleUrl = null;
+                for (String key : Arrays.asList("model_url", "file_url", "url")) {
+                    if (!payload.has(key) || payload.isNull(key)) continue;
+                    Object raw = payload.opt(key);
+                    if (raw instanceof String) {
+                        String rawStr = (String) raw;
+                        String url = rawStr.trim();
+                        if (!url.isEmpty() && !containsControlChars(rawStr)) {
+                            specs.add(new DownloadSpec("", url));
+                            malformedSingleUrl = null;
+                            break;
+                        }
+                    }
+                    if (malformedSingleUrl == null) {
+                        malformedSingleUrl = "Malformed artifact URL field '" + key + "'";
+                    }
+                }
+                if (specs.isEmpty() && malformedSingleUrl != null) {
+                    malformedError = malformedSingleUrl;
                 }
             }
         }
@@ -2942,8 +3027,14 @@ final class TakuServices {
             }
             long written;
             boolean incomplete = true;
+            Object createdFileKey = null;
             try (SeekableByteChannel outCh = createdOut;
                     SeekableByteChannel inCh = FileChannel.open(stagedFile.toPath(), readOpts)) {
+                BasicFileAttributes createdAttrs = dir.getFileAttributeView(
+                        candidateRel, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+                if (createdAttrs.isRegularFile() && !createdAttrs.isSymbolicLink()) {
+                    createdFileKey = createdAttrs.fileKey();
+                }
                 written = copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
                 if (written != expected.bytes) {
                     throw new Failure(
@@ -2974,6 +3065,7 @@ final class TakuServices {
                         || !pathAttrsBefore.isRegularFile() || pathAttrsBefore.isSymbolicLink()
                         || dirEntryBefore.size() != expected.bytes
                         || pathAttrsBefore.size() != expected.bytes
+                        || (createdFileKey != null && !createdFileKey.equals(dirEntryBefore.fileKey()))
                         || (dirEntryBefore.fileKey() != null && !dirEntryBefore.fileKey().equals(pathAttrsBefore.fileKey()))) {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file or directory changed during publish");
                 }
@@ -2997,8 +3089,14 @@ final class TakuServices {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file or directory changed during publish verification");
                 }
             } catch (Failure f) {
-                if (("TIMEOUT".equals(f.code) || "TURN_NOT_ACTIVE".equals(f.code)) && incompletePaths != null) {
-                    incompletePaths.add(candidateAbs.toString());
+                if (incompletePaths != null) {
+                    boolean recordIncomplete = false;
+                    if ("TIMEOUT".equals(f.code) || "TURN_NOT_ACTIVE".equals(f.code)) {
+                        recordIncomplete = isSamePublishedFile(currentPath, currentKey, candidateAbs, createdFileKey, true);
+                    } else if ("PATH_NOT_ALLOWED".equals(f.code)) {
+                        recordIncomplete = isSamePublishedFile(currentPath, currentKey, candidateAbs, createdFileKey, false);
+                    }
+                    if (recordIncomplete) incompletePaths.add(candidateAbs.toString());
                 }
                 throw f;
             } catch (IOException io) {
@@ -3036,8 +3134,14 @@ final class TakuServices {
             }
             long written;
             boolean incomplete = true;
+            Object createdFileKey = null;
             try (SeekableByteChannel outCh = createdOut;
                     SeekableByteChannel inCh = FileChannel.open(stagedFile.toPath(), readOpts)) {
+                BasicFileAttributes createdAttrs = Files.readAttributes(
+                        candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (createdAttrs.isRegularFile() && !createdAttrs.isSymbolicLink()) {
+                    createdFileKey = createdAttrs.fileKey();
+                }
                 written = copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
                 if (written != expected.bytes) {
                     throw new Failure(
@@ -3064,7 +3168,8 @@ final class TakuServices {
                 BasicFileAttributes attrsBefore = Files.readAttributes(
                         candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!attrsBefore.isRegularFile() || attrsBefore.isSymbolicLink()
-                        || attrsBefore.size() != expected.bytes) {
+                        || attrsBefore.size() != expected.bytes
+                        || (createdFileKey != null && !createdFileKey.equals(attrsBefore.fileKey()))) {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file changed during publish");
                 }
                 try (SeekableByteChannel verifyCh = FileChannel.open(candidatePath, readOpts)) {
@@ -3081,8 +3186,19 @@ final class TakuServices {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file changed during publish verification");
                 }
             } catch (Failure f) {
-                if (("TIMEOUT".equals(f.code) || "TURN_NOT_ACTIVE".equals(f.code)) && incompletePaths != null) {
-                    incompletePaths.add(candidateDisplay.toString());
+                if (incompletePaths != null) {
+                    boolean sameRealDir = false;
+                    try {
+                        sameRealDir = dir.toRealPath().equals(realDir);
+                    } catch (Exception ignored) {
+                    }
+                    boolean recordIncomplete = false;
+                    if (sameRealDir && ("TIMEOUT".equals(f.code) || "TURN_NOT_ACTIVE".equals(f.code))) {
+                        recordIncomplete = isSamePublishedFile(dir, dirKey, candidatePath, createdFileKey, true);
+                    } else if (sameRealDir && "PATH_NOT_ALLOWED".equals(f.code)) {
+                        recordIncomplete = isSamePublishedFile(dir, dirKey, candidatePath, createdFileKey, false);
+                    }
+                    if (recordIncomplete) incompletePaths.add(candidateDisplay.toString());
                 }
                 throw f;
             } catch (IOException io) {
@@ -3091,6 +3207,26 @@ final class TakuServices {
             return new SavedFile(candidateName, candidateDisplay.toString(), written);
         }
         throw new Failure("STORAGE_ERROR", "Too many existing files with name " + baseName);
+    }
+
+    private static boolean isSamePublishedFile(
+            Path dir,
+            Object expectedDirKey,
+            Path candidatePath,
+            Object expectedFileKey,
+            boolean allowUnknownFileKey) {
+        try {
+            if (expectedDirKey != null && !expectedDirKey.equals(fileKeyNoFollow(dir))) {
+                return false;
+            }
+            BasicFileAttributes attrs = Files.readAttributes(
+                    candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile() || attrs.isSymbolicLink()) return false;
+            if (expectedFileKey == null) return allowUnknownFileKey;
+            return expectedFileKey.equals(attrs.fileKey());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void verifyPublishedDigest(
@@ -3576,16 +3712,6 @@ final class TakuServices {
 
     static String redactSignedUrls(String text) {
         if (text == null || text.isEmpty()) return "";
-        String trimmed = text.trim();
-        if (isStandaloneHttpUrl(trimmed)) {
-            int q = trimmed.indexOf('?');
-            if (q >= 0) {
-                int h = trimmed.indexOf('#', q);
-                String tail = h >= 0 ? trimmed.substring(h) : "";
-                return trimmed.substring(0, q) + "?[redacted]" + tail;
-            }
-            return text;
-        }
         Matcher m = ANY_URL_QUERY.matcher(text);
         if (!m.find()) return text;
         StringBuffer sb = new StringBuffer();
@@ -3602,38 +3728,57 @@ final class TakuServices {
         return sb.toString();
     }
 
-    private static boolean isStandaloneHttpUrl(String trimmed) {
-        if (trimmed.isEmpty()) return false;
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
-        for (int i = 0; i < trimmed.length(); i++) {
-            if (Character.isWhitespace(trimmed.charAt(i))) return false;
-        }
-        return true;
-    }
-
     private static String optStringStrict(JSONObject obj, String key, String fallback) {
         if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback;
         Object raw = obj.opt(key);
         return raw instanceof String ? (String) raw : fallback;
     }
 
+    private static boolean containsControlChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+        }
+        return false;
+    }
+
     private static boolean isValidCredentialToken(String token, int maxChars) {
         if (token == null || token.isEmpty() || token.length() > maxChars) return false;
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
-            if (c < 0x20 || c == 0x7f) return false;
+            if (c <= 0x20 || c == 0x7f || Character.isWhitespace(c)) return false;
         }
         return true;
     }
 
-    private static String decodeStrictUtf8OrNull(byte[] bytes) {
+    private static byte[] trimTrailingIncompleteUtf8(byte[] bytes) {
+        if (bytes.length == 0) return bytes;
+        int i = bytes.length - 1;
+        int cont = 0;
+        while (i >= 0 && cont < 3 && (bytes[i] & 0xC0) == 0x80) {
+            i--;
+            cont++;
+        }
+        if (i < 0) return bytes;
+        int lead = bytes[i] & 0xFF;
+        int expectedLen;
+        if ((lead & 0x80) == 0) expectedLen = 1;
+        else if ((lead & 0xE0) == 0xC0) expectedLen = 2;
+        else if ((lead & 0xF0) == 0xE0) expectedLen = 3;
+        else if ((lead & 0xF8) == 0xF0) expectedLen = 4;
+        else return bytes;
+        int actualLen = bytes.length - i;
+        return actualLen < expectedLen ? Arrays.copyOf(bytes, i) : bytes;
+    }
+
+    private static String decodeStrictUtf8OrNull(byte[] bytes, boolean allowTruncatedTail) {
         if (bytes == null) return "";
+        byte[] candidate = allowTruncatedTail ? trimTrailingIncompleteUtf8(bytes) : bytes;
         try {
             return StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
+                    .decode(ByteBuffer.wrap(candidate))
                     .toString();
         } catch (CharacterCodingException invalidUtf8) {
             return null;
@@ -3901,46 +4046,57 @@ final class TakuServices {
         }
     }
 
-    private static Object parseJsonOrString(String text) {
-        String trimmed = text.trim();
-        if (trimmed.isEmpty()) return new JSONObject();
-        Object strict = parseStrictJsonContainer(text);
-        return strict != null ? strict : trimmed;
+    private static String normalizedMediaType(String contentType) {
+        if (contentType == null) return "";
+        String lower = contentType.toLowerCase(Locale.ROOT);
+        int semi = lower.indexOf(';');
+        if (semi >= 0) lower = lower.substring(0, semi);
+        return lower.trim();
     }
 
     private static boolean isJsonContentType(String contentType) {
-        if (contentType == null) return false;
-        String lower = contentType.toLowerCase(Locale.ROOT);
-        int semi = lower.indexOf(';');
-        if (semi >= 0) lower = lower.substring(0, semi).trim();
-        return "application/json".equals(lower) || lower.endsWith("+json");
+        String mt = normalizedMediaType(contentType);
+        return "application/json".equals(mt) || (mt.startsWith("application/") && mt.endsWith("+json"));
     }
 
-    private static boolean isBinaryContentType(String contentType) {
-        if (contentType == null) return false;
-        String lower = contentType.toLowerCase(Locale.ROOT);
-        int semi = lower.indexOf(';');
-        if (semi >= 0) lower = lower.substring(0, semi).trim();
-        return lower.startsWith("image/")
-                || lower.startsWith("audio/")
-                || lower.startsWith("video/")
-                || lower.startsWith("model/")
-                || "application/octet-stream".equals(lower)
-                || "application/pdf".equals(lower)
-                || "application/zip".equals(lower);
+    private static boolean isTextualContentType(String normalizedMediaType) {
+        if (normalizedMediaType == null || normalizedMediaType.isEmpty()) return false;
+        return normalizedMediaType.startsWith("text/")
+                || "application/json".equals(normalizedMediaType)
+                || (normalizedMediaType.startsWith("application/") && normalizedMediaType.endsWith("+json"))
+                || "application/xml".equals(normalizedMediaType)
+                || (normalizedMediaType.startsWith("application/") && normalizedMediaType.endsWith("+xml"))
+                || "application/javascript".equals(normalizedMediaType)
+                || "application/ecmascript".equals(normalizedMediaType)
+                || "application/x-www-form-urlencoded".equals(normalizedMediaType)
+                || "application/graphql".equals(normalizedMediaType)
+                || "application/ndjson".equals(normalizedMediaType)
+                || "application/x-ndjson".equals(normalizedMediaType);
+    }
+
+    private static boolean isBinaryResponseContentType(String contentType) {
+        String mt = normalizedMediaType(contentType);
+        return !mt.isEmpty() && !isTextualContentType(mt);
     }
 
     private static String extensionForContentType(String contentType) {
-        if (contentType == null) return ".bin";
-        String lower = contentType.toLowerCase(Locale.ROOT);
-        if (lower.contains("audio/mpeg")) return ".mp3";
-        if (lower.contains("audio/wav")) return ".wav";
-        if (lower.contains("image/png")) return ".png";
-        if (lower.contains("image/jpeg")) return ".jpg";
-        if (lower.contains("image/webp")) return ".webp";
-        if (lower.contains("model/gltf-binary")) return ".glb";
-        if (lower.contains("application/pdf")) return ".pdf";
-        if (lower.contains("application/zip")) return ".zip";
+        String mt = normalizedMediaType(contentType);
+        if (mt.isEmpty()) return ".bin";
+        if (mt.equals("audio/mpeg")) return ".mp3";
+        if (mt.equals("audio/wav") || mt.equals("audio/x-wav")) return ".wav";
+        if (mt.equals("audio/ogg")) return ".ogg";
+        if (mt.equals("audio/flac")) return ".flac";
+        if (mt.equals("image/png")) return ".png";
+        if (mt.equals("image/jpeg")) return ".jpg";
+        if (mt.equals("image/webp")) return ".webp";
+        if (mt.equals("image/gif")) return ".gif";
+        if (mt.equals("image/svg+xml")) return ".svg";
+        if (mt.equals("video/mp4")) return ".mp4";
+        if (mt.equals("video/webm")) return ".webm";
+        if (mt.equals("model/gltf-binary")) return ".glb";
+        if (mt.equals("application/pdf")) return ".pdf";
+        if (mt.equals("application/zip")) return ".zip";
+        if (mt.equals("application/gzip") || mt.equals("application/x-gzip")) return ".gz";
         return ".bin";
     }
 

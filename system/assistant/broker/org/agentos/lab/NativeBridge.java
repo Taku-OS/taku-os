@@ -121,6 +121,19 @@ final class NativeBridge {
   state.computeIfAbsent(thread, key -> new JSONObject()).put("phoneStoppedTurnId", turn);
  }
  private static final Map<JSONObject,ShortcutEngine.PreparedModelRun> shortcutCalls=new WeakHashMap<>();
+ private static final class PendingServiceCall {
+  final JSONObject call;
+  final String pin;
+  final String stageId;
+  PendingServiceCall(JSONObject call, String pin, String stageId) {
+   this.call = call;
+   this.pin = pin;
+   this.stageId = stageId;
+  }
+ }
+ // Broker-private pending taku_service payloads keyed by confirmation key so arbitrarily nested
+ // request bodies never enter gateway/UI chat snapshots. Always accessed under lock().
+ private static final Map<String,PendingServiceCall> pendingServiceCalls = new HashMap<>();
  /** A policy change belongs to this running turn, never a later turn of the same thread. */
  static CompletableFuture<String> phonePolicyChanged(String thread){ try (CleanupWork.Held held2 = lock()) {
   JSONObject current=state.get(thread);String turn=current==null?"":current.optString("activeTurnId");
@@ -643,10 +656,11 @@ final class NativeBridge {
       ? "Allow deleting the selected Notebook items?" : "Allow moving the selected Notebook items?";
   return "Allow this phone operation on the independent background screen: "+tool+"?";
  }
- private static void queuePhoneCard(Object id, String method, JSONObject params) throws JSONException {
+ private static String queuePhoneCard(Object id, String method, JSONObject params) throws JSONException {
   swipeGrants.remove(params.getString("threadId"));
   String key = UUID.randomUUID().toString();
   requests.put(key,new JSONObject().put("key",key).put("id",id).put("method",method).put("params",params));
+  return key;
  }
  /**
   * A taku_connectors call (caller holds the lock). The work is network I/O, so it runs on its own
@@ -728,12 +742,11 @@ final class NativeBridge {
 
  private static void releaseStagedService(JSONObject request) {
   if (request == null) return;
-  JSONObject p = request.optJSONObject("params");
-  if (p == null) return;
-  JSONObject ts = p.optJSONObject("takuService");
-  if (ts == null) return;
-  String stageId = ts.optString("stageId", "");
-  if (!stageId.isEmpty()) TakuServices.shared().releaseStage(stageId);
+  String key = request.optString("key", "");
+  PendingServiceCall pending = key.isEmpty() ? null : pendingServiceCalls.remove(key);
+  if (pending != null && !pending.stageId.isEmpty()) {
+   TakuServices.shared().releaseStage(pending.stageId);
+  }
  }
 
  static JSONObject handleTakuServiceSocket(int uid, JSONObject input) throws Exception {
@@ -790,14 +803,12 @@ final class NativeBridge {
        String liveRefusal=TakuServiceTools.refusal(liveMode,prepared);
        if(liveRefusal!=null)return PhoneNativeTools.failure(liveRefusal);
        if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
-       JSONObject serviceSnapshot=new JSONObject()
-         .put("call",callControl)
-         .put("pin",prepared.pin)
-         .put("stageId",prepared.stageId);
+       JSONObject serviceMarker=new JSONObject().put("confirmedByBroker",true);
        JSONObject snapshot=new JSONObject(params.toString()).put("arguments",card)
-         .put("takuService",serviceSnapshot);
+         .put("takuService",serviceMarker);
        DedicatedScreensOnDevice.shared().asked(threadId,card.getString("title"),"");
-       queuePhoneCard(id,"phone/confirmAction",snapshot);
+       String key=queuePhoneCard(id,"phone/confirmAction",snapshot);
+       pendingServiceCalls.put(key,new PendingServiceCall(callControl,prepared.pin,prepared.stageId));
        handedOffToCard=true;
       }
       return null;
@@ -811,15 +822,14 @@ final class NativeBridge {
   });
  }
  /** The user confirmed a taku_service card via trusted UI: execute the exact pinned call shown on the card. */
- static void serviceConfirmed(CodexAppServer server,Object id,JSONObject params,JSONObject takuService) {
-  JSONObject note=takuService.optJSONObject("handedOver");
-  String stageId=takuService.optString("stageId","");
+ static void serviceConfirmed(CodexAppServer server,Object id,JSONObject params,PendingServiceCall pending,JSONObject note) {
+  String stageId=pending.stageId;
   java.util.function.BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
   serviceWorker(server,id,params,()->{
    try{
-    JSONObject call=new JSONObject(takuService.getJSONObject("call").toString())
+    JSONObject call=new JSONObject(pending.call.toString())
       .put("confirmed",true)
-      .put("pin",takuService.optString("pin",""))
+      .put("pin",pending.pin)
       .put("stageId",stageId);
     String svcThread=params.optString("threadId");
     String liveRefusal;
@@ -1016,7 +1026,7 @@ final class NativeBridge {
   }
   if(payload==null)throw new IOException("Invalid response format");
   CodexAppServer server=CodexAppServer.shared;if(server==null)throw new IOException("The runtime is temporarily unavailable. Check the latest task status");
-  JSONObject reply;boolean executePhoneApproved=false;JSONObject connectorApproved=null;JSONObject serviceApproved=null;
+  JSONObject reply;boolean executePhoneApproved=false;JSONObject connectorApproved=null;PendingServiceCall serviceApproved=null;JSONObject serviceHandedOver=null;
   if(method.equals("phone/action/requestApproval")) {
    Object decision=payload.get("decision");
    if(!(decision instanceof String)||!Set.of("accept","decline","cancel").contains(decision))throw new IOException("Select an action that is actually displayed");
@@ -1041,17 +1051,22 @@ final class NativeBridge {
      if(!uiVoucherVerifier.consume(key,params.optString("threadId"),params.optString("turnId"),decision,uiVoucher)){
       throw new IOException("UI_CONFIRMATION_REQUIRED");
      }
+     PendingServiceCall pending=pendingServiceCalls.get(key);
+     if(pending==null){
+      throw new IOException("The request has ended. Check the latest task status");
+     }
      String svcThread=params.optString("threadId");
      String liveMode=phonePermissions.getOrDefault(svcThread,"full");
      String liveRefusal="readOnly".equals(liveMode)&&Connectors.shared().usedIn(svcThread)
        ? "This read-only conversation has read from a connected app, so it cannot call an external service"
-       : TakuServiceTools.refusal(liveMode,TakuServices.inspectIntent(takuService.getJSONObject("call")));
+       : TakuServiceTools.refusal(liveMode,TakuServices.inspectIntent(pending.call));
      JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(svcThread);
      if(liveRefusal!=null){
       releaseStagedService(r);
       reply=PhoneNativeTools.failure(TakuServiceTools.handedOver(liveRefusal,note));
      }else{
-      serviceApproved=new JSONObject(takuService.toString());if(note!=null)serviceApproved.put("handedOver",note);reply=null;
+      pendingServiceCalls.remove(key);
+      serviceApproved=pending;serviceHandedOver=note;reply=null;
      }
     }else{
      releaseStagedService(r);
@@ -1065,7 +1080,7 @@ final class NativeBridge {
   // Consume only a fully validated response, before publishing it or starting its action.
   // Delivery can be uncertain after a write failure: never restore a replayable approval.
   requests.remove(key);
-  try { if(executePhoneApproved)executePhone(server,id,params,true);else if(connectorApproved!=null)connectorConfirmed(server,id,params,connectorApproved);else if(serviceApproved!=null)serviceConfirmed(server,id,params,serviceApproved);else server.nativeReply(id,reply); }
+  try { if(executePhoneApproved)executePhone(server,id,params,true);else if(connectorApproved!=null)connectorConfirmed(server,id,params,connectorApproved);else if(serviceApproved!=null)serviceConfirmed(server,id,params,serviceApproved,serviceHandedOver);else server.nativeReply(id,reply); }
   catch(Exception error){IOException uncertain=new IOException("Response delivery has not been confirmed. Check the latest task status and do not confirm again.");uncertain.addSuppressed(error);throw uncertain;}
   return new JSONObject();
  } }
@@ -1076,6 +1091,7 @@ final class NativeBridge {
   surfCalls.clear();
   for(ShortcutEngine.PreparedModelRun prepared:shortcutCalls.values())prepared.clearInputs();
   shortcutCalls.clear();
+  pendingServiceCalls.clear();
   TakuServices.shared().releaseAllStages();
   // No turn running now ever ends, so nothing else would free the dedicated screens.
   DedicatedScreensOnDevice.shared().codexGone();

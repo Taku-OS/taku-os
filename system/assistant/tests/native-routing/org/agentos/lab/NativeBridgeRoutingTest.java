@@ -661,6 +661,38 @@ public final class NativeBridgeRoutingTest {
                 check("CONFIRMATION_REQUIRED".equals(expected.code),
                         "socket strips confirmed/pin/stageId and refuses paid call with CONFIRMATION_REQUIRED");
             }
+            // R9 P2 #5: Deeply nested (40-level) JSON body keeps pending confirmation snapshot shallow & broker-private
+            NativeBridge.setPhonePermission(th, "full");
+            String tuDeep = "turn-svc-deep";
+            start(th, tuDeep);
+            String deepBody = "[".repeat(40) + "1" + "]".repeat(40);
+            JSONObject deepArgs = new JSONObject()
+                    .put("service", "images").put("method", "POST").put("path", "/deep")
+                    .put("json_body", deepBody)
+                    .put("fields_json", "").put("files_json", "").put("query_json", "")
+                    .put("save_dir", "").put("request_id", "");
+            NativeBridge.request(server, new JSONObject().put("id", 707).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuDeep)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", deepArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject deepPending = null;
+            while (System.nanoTime() < deadline && deepPending == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) deepPending = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            check(deepPending != null, "deeply nested paid taku_service.call queues confirmation card");
+            JSONObject deepSvcMarker = deepPending.getJSONObject("params").getJSONObject("takuService");
+            check(!deepSvcMarker.has("call") && !deepSvcMarker.has("pin") && !deepSvcMarker.has("stageId"),
+                    "pending takuService snapshot keeps execution call, pin, and stageId broker-private");
+            check(maxJsonDepth(deepPending) <= 10,
+                    "pending confirmation snapshot stays well under 40-level gateway depth limit (depth=" + maxJsonDepth(deepPending) + ")");
+            expectedDecision.set("confirm");
+            expectedVoucher.set("valid-ui-voucher-deep");
+            NativeBridge.respond(deepPending.getString("key"), new JSONObject().put("decision", "confirm"), "valid-ui-voucher-deep");
+            awaitReply(server, 707);
+            check(server.replies.get(707).getBoolean("success") && upstreamHits.get() == 2,
+                    "confirming broker-private deeply nested taku_service.call executes upstream cleanly");
         } finally {
             NativeBridge.uiVoucherVerifier = prevVerifier;
             TakuServices.setSharedForTest(null);
@@ -672,6 +704,26 @@ public final class NativeBridgeRoutingTest {
                 }
             }
         }
+    }
+
+    private static int maxJsonDepth(Object value) throws Exception {
+        if (value instanceof JSONObject) {
+            JSONObject obj = (JSONObject) value;
+            int max = 1;
+            for (java.util.Iterator<String> it = obj.keys(); it.hasNext(); ) {
+                max = Math.max(max, 1 + maxJsonDepth(obj.get(it.next())));
+            }
+            return max;
+        }
+        if (value instanceof JSONArray) {
+            JSONArray arr = (JSONArray) value;
+            int max = 1;
+            for (int i = 0; i < arr.length(); i++) {
+                max = Math.max(max, 1 + maxJsonDepth(arr.get(i)));
+            }
+            return max;
+        }
+        return 0;
     }
 
     public static void main(String[] unused) throws Exception {

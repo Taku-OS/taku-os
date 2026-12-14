@@ -519,6 +519,80 @@ public final class TakuServicesTest {
                         sendBytes(exchange, 200, "application/json", "null".getBytes(StandardCharsets.UTF_8));
                         return;
                     }
+                    if (path.startsWith("/service/images/gzip-bin")) {
+                        byte[] gzip20 = new byte[]{
+                                0x1f, (byte) 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+                                0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+                        };
+                        sendBytes(exchange, 200, "application/gzip", gzip20);
+                        return;
+                    }
+                    if (path.startsWith("/service/images/text-bad-utf8")) {
+                        sendBytes(exchange, 200, "text/plain; charset=utf-8",
+                                new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0x80});
+                        return;
+                    }
+                    if (path.startsWith("/service/images/text-true")) {
+                        sendBytes(exchange, 200, "text/plain", "true".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/text-null")) {
+                        sendBytes(exchange, 200, "text/plain", "null".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/text-quoted")) {
+                        sendBytes(exchange, 200, "text/plain", "\"hello\"".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/chained-urls")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("https://a.example/x?sig=KEYONE#p|https://b.example/y?sig=KEYTWO",
+                                        "https://a.example/x?sig=VALONE#p|https://b.example/y?sig=VALTWO"));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/bad-file-url")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("file_url", 1234)
+                                .put("url", JSONObject.NULL));
+                        return;
+                    }
+                    if (path.startsWith("/service/media/video-sync")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("schema_version", "taku.managed-media-result.v1")
+                                .put("kind", "video")
+                                .put("assets", new JSONArray().put(new JSONObject()
+                                        .put("url", base() + "/cdn/model?sig=MEDIASECRET")
+                                        .put("content_type", "video/mp4"))));
+                        return;
+                    }
+                    if (path.startsWith("/service/media/job-done")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("schema_version", "taku.media-job.v1")
+                                .put("status", "completed")
+                                .put("result", new JSONObject()
+                                        .put("schema_version", "taku.managed-media-result.v1")
+                                        .put("kind", "image")
+                                        .put("assets", new JSONArray().put(new JSONObject()
+                                                .put("url", base() + "/cdn/preview?sig=JOBSECRET")
+                                                .put("content_type", "image/webp")))));
+                        return;
+                    }
+                    if (path.startsWith("/service/media/empty-assets")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("schema_version", "taku.managed-media-result.v1")
+                                .put("kind", "video")
+                                .put("assets", new JSONArray()));
+                        return;
+                    }
+                    if (path.startsWith("/service/media/malformed-asset")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("schema_version", "taku.managed-media-result.v1")
+                                .put("kind", "video")
+                                .put("assets", new JSONArray()
+                                        .put(new JSONObject().put("url", base() + "/cdn/model").put("content_type", "video/mp4"))
+                                        .put(new JSONObject().put("url", 123))));
+                        return;
+                    }
                     sendJson(exchange, 404, new JSONObject().put("error", "not found"));
                     return;
                 }
@@ -1608,8 +1682,9 @@ public final class TakuServicesTest {
             JSONObject swapDiffRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-audio-swap-difflen"))
                     .getJSONArray("receipts").getJSONObject(0);
             check("save_failed".equals(swapDiffRec.getString("state"))
-                    && (!swapDiffRec.has("saved") || swapDiffRec.getJSONArray("saved").length() == 0),
-                    "replaced different-length published file records save_failed with zero saved paths");
+                    && (!swapDiffRec.has("saved") || swapDiffRec.getJSONArray("saved").length() == 0)
+                    && (!swapDiffRec.has("incomplete") || swapDiffRec.getJSONArray("incomplete").length() == 0),
+                    "replaced different-length published file records save_failed with zero saved and zero incomplete paths");
 
             Path swapSameLenDir = allowedDir.resolve("audio-file-swap-samelen");
             Files.createDirectories(swapSameLenDir);
@@ -1842,15 +1917,22 @@ public final class TakuServicesTest {
                 } catch (IOException ignored) {
                 }
             };
-            expectFailure(() -> services.control(new JSONObject(truncInPlaceIn.toString())
+            TakuServices.Failure truncInPlaceFail = expectFailure(() -> services.control(new JSONObject(truncInPlaceIn.toString())
                     .put("confirmed", true).put("pin", truncInPlacePrep.pin)),
                     "PAID_SAVE_FAILED", "in-place file truncation during digest verification fails");
             services.testBeforeDigestFinalizeHook = null;
+            String expectedTruncIncomplete = truncInPlaceDir.resolve("clip.mp3").toString();
+            check(truncInPlaceFail.incomplete != null && truncInPlaceFail.incomplete.length() == 1
+                    && expectedTruncIncomplete.equals(truncInPlaceFail.incomplete.getString(0)),
+                    "in-place truncation Failure attaches incomplete path for truncated file");
             JSONObject truncInPlaceRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-audio-trunc-inplace"))
                     .getJSONArray("receipts").getJSONObject(0);
             check("save_failed".equals(truncInPlaceRec.getString("state"))
-                    && (!truncInPlaceRec.has("saved") || truncInPlaceRec.getJSONArray("saved").length() == 0),
-                    "in-place truncation during publish verification records save_failed with zero saved paths");
+                    && (!truncInPlaceRec.has("saved") || truncInPlaceRec.getJSONArray("saved").length() == 0)
+                    && truncInPlaceRec.has("incomplete")
+                    && truncInPlaceRec.getJSONArray("incomplete").length() == 1
+                    && expectedTruncIncomplete.equals(truncInPlaceRec.getJSONArray("incomplete").getString(0)),
+                    "in-place truncation during publish verification records save_failed with incomplete path and zero saved paths");
 
             // R8 P2 #4: JSON object keys containing signed URLs are redacted with deterministic collision suffixing
             JSONObject sigKeyIn = new JSONObject()
@@ -1935,9 +2017,174 @@ public final class TakuServicesTest {
             }
             TakuServices.PreparedCall canonStatusPrep = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", "  { \"subscription_key\" : \" sub-canon-1 \" }  "));
+                    .put("body", "  { \"subscription_key\" : \"sub-canon-1\" }  "));
             check("{\"subscription_key\":\"sub-canon-1\"}".equals(canonStatusPrep.jsonBody),
                     "free /status re-serializes validated canonical JSON object: " + canonStatusPrep.jsonBody);
+
+            // R9 P2 #1: Unlisted binary MIME types (application/gzip) save verbatim with saveDir and fail without saveDir;
+            // textual responses with invalid UTF-8 fail instead of lossy replacement.
+            Path gzipDir = allowedDir.resolve("gzip-save");
+            JSONObject gzipSaveIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/gzip-bin")
+                    .put("saveDir", gzipDir.toString()).put("requestId", "req-gzip-save");
+            JSONObject gzipSaveRes = services.control(new JSONObject(gzipSaveIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(gzipSaveIn).pin));
+            check(gzipSaveRes.getJSONArray("saved").length() == 1
+                    && "output.gz".equals(gzipSaveRes.getJSONArray("saved").getJSONObject(0).getString("name"))
+                    && Files.readAllBytes(gzipDir.resolve("output.gz")).length == 20
+                    && Files.readAllBytes(gzipDir.resolve("output.gz"))[0] == 0x1f
+                    && Files.readAllBytes(gzipDir.resolve("output.gz"))[1] == (byte) 0x8b,
+                    "application/gzip with saveDir saves exact opaque bytes as output.gz");
+
+            JSONObject gzipNoDirIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/gzip-bin")
+                    .put("requestId", "req-gzip-nodir");
+            expectFailure(() -> services.control(new JSONObject(gzipNoDirIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(gzipNoDirIn).pin)),
+                    "PAID_SAVE_FAILED", "application/gzip without saveDir fails with PAID_SAVE_FAILED");
+            JSONObject gzipNoDirRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-gzip-nodir"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(gzipNoDirRec.getString("state")),
+                    "application/gzip without saveDir records save_failed receipt");
+
+            JSONObject badTextUtf8In = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/text-bad-utf8")
+                    .put("requestId", "req-text-bad-utf8");
+            expectFailure(() -> services.control(new JSONObject(badTextUtf8In.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(badTextUtf8In).pin)),
+                    "PAID_SAVE_FAILED", "text/plain with invalid UTF-8 fails instead of lossy decoding");
+
+            // R9 P2 #2: Taku managed-media schema (taku.managed-media-result.v1 & completed taku.media-job.v1)
+            Path mediaSyncDir = allowedDir.resolve("media/sync-video");
+            JSONObject mediaSyncIn = new JSONObject()
+                    .put("action", "call").put("service", "media").put("method", "POST").put("path", "/video-sync")
+                    .put("saveDir", mediaSyncDir.toString()).put("requestId", "req-media-sync");
+            JSONObject mediaSyncRes = services.control(new JSONObject(mediaSyncIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(mediaSyncIn).pin));
+            check(mediaSyncRes.getJSONArray("saved").length() == 1
+                    && "model.mp4".equals(mediaSyncRes.getJSONArray("saved").getJSONObject(0).getString("name"))
+                    && Files.exists(mediaSyncDir.resolve("model.mp4"))
+                    && !mediaSyncRes.toString().contains("MEDIASECRET"),
+                    "taku.managed-media-result.v1 downloads assets[] into saveDir without leaking signed URL");
+
+            Path mediaJobDir = allowedDir.resolve("media/job-done");
+            JSONObject mediaJobIn = new JSONObject()
+                    .put("action", "call").put("service", "media").put("method", "GET").put("path", "/job-done")
+                    .put("saveDir", mediaJobDir.toString()).put("requestId", "req-media-job-done");
+            JSONObject mediaJobRes = services.control(new JSONObject(mediaJobIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(mediaJobIn).pin));
+            check(mediaJobRes.getJSONArray("saved").length() == 1
+                    && "preview.webp".equals(mediaJobRes.getJSONArray("saved").getJSONObject(0).getString("name"))
+                    && Files.exists(mediaJobDir.resolve("preview.webp"))
+                    && !mediaJobRes.toString().contains("JOBSECRET"),
+                    "completed taku.media-job.v1 envelope downloads result.assets[] into saveDir");
+
+            Path mediaEmptyDir = allowedDir.resolve("media/empty-assets");
+            JSONObject mediaEmptyIn = new JSONObject()
+                    .put("action", "call").put("service", "media").put("method", "POST").put("path", "/empty-assets")
+                    .put("saveDir", mediaEmptyDir.toString()).put("requestId", "req-media-empty-assets");
+            expectFailure(() -> services.control(new JSONObject(mediaEmptyIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(mediaEmptyIn).pin)),
+                    "PAID_SAVE_FAILED", "taku.managed-media-result.v1 with empty assets[] fails with PAID_SAVE_FAILED");
+            JSONObject mediaEmptyRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-media-empty-assets"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(mediaEmptyRec.getString("state")),
+                    "empty managed-media manifest records save_failed receipt");
+
+            Path mediaMalDir = allowedDir.resolve("media/malformed-asset");
+            JSONObject mediaMalIn = new JSONObject()
+                    .put("action", "call").put("service", "media").put("method", "POST").put("path", "/malformed-asset")
+                    .put("saveDir", mediaMalDir.toString()).put("requestId", "req-media-malformed-asset");
+            TakuServices.Failure mediaMalFail = expectFailure(() -> services.control(new JSONObject(mediaMalIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(mediaMalIn).pin)),
+                    "PAID_SAVE_FAILED", "malformed managed-media asset entry fails after salvaging valid asset");
+            check(mediaMalFail.saved != null && mediaMalFail.saved.length() == 1
+                    && Files.exists(mediaMalDir.resolve("model.mp4")),
+                    "malformed managed-media manifest salvages valid asset on paid call");
+
+            // R9 P2 #3: Raw credential validation rejects leading/trailing control chars and whitespace
+            gateway.customRodinRawBody = new JSONObject()
+                    .put("uuid", "\u0000job\n")
+                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
+            JSONObject rodinCtrlUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-uuid");
+            expectFailure(() -> services.control(new JSONObject(rodinCtrlUuidIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlUuidIn).pin)),
+                    "PAID_SAVE_FAILED", "Rodin uuid with leading/trailing control chars fails raw validation");
+
+            gateway.customRodinRawBody = new JSONObject()
+                    .put("uuid", "job-ok")
+                    .put("jobs", new JSONObject().put("subscription_key", "test\u0000")).toString();
+            JSONObject rodinCtrlSubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-sub");
+            expectFailure(() -> services.control(new JSONObject(rodinCtrlSubIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlSubIn).pin)),
+                    "PAID_SAVE_FAILED", "Rodin subscription_key with trailing NUL fails raw validation");
+            gateway.customRodinRawBody = null;
+
+            expectFailure(() -> services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", new JSONObject().put("subscription_key", "test\u0000"))),
+                    "INVALID_ARGUMENT", "free /status rejects subscription_key with NUL");
+            expectFailure(() -> services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", new JSONObject().put("subscription_key", " sub-canon-1 "))),
+                    "INVALID_ARGUMENT", "free /status rejects subscription_key with surrounding whitespace");
+            expectFailure(() -> services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                    .put("body", new JSONObject().put("task_uuid", "\u0000job\n"))
+                    .put("saveDir", allowedDir.resolve("3d/bad-uuid").toString())),
+                    "INVALID_ARGUMENT", "free /download rejects task_uuid with control chars");
+
+            // R9 P2 #4: Multiple URLs separated by fragment (#p|) redact EVERY URL in keys and values
+            String chainedRedacted = TakuServices.redactSignedUrls("https://a.example/x?sig=ONE#p|https://b.example/y?sig=TWO");
+            check("https://a.example/x?[redacted]#p|https://b.example/y?[redacted]".equals(chainedRedacted),
+                    "redactSignedUrls redacts second URL after fragment separator: " + chainedRedacted);
+            JSONObject chainedIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/chained-urls")
+                    .put("requestId", "req-chained-urls");
+            JSONObject chainedRes = services.control(new JSONObject(chainedIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(chainedIn).pin));
+            String chainedOut = chainedRes.toString();
+            check(!chainedOut.contains("KEYONE") && !chainedOut.contains("KEYTWO")
+                    && !chainedOut.contains("VALONE") && !chainedOut.contains("VALTWO"),
+                    "scrubResponseValue redacts chained fragment URLs in both JSON keys and values");
+
+            // R9 P3 #6: text/plain scalar literals remain strings (never coerced to boolean / JSON null / unquoted)
+            JSONObject txtTrueIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/text-true")
+                    .put("requestId", "req-text-true");
+            JSONObject txtTrueRes = services.control(new JSONObject(txtTrueIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(txtTrueIn).pin));
+            check("true".equals(txtTrueRes.get("data")) && txtTrueRes.get("data") instanceof String,
+                    "text/plain 'true' stays String rather than boolean");
+
+            JSONObject txtNullIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/text-null")
+                    .put("requestId", "req-text-null");
+            JSONObject txtNullRes = services.control(new JSONObject(txtNullIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(txtNullIn).pin));
+            check("null".equals(txtNullRes.get("data")) && txtNullRes.get("data") instanceof String,
+                    "text/plain 'null' stays String rather than JSON null");
+
+            JSONObject txtQuotedIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/text-quoted")
+                    .put("requestId", "req-text-quoted");
+            JSONObject txtQuotedRes = services.control(new JSONObject(txtQuotedIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(txtQuotedIn).pin));
+            check("\"hello\"".equals(txtQuotedRes.get("data")),
+                    "text/plain '\"hello\"' stays quoted String");
+
+            // R9 P3 #7: Malformed non-null single-URL field fails when no valid alternative exists
+            Path badFileUrlDir = allowedDir.resolve("images/bad-file-url");
+            JSONObject badFileUrlIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/bad-file-url")
+                    .put("saveDir", badFileUrlDir.toString()).put("requestId", "req-bad-file-url");
+            expectFailure(() -> services.control(new JSONObject(badFileUrlIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(badFileUrlIn).pin)),
+                    "PAID_SAVE_FAILED", "malformed non-null file_url with null url fails with PAID_SAVE_FAILED");
+            JSONObject badFileUrlRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-bad-file-url"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(badFileUrlRec.getString("state")),
+                    "malformed single-URL manifest records save_failed receipt");
             expectIoError(() -> TakuServiceRequest.request("call", new JSONObject()
                     .put("service", "hyper3d").put("path", "/./status")),
                     "INVALID_ARGUMENT", "TakuServiceRequest rejects non-canonical /./status");
