@@ -39,6 +39,7 @@ compile_jvm "$OUTPUT/classes" "$ANDROID_JAR:$JSON_JAR" \
   system/assistant/broker/org/agentos/lab/TakuServices.java \
   system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
   system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+  system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
   system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt
 
 "$JDK/bin/javac" --release 17 --add-modules jdk.httpserver \

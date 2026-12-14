@@ -728,6 +728,43 @@ final class TakuProxyRelay {
 
     private static final class BodyTooLargeException extends IOException {}
 
+    /**
+     * Atomically verifies and consumes a one-time UI confirmation voucher from {@code taku_system_app}
+     * over the SELinux-protected {@code taku-account-token} socket. Fails closed on any error.
+     */
+    static boolean consumeUiVoucher(String key, String threadId, String turnId, String decision, String voucher) {
+        if (key == null || key.isEmpty() || decision == null || decision.isEmpty()
+                || voucher == null || voucher.isEmpty()) {
+            return false;
+        }
+        try (LocalSocket socket = new LocalSocket()) {
+            socket.connect(new LocalSocketAddress(TOKEN_SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
+            int uid = socket.getPeerCredentials().getUid();
+            if (uid != 0 && uid != 1000) return false;
+            socket.setSoTimeout(5_000);
+            JSONObject req = new JSONObject()
+                    .put("action", "consumeUiVoucher")
+                    .put("key", key)
+                    .put("threadId", threadId == null ? "" : threadId)
+                    .put("turnId", turnId == null ? "" : turnId)
+                    .put("decision", decision)
+                    .put("voucher", voucher);
+            socket.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
+            socket.shutdownOutput();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = socket.getInputStream().read(buf)) != -1) {
+                out.write(buf, 0, n);
+                if (out.size() > 4096) return false;
+            }
+            JSONObject resp = new JSONObject(out.toString(StandardCharsets.UTF_8));
+            return resp.optBoolean("ok") && resp.optBoolean("valid");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static final class SocketTokenSupplier implements TokenSupplier {
         @Override
         public TokenResult getAccessToken(boolean forceRefresh) throws IOException {

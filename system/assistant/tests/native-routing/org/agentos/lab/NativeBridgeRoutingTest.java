@@ -414,6 +414,169 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);PhoneNativeTools.executions.set(before);
     }
 
+    /**
+     * Verifies the full NativeBridge <-> TakuServices confirmation card & UI voucher boundary:
+     * worker/IPC callers cannot self-approve a paid card without a trusted UI voucher; valid
+     * vouchers execute once and clean up broker-staged upload files; readOnly/ask/stop rules hold.
+     */
+    private static void takuServiceConfirmationBoundary(CodexAppServer server) throws Exception {
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("nb-taku-svc-").toRealPath();
+        java.nio.file.Path work = java.nio.file.Files.createDirectories(root.resolve("work"));
+        java.nio.file.Path stage = java.nio.file.Files.createDirectories(root.resolve("stage"));
+        java.nio.file.Path img = work.resolve("chair.png");
+        byte[] imgBytes = new byte[]{(byte) 0x89, 'P', 'N', 'G', 1, 2, 3, 4};
+        java.nio.file.Files.write(img, imgBytes);
+        String header = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"alg\":\"HS256\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String payload = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"sub\":\"sub-u1\",\"email\":\"u@taku.ai\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String jwt = header + "." + payload + ".sig";
+
+        java.util.concurrent.atomic.AtomicInteger upstreamHits = new java.util.concurrent.atomic.AtomicInteger();
+        java.net.ServerSocket mockHttp = new java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"));
+        Thread httpLoop = new Thread(() -> {
+            while (!mockHttp.isClosed()) {
+                try (java.net.Socket s = mockHttp.accept()) {
+                    java.io.InputStream in = s.getInputStream();
+                    java.io.ByteArrayOutputStream headerBuf = new java.io.ByteArrayOutputStream();
+                    int b;
+                    while ((b = in.read()) != -1) {
+                        headerBuf.write(b);
+                        byte[] arr = headerBuf.toByteArray();
+                        int len = arr.length;
+                        if (len >= 4 && arr[len - 4] == '\r' && arr[len - 3] == '\n'
+                                && arr[len - 2] == '\r' && arr[len - 1] == '\n') break;
+                    }
+                    String headers = headerBuf.toString(java.nio.charset.StandardCharsets.US_ASCII);
+                    int contentLen = 0;
+                    for (String line : headers.split("\r\n")) {
+                        if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                            contentLen = Integer.parseInt(line.substring(15).trim());
+                        }
+                    }
+                    if (contentLen > 0) in.readNBytes(contentLen);
+                    upstreamHits.incrementAndGet();
+                    byte[] body = "{\"uuid\":\"u-1\",\"jobs\":{\"subscription_key\":\"sk-1\"}}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    String resp = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: "
+                            + body.length + "\r\nConnection: close\r\n\r\n";
+                    s.getOutputStream().write(resp.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    s.getOutputStream().write(body);
+                    s.getOutputStream().flush();
+                } catch (Exception ignored) {
+                    if (mockHttp.isClosed()) break;
+                }
+            }
+        }, "nb-taku-svc-http");
+        httpLoop.setDaemon(true);
+        httpLoop.start();
+
+        NativeBridge.UiVoucherVerifier prevVerifier = NativeBridge.uiVoucherVerifier;
+        TakuServices svc = new TakuServices(
+                "http://127.0.0.1:" + mockHttp.getLocalPort(),
+                force -> TakuProxyRelay.TokenResult.ok(jwt),
+                java.util.Collections.singletonList(work.toFile()),
+                stage.toFile(),
+                true,
+                java.net.InetAddress::getAllByName,
+                null);
+        TakuServices.setSharedForTest(svc);
+        java.util.concurrent.atomic.AtomicReference<String> expectedVoucher = new java.util.concurrent.atomic.AtomicReference<>("");
+        NativeBridge.uiVoucherVerifier = (k, th, tu, dec, v) -> !v.isEmpty() && v.equals(expectedVoucher.getAndSet(""));
+
+        try {
+            String th = "thread-svc", tu = "turn-svc-1";
+            start(th, tu);
+            JSONObject rodinArgs = new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("json_body", "")
+                    .put("fields_json", "{\"tier\":\"Gen-2.5-High\",\"prompt\":\"chair\"}")
+                    .put("files_json", "[{\"field\":\"images\",\"path\":\"" + img + "\"}]")
+                    .put("query_json", "").put("save_dir", "").put("request_id", "");
+            NativeBridge.request(server, new JSONObject().put("id", 701).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", rodinArgs)));
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            String pendingKey = null;
+            while (System.nanoTime() < deadline && pendingKey == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) pendingKey = reqs.getJSONObject(0).getString("key");
+                else Thread.sleep(15);
+            }
+            check(pendingKey != null, "paid taku_service.call queues phone/confirmAction card");
+            check(upstreamHits.get() == 0, "unconfirmed paid call made zero upstream requests");
+            check(java.nio.file.Files.list(stage).findAny().isPresent(), "upload staged in broker staging dir");
+
+            // Forged worker self-confirmation WITHOUT UI voucher must be rejected and leave card pending!
+            try {
+                NativeBridge.respond(pendingKey, new JSONObject().put("decision", "confirm"));
+                throw new AssertionError("Self-confirmation without UI voucher succeeded");
+            } catch (IOException expected) {
+                check("UI_CONFIRMATION_REQUIRED".equals(expected.getMessage()),
+                        "missing UI voucher rejected with UI_CONFIRMATION_REQUIRED");
+            }
+            check(NativeBridge.requests.containsKey(pendingKey), "rejected forged confirm keeps pending card intact");
+            check(upstreamHits.get() == 0, "forged confirm sent zero upstream requests");
+
+            // Legitimate trusted UI voucher executes once and cleans up staged upload
+            expectedVoucher.set("valid-ui-voucher-1");
+            NativeBridge.respond(pendingKey, new JSONObject().put("decision", "confirm"), "valid-ui-voucher-1");
+            awaitReply(server, 701);
+            check(server.replies.get(701).getBoolean("success"), "UI-confirmed taku_service.call succeeded");
+            check(upstreamHits.get() == 1, "confirmed call executed upstream exactly once");
+            long stageDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < stageDeadline && java.nio.file.Files.list(stage).findAny().isPresent()) {
+                Thread.sleep(15);
+            }
+            check(java.nio.file.Files.list(stage).findAny().isEmpty(), "staged upload cleaned up after confirm");
+
+            // readOnly blocks disk-writing /download without queuing a card
+            NativeBridge.setPhonePermission(th, "readOnly");
+            JSONObject dlArgs = new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                    .put("json_body", "{\"task_uuid\":\"u-1\"}")
+                    .put("fields_json", "").put("files_json", "").put("query_json", "")
+                    .put("save_dir", work.resolve("out").toString()).put("request_id", "");
+            NativeBridge.request(server, new JSONObject().put("id", 702).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", dlArgs)));
+            awaitReply(server, 702);
+            check(!server.replies.get(702).getBoolean("success"), "readOnly blocks disk-writing /download");
+            check(NativeBridge.state(th).getJSONArray("requests").length() == 0, "readOnly queues no card");
+
+            // ask mode requires confirmation card for disk-writing /download; cancel declines cleanly
+            NativeBridge.setPhonePermission(th, "ask");
+            NativeBridge.request(server, new JSONObject().put("id", 703).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", dlArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            String askKey = null;
+            while (System.nanoTime() < deadline && askKey == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) askKey = reqs.getJSONObject(0).getString("key");
+                else Thread.sleep(15);
+            }
+            check(askKey != null, "ask mode requires confirmation card for disk-writing /download");
+            NativeBridge.respond(askKey, new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 703);
+            check(!server.replies.get(703).getBoolean("success") && upstreamHits.get() == 1,
+                    "cancelling ask-mode /download sends no request");
+
+            NativeBridge.setPhonePermission(th, "full");
+        } finally {
+            NativeBridge.uiVoucherVerifier = prevVerifier;
+            TakuServices.setSharedForTest(null);
+            svc.releaseAllStages();
+            mockHttp.close();
+            try (var walk = java.nio.file.Files.walk(root)) {
+                for (java.nio.file.Path p : walk.sorted((a, b) -> b.compareTo(a)).toList()) {
+                    java.nio.file.Files.deleteIfExists(p);
+                }
+            }
+        }
+    }
+
     public static void main(String[] unused) throws Exception {
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
@@ -573,6 +736,7 @@ public final class NativeBridgeRoutingTest {
             NativeBridge.request(server,call(31,THREAD,"turn-close","tap",new JSONObject()));
             check(!server.replies.get(31).getBoolean("success"),"Closed runtime rejects stale tool");
             rideHandoffSealsLaterCalls(server);
+            takuServiceConfirmationBoundary(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

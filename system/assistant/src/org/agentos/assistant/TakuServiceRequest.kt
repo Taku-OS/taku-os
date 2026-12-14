@@ -8,14 +8,14 @@ import org.json.JSONObject
  * Validation for broker-owned Taku Proxy service calls (`taku_service/…`).
  *
  * No Android access here so host tests can exercise exact validation rules directly.
- * Callers cannot pass `confirmed` or `pin`: billable calls must be confirmed
- * by the user inside a conversation via the `taku_service` native tool.
+ * Callers cannot pass `confirmed`, `pin`, or `stageId`: billable calls must be confirmed
+ * by the user on a trusted UI surface via the `taku_service` native tool.
  */
 internal object TakuServiceRequest {
     @JvmField val OPERATIONS: Set<String> = setOf("catalog", "docs", "call")
     private val SERVICE_ID = Regex("[a-z0-9][a-z0-9_-]{0,63}")
     private val REQUEST_ID = Regex("[A-Za-z0-9._:~-]{1,240}")
-    private val CALL_KEYS = setOf("service", "method", "path", "query", "body", "fields", "files", "saveDir", "saveTo", "requestId")
+    private val CALL_KEYS = setOf("service", "method", "path", "query", "body", "fields", "files", "saveDir", "requestId")
 
     @JvmStatic
     @Throws(IOException::class)
@@ -64,7 +64,13 @@ internal object TakuServiceRequest {
         if (method != "GET" && method != "POST") throw IOException("INVALID_ARGUMENT")
         out.put("method", method)
 
-        val path = input.opt("path") as? String ?: throw IOException("INVALID_ARGUMENT")
+        var path = (input.opt("path") as? String ?: throw IOException("INVALID_ARGUMENT")).trim()
+        val expectedPrefix = "/service/$service/"
+        if (path.startsWith(expectedPrefix)) {
+            path = path.substring("/service/$service".length)
+        } else if (path.startsWith("/service/")) {
+            throw IOException("INVALID_ARGUMENT")
+        }
         if (path.isEmpty() || path.length > 200 || !path.startsWith("/") ||
             path.contains("..") || path.contains("\\") || path.contains("?") || path.contains("#") ||
             path.any { it.code <= 0x20 || it.code >= 0x7f }
@@ -81,7 +87,7 @@ internal object TakuServiceRequest {
         if (input.has("body") && !input.isNull("body")) {
             val body = input.get("body")
             if (body !is JSONObject && body !is JSONArray && body !is String) throw IOException("INVALID_ARGUMENT")
-            if (body.toString().length > 64_000) throw IOException("PAYLOAD_TOO_LARGE")
+            if (body.toString().length > 32_000) throw IOException("PAYLOAD_TOO_LARGE")
             out.put("body", body)
         }
         if (input.has("fields")) {
@@ -98,11 +104,6 @@ internal object TakuServiceRequest {
             val saveDir = input.opt("saveDir") as? String ?: throw IOException("INVALID_ARGUMENT")
             if (saveDir.isBlank() || saveDir.length > 512) throw IOException("INVALID_ARGUMENT")
             out.put("saveDir", saveDir)
-        }
-        if (input.has("saveTo")) {
-            val saveTo = input.opt("saveTo") as? String ?: throw IOException("INVALID_ARGUMENT")
-            if (saveTo.isBlank() || saveTo.length > 512) throw IOException("INVALID_ARGUMENT")
-            out.put("saveTo", saveTo)
         }
         if (input.has("requestId")) {
             val requestId = input.opt("requestId") as? String ?: throw IOException("INVALID_ARGUMENT")

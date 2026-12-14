@@ -160,7 +160,7 @@ class AgentGatewayProvider : ContentProvider() {
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
-                method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
+                method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true, uiContext = context!!)
                 else -> execute(method, request, callerUid)
             }
             val envelope = JSONObject().put("ok", true).put("result", result)
@@ -310,9 +310,17 @@ class AgentGatewayProvider : ContentProvider() {
             AgentGatewayProtocol.LIVE_TASK_READ, AgentGatewayProtocol.LIVE_TASK_REPLACE, AgentGatewayProtocol.LIVE_TASK_CANCEL ->
                 return TaskRequests.liveTask(submissions, input, action)
             "answer" -> {
-                AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
+                val pending = AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
+                val key = input.getString("key")
+                val response = input.getJSONObject("response")
+                val msg = JSONObject().put("op", "respond").put("key", key).put("response", response)
+                if (pending.optString("method") == "phone/confirmAction" && response.optString("decision") == "confirm") {
+                    TakuAccountTokenServer.ensureStarted(context!!)
+                    val turnId = pending.optJSONObject("params")?.optString("turnId") ?: ""
+                    msg.put("uiVoucher", UiConfirmationVouchers.issue(key, thread, turnId, "confirm"))
+                }
                 // The broker validates the current request/turn and consumes the answer atomically.
-                return NativeClient.exchange(JSONObject().put("op", "respond").put("key", input.getString("key")).put("response", input.getJSONObject("response")))
+                return NativeClient.exchange(msg)
             }
             "getWorkspaces" -> return workspaces(if (input.has("scope")) null else thread)
             "openWorkspace" -> {

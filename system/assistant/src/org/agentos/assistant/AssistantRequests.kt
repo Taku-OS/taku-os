@@ -1,5 +1,6 @@
 package org.agentos.assistant
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import java.io.IOException
@@ -20,6 +21,12 @@ internal object AssistantRequests {
          */
         val trustedOnly: Boolean
             get() = secret || method == "phone/confirmAction" && (params.has("connector") || params.has("takuService"))
+        /**
+         * A Taku service confirmation card spends credits or writes files and may only be answered
+         * through a trusted first-party UI channel, never over OpenAccess (even by system/shell).
+         */
+        val uiOnly: Boolean
+            get() = method == "phone/confirmAction" && params.has("takuService")
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -39,7 +46,14 @@ internal object AssistantRequests {
      * a third-party app gets `SECURE_INPUT_REQUIRED` for those.
      */
     @JvmStatic
-    fun execute(method: String, input: JSONObject, extras: Bundle?, trusted: Boolean): JSONObject {
+    @JvmOverloads
+    fun execute(
+        method: String,
+        input: JSONObject,
+        extras: Bundle?,
+        trusted: Boolean,
+        uiContext: Context? = null,
+    ): JSONObject {
         val fields = when (method) {
             "requests/list" -> setOf("threadId")
             "requests/read", "requests/cancel" -> setOf("threadId", "key")
@@ -55,11 +69,13 @@ internal object AssistantRequests {
             "requests/list" -> JSONObject().put("requests", JSONArray(visible(thread).map(::description)))
             "requests/read" -> find(thread, key).let { request ->
                 if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
                 form(request)
             }
             "requests/submit" -> {
                 val request = find(thread, key)
                 if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
                 val values = input.optJSONObject("values") ?: JSONObject()
                 // Secret fields may arrive as a JSON object in a read-only descriptor instead.
                 AssistantAccounts.credentialText(extras)?.let { text ->
@@ -69,10 +85,10 @@ internal object AssistantRequests {
                         values.put(id, secrets.get(id))
                     }
                 }
-                respond(request, answer(request, values), secure = true)
+                respond(request, answer(request, values), secure = true, uiContext = uiContext)
             }
             "requests/cancel" -> cancel(find(thread, key))
-            else -> respond(find(thread, key), input.getJSONObject("response"), secure = trusted)
+            else -> respond(find(thread, key), input.getJSONObject("response"), secure = trusted, uiContext = uiContext)
         }
     }
 
@@ -215,8 +231,9 @@ internal object AssistantRequests {
     fun find(thread: String, key: String): Request = visible(thread).firstOrNull { it.key == key }
         ?: throw IOException("REQUEST_EXPIRED")
 
-    fun respond(request: Request, response: JSONObject, secure: Boolean): JSONObject {
+    fun respond(request: Request, response: JSONObject, secure: Boolean, uiContext: Context? = null): JSONObject {
         if (request.trustedOnly && !secure) throw IOException("SECURE_INPUT_REQUIRED")
+        if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
         val normalized = when (request.method) {
             "item/tool/call" -> {
                 PanelProtocol.exact(response, setOf("text"))
@@ -249,7 +266,11 @@ internal object AssistantRequests {
             }
             else -> response // Phone question and approval schemas are validated atomically by the broker.
         }
-        return finish(request, "respond", normalized)
+        val voucher = if (request.uiOnly && uiContext != null && normalized.optString("decision") == "confirm") {
+            TakuAccountTokenServer.ensureStarted(uiContext)
+            UiConfirmationVouchers.issue(request.key, request.owner, request.params.optString("turnId"), "confirm")
+        } else null
+        return finish(request, "respond", normalized, voucher)
     }
 
     private fun questionAnswers(request: Request, response: JSONObject): JSONObject {
@@ -288,11 +309,17 @@ internal object AssistantRequests {
         return finish(request, "respond", response)
     }
 
-    private fun finish(request: Request, operation: String, response: JSONObject?): JSONObject {
+    private fun finish(request: Request, operation: String, response: JSONObject?, uiVoucher: String? = null): JSONObject {
         find(request.owner, request.key)
         val input = JSONObject().put("op", operation).put("key", request.key)
         if (response != null) input.put("response", response)
+        if (!uiVoucher.isNullOrEmpty()) input.put("uiVoucher", uiVoucher)
         try { NativeClient.exchange(input) }
+        catch (failure: NativeClient.Failure) {
+            if (failure.code == "UI_CONFIRMATION_REQUIRED") throw IOException("UI_CONFIRMATION_REQUIRED")
+            if (visible(request.owner).none { it.key == request.key }) throw IOException("REQUEST_EXPIRED")
+            throw IOException("REQUEST_RESPONSE_FAILED")
+        }
         catch (_: Exception) {
             if (visible(request.owner).none { it.key == request.key }) throw IOException("REQUEST_EXPIRED")
             throw IOException("REQUEST_RESPONSE_FAILED")

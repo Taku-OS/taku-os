@@ -115,8 +115,15 @@ internal object NativeClient {
 
     @JvmStatic
     fun respond(key: String?, response: JSONObject?, callback: Callback) {
+        respond(key, response, null, callback)
+    }
+
+    @JvmStatic
+    fun respond(key: String?, response: JSONObject?, uiVoucher: String?, callback: Callback) {
         try {
-            async(JSONObject().put("op", "respond").put("key", key).put("response", response), callback)
+            val payload = JSONObject().put("op", "respond").put("key", key).put("response", response)
+            if (!uiVoucher.isNullOrEmpty()) payload.put("uiVoucher", uiVoucher)
+            async(payload, callback)
         } catch (_: Exception) {
             callback.failed("Could not send answer")
         }
