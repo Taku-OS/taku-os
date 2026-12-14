@@ -94,7 +94,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
-                method.startsWith("connectors/") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.startsWith("connectors/") || method.startsWith("taku_service/") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -164,6 +164,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
             else if (method.startsWith("connectors/")) result = ConnectorsBridge.execute(context, method.substring(11), input);
+            // Broker-owned Taku Proxy services (/service/*). Trusted callers only (AgentOpenAccessPolicy.denial).
+            else if (method.startsWith("taku_service/")) result = TakuServiceBridge.execute(context, method.substring(13), input);
             else if (method.equals("matter/read")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).read(input.getString("matterId"));

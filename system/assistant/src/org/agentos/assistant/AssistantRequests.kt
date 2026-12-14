@@ -14,11 +14,12 @@ internal object AssistantRequests {
             else -> false
         }
         /**
-         * A connector's confirmation card shows a change to one of the user's outside accounts
-         * (an email about to be sent), and confirming it makes that change. Like a secret, it is
-         * read and answered by trusted callers only.
+         * A connector or Taku service confirmation card authorizes a side effect on the user's
+         * outside account or spends Taku credits. Like a secret, it is read and answered by
+         * trusted callers only.
          */
-        val trustedOnly: Boolean get() = secret || method == "phone/confirmAction" && params.has("connector")
+        val trustedOnly: Boolean
+            get() = secret || method == "phone/confirmAction" && (params.has("connector") || params.has("takuService"))
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")

@@ -159,6 +159,20 @@ The card is answered by trusted callers only as well (`requests/read` and `reque
 
 Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Connectors](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors)). Host regression: `bash system/assistant/test-connectors-host.sh`.
 
+## Taku Proxy services
+
+`TakuServices` in `taku_broker` calls `https://worker.taku.ai/service/*` (starting with Hyper3D Rodin v2 and covering any other service registered in Taku Proxy) using the phone owner's short-lived Supabase access token over the UID-restricted `taku-account-token` socket. No vendor API key or Taku JWT ever crosses the SELinux boundary into `taku_agent_worker`.
+
+Every `taku_service/*` open-access method serves trusted callers only (root, system, shell, platform-signed); third-party apps get `PERMISSION_DENIED` regardless of App Permission Center grants. Confirmation cards created by billable `taku_service.call` requests are likewise trusted-only (`requests/read`, `requests/submit`, and `requests/respond` return `SECURE_INPUT_REQUIRED` to third-party apps).
+
+| Method | Notes |
+| --- | --- |
+| `taku_service/catalog` | Searches `/service/catalog/v1` (optional `query`, `limit`); free, no sign-in required |
+| `taku_service/docs` | Reads `/service/docs.md` or `/service/docs/<service>.md`; free |
+| `taku_service/call` | Invokes a service endpoint with JSON (`body`) or streaming multipart (`fields` + `files` under allowed roots) and optional SSRF-checked `saveDir`/`saveTo` artifact download. Known-free endpoints (`hyper3d` `/status`, `/download`) run directly; billable endpoints return `CONFIRMATION_REQUIRED` over open access and execute only through a conversation's `taku_service.call` confirmation card pinned to exact arguments and uploaded file SHA-256 hashes |
+
+Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Taku Proxy services](../system/assistant/assets/skills/taku-open-access/SKILL.md#taku-proxy-services)) and [taku-hyper3d](../system/assistant/assets/skills/taku-hyper3d/SKILL.md). Host regression: `bash system/assistant/test-taku-services-host.sh`.
+
 ## Taku Relay
 
 The owner’s Relay account and computer bindings are shared with My projects.

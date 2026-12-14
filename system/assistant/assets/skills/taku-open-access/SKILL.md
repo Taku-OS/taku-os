@@ -480,6 +480,26 @@ Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_accoun
 
 Not available: Yelp and Google Maps (not connectors; Taku reaches them through its own services), Higgsfield (no managed sign-in), TikTok, Spotify and Lark (planned; they need Taku's own OAuth apps at the gateway first), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
 
+## Taku Proxy services
+
+Broker-owned gateway client for `https://worker.taku.ai/service/*` (Hyper3D Rodin v2, FAL, and other Taku Proxy services) authenticated with the signed-in Taku account inside `taku_broker`. In a conversation, use the `taku_service` native tools (`list_services`, `read_docs`, `call`); see [Hyper3D Rodin v2](../taku-hyper3d/SKILL.md) for the 3D generation workflow.
+
+```sh
+# Trusted callers only (root, system, shell, platform-signed). Third-party apps get PERMISSION_DENIED.
+# Search available services from /service/catalog/v1 (free, no sign-in required).
+taku_call "$D" taku_service/catalog '{"query":"hyper3d","limit":10}'
+# Read one service's markdown docs from /service/docs/<service>.md (empty service for index).
+taku_call "$D" taku_service/docs '{"service":"hyper3d"}'
+# Call a known-free endpoint (e.g. Hyper3D /status or /download with direct artifact download).
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/status","body":{"subscription_key":"SUB_KEY"}}'
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/download","body":{"task_uuid":"TASK_UUID"},"saveDir":"/data/local/agentos/work/3d/TASK_UUID"}'
+```
+
+- `taku_service/call` supports JSON (`body`), streaming `multipart/form-data` (`fields` + `files:[{field,path,filename?,contentType?}]`, max 8 files / 24 MiB total), URL `query`, optional `requestId` (`X-Request-Id`), and `saveDir` (downloads returned `list`/`images`/`url` artifacts to disk and strips signed CDN URLs) or `saveTo` (streams raw binary response to a single file, max 128 MiB). All local paths must resolve inside `/data/local/agentos/work`, `/sdcard`, `/storage/emulated/0`, or `/data/local/tmp` (`PATH_NOT_ALLOWED` otherwise).
+- Known-free endpoints (`hyper3d` `POST /status` and `POST /download`) run directly. Billable endpoints (such as `hyper3d` `POST /rodin`, 108 credits / ~$0.30) cannot be confirmed over open access (`CONFIRMATION_REQUIRED`; `confirmed` and `pin` are rejected as `UNSUPPORTED_PARAMETER`): they run only from a conversation via `taku_service.call`, where the broker displays a native confirmation card pinning exact parameters and uploaded file SHA-256 digests. Like connector confirmation cards, a `taku_service` card is trusted-only (`requests/read` and `requests/respond` return `SECURE_INPUT_REQUIRED` to third-party apps).
+- `readOnly` conversations refuse billable `taku_service.call` requests without a card, and refuse all `taku_service.call` requests after reading from a connected app.
+- Errors (`code`): `SIGN_IN_REQUIRED`, `INSUFFICIENT_CREDITS`, `CONFIRMATION_REQUIRED`, `STALE_CONFIRMATION`, `OUTCOME_UNKNOWN`, `SERVICE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `BAD_REQUEST`, `RATE_LIMITED`, `UPSTREAM_ERROR`, `OFFLINE`, `PATH_NOT_ALLOWED`, `FILE_NOT_FOUND`, `PAYLOAD_TOO_LARGE`, `FILE_TOO_LARGE`, `DOWNLOAD_BLOCKED`, `DOWNLOAD_FAILED`, `STORAGE_ERROR`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `UNSUPPORTED_SERVICE_ACTION`, `PERMISSION_DENIED`.
+
 ## Screen suggestions
 
 ```sh
