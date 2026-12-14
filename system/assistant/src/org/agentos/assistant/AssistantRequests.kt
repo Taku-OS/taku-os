@@ -167,6 +167,10 @@ internal object AssistantRequests {
             }
             else -> {
                 details.add(params.optString("reason"))
+                if (request.method == "phone/action/requestApproval" && params.opt("publicDiscussionApproval") == true) {
+                    val preview = params.getJSONArray("approvalDetails")
+                    for (index in 0 until preview.length()) details.add(preview.getString(index))
+                }
                 details.add(params.optString("command"))
                 params.optJSONObject("permissions")?.let { details.add(it.toString(2)) }
             }
