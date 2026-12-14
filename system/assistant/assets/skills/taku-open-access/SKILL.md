@@ -42,12 +42,15 @@ use the shared installer above to preserve signing, policy validation, and appro
 
 On `$D`, third-party callers need an explicit `taku.root` grant for `manageAssistant`
 (the whole endpoint, regardless of its inner `operation`), plugin installation/removal,
-configuration writes/reloads, System AI mutations, and writes under `requests/`,
-`accounts/`, `composer/` and `skills/`. This includes approval responses, account
-login/cancel/refresh/key changes, draft/option changes and message submission.
+configuration writes/reloads, System AI mutations, and writes under `accounts/`,
+`composer/` and `skills/`. This includes account login/cancel/refresh/key changes,
+draft/option changes and message submission.
+Answers to requests (`requests/respond`, `requests/submit`, `requests/cancel`) and every
+`events/*` call are for trusted callers only (root, system, shell, platform-signed): a
+third-party app gets `PERMISSION_DENIED` whatever it was granted, because an answer
+confirms, approves or chooses for the user and the event bus acts as the user.
 All `capture/*`, `jev/*`, `account/login/*` operations (including reads), `interrupt`, `cancelQueued` and
 `readTaskDetail` also require root: capture can analyze screenshots and start tasks,
-every `events/*` call requires root too (a binding can let an event start an agent turn, and buffers hold outside content),
 and task control/detail must not be available through a control-only grant.
 `taku.control` alone returns `PERMISSION_DENIED` before argument parsing or execution,
 including in auto and yolo mode: `taku.root` always needs a manual grant for that app,
@@ -59,7 +62,8 @@ The family read exceptions remain `taku.control`: `requests/list`, `requests/rea
 `composer/options/read`, `skills/read`, `skills/community/catalog`,
 `skills/community/detail`, `skills/community/check-update` and
 `skills/credentials/status`. `readSystemAi` also remains a control read. Existing
-secret-request restrictions still apply even to third-party root grants.
+`requests/read` of a secret request, phone card, question or approval still returns
+`SECURE_INPUT_REQUIRED` to a third-party app, whatever it was granted.
 
 Home follows the same boundary. On `$A`, `taku.control` covers only `assistant/get`,
 `system/open`, `assistant/hint`, `assistant/expand`, `assistant/collapse`,
@@ -314,7 +318,7 @@ The provider accepts HTTPS MP4, a stable ID (1–200 characters), and an optiona
 
 ### Proactive events
 
-The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. Use `$D` with `events/<action>`; every call needs root (UID 0/1000/2000 or a `taku.root` grant). Unknown fields return `UNSUPPORTED_PARAMETER`.
+The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. Use `$D` with `events/<action>`; every call is for trusted callers only (root, system, shell, platform-signed). A third-party app gets `PERMISSION_DENIED` even with a `taku.root` grant, because the bus acts as the user: confirming a proposal starts its turn, a binding lets an event start one, and `publish` speaks as the system producer. Unknown fields return `UNSUPPORTED_PARAMETER`.
 
 ```sh
 taku_call "$D" events/status '{}'
@@ -429,7 +433,7 @@ An `acp` provider object in `taku_system_ai_config` is projected to Magpie only 
 
 Pending requests use `/assistant-management?section=requests`. List returns `{threadId,key,method,secure,inline}`; `threadId:""` lists runtime-wide requests. Pass the exact listed thread and key. Inline questions are handled in chat. Read adds `kind,url,details,fields`. Kinds: attestation, accountAuthorization, mcp, questions, toolResult, permissionApproval, commandApproval, fileChangeApproval, action. Each field is `{id,label,secret,required,type,multiline,options}`; type is string, boolean, integer or number. `url` is an HTTPS MCP link or empty.
 
-`requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps cannot read or answer secret requests or a connector's confirmation card (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
+`requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Answering is for trusted callers only: a third-party app gets `PERMISSION_DENIED` for `requests/respond`, `requests/submit` and `requests/cancel` even with a `taku.root` grant, since an answer confirms, approves or chooses for the user. With `taku.control` it can still list requests and read a tool-result request, but not a secret request, a phone card (`phone/askUser`, `phone/confirmAction`, `phone/action/requestApproval`), a question or an approval (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
 `readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 

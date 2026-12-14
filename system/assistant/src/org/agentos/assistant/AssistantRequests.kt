@@ -14,11 +14,12 @@ internal object AssistantRequests {
             else -> false
         }
         /**
-         * A connector's confirmation card shows a change to one of the user's outside accounts
-         * (an email about to be sent), and confirming it makes that change. Like a secret, it is
-         * read and answered by trusted callers only.
+         * Phone cards and approvals are the user's decision: confirming one performs the action it
+         * shows (a connector's card changes one of the user's outside accounts), approving one runs
+         * a phone step, command or file change, and an answer or cancel steers the conversation.
+         * Like a secret, they are read by trusted callers only (every request is answered by them only).
          */
-        val trustedOnly: Boolean get() = secret || method == "phone/confirmAction" && params.has("connector")
+        val trustedOnly: Boolean get() = secret || method in AgentGatewayProtocol.QUESTIONS || method in approvals
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -31,11 +32,14 @@ internal object AssistantRequests {
         "applyPatchApproval", "execCommandApproval", "item/commandExecution/requestApproval",
         "item/fileChange/requestApproval", "item/permissions/requestApproval")
     private val legacyApproval = setOf("applyPatchApproval", "execCommandApproval")
+    private val approvals = legacyApproval + setOf("item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval", "item/permissions/requestApproval")
 
     /**
-     * [trusted] callers are the settings app and the on-device Agent. Only they may read or
-     * answer a request that carries or asks for a secret, or a connector's confirmation card;
-     * a third-party app gets `SECURE_INPUT_REQUIRED` for those.
+     * [trusted] callers are the settings app and the on-device Agent. Only they may read a request
+     * that is [Request.trustedOnly], or answer, submit or cancel any request; a third-party app gets
+     * `SECURE_INPUT_REQUIRED`. (The open-access provider already refuses third-party answers with
+     * `PERMISSION_DENIED`; this holds even if that check is bypassed.)
      */
     @JvmStatic
     fun execute(method: String, input: JSONObject, extras: Bundle?, trusted: Boolean): JSONObject {
@@ -50,6 +54,7 @@ internal object AssistantRequests {
         val thread = input.opt("threadId") as? String ?: throw IOException("INVALID_ARGUMENT")
         if (thread.isNotEmpty()) AgentGatewayProtocol.requireId(input, "threadId")
         val key = if (input.has("key")) input.getString("key").also { AgentGatewayProtocol.requireId(input, "key") } else ""
+        if (method != "requests/list" && method != "requests/read" && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
         return when (method) {
             "requests/list" -> JSONObject().put("requests", JSONArray(visible(thread).map(::description)))
             "requests/read" -> find(thread, key).let { request ->
@@ -58,7 +63,6 @@ internal object AssistantRequests {
             }
             "requests/submit" -> {
                 val request = find(thread, key)
-                if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
                 val values = input.optJSONObject("values") ?: JSONObject()
                 // Secret fields may arrive as a JSON object in a read-only descriptor instead.
                 AssistantAccounts.credentialText(extras)?.let { text ->
@@ -68,10 +72,10 @@ internal object AssistantRequests {
                         values.put(id, secrets.get(id))
                     }
                 }
-                respond(request, answer(request, values), secure = true)
+                respond(request, answer(request, values))
             }
             "requests/cancel" -> cancel(find(thread, key))
-            else -> respond(find(thread, key), input.getJSONObject("response"), secure = trusted)
+            else -> respond(find(thread, key), input.getJSONObject("response"))
         }
     }
 
@@ -214,8 +218,7 @@ internal object AssistantRequests {
     fun find(thread: String, key: String): Request = visible(thread).firstOrNull { it.key == key }
         ?: throw IOException("REQUEST_EXPIRED")
 
-    fun respond(request: Request, response: JSONObject, secure: Boolean): JSONObject {
-        if (request.trustedOnly && !secure) throw IOException("SECURE_INPUT_REQUIRED")
+    fun respond(request: Request, response: JSONObject): JSONObject {
         val normalized = when (request.method) {
             "item/tool/call" -> {
                 PanelProtocol.exact(response, setOf("text"))

@@ -58,7 +58,7 @@ flowchart LR
 
 | Who | Can |
 | --- | --- |
-| User surface (GUI, `events/*` open-access calls with `taku.root`, `proactiveEvents` native op from UID 0/1000) | Every conversation: create, edit, delete, preauthorize, choose `readOnly` or `ask`, publish system events, read and clear buffers, confirm or decline proposals, purge. |
+| User surface (GUI, `events/*` open-access calls from trusted callers — root, system, shell, platform-signed; never a third-party app — and the `proactiveEvents` native op from UID 0/1000) | Every conversation: create, edit, delete, preauthorize, choose `readOnly` or `ask`, publish system events, read and clear buffers, confirm or decline proposals, purge. |
 | Agent (`taku_phone.events` tool) | Only its own conversation, taken from the native call, never from arguments. Another conversation's binding is reported as `EVENT_BINDING_NOT_FOUND`. It cannot edit or delete user bindings, cannot preauthorize, cannot choose `ask`. |
 
 - **Preauthorized wake vs proposal.** A user-created binding defaults to `preauthorized`: when due, its job is queued with the `ready` marker. An agent-created binding is a `proposal`: its job is written without `ready` (TaskBroker never runs it), the task state is `needs_user` and the user is notified; `events/confirm` publishes it, `events/decline` closes it, `events/snooze` defers it on the server (below), and an unanswered proposal expires after 24 hours. Silent buffers need no authorization because they only add data to turns the user starts.

@@ -44,6 +44,16 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerOptionsTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.DiningPollSendHostTest
 
+# Run the actual request handling (cards, approvals) with a recording broker transport.
+requests_classes="$task_out/requests-classes"
+rm -rf "$requests_classes"
+# A friend path lets the copy see the gateway module's internal protocol helpers.
+JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfriend-paths="$task_out/classes" \
+ -classpath "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$requests_classes" \
+ system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
+ system/assistant/tests/assistant-requests/org/agentos/assistant/*.kt
+"$JDK/bin/java" -cp "$requests_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AssistantRequestsTest
+
 # Run the actual ComposerOptions coordinator with a controllable broker transport.
 # Keep these stubs separate so the other gateway tests still compile NativeClient.
 connection_classes="$task_out/connection-classes"

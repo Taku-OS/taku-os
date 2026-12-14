@@ -14,8 +14,7 @@ public final class AppPermissionPolicyTest {
                 "config/value/write", "config/mcpServer/reload", "skills/set-enabled",
                 "skills/community/install", "skills/community/add", "skills/community/uninstall",
                 "skills/community/upgrade", "skills/community/rollback", "skills/credentials/set",
-                "skills/credentials/remove", "requests/respond", "requests/submit", "requests/cancel",
-                "composer/submit", "composer/write", "composer/options/write", "composer/restoreTask",
+                "skills/credentials/remove", "composer/submit", "composer/write", "composer/options/write", "composer/restoreTask",
                 "composer/removeAttachment", "composer/plugin/add", "composer/plugin/remove",
                 "accounts/saveKey", "accounts/removeKey", "accounts/login", "accounts/openMagpie",
                 "accounts/cancel", "accounts/refresh", "accounts/agySignIn", "accounts/agyCode",
@@ -29,7 +28,7 @@ public final class AppPermissionPolicyTest {
                 "capture/openConversation", "capture/futureOperation",
                 "sessions/removals",
                 "interrupt", "cancelQueued", "readTaskDetail",
-                "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
+                "accounts/futureMutation", "composer/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }
@@ -53,6 +52,18 @@ public final class AppPermissionPolicyTest {
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);
+        }
+        // An answer to a card or approval is the user's, and the event bus acts as the user (confirming a
+        // proposal starts its turn): no grant extends to them, the reads of requests stay on taku.control.
+        for (String method : new String[]{"requests/respond", "requests/submit", "requests/cancel",
+                "requests/futureMutation", "events/list", "events/proposals", "events/confirm", "events/decline",
+                "events/snooze", "events/authorize", "events/set", "events/delete", "events/purge", "events/buffer",
+                "events/clearBuffer", "events/log", "events/status", "events/publish", "events/future"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "a root grant must not answer for the user: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted answers must not depend on a scope grant");
+            }) == null, "trusted callers still answer: " + method);
         }
     }
     private static void check(boolean cond, String msg) {

@@ -234,7 +234,7 @@ final class ProactiveEvents {
 
     /**
      * The user's surface (GUI, CLI through `content call`, root shell). Only privileged callers reach it:
-     * NativeBridge checks the socket UID and the open-access provider requires the root scope.
+     * NativeBridge checks the socket UID and the open-access provider admits trusted callers only.
      */
     synchronized JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action");
