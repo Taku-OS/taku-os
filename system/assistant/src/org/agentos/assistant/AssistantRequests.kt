@@ -3,6 +3,7 @@ package org.agentos.assistant
 import android.net.Uri
 import android.os.Bundle
 import java.io.IOException
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -54,11 +55,14 @@ internal object AssistantRequests {
             "requests/list" -> JSONObject().put("requests", JSONArray(visible(thread).map(::description)))
             "requests/read" -> find(thread, key).let { request ->
                 if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
-                form(request)
+                form(request, trusted)
             }
             "requests/submit" -> {
                 val request = find(thread, key)
                 if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                // Neither an option index nor a confirmation decision can default to "accept".
+                if (request.method == "phone/askUser" || request.method == "phone/confirmAction")
+                    throw IOException("INVALID_ARGUMENT")
                 val values = input.optJSONObject("values") ?: JSONObject()
                 // Secret fields may arrive as a JSON object in a read-only descriptor instead.
                 AssistantAccounts.credentialText(extras)?.let { text ->
@@ -84,7 +88,7 @@ internal object AssistantRequests {
         "attestation/generate" -> "attestation"
         "account/chatgptAuthTokens/refresh" -> "accountAuthorization"
         "mcpServer/elicitation/request" -> "mcp"
-        "item/tool/requestUserInput" -> "questions"
+        "phone/askUser", "item/tool/requestUserInput" -> "questions"
         "item/tool/call" -> "toolResult"
         "item/permissions/requestApproval" -> "permissionApproval"
         "item/commandExecution/requestApproval", "execCommandApproval" -> "commandApproval"
@@ -100,16 +104,42 @@ internal object AssistantRequests {
         return properties to (0 until required.length()).map(required::getString).toSet()
     }
 
-    /**
-     * What a client needs to present one pending request: its [kind], the text to show, an
-     * optional page to open, and the fields to collect. A request with no fields is an approval.
-     */
-    fun form(request: Request): JSONObject {
+    private fun phoneCard(request: Request) = try {
+        if (request.method == "phone/askUser") {
+            val params = request.params
+            val args = params.getJSONObject("arguments")
+            // An ask_user card is a public choice within the owning chat. Never project
+            // private execution data, a mail approval or a secret as a choice.
+            if (params.has("connector") || args.has("mailDetails") ||
+                listOf("isSecret", "secret", "secure").any { params.optBoolean(it) || args.optBoolean(it) })
+                throw IOException("REQUEST_UNAVAILABLE")
+        }
+        BackgroundQuestion.fromPending(request.method, request.params, Locale.ROOT).surface("ask-" + request.key, 1)
+    } catch (_: Exception) {
+        throw IOException("REQUEST_UNAVAILABLE")
+    }
+
+    /** The visible text, optional page and fields of a single pending request. */
+    private fun form(request: Request, trusted: Boolean = false): JSONObject {
         val params = request.params
         val details = ArrayList<String>()
         val fields = ArrayList<JSONObject>()
         var page = ""
         when (request.method) {
+            "phone/askUser" -> if (trusted) {
+                val card = phoneCard(request)
+                details.add(card.title())
+                fields.add(field("optionIndex", card.title(), type = "integer", options = card.actions().map { it.label() }))
+            }
+            "phone/confirmAction" -> if (trusted) {
+                // Project exactly the validated on-screen card. Neither the tool call nor the
+                // connector's private execution snapshot belongs in the approval form.
+                val card = phoneCard(request)
+                details.add(card.title())
+                details.add(card.summary())
+                for (block in card.blocks()) details.add(block.label() + "\n" + block.text())
+                details.add(card.actions().first().label())
+            }
             "attestation/generate" -> fields.add(field("token", "Attestation token", secret = true))
             "account/chatgptAuthTokens/refresh" -> {
                 fields.add(field("accessToken", "Access token", secret = true))
@@ -206,6 +236,8 @@ internal object AssistantRequests {
                 if (owner.isNotEmpty() && owner != thread) continue
                 val method = value.optString("method")
                 if (method !in auxiliary && method !in AgentGatewayProtocol.QUESTIONS) continue
+                if ((method == "phone/askUser" || method == "phone/confirmAction") &&
+                    (owner.isEmpty() || value.optBoolean("secure"))) continue
                 add(Request(owner, value.getString("key"), method, params))
             }
         }
@@ -217,6 +249,13 @@ internal object AssistantRequests {
     fun respond(request: Request, response: JSONObject, secure: Boolean): JSONObject {
         if (request.trustedOnly && !secure) throw IOException("SECURE_INPUT_REQUIRED")
         val normalized = when (request.method) {
+            "phone/askUser" -> {
+                if (!secure) throw IOException("SECURE_INPUT_REQUIRED")
+                PanelProtocol.exact(response, setOf("optionIndex"))
+                val index = response.opt("optionIndex") as? Int ?: throw IOException("INVALID_ARGUMENT")
+                if (index !in phoneCard(request).actions().indices) throw IOException("INVALID_ARGUMENT")
+                JSONObject().put("optionIndex", index)
+            }
             "item/tool/call" -> {
                 PanelProtocol.exact(response, setOf("text"))
                 val text = response.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")
