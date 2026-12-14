@@ -16,6 +16,9 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,6 +72,7 @@ public final class TakuServicesTest {
 
     private static final class FakeGateway {
         final HttpServer server;
+        final ExecutorService executor;
         final List<RecordedRequest> requests = new ArrayList<>();
         volatile String expectedToken;
         volatile int rodinStatus = 201;
@@ -82,6 +86,10 @@ public final class TakuServicesTest {
         volatile boolean trickleStatus;
         volatile boolean trickleFailImage;
         volatile boolean hugeRodinUuid;
+        volatile String customRodinUuid;
+        volatile String holdRequestId;
+        volatile CountDownLatch holdEntered;
+        volatile CountDownLatch holdRelease;
         volatile boolean dropGetPaid;
         volatile int getPaidStatus = 200;
         volatile boolean dropStatus;
@@ -99,6 +107,12 @@ public final class TakuServicesTest {
         FakeGateway(String token) throws Exception {
             this.expectedToken = token;
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            executor = Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "fake-gateway-worker");
+                t.setDaemon(true);
+                return t;
+            });
+            server.setExecutor(executor);
             server.createContext("/", this::handle);
             server.start();
         }
@@ -252,8 +266,18 @@ public final class TakuServicesTest {
                             }
                             return;
                         }
+                        String held = holdRequestId;
+                        if (held != null && held.equals(requestId)) {
+                            CountDownLatch entered = holdEntered;
+                            CountDownLatch release = holdRelease;
+                            if (entered != null) entered.countDown();
+                            if (release != null) release.await(10, TimeUnit.SECONDS);
+                        }
+                        String respUuid = customRodinUuid != null
+                                ? customRodinUuid
+                                : (hugeRodinUuid ? "u".repeat(200_000) : "task-uuid-42");
                         sendJson(exchange, rodinStatus, new JSONObject()
-                                .put("uuid", hugeRodinUuid ? "u".repeat(200_000) : "task-uuid-42")
+                                .put("uuid", respUuid)
                                 .put("jobs", new JSONObject().put("subscription_key", "sub-key-99")));
                         return;
                     }
@@ -357,6 +381,19 @@ public final class TakuServicesTest {
                         sendJson(exchange, 200, new JSONObject().put("uuid", "img-job-11").put("images", imgs));
                         return;
                     }
+                    if (path.startsWith("/service/images/huge")) {
+                        StringBuilder big = new StringBuilder("{\"pad\":\"");
+                        for (int i = 0; i < 280_000; i++) big.append('p');
+                        big.append("\",\"images\":[{\"file_name\":\"late.png\",\"url\":\"")
+                                .append(base()).append("/cdn/model\"}]}");
+                        sendBytes(exchange, 200, "application/json", big.toString().getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/malformed")) {
+                        sendBytes(exchange, 200, "application/json",
+                                "{broken-json".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
                     sendJson(exchange, 404, new JSONObject().put("error", "not found"));
                     return;
                 }
@@ -383,6 +420,7 @@ public final class TakuServicesTest {
 
         void close() {
             server.stop(0);
+            executor.shutdownNow();
         }
     }
 
@@ -936,7 +974,7 @@ public final class TakuServicesTest {
                     && "REQUEST_CONFLICT".equals(afterCrashRetry.getString("lastDuplicateError")),
                     "409 retry after crash NEVER downgrades promoted outcome_unknown receipt to failed");
 
-            // Huge upstream uuid (>200 KiB) is bounded so single receipt never exceeds 256 KiB and survives restart (R4 #6)
+            // Huge upstream uuid (>200 KiB) & signed-URL uuid are rejected by TASK_UUID so journal stays bounded & secret-free (R4 #6, R5 #6)
             gateway.hugeRodinUuid = true;
             JSONObject hugeUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-huge-uuid");
             services.control(new JSONObject(hugeUuidIn.toString())
@@ -947,8 +985,225 @@ public final class TakuServicesTest {
                     stagingDir.toFile(), true, InetAddress::getAllByName, null)
                     .control(new JSONObject().put("action", "receipts").put("requestId", "req-huge-uuid"))
                     .getJSONArray("receipts").getJSONObject(0);
-            check(hugeRec.getString("taskUuid").length() == 160,
-                    "huge upstream taskUuid is bounded to 160 chars and journal survives restart");
+            check(!hugeRec.has("taskUuid"),
+                    "oversized upstream taskUuid is omitted by strict TASK_UUID validation and journal survives restart");
+
+            gateway.customRodinUuid = "https://cdn.example/job?sig=uuidSecret888&token=xyz";
+            JSONObject urlUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-url-uuid");
+            services.control(new JSONObject(urlUuidIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(urlUuidIn).pin));
+            gateway.customRodinUuid = null;
+            JSONObject urlUuidList = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-url-uuid"));
+            JSONObject urlUuidRec = urlUuidList.getJSONArray("receipts").getJSONObject(0);
+            check(!urlUuidRec.has("taskUuid") && !urlUuidList.toString().contains("uuidSecret888"),
+                    "signed-URL taskUuid is never stored or returned in receipts");
+            String journalDiskText = Files.readString(stagingDir.getParent().resolve("service-receipts.json"));
+            check(!journalDiskText.contains("uuidSecret888"),
+                    "signed-URL taskUuid is never written to service-receipts.json");
+
+            // Legacy disk receipt containing URL-like taskUuid is scrubbed on load & re-persisted (R5 #6)
+            Path scrubParent = Files.createDirectories(tempRoot.resolve("scrub-receipts"));
+            Path scrubStage = Files.createDirectories(scrubParent.resolve("stage"));
+            Files.writeString(scrubParent.resolve("service-receipts.json"), new JSONArray()
+                    .put(new JSONObject()
+                            .put("requestId", "req-legacy-uuid")
+                            .put("accountSub", "user-sub-1")
+                            .put("service", "hyper3d")
+                            .put("method", "POST")
+                            .put("path", "/rodin")
+                            .put("state", "succeeded")
+                            .put("taskUuid", "https://cdn.example/legacy?sig=diskSecret999")
+                            .put("updatedAtMs", System.currentTimeMillis()))
+                    .toString());
+            TakuServices scrubbedSvc = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    scrubStage.toFile(), true, InetAddress::getAllByName, null);
+            JSONObject scrubbedList = scrubbedSvc.control(new JSONObject().put("action", "receipts").put("requestId", "req-legacy-uuid"));
+            check(!scrubbedList.getJSONArray("receipts").getJSONObject(0).has("taskUuid")
+                    && !scrubbedList.toString().contains("diskSecret999")
+                    && !Files.readString(scrubParent.resolve("service-receipts.json")).contains("diskSecret999"),
+                    "loadReceipts scrubs non-UUID/URL taskUuid on load and re-persists clean journal");
+
+            // R5 #1: Concurrent duplicate paid requestId is rejected locally BEFORE any second network send
+            CountDownLatch dupEntered = new CountDownLatch(1);
+            CountDownLatch dupRelease = new CountDownLatch(1);
+            gateway.holdRequestId = "req-concurrent-dup";
+            gateway.holdEntered = dupEntered;
+            gateway.holdRelease = dupRelease;
+            JSONObject concIn = new JSONObject(rodinInput.toString()).put("requestId", "req-concurrent-dup");
+            TakuServices.PreparedCall concPrep1 = services.prepareCall(concIn);
+            TakuServices.PreparedCall concPrep2 = services.prepareCall(concIn);
+            AtomicReference<JSONObject> concResult1 = new AtomicReference<>();
+            AtomicReference<Throwable> concErr1 = new AtomicReference<>();
+            Thread concThread1 = new Thread(() -> {
+                try {
+                    concResult1.set(services.control(new JSONObject(concIn.toString())
+                            .put("confirmed", true).put("pin", concPrep1.pin)));
+                } catch (Throwable t) {
+                    concErr1.set(t);
+                }
+            });
+            concThread1.start();
+            check(dupEntered.await(5, TimeUnit.SECONDS), "first concurrent paid request reached gateway");
+            int rodinBeforeConcDup = gateway.countPath("/service/hyper3d/rodin");
+            expectFailure(() -> services.control(new JSONObject(concIn.toString())
+                    .put("confirmed", true).put("pin", concPrep2.pin)),
+                    "REQUEST_CONFLICT", "concurrent duplicate paid requestId rejected locally with REQUEST_CONFLICT");
+            check(gateway.countPath("/service/hyper3d/rodin") == rodinBeforeConcDup,
+                    "concurrent duplicate paid requestId sends ZERO extra upstream requests");
+            dupRelease.countDown();
+            concThread1.join(5000);
+            gateway.holdRequestId = null;
+            gateway.holdEntered = null;
+            gateway.holdRelease = null;
+            check(concErr1.get() == null && concResult1.get() != null,
+                    "primary concurrent paid request completed cleanly: " + concErr1.get());
+            JSONObject concRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-concurrent-dup"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("succeeded".equals(concRec.getString("state")) && "task-uuid-42".equals(concRec.getString("taskUuid")),
+                    "primary concurrent paid receipt settles cleanly to succeeded");
+
+            // R5 #3: Active in-flight paid receipt is protected from count eviction across 65+ completed paid calls
+            Path pinParent = Files.createDirectories(tempRoot.resolve("pin-inflight"));
+            Path pinStage = Files.createDirectories(pinParent.resolve("stage"));
+            TakuServices pinSvc = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    pinStage.toFile(), true, InetAddress::getAllByName, null);
+            CountDownLatch pinEntered = new CountDownLatch(1);
+            CountDownLatch pinRelease = new CountDownLatch(1);
+            gateway.holdRequestId = "req-inflight-pinned";
+            gateway.holdEntered = pinEntered;
+            gateway.holdRelease = pinRelease;
+            JSONObject pinnedIn = new JSONObject(rodinInput.toString()).put("requestId", "req-inflight-pinned");
+            TakuServices.PreparedCall pinnedPrep = pinSvc.prepareCall(pinnedIn);
+            AtomicReference<Throwable> pinnedErr = new AtomicReference<>();
+            Thread pinnedThread = new Thread(() -> {
+                try {
+                    pinSvc.control(new JSONObject(pinnedIn.toString())
+                            .put("confirmed", true).put("pin", pinnedPrep.pin));
+                } catch (Throwable t) {
+                    pinnedErr.set(t);
+                }
+            });
+            pinnedThread.start();
+            check(pinEntered.await(5, TimeUnit.SECONDS), "pinned in-flight paid call reached gateway");
+            for (int i = 0; i < 65; i++) {
+                JSONObject fillIn = new JSONObject(rodinInput.toString()).put("requestId", "req-evict-" + i);
+                pinSvc.control(new JSONObject(fillIn.toString())
+                        .put("confirmed", true).put("pin", pinSvc.prepareCall(fillIn).pin));
+            }
+            JSONObject stillPresent = pinSvc.control(new JSONObject().put("action", "receipts").put("requestId", "req-inflight-pinned"));
+            check(stillPresent.getJSONArray("receipts").length() == 1
+                    && "transmitted".equals(stillPresent.getJSONArray("receipts").getJSONObject(0).getString("state")),
+                    "active in-flight paid receipt survives 65+ newer completed paid calls without eviction");
+            check(Files.readString(pinParent.resolve("service-receipts.json")).contains("req-inflight-pinned"),
+                    "active in-flight paid receipt remains durably persisted on disk across evictions");
+            pinRelease.countDown();
+            pinnedThread.join(5000);
+            gateway.holdRequestId = null;
+            gateway.holdEntered = null;
+            gateway.holdRelease = null;
+            check(pinnedErr.get() == null, "pinned in-flight paid call finished cleanly: " + pinnedErr.get());
+            JSONObject pinnedDone = pinSvc.control(new JSONObject().put("action", "receipts").put("requestId", "req-inflight-pinned"));
+            check("succeeded".equals(pinnedDone.getJSONArray("receipts").getJSONObject(0).getString("state")),
+                    "pinned in-flight paid receipt transitions cleanly to succeeded after release");
+
+            // R5 #4: Gateway 401 refresh failures settle paid receipt as 'failed' (NEVER stuck in 'transmitted')
+            Path authFailParent = Files.createDirectories(tempRoot.resolve("auth-fail-receipts"));
+            Path authFailStage = Files.createDirectories(authFailParent.resolve("stage"));
+            AtomicInteger cancelAfterRefreshChecks = new AtomicInteger(-1);
+            AtomicReference<String> refreshBehavior = new AtomicReference<>("missing_sub");
+            TakuProxyRelay.TokenSupplier authFailSupplier = forceRefresh -> {
+                if (!forceRefresh) return TakuProxyRelay.TokenResult.ok(jwt1);
+                if ("missing_sub".equals(refreshBehavior.get())) {
+                    return TakuProxyRelay.TokenResult.ok(jwtNoSub);
+                }
+                // Let fetchTokenWithBudget's post-check pass once, then cancel right at attempt == 1 pre-send!
+                cancelAfterRefreshChecks.set(1);
+                return TakuProxyRelay.TokenResult.ok(jwt2);
+            };
+            TakuServices authFailSvc = new TakuServices(
+                    gateway.base(), authFailSupplier, Collections.singletonList(allowedDir.toFile()),
+                    authFailStage.toFile(), true, InetAddress::getAllByName, null);
+            JSONObject badSubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-401-bad-sub");
+            TakuServices.PreparedCall badSubPrep = authFailSvc.prepareCall(badSubIn);
+            expectFailure(() -> authFailSvc.control(new JSONObject(badSubIn.toString())
+                    .put("confirmed", true).put("pin", badSubPrep.pin)),
+                    "SIGN_IN_REQUIRED", "401 refresh returning JWT without sub fails with SIGN_IN_REQUIRED");
+            JSONObject badSubRec = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    authFailStage.toFile(), true, InetAddress::getAllByName, null)
+                    .control(new JSONObject().put("action", "receipts").put("requestId", "req-401-bad-sub"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("failed".equals(badSubRec.getString("state"))
+                    && "SIGN_IN_REQUIRED".equals(badSubRec.getString("errorCode")),
+                    "401 refresh missing sub settles receipt as failed (not transmitted/outcome_unknown)");
+
+            refreshBehavior.set("cancel_before_retry");
+            cancelAfterRefreshChecks.set(-1);
+            int rodinBeforeCancelRetry = gateway.countPath("/service/hyper3d/rodin");
+            JSONObject cancelRetryIn = new JSONObject(rodinInput.toString()).put("requestId", "req-401-cancel-retry");
+            TakuServices.PreparedCall cancelRetryPrep = authFailSvc.prepareCall(cancelRetryIn);
+            expectFailure(() -> authFailSvc.control(new JSONObject(cancelRetryIn.toString())
+                    .put("confirmed", true).put("pin", cancelRetryPrep.pin), () -> {
+                int c = cancelAfterRefreshChecks.get();
+                if (c < 0) return false;
+                return cancelAfterRefreshChecks.getAndDecrement() == 0;
+            }), "TURN_NOT_ACTIVE", "cancel right after 401 refresh aborts before retry with TURN_NOT_ACTIVE");
+            check(gateway.countPath("/service/hyper3d/rodin") == rodinBeforeCancelRetry + 1,
+                    "cancel after 401 refresh does not send 2nd upstream attempt");
+            JSONObject cancelRetryRec = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    authFailStage.toFile(), true, InetAddress::getAllByName, null)
+                    .control(new JSONObject().put("action", "receipts").put("requestId", "req-401-cancel-retry"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("failed".equals(cancelRetryRec.getString("state"))
+                    && "TURN_NOT_ACTIVE".equals(cancelRetryRec.getString("errorCode")),
+                    "cancel before 401 retry settles receipt as failed (not transmitted/outcome_unknown)");
+
+            // R5 #5: Paid JSON response exceeding 256 KiB or malformed JSON with saveDir fails as PAID_SAVE_FAILED (not succeeded)
+            Path hugeJsonDir = allowedDir.resolve("images/huge-json");
+            JSONObject hugeJsonIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/huge")
+                    .put("saveDir", hugeJsonDir.toString()).put("requestId", "req-paid-huge-json");
+            TakuServices.PreparedCall hugeJsonPrep = services.prepareCall(hugeJsonIn);
+            expectFailure(() -> services.control(new JSONObject(hugeJsonIn.toString())
+                    .put("confirmed", true).put("pin", hugeJsonPrep.pin)),
+                    "PAID_SAVE_FAILED", "truncated >256 KiB JSON response with saveDir returns PAID_SAVE_FAILED");
+            JSONObject hugeJsonRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-paid-huge-json"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(hugeJsonRec.getString("state")),
+                    "truncated >256 KiB paid JSON response records save_failed receipt instead of succeeded");
+
+            Path badJsonDir = allowedDir.resolve("images/malformed-json");
+            JSONObject badJsonIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/malformed")
+                    .put("saveDir", badJsonDir.toString()).put("requestId", "req-paid-malformed-json");
+            TakuServices.PreparedCall badJsonPrep = services.prepareCall(badJsonIn);
+            expectFailure(() -> services.control(new JSONObject(badJsonIn.toString())
+                    .put("confirmed", true).put("pin", badJsonPrep.pin)),
+                    "PAID_SAVE_FAILED", "malformed JSON response with saveDir returns PAID_SAVE_FAILED");
+            JSONObject badJsonRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-paid-malformed-json"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(badJsonRec.getString("state")),
+                    "malformed paid JSON response with saveDir records save_failed receipt");
+
+            // R5 #2: Broker-staged non-overwriting publish creates zero .part files and preserves existing files in saveDir
+            Path collisionDir = allowedDir.resolve("audio-collision");
+            Files.createDirectories(collisionDir);
+            Files.writeString(collisionDir.resolve("clip.mp3"), "EXISTING-USER-AUDIO");
+            JSONObject audioCollIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", collisionDir.toString()).put("requestId", "req-audio-collision");
+            TakuServices.PreparedCall audioCollPrep = services.prepareCall(audioCollIn);
+            JSONObject audioCollRes = services.control(new JSONObject(audioCollIn.toString())
+                    .put("confirmed", true).put("pin", audioCollPrep.pin));
+            check("clip_1.mp3".equals(audioCollRes.getJSONArray("saved").getJSONObject(0).getString("name")),
+                    "broker-staged binary publish picks non-overwriting clip_1.mp3 on collision");
+            check("EXISTING-USER-AUDIO".equals(Files.readString(collisionDir.resolve("clip.mp3")))
+                    && "MP3-RAW-BYTES-OK".equals(Files.readString(collisionDir.resolve("clip_1.mp3")))
+                    && Files.list(collisionDir).noneMatch(p -> p.getFileName().toString().contains(".part-")),
+                    "broker-staged binary publish preserves existing file and leaves zero .part files in saveDir");
 
             // Writer and loader enforce the same 256 KiB serialized receipt cap without discarding newest entries (R3 #3)
             java.util.LinkedHashMap<String, JSONObject> oversized = new java.util.LinkedHashMap<>();

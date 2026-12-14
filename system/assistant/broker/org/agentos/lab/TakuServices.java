@@ -77,8 +77,10 @@ import org.json.JSONObject;
  * {@code taku_broker} and never crosses the SELinux boundary into {@code taku_agent_worker}.
  * Upload files are staged into broker-exclusive storage ({@code /data/local/agentos/private/service-uploads},
  * labeled {@code taku_secret_file}) prior to user confirmation so digests cannot diverge from
- * transmitted bytes. Artifact writes use stable-anchor {@link SecureDirectoryStream} traversal
- * with inode pinning, atomic hard-link publish (with cleaned fallback), and DNS-pinned HTTPS downloads.
+ * transmitted bytes. Artifact writes stage downloads inside broker-exclusive storage first, then
+ * publish via stable-anchor {@link SecureDirectoryStream} traversal with inode pinning and
+ * non-overwriting {@code CREATE_NEW | NOFOLLOW_LINKS} writes (zero temporary files or unlinks
+ * inside shared {@code saveDir}), using DNS-pinned HTTPS downloads.
  */
 final class TakuServices {
     static final int MAX_JSON_BODY_BYTES = 32 * 1024;
@@ -97,7 +99,6 @@ final class TakuServices {
     private static final int MAX_REDIRECTS = 3;
     private static final int MAX_ACTIVE_STAGES = 32;
     private static final int MAX_RECEIPTS = 64;
-    private static final int MAX_RECEIPT_UUID_CHARS = 160;
     static final int MAX_RECEIPT_JOURNAL_BYTES = 256 * 1024;
     static final long DEFAULT_STAGE_TTL_NANOS = TimeUnit.MINUTES.toNanos(15);
     private static final Set<PosixFilePermission> DIR_0700 = PosixFilePermissions.fromString("rwx------");
@@ -120,6 +121,7 @@ final class TakuServices {
 
     private static final Pattern SERVICE_ID = Pattern.compile("[a-z0-9][a-z0-9_-]{0,63}");
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:~-]{1,240}");
+    private static final Pattern TASK_UUID = Pattern.compile("[A-Za-z0-9._-]{1,160}");
     private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,80}");
     // Redact the entire query string of any HTTP/HTTPS URL so no signed token format can leak.
     private static final Pattern ANY_URL_QUERY = Pattern.compile("(?i)(https?://[^\\s\"'<>?#]+)\\?[^\\s\"'<>#]*");
@@ -913,6 +915,7 @@ final class TakuServices {
                 if (!needle.isEmpty() && !needle.equals(entry.optString("requestId"))) continue;
                 JSONObject pub = new JSONObject(entry.toString());
                 pub.remove("accountSub");
+                sanitizeReceiptEntry(pub);
                 out.put(pub);
             }
         }
@@ -926,8 +929,43 @@ final class TakuServices {
     private static String sanitizeReceiptUuid(Object raw) {
         if (!(raw instanceof String)) return "";
         String s = ((String) raw).trim();
-        if (s.isEmpty()) return "";
-        return s.length() <= MAX_RECEIPT_UUID_CHARS ? s : s.substring(0, MAX_RECEIPT_UUID_CHARS);
+        return TASK_UUID.matcher(s).matches() ? s : "";
+    }
+
+    private static String sanitizeReceiptErrorCode(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        return truncate(redactSignedUrls(trimmed), 64);
+    }
+
+    private static boolean sanitizeReceiptEntry(JSONObject obj) throws Exception {
+        boolean changed = false;
+        if (obj.has("taskUuid")) {
+            Object raw = obj.opt("taskUuid");
+            String clean = sanitizeReceiptUuid(raw);
+            if (clean.isEmpty()) {
+                obj.remove("taskUuid");
+                changed = true;
+            } else if (!clean.equals(raw)) {
+                obj.put("taskUuid", clean);
+                changed = true;
+            }
+        }
+        for (String field : Arrays.asList("errorCode", "lastDuplicateError")) {
+            if (obj.has(field)) {
+                Object raw = obj.opt(field);
+                String clean = raw instanceof String ? sanitizeReceiptErrorCode((String) raw) : "";
+                if (clean.isEmpty()) {
+                    obj.remove(field);
+                    changed = true;
+                } else if (!clean.equals(raw)) {
+                    obj.put(field, clean);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
     private static boolean isProtectedReceiptState(String state) {
@@ -935,28 +973,32 @@ final class TakuServices {
     }
 
     /**
-     * Durably marks a paid request before transmission. Returns {@code true} if this dispatch owns
-     * the primary receipt entry; returns {@code false} if a prior protected or active in-flight
-     * receipt already exists for {@code (accountSub, requestId)} (duplicate submission).
+     * Durably marks a paid request before transmission. Rejects concurrent duplicate submissions
+     * for an actively in-flight {@code (accountSub, requestId)} locally before any network I/O.
+     * Returns {@code true} if this dispatch owns the primary receipt entry; returns {@code false}
+     * for a sequential retry of an already-recorded historical receipt.
      */
     private boolean beginPaidReceipt(PreparedCall call, String dispatchToken) throws Failure {
         if (call.free) return false;
         String key = receiptKey(call.accountSub, call.requestId);
         synchronized (recentReceipts) {
             String activeOwner = inFlightDispatches.get(key);
-            if (dispatchToken.equals(activeOwner)) {
-                return true;
+            if (activeOwner != null && !dispatchToken.equals(activeOwner)) {
+                throw new Failure(
+                        "REQUEST_CONFLICT",
+                        "Request " + call.requestId + " is already in flight; do not submit concurrently");
             }
             JSONObject existing = recentReceipts.get(key);
-            boolean duplicate = activeOwner != null
-                    || (existing != null && (isProtectedReceiptState(existing.optString("state"))
-                            || "transmitted".equals(existing.optString("state"))));
+            boolean duplicate = existing != null
+                    && (isProtectedReceiptState(existing.optString("state"))
+                            || "transmitted".equals(existing.optString("state")));
             JSONObject next;
             try {
-                if (duplicate && existing != null) {
+                if (duplicate) {
                     next = new JSONObject(existing.toString());
                     next.put("updatedAtMs", System.currentTimeMillis());
                     next.put("duplicateAttempts", existing.optInt("duplicateAttempts", 0) + 1);
+                    sanitizeReceiptEntry(next);
                 } else {
                     next = new JSONObject()
                             .put("requestId", call.requestId)
@@ -974,16 +1016,20 @@ final class TakuServices {
                 throw new Failure("STORAGE_ERROR", "Cannot serialize paid request receipt");
             }
 
-            LinkedHashMap<String, JSONObject> candidate = buildBoundedReceiptMap(key, next);
-            byte[] serialized = serializeReceiptsBounded(candidate);
+            Set<String> protectedKeys = new HashSet<>(inFlightDispatches.keySet());
+            protectedKeys.add(key);
+            LinkedHashMap<String, JSONObject> candidate = buildBoundedReceiptMap(key, next, protectedKeys);
+            if (candidate.size() > MAX_RECEIPTS) {
+                throw new Failure(
+                        "STORAGE_ERROR",
+                        "Too many active in-flight paid requests; wait for existing requests to finish");
+            }
+            byte[] serialized = serializeReceiptsBoundedInternal(candidate, protectedKeys, key, true);
             persistReceiptsLocked(serialized, true);
             recentReceipts.clear();
             recentReceipts.putAll(candidate);
-            if (!duplicate) {
-                inFlightDispatches.put(key, dispatchToken);
-                return true;
-            }
-            return false;
+            inFlightDispatches.put(key, dispatchToken);
+            return !duplicate;
         }
     }
 
@@ -999,76 +1045,91 @@ final class TakuServices {
         if (call.free) return;
         String key = receiptKey(call.accountSub, call.requestId);
         String cleanUuid = sanitizeReceiptUuid(taskUuid);
+        String cleanError = sanitizeReceiptErrorCode(errorCode);
         synchronized (recentReceipts) {
-            boolean isOwner = ownsInFlight && dispatchToken.equals(inFlightDispatches.get(key));
-            JSONObject existing = recentReceipts.get(key);
-            JSONObject next;
+            boolean isRegisteredDispatch = dispatchToken.equals(inFlightDispatches.get(key));
+            boolean isOwner = ownsInFlight && isRegisteredDispatch;
             try {
-                boolean preservePrior = !isOwner
-                        || (existing != null && isProtectedReceiptState(existing.optString("state")));
-                if (preservePrior && existing != null) {
-                    next = new JSONObject(existing.toString());
-                    String priorState = existing.optString("state");
-                    next.put("updatedAtMs", System.currentTimeMillis());
-                    if ("failed".equals(state)) {
-                        if (errorCode != null && !errorCode.isEmpty()) {
-                            next.put("lastDuplicateError", errorCode);
+                JSONObject existing = recentReceipts.get(key);
+                JSONObject next;
+                try {
+                    boolean preservePrior = !isOwner
+                            || (existing != null && isProtectedReceiptState(existing.optString("state")));
+                    if (preservePrior && existing != null) {
+                        next = new JSONObject(existing.toString());
+                        String priorState = existing.optString("state");
+                        next.put("updatedAtMs", System.currentTimeMillis());
+                        if ("failed".equals(state)) {
+                            if (!cleanError.isEmpty()) {
+                                next.put("lastDuplicateError", cleanError);
+                            }
+                        } else if ("succeeded".equals(state) && !"succeeded".equals(priorState)) {
+                            next.put("state", "succeeded");
+                            if (httpStatus > 0) next.put("httpStatus", httpStatus);
+                            next.remove("errorCode");
+                            if (!cleanUuid.isEmpty()) next.put("taskUuid", cleanUuid);
+                            if (savedPaths != null && savedPaths.length() > 0) next.put("saved", savedPaths);
+                        } else if ("save_failed".equals(state)
+                                && ("outcome_unknown".equals(priorState) || "transmitted".equals(priorState))) {
+                            next.put("state", "save_failed");
+                            if (httpStatus > 0) next.put("httpStatus", httpStatus);
+                            if (!cleanError.isEmpty()) next.put("errorCode", cleanError);
+                            if (!cleanUuid.isEmpty()) next.put("taskUuid", cleanUuid);
+                            if (savedPaths != null && savedPaths.length() > 0) next.put("saved", savedPaths);
+                        } else {
+                            if (next.optString("taskUuid", "").isEmpty() && !cleanUuid.isEmpty()) {
+                                next.put("taskUuid", cleanUuid);
+                            }
+                            if ((next.optJSONArray("saved") == null || next.optJSONArray("saved").length() == 0)
+                                    && savedPaths != null && savedPaths.length() > 0) {
+                                next.put("saved", savedPaths);
+                            }
                         }
-                    } else if ("succeeded".equals(state) && !"succeeded".equals(priorState)) {
-                        next.put("state", "succeeded");
-                        if (httpStatus > 0) next.put("httpStatus", httpStatus);
-                        next.remove("errorCode");
-                        if (!cleanUuid.isEmpty()) next.put("taskUuid", cleanUuid);
-                        if (savedPaths != null && savedPaths.length() > 0) next.put("saved", savedPaths);
-                    } else if ("save_failed".equals(state) && ("outcome_unknown".equals(priorState) || "transmitted".equals(priorState))) {
-                        next.put("state", "save_failed");
-                        if (httpStatus > 0) next.put("httpStatus", httpStatus);
-                        if (errorCode != null && !errorCode.isEmpty()) next.put("errorCode", errorCode);
-                        if (!cleanUuid.isEmpty()) next.put("taskUuid", cleanUuid);
-                        if (savedPaths != null && savedPaths.length() > 0) next.put("saved", savedPaths);
+                        sanitizeReceiptEntry(next);
                     } else {
-                        if (next.optString("taskUuid", "").isEmpty() && !cleanUuid.isEmpty()) {
-                            next.put("taskUuid", cleanUuid);
+                        next = new JSONObject()
+                                .put("requestId", call.requestId)
+                                .put("accountSub", call.accountSub)
+                                .put("service", call.service)
+                                .put("method", call.method)
+                                .put("path", call.path)
+                                .put("state", state)
+                                .put("updatedAtMs", System.currentTimeMillis());
+                        if (existing != null && existing.optInt("duplicateAttempts", 0) > 0) {
+                            next.put("duplicateAttempts", existing.optInt("duplicateAttempts", 0));
                         }
-                        if ((next.optJSONArray("saved") == null || next.optJSONArray("saved").length() == 0)
-                                && savedPaths != null && savedPaths.length() > 0) {
-                            next.put("saved", savedPaths);
+                        if (existing != null && !existing.optString("lastDuplicateError", "").isEmpty()) {
+                            String prevDupErr = sanitizeReceiptErrorCode(existing.optString("lastDuplicateError"));
+                            if (!prevDupErr.isEmpty()) next.put("lastDuplicateError", prevDupErr);
                         }
+                        if (httpStatus > 0) next.put("httpStatus", httpStatus);
+                        if (!cleanError.isEmpty()) next.put("errorCode", cleanError);
+                        if (!cleanUuid.isEmpty()) next.put("taskUuid", cleanUuid);
+                        if (savedPaths != null && savedPaths.length() > 0) next.put("saved", savedPaths);
                     }
-                } else {
-                    next = new JSONObject()
-                            .put("requestId", call.requestId)
-                            .put("accountSub", call.accountSub)
-                            .put("service", call.service)
-                            .put("method", call.method)
-                            .put("path", call.path)
-                            .put("state", state)
-                            .put("updatedAtMs", System.currentTimeMillis());
-                    if (existing != null && existing.optInt("duplicateAttempts", 0) > 0) {
-                        next.put("duplicateAttempts", existing.optInt("duplicateAttempts", 0));
-                    }
-                    if (existing != null && !existing.optString("lastDuplicateError", "").isEmpty()) {
-                        next.put("lastDuplicateError", existing.optString("lastDuplicateError"));
-                    }
-                    if (httpStatus > 0) next.put("httpStatus", httpStatus);
-                    if (errorCode != null && !errorCode.isEmpty()) next.put("errorCode", errorCode);
-                    if (!cleanUuid.isEmpty()) next.put("taskUuid", cleanUuid);
-                    if (savedPaths != null && savedPaths.length() > 0) next.put("saved", savedPaths);
+                } catch (Exception ignored) {
+                    return;
                 }
-            } catch (Exception ignored) {
-                return;
-            }
 
-            LinkedHashMap<String, JSONObject> candidate = buildBoundedReceiptMap(key, next);
-            byte[] serialized = serializeReceiptsBounded(candidate);
-            try {
-                persistReceiptsLocked(serialized, false);
-            } catch (Failure ignored) {
-            }
-            recentReceipts.clear();
-            recentReceipts.putAll(candidate);
-            if (isOwner) {
-                inFlightDispatches.remove(key, dispatchToken);
+                Set<String> protectedKeys = new HashSet<>(inFlightDispatches.keySet());
+                protectedKeys.add(key);
+                LinkedHashMap<String, JSONObject> candidate = buildBoundedReceiptMap(key, next, protectedKeys);
+                byte[] serialized;
+                try {
+                    serialized = serializeReceiptsBoundedInternal(candidate, protectedKeys, key, false);
+                } catch (Failure impossible) {
+                    return;
+                }
+                try {
+                    persistReceiptsLocked(serialized, false);
+                } catch (Failure ignored) {
+                }
+                recentReceipts.clear();
+                recentReceipts.putAll(candidate);
+            } finally {
+                if (isRegisteredDispatch) {
+                    inFlightDispatches.remove(key, dispatchToken);
+                }
             }
         }
     }
@@ -1081,20 +1142,37 @@ final class TakuServices {
         }
     }
 
-    private LinkedHashMap<String, JSONObject> buildBoundedReceiptMap(String key, JSONObject entry) {
+    private LinkedHashMap<String, JSONObject> buildBoundedReceiptMap(
+            String key, JSONObject entry, Set<String> protectedKeys) {
         LinkedHashMap<String, JSONObject> candidate = new LinkedHashMap<>(recentReceipts);
         candidate.remove(key);
         candidate.put(key, entry);
-        while (candidate.size() > MAX_RECEIPTS) {
-            Iterator<String> oldest = candidate.keySet().iterator();
-            if (!oldest.hasNext()) break;
-            oldest.next();
-            oldest.remove();
+        if (candidate.size() > MAX_RECEIPTS) {
+            Iterator<String> it = candidate.keySet().iterator();
+            while (candidate.size() > MAX_RECEIPTS && it.hasNext()) {
+                String k = it.next();
+                if (!protectedKeys.contains(k)) {
+                    it.remove();
+                }
+            }
         }
         return candidate;
     }
 
     static byte[] serializeReceiptsBounded(LinkedHashMap<String, JSONObject> entries) {
+        try {
+            return serializeReceiptsBoundedInternal(entries, Collections.emptySet(), null, false);
+        } catch (Failure impossible) {
+            return "[]".getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static byte[] serializeReceiptsBoundedInternal(
+            LinkedHashMap<String, JSONObject> entries,
+            Set<String> protectedKeys,
+            String focusKey,
+            boolean strictProtected) throws Failure {
+        boolean compactedFocus = false;
         while (true) {
             JSONArray arr = new JSONArray();
             for (JSONObject entry : entries.values()) arr.put(entry);
@@ -1103,29 +1181,59 @@ final class TakuServices {
                 return bytes;
             }
             if (entries.size() > 1) {
-                Iterator<String> oldest = entries.keySet().iterator();
-                if (oldest.hasNext()) {
-                    oldest.next();
-                    oldest.remove();
+                String evictKey = null;
+                for (String k : entries.keySet()) {
+                    if (!protectedKeys.contains(k)) {
+                        evictKey = k;
+                        break;
+                    }
+                }
+                if (evictKey != null) {
+                    entries.remove(evictKey);
                     continue;
                 }
             }
-            // Defensive cap even for a single oversized entry so the file never exceeds loader bounds.
-            if (entries.size() == 1) {
-                Map.Entry<String, JSONObject> only = entries.entrySet().iterator().next();
-                try {
-                    JSONObject compact = new JSONObject(only.getValue().toString());
-                    compact.remove("saved");
-                    compact.put("taskUuid", sanitizeReceiptUuid(compact.opt("taskUuid")));
-                    compact.put("errorCode", truncate(compact.optString("errorCode", ""), 64));
-                    compact.put("lastDuplicateError", truncate(compact.optString("lastDuplicateError", ""), 64));
-                    entries.put(only.getKey(), compact);
-                    bytes = new JSONArray().put(compact).toString().getBytes(StandardCharsets.UTF_8);
-                    if (bytes.length <= MAX_RECEIPT_JOURNAL_BYTES) return bytes;
-                } catch (Exception ignored) {
+            if (!compactedFocus && focusKey != null && entries.containsKey(focusKey)) {
+                compactedFocus = true;
+                compactReceiptEntry(entries, focusKey);
+                continue;
+            }
+            if (strictProtected) {
+                throw new Failure(
+                        "STORAGE_ERROR",
+                        "Paid receipt journal is full of active in-flight requests; wait for existing requests to finish");
+            }
+            if (entries.size() > 1) {
+                String evictKey = null;
+                for (String k : entries.keySet()) {
+                    if (!k.equals(focusKey)) {
+                        evictKey = k;
+                        break;
+                    }
                 }
+                if (evictKey == null) evictKey = entries.keySet().iterator().next();
+                entries.remove(evictKey);
+                continue;
+            }
+            if (entries.size() == 1) {
+                String onlyKey = entries.keySet().iterator().next();
+                compactReceiptEntry(entries, onlyKey);
+                bytes = new JSONArray().put(entries.get(onlyKey)).toString().getBytes(StandardCharsets.UTF_8);
+                if (bytes.length <= MAX_RECEIPT_JOURNAL_BYTES) return bytes;
             }
             return "[]".getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void compactReceiptEntry(LinkedHashMap<String, JSONObject> entries, String key) {
+        JSONObject raw = entries.get(key);
+        if (raw == null) return;
+        try {
+            JSONObject compact = new JSONObject(raw.toString());
+            compact.remove("saved");
+            sanitizeReceiptEntry(compact);
+            entries.put(key, compact);
+        } catch (Exception ignored) {
         }
     }
 
@@ -1135,7 +1243,7 @@ final class TakuServices {
             byte[] raw = Files.readAllBytes(receiptsFile.toPath());
             if (raw.length > MAX_RECEIPT_JOURNAL_BYTES) return;
             JSONArray arr = new JSONArray(new String(raw, StandardCharsets.UTF_8));
-            boolean promotedAny = false;
+            boolean dirty = false;
             synchronized (recentReceipts) {
                 for (int i = 0; i < arr.length() && recentReceipts.size() < MAX_RECEIPTS; i++) {
                     JSONObject obj = arr.optJSONObject(i);
@@ -1149,17 +1257,15 @@ final class TakuServices {
                             if (obj.optString("errorCode", "").isEmpty()) {
                                 obj.put("errorCode", "BROKER_RESTARTED");
                             }
-                            promotedAny = true;
+                            dirty = true;
                         }
-                        if (obj.has("taskUuid")) {
-                            String clean = sanitizeReceiptUuid(obj.opt("taskUuid"));
-                            if (clean.isEmpty()) obj.remove("taskUuid");
-                            else obj.put("taskUuid", clean);
+                        if (sanitizeReceiptEntry(obj)) {
+                            dirty = true;
                         }
                         recentReceipts.put(receiptKey(sub, id), obj);
                     }
                 }
-                if (promotedAny) {
+                if (dirty) {
                     try {
                         persistReceiptsLocked(serializeReceiptsBounded(new LinkedHashMap<>(recentReceipts)), false);
                     } catch (Failure ignored) {
@@ -1202,7 +1308,7 @@ final class TakuServices {
                 throw new IOException("Cannot commit paid receipt journal");
             }
             renamed = true;
-            syncDirectory(parent.toPath());
+            syncDirectory(parent.toPath(), requireDurable);
             return true;
         } catch (Exception err) {
             if (requireDurable) {
@@ -1218,11 +1324,18 @@ final class TakuServices {
         }
     }
 
-    private static void syncDirectory(Path dir) {
-        try (FileChannel ch = FileChannel.open(dir, StandardOpenOption.READ)) {
-            ch.force(true);
-        } catch (IOException ignored) {
-            // Best-effort on host filesystems where directory FileChannel is unsupported.
+    private static void syncDirectory(Path dir, boolean requireDurable) throws IOException {
+        FileChannel ch;
+        try {
+            ch = FileChannel.open(dir, StandardOpenOption.READ);
+        } catch (UnsupportedOperationException | IOException openErr) {
+            if (requireDurable && isLinuxOrAndroid()) {
+                throw openErr instanceof IOException ? (IOException) openErr : new IOException(openErr);
+            }
+            return;
+        }
+        try (FileChannel opened = ch) {
+            opened.force(true);
         }
     }
 
@@ -1266,18 +1379,21 @@ final class TakuServices {
         boolean multipart = !call.fields.isEmpty() || !call.files.isEmpty();
         String activeToken = call.initialAccessToken;
         String dispatchToken = UUID.randomUUID().toString();
-        boolean ownsInFlight = false;
+        boolean receiptBegun = false;
+        boolean ownsPrimaryReceipt = false;
+        boolean receiptSettled = false;
+        boolean attemptTransmitted = false;
 
         try {
             for (int attempt = 0; ; attempt++) {
-                checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out before contacting Taku service gateway");
-                int remainingMs = requireRemainingMs(deadlineNanos, "Timed out before contacting Taku service gateway");
                 HttpURLConnection conn = null;
                 ScheduledFuture<?> abortTask = null;
                 AtomicBoolean deadlineExpired = new AtomicBoolean(false);
-                boolean transmitted = false;
+                attemptTransmitted = false;
                 int status = 0;
                 try {
+                    checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out before contacting Taku service gateway");
+                    int remainingMs = requireRemainingMs(deadlineNanos, "Timed out before contacting Taku service gateway");
                     conn = openGatewayConnection(
                             target.toString(),
                             Math.min(CONNECT_TIMEOUT_MS, remainingMs),
@@ -1305,19 +1421,24 @@ final class TakuServices {
                         conn.setFixedLengthStreamingMode(0);
                     }
 
-                    if (!call.free) {
-                        ownsInFlight = beginPaidReceipt(call, dispatchToken);
+                    if (!call.free && !receiptBegun) {
+                        ownsPrimaryReceipt = beginPaidReceipt(call, dispatchToken);
+                        receiptBegun = true;
                     }
                     // Re-check cancellation and deadline AFTER receipt fsync and BEFORE opening any socket.
                     if (Thread.currentThread().isInterrupted() || (cancelled != null && cancelled.getAsBoolean())) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "failed", 0, "TURN_NOT_ACTIVE", null, "");
-                        ownsInFlight = false;
+                        if (!call.free && receiptBegun && !receiptSettled) {
+                            finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", 0, "TURN_NOT_ACTIVE", null, "");
+                            receiptSettled = true;
+                        }
                         throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped before the request was sent");
                     }
                     long postPersistRemainingNs = deadlineNanos - System.nanoTime();
                     if (postPersistRemainingNs <= 0) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "failed", 0, "TIMEOUT", null, "");
-                        ownsInFlight = false;
+                        if (!call.free && receiptBegun && !receiptSettled) {
+                            finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", 0, "TIMEOUT", null, "");
+                            receiptSettled = true;
+                        }
                         throw new Failure("TIMEOUT", "Timed out before contacting Taku service gateway");
                     }
                     int sendRemainingMs = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(postPersistRemainingNs)));
@@ -1325,7 +1446,7 @@ final class TakuServices {
                     conn.setReadTimeout(Math.min(READ_TIMEOUT_MS, sendRemainingMs));
                     abortTask = armDeadlineAbort(conn, deadlineNanos, deadlineExpired);
 
-                    transmitted = true;
+                    attemptTransmitted = true;
                     if (multipart) {
                         writeMultipartBody(conn, call.multipartBoundary, envelope, call.files, deadlineNanos, cancelled);
                     } else if (jsonBytes != null) {
@@ -1349,15 +1470,15 @@ final class TakuServices {
                                 JSONObject dataObj = ok.optJSONObject("data");
                                 if (dataObj != null) taskUuid = sanitizeReceiptUuid(dataObj.opt("uuid"));
                             }
-                            finishPaidReceipt(call, dispatchToken, ownsInFlight, "succeeded", status, "", ok.optJSONArray("saved"), taskUuid);
-                            ownsInFlight = false;
+                            finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "succeeded", status, "", ok.optJSONArray("saved"), taskUuid);
+                            receiptSettled = true;
                             return ok;
                         } catch (Exception saveFailure) {
                             if (!call.free) {
                                 String detail = deadlineExpired.get() ? "request timed out" : saveFailure.getMessage();
                                 JSONArray savedJson = toSavedJsonArray(partialSaved);
-                                finishPaidReceipt(call, dispatchToken, ownsInFlight, "save_failed", status, "PAID_SAVE_FAILED", savedJson, capturedTaskUuid[0]);
-                                ownsInFlight = false;
+                                finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "save_failed", status, "PAID_SAVE_FAILED", savedJson, capturedTaskUuid[0]);
+                                receiptSettled = true;
                                 StringBuilder msg = new StringBuilder();
                                 msg.append("Paid request ").append(call.requestId)
                                         .append(" succeeded upstream (HTTP ").append(status)
@@ -1389,81 +1510,95 @@ final class TakuServices {
                     String errText = new String(err.bytes, StandardCharsets.UTF_8);
 
                     if (status == 401 && attempt == 0 && isGatewayAuthUnauthorized(conn, errText)) {
+                        // Gateway rejected auth before charging; clear transmitted so any refresh or
+                        // pre-retry failure settles the receipt as 'failed' instead of 'outcome_unknown'/'transmitted'.
+                        attemptTransmitted = false;
                         abortTask.cancel(false);
                         conn.disconnect();
                         conn = null;
                         TakuProxyRelay.TokenResult refreshed = fetchTokenWithBudget(
                                 true, deadlineNanos, cancelled, "Timed out refreshing authentication");
                         if (refreshed.accessToken == null) {
-                            Failure f = signedOut(refreshed);
-                            finishPaidReceipt(call, dispatchToken, ownsInFlight, "failed", 401, f.code, null, "");
-                            ownsInFlight = false;
-                            throw f;
+                            throw signedOut(refreshed);
                         }
                         String refreshedSub = requireJwtSubject(refreshed.accessToken);
                         if (!call.accountSub.equals(refreshedSub)) {
-                            Failure f = new Failure(
+                            throw new Failure(
                                     "STALE_CONFIRMATION",
                                     "Taku account changed during authentication refresh; ask the user to confirm again");
-                            finishPaidReceipt(call, dispatchToken, ownsInFlight, "failed", 401, f.code, null, "");
-                            ownsInFlight = false;
-                            throw f;
                         }
                         activeToken = refreshed.accessToken;
                         continue;
                     }
 
-                    if (!call.free && transmitted && status >= 500 && status != 501) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
-                        ownsInFlight = false;
+                    if (!call.free && attemptTransmitted && status >= 500 && status != 501) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
+                        receiptSettled = true;
                         throw unknownOutcome(call.requestId, "Upstream returned HTTP " + status);
                     }
                     Failure mapped = mapHttpError(status, conn, errText, call);
-                    finishPaidReceipt(call, dispatchToken, ownsInFlight, "failed", status, mapped.code, null, "");
-                    ownsInFlight = false;
+                    finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", status, mapped.code, null, "");
+                    receiptSettled = true;
                     throw mapped;
                 } catch (Failure failure) {
                     // Never overwrite an already-classified post-2xx PAID_SAVE_FAILED with OUTCOME_UNKNOWN.
                     if ("PAID_SAVE_FAILED".equals(failure.code)) {
                         throw failure;
                     }
-                    if (!call.free && transmitted && ("TIMEOUT".equals(failure.code) || deadlineExpired.get())) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
-                        ownsInFlight = false;
+                    if (!call.free && attemptTransmitted && ("TIMEOUT".equals(failure.code) || deadlineExpired.get())) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
+                        receiptSettled = true;
                         throw unknownOutcome(call.requestId, "request timed out");
                     }
-                    if (!call.free && transmitted && "TURN_NOT_ACTIVE".equals(failure.code)) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "outcome_unknown", status, "TURN_NOT_ACTIVE", null, "");
-                        ownsInFlight = false;
+                    if (!call.free && attemptTransmitted && "TURN_NOT_ACTIVE".equals(failure.code)) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "outcome_unknown", status, "TURN_NOT_ACTIVE", null, "");
+                        receiptSettled = true;
+                    } else if (!call.free && !attemptTransmitted && receiptBegun && !receiptSettled) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", status == 401 ? 401 : 0, failure.code, null, "");
+                        receiptSettled = true;
                     }
                     if (call.free && deadlineExpired.get() && !"TURN_NOT_ACTIVE".equals(failure.code)) {
                         throw new Failure("TIMEOUT", "Taku service request timed out");
                     }
                     throw failure;
                 } catch (UnknownHostException | ConnectException preSend) {
-                    finishPaidReceipt(call, dispatchToken, ownsInFlight, "failed", 0, "OFFLINE", null, "");
-                    ownsInFlight = false;
+                    if (!call.free && receiptBegun && !receiptSettled) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", 0, "OFFLINE", null, "");
+                        receiptSettled = true;
+                    }
                     throw new Failure("OFFLINE", "Taku service gateway is unreachable: " + safeMessage(preSend));
                 } catch (SocketTimeoutException timeout) {
-                    if (!call.free && transmitted) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
-                        ownsInFlight = false;
+                    if (!call.free && attemptTransmitted) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
+                        receiptSettled = true;
                         throw unknownOutcome(call.requestId, "request timed out");
+                    }
+                    if (!call.free && receiptBegun && !receiptSettled) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", status == 401 ? 401 : 0, "TIMEOUT", null, "");
+                        receiptSettled = true;
                     }
                     throw new Failure("TIMEOUT", "Taku service request timed out");
                 } catch (IOException io) {
                     if (deadlineExpired.get()) {
-                        if (!call.free && transmitted) {
-                            finishPaidReceipt(call, dispatchToken, ownsInFlight, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
-                            ownsInFlight = false;
+                        if (!call.free && attemptTransmitted) {
+                            finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
+                            receiptSettled = true;
                             throw unknownOutcome(call.requestId, "request timed out");
+                        }
+                        if (!call.free && receiptBegun && !receiptSettled) {
+                            finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", status == 401 ? 401 : 0, "TIMEOUT", null, "");
+                            receiptSettled = true;
                         }
                         throw new Failure("TIMEOUT", "Taku service request timed out");
                     }
-                    if (!call.free && transmitted) {
-                        finishPaidReceipt(call, dispatchToken, ownsInFlight, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
-                        ownsInFlight = false;
+                    if (!call.free && attemptTransmitted) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "outcome_unknown", status, "OUTCOME_UNKNOWN", null, "");
+                        receiptSettled = true;
                         throw unknownOutcome(call.requestId, io.getMessage());
+                    }
+                    if (!call.free && receiptBegun && !receiptSettled) {
+                        finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, "failed", status == 401 ? 401 : 0, "OFFLINE", null, "");
+                        receiptSettled = true;
                     }
                     throw new Failure("OFFLINE", "Taku service gateway is unreachable: " + safeMessage(io));
                 } finally {
@@ -1472,7 +1607,18 @@ final class TakuServices {
                 }
             }
         } finally {
-            if (ownsInFlight) {
+            if (!call.free && receiptBegun && !receiptSettled) {
+                finishPaidReceipt(
+                        call,
+                        dispatchToken,
+                        ownsPrimaryReceipt,
+                        attemptTransmitted ? "outcome_unknown" : "failed",
+                        0,
+                        attemptTransmitted ? "OUTCOME_UNKNOWN" : "INTERNAL_ERROR",
+                        null,
+                        "");
+            }
+            if (receiptBegun) {
                 releaseInFlightDispatch(call, dispatchToken);
             }
         }
@@ -1519,14 +1665,22 @@ final class TakuServices {
             String suggested = filenameFromContentDisposition(conn.getHeaderField("Content-Disposition"));
             if (suggested.isEmpty()) suggested = "output" + extensionForContentType(contentType);
             String safeName = sanitizeFilename(suggested, "", 0);
-            SavedFile saved = saveStreamToDir(
-                    call.saveDir, safeName, conn.getInputStream(), expectedBytes, deadlineNanos, cancelled);
-            partialSaved.add(saved);
-            return new JSONObject()
-                    .put("status", status)
-                    .put("requestId", call.requestId)
-                    .put("contentType", contentType)
-                    .put("saved", toSavedJsonArray(partialSaved));
+            File stageDir = createStageDirectory("dl-" + UUID.randomUUID());
+            try {
+                File staged = new File(stageDir, "response.bin");
+                long total = stageStreamToFile(
+                        conn.getInputStream(), staged, expectedBytes, deadlineNanos, cancelled);
+                SavedFile saved = publishStagedFileToDir(
+                        call.saveDir, safeName, staged, total, deadlineNanos, cancelled);
+                partialSaved.add(saved);
+                return new JSONObject()
+                        .put("status", status)
+                        .put("requestId", call.requestId)
+                        .put("contentType", contentType)
+                        .put("saved", toSavedJsonArray(partialSaved));
+            } finally {
+                deleteTreeQuietly(stageDir);
+            }
         }
 
         long expectedBodyBytes = expectedIdentityLength(conn);
@@ -1582,14 +1736,28 @@ final class TakuServices {
                     .put("saved", saved);
         }
 
-        if (call.saveDir != null && parsed instanceof JSONObject) {
-            JSONArray saved = downloadGenericArtifactsFromJson(
-                    (JSONObject) parsed, call.saveDir, call.free, deadlineNanos, cancelled, partialSaved);
-            if (saved.length() > 0) {
-                return new JSONObject()
-                        .put("status", status)
-                        .put("requestId", call.requestId)
-                        .put("saved", saved);
+        if (call.saveDir != null) {
+            if (body.truncated) {
+                throw new Failure(
+                        "UPSTREAM_ERROR",
+                        "Service response exceeded 256 KiB inline limit while saveDir was requested");
+            }
+            if (isJsonContentType(contentType)
+                    && !(parsed instanceof JSONObject)
+                    && !(parsed instanceof JSONArray)) {
+                throw new Failure(
+                        "UPSTREAM_ERROR",
+                        "Malformed JSON response while saveDir was requested");
+            }
+            if (parsed instanceof JSONObject) {
+                JSONArray saved = downloadGenericArtifactsFromJson(
+                        (JSONObject) parsed, call.saveDir, call.free, deadlineNanos, cancelled, partialSaved);
+                if (saved.length() > 0) {
+                    return new JSONObject()
+                            .put("status", status)
+                            .put("requestId", call.requestId)
+                            .put("saved", saved);
+                }
             }
         }
 
@@ -1612,36 +1780,10 @@ final class TakuServices {
         return arr;
     }
 
-    private static List<String> rollbackProvablyOwnedFiles(List<SavedFile> files) {
-        List<String> unrolled = new ArrayList<>();
-        for (int i = files.size() - 1; i >= 0; i--) {
-            SavedFile sf = files.get(i);
-            // Never unlink a path unless we hold a provable non-null inode key captured atomically.
-            if (sf.publishedPath == null || sf.publishedFileKey == null) {
-                unrolled.add(sf.displayPath);
-                continue;
-            }
-            try {
-                BasicFileAttributes attrs = Files.readAttributes(
-                        sf.publishedPath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (attrs.isRegularFile() && !attrs.isSymbolicLink()
-                        && sf.publishedFileKey.equals(attrs.fileKey())) {
-                    Files.deleteIfExists(sf.publishedPath);
-                } else {
-                    unrolled.add(sf.displayPath);
-                }
-            } catch (IOException ignored) {
-                unrolled.add(sf.displayPath);
-            }
-        }
-        files.clear();
-        return unrolled;
-    }
-
     private JSONArray downloadGenericArtifactsFromJson(
             JSONObject payload,
             ResolvedPath saveDir,
-            boolean rollbackOnError,
+            boolean stageBatchFirst,
             long deadlineNanos,
             BooleanSupplier cancelled,
             List<SavedFile> partialSaved) throws Exception {
@@ -1691,7 +1833,7 @@ final class TakuServices {
             }
         }
         if (specs.isEmpty()) return new JSONArray();
-        return downloadSpecs(specs, saveDir, rollbackOnError, deadlineNanos, cancelled, partialSaved);
+        return downloadSpecs(specs, saveDir, stageBatchFirst, deadlineNanos, cancelled, partialSaved);
     }
 
     private JSONArray downloadSpecs(
@@ -1701,58 +1843,85 @@ final class TakuServices {
             long deadlineNanos,
             BooleanSupplier cancelled,
             List<SavedFile> partialSaved) throws Exception {
-        if (stageBatchFirst) {
-            // Two-phase free batch: download every artifact into broker-exclusive 0700 staging first
-            // so network/manifest failures leave saveDir completely untouched with zero deletes needed.
-            File batchDir = createStageDirectory("dl-" + UUID.randomUUID());
-            List<File> stagedFiles = new ArrayList<>(specs.size());
-            List<String> baseNames = new ArrayList<>(specs.size());
-            try {
+        File batchDir = createStageDirectory("dl-" + UUID.randomUUID());
+        try {
+            if (stageBatchFirst) {
+                // Two-phase free batch: download every artifact into broker-exclusive 0700 staging first
+                // so network/manifest failures leave saveDir completely untouched with zero deletes needed.
+                List<File> stagedFiles = new ArrayList<>(specs.size());
+                List<Long> stagedSizes = new ArrayList<>(specs.size());
+                List<String> baseNames = new ArrayList<>(specs.size());
                 for (int i = 0; i < specs.size(); i++) {
                     checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
                     DownloadSpec spec = specs.get(i);
                     String baseName = sanitizeFilename(spec.name, spec.url, i);
                     File staged = new File(batchDir, "artifact_" + i + ".bin");
-                    downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
+                    long bytes = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
                     stagedFiles.add(staged);
+                    stagedSizes.add(bytes);
                     baseNames.add(baseName);
                 }
                 try {
                     for (int i = 0; i < stagedFiles.size(); i++) {
                         checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded files");
-                        File staged = stagedFiles.get(i);
-                        try (InputStream in = new BufferedInputStream(new FileInputStream(staged))) {
-                            SavedFile published = saveStreamToDir(
-                                    saveDir, baseNames.get(i), in, staged.length(), deadlineNanos, cancelled);
-                            partialSaved.add(published);
-                        }
+                        SavedFile published = publishStagedFileToDir(
+                                saveDir, baseNames.get(i), stagedFiles.get(i), stagedSizes.get(i), deadlineNanos, cancelled);
+                        partialSaved.add(published);
                     }
                     return toSavedJsonArray(partialSaved);
                 } catch (Exception publishFailed) {
-                    List<String> unrolled = rollbackProvablyOwnedFiles(partialSaved);
-                    if (!unrolled.isEmpty() && publishFailed instanceof Failure) {
+                    if (!partialSaved.isEmpty() && publishFailed instanceof Failure) {
+                        List<String> publishedPaths = new ArrayList<>(partialSaved.size());
+                        for (SavedFile sf : partialSaved) publishedPaths.add(sf.displayPath);
                         Failure f = (Failure) publishFailed;
                         throw new Failure(
                                 f.code,
-                                f.getMessage() + " (already published: " + String.join(", ", unrolled) + ")");
+                                f.getMessage() + " (already published: " + String.join(", ", publishedPaths) + ")");
                     }
                     throw publishFailed;
                 }
-            } finally {
-                deleteTreeQuietly(batchDir);
             }
+            for (int i = 0; i < specs.size(); i++) {
+                checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
+                DownloadSpec spec = specs.get(i);
+                String baseName = sanitizeFilename(spec.name, spec.url, i);
+                File staged = new File(batchDir, "artifact_" + i + ".bin");
+                try {
+                    long bytes = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
+                    SavedFile file = publishStagedFileToDir(saveDir, baseName, staged, bytes, deadlineNanos, cancelled);
+                    partialSaved.add(file);
+                } finally {
+                    staged.delete();
+                }
+            }
+            return toSavedJsonArray(partialSaved);
+        } finally {
+            deleteTreeQuietly(batchDir);
         }
-        for (int i = 0; i < specs.size(); i++) {
-            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-            DownloadSpec spec = specs.get(i);
-            String baseName = sanitizeFilename(spec.name, spec.url, i);
-            SavedFile file = downloadExternalUrl(spec.url, saveDir, baseName, deadlineNanos, cancelled);
-            partialSaved.add(file);
-        }
-        return toSavedJsonArray(partialSaved);
     }
 
-    private void downloadExternalUrlToFile(
+    private static long stageStreamToFile(
+            InputStream input,
+            File destFile,
+            long expectedBytes,
+            long deadlineNanos,
+            BooleanSupplier cancelled) throws Exception {
+        if (input == null) throw new Failure("DOWNLOAD_FAILED", "Empty response stream");
+        createFile0600(destFile);
+        long total;
+        try (SeekableByteChannel ch = FileChannel.open(destFile.toPath(), StandardOpenOption.WRITE)) {
+            total = copyBoundedToChannel(input, ch, MAX_DOWNLOAD_FILE_BYTES, deadlineNanos, cancelled);
+        }
+        if (total == 0) throw new Failure("DOWNLOAD_FAILED", "Downloaded artifact was empty");
+        if (expectedBytes >= 0 && total != expectedBytes) {
+            throw new Failure(
+                    "DOWNLOAD_FAILED",
+                    "Downloaded artifact was truncated (" + total + " of " + expectedBytes + " bytes)");
+        }
+        return total;
+    }
+
+    private long downloadExternalUrlToFile(
             String initialUrl,
             File destFile,
             long deadlineNanos,
@@ -1787,75 +1956,7 @@ final class TakuServices {
                 if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
                     throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
                 }
-                createFile0600(destFile);
-                long total;
-                try (SeekableByteChannel ch = FileChannel.open(destFile.toPath(), StandardOpenOption.WRITE)) {
-                    total = copyBoundedToChannel(conn.getInputStream(), ch, MAX_DOWNLOAD_FILE_BYTES, deadlineNanos, cancelled);
-                }
-                if (total == 0) throw new Failure("DOWNLOAD_FAILED", "Downloaded artifact was empty");
-                if (expectedBytes >= 0 && total != expectedBytes) {
-                    throw new Failure(
-                            "DOWNLOAD_FAILED",
-                            "Downloaded artifact was truncated (" + total + " of " + expectedBytes + " bytes)");
-                }
-                return;
-            } catch (SocketTimeoutException timeout) {
-                throw new Failure("TIMEOUT", "Artifact download timed out");
-            } catch (Failure failure) {
-                if (deadlineExpired.get() && !"TURN_NOT_ACTIVE".equals(failure.code)) {
-                    throw new Failure("TIMEOUT", "Artifact download timed out");
-                }
-                throw failure;
-            } catch (IOException io) {
-                if (deadlineExpired.get()) {
-                    throw new Failure("TIMEOUT", "Artifact download timed out");
-                }
-                throw io;
-            } finally {
-                abortTask.cancel(false);
-                conn.disconnect();
-            }
-        }
-        throw new Failure("DOWNLOAD_FAILED", "Too many redirects downloading artifact");
-    }
-
-    private SavedFile downloadExternalUrl(
-            String initialUrl,
-            ResolvedPath saveDir,
-            String baseName,
-            long deadlineNanos,
-            BooleanSupplier cancelled) throws Exception {
-        String current = initialUrl;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-            ValidatedTarget target = validateExternalDownloadUri(current, deadlineNanos, cancelled);
-            int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-            HttpURLConnection conn = downloadConnector.open(target.uri, target.addresses);
-            conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
-            conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
-            conn.setInstanceFollowRedirects(false);
-            AtomicBoolean deadlineExpired = new AtomicBoolean(false);
-            ScheduledFuture<?> abortTask = armDeadlineAbort(conn, deadlineNanos, deadlineExpired);
-            try {
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", "taku-os-service/1");
-                int status = conn.getResponseCode();
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    String location = conn.getHeaderField("Location");
-                    if (location == null || location.isEmpty() || hop == MAX_REDIRECTS) {
-                        throw new Failure("DOWNLOAD_FAILED", "Artifact redirect failed");
-                    }
-                    current = target.uri.resolve(location).toString();
-                    continue;
-                }
-                if (status < 200 || status >= 300) {
-                    throw new Failure("DOWNLOAD_FAILED", "Artifact download returned HTTP " + status);
-                }
-                long expectedBytes = expectedIdentityLength(conn);
-                if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
-                    throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
-                }
-                return saveStreamToDir(saveDir, baseName, conn.getInputStream(), expectedBytes, deadlineNanos, cancelled);
+                return stageStreamToFile(conn.getInputStream(), destFile, expectedBytes, deadlineNanos, cancelled);
             } catch (SocketTimeoutException timeout) {
                 throw new Failure("TIMEOUT", "Artifact download timed out");
             } catch (Failure failure) {
@@ -2350,14 +2451,18 @@ final class TakuServices {
         return conn.getContentLengthLong();
     }
 
-    private SavedFile saveStreamToDir(
+    /**
+     * Publishes a completed broker-staged file into shared {@code saveDir} via
+     * {@code CREATE_NEW | WRITE | NOFOLLOW_LINKS}, creating zero temporary files and performing
+     * zero {@code unlink}/{@code delete} calls inside {@code saveDir}.
+     */
+    private SavedFile publishStagedFileToDir(
             ResolvedPath saveDir,
             String baseName,
-            InputStream input,
+            File stagedFile,
             long expectedBytes,
             long deadlineNanos,
             BooleanSupplier cancelled) throws Exception {
-        if (input == null) throw new Failure("DOWNLOAD_FAILED", "Empty response stream");
         Path root = saveDir.root.canonicalRoot();
         boolean anchored = saveDir.root.anchorDir != null && Files.isDirectory(saveDir.root.anchorDir);
         Path openBase = anchored ? saveDir.root.anchorDir : root;
@@ -2374,7 +2479,7 @@ final class TakuServices {
                 if (expectedOpenBaseKey != null && !expectedOpenBaseKey.equals(openedBaseKey)) {
                     throw new Failure("PATH_NOT_ALLOWED", "Allowed root directory identity changed");
                 }
-                return saveIntoSecureDir(
+                return publishIntoSecureDir(
                         sds,
                         openBase,
                         openedBaseKey,
@@ -2383,7 +2488,7 @@ final class TakuServices {
                         rootBoundaryIndex,
                         saveDir.root.pinnedFileKey,
                         baseName,
-                        input,
+                        stagedFile,
                         expectedBytes,
                         deadlineNanos,
                         cancelled);
@@ -2399,7 +2504,7 @@ final class TakuServices {
             throw new Failure("STORAGE_ERROR", "Cannot write into saveDir: " + safeMessage(io));
         }
 
-        // Host JVM (macOS) fallback with root identity check, NOFOLLOW_LINKS walk & atomic publish.
+        // Host JVM (macOS) fallback: pinned root + NOFOLLOW_LINKS walk + CREATE_NEW publish (no unlinks).
         saveDir.root.verifyRootIdentity(root);
         Path current = root;
         Object currentKey = fileKeyNoFollow(current);
@@ -2422,34 +2527,14 @@ final class TakuServices {
             current = next;
             currentKey = fileKeyNoFollow(current);
         }
-        Path partName = Paths.get("." + baseName + ".part-" + UUID.randomUUID());
-        Path partPath = current.resolve(partName);
-        Set<OpenOption> createOpts = new HashSet<>(Arrays.asList(
-                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS));
-        long total = 0;
-        try {
-            try (SeekableByteChannel partCh = FileChannel.open(partPath, createOpts)) {
-                total = copyBoundedToChannel(input, partCh, MAX_DOWNLOAD_FILE_BYTES, deadlineNanos, cancelled);
-            }
-            if (total == 0) throw new Failure("DOWNLOAD_FAILED", "Downloaded artifact was empty");
-            if (expectedBytes >= 0 && total != expectedBytes) {
-                throw new Failure(
-                        "DOWNLOAD_FAILED",
-                        "Downloaded artifact was truncated (" + total + " of " + expectedBytes + " bytes)");
-            }
-            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded file");
-            saveDir.root.verifyRootIdentity(root);
-            verifyDirIdentity(current, currentKey);
-            if (!current.toRealPath().startsWith(root)) {
-                throw new Failure("PATH_NOT_ALLOWED", "saveDir changed during download");
-            }
-            return publishAtomicallyFallback(current, currentKey, partPath, baseName, total, deadlineNanos, cancelled);
-        } finally {
-            try {
-                Files.deleteIfExists(partPath);
-            } catch (IOException ignored) {
-            }
+        checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded file");
+        saveDir.root.verifyRootIdentity(root);
+        verifyDirIdentity(current, currentKey);
+        Path realDir = current.toRealPath();
+        if (!realDir.startsWith(root)) {
+            throw new Failure("PATH_NOT_ALLOWED", "saveDir changed before publish");
         }
+        return publishFallback(current, realDir, currentKey, stagedFile, baseName, expectedBytes, deadlineNanos, cancelled);
     }
 
     private static SecureDirectoryStream<Path> openOrCreateChildSecureDir(
@@ -2470,7 +2555,7 @@ final class TakuServices {
         }
     }
 
-    private SavedFile saveIntoSecureDir(
+    private SavedFile publishIntoSecureDir(
             SecureDirectoryStream<Path> dir,
             Path currentPath,
             Object currentKey,
@@ -2479,7 +2564,7 @@ final class TakuServices {
             int rootBoundaryIndex,
             Object expectedRootKey,
             String baseName,
-            InputStream input,
+            File stagedFile,
             long expectedBytes,
             long deadlineNanos,
             BooleanSupplier cancelled) throws Exception {
@@ -2491,149 +2576,96 @@ final class TakuServices {
                 if (index == rootBoundaryIndex && expectedRootKey != null && !expectedRootKey.equals(childKey)) {
                     throw new Failure("PATH_NOT_ALLOWED", "Allowed root directory identity changed");
                 }
-                return saveIntoSecureDir(
+                return publishIntoSecureDir(
                         child, nextPath, childKey, segments, index + 1, rootBoundaryIndex, expectedRootKey,
-                        baseName, input, expectedBytes, deadlineNanos, cancelled);
+                        baseName, stagedFile, expectedBytes, deadlineNanos, cancelled);
             }
         }
-        Path partName = Paths.get("." + baseName + ".part-" + UUID.randomUUID());
         Set<OpenOption> createOpts = new HashSet<>(Arrays.asList(
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS));
         Set<OpenOption> readOpts = new HashSet<>(Arrays.asList(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
-        long total = 0;
-        try {
-            try (SeekableByteChannel partCh = dir.newByteChannel(partName, createOpts)) {
-                total = copyBoundedToChannel(input, partCh, MAX_DOWNLOAD_FILE_BYTES, deadlineNanos, cancelled);
-            }
-            if (total == 0) throw new Failure("DOWNLOAD_FAILED", "Downloaded artifact was empty");
-            if (expectedBytes >= 0 && total != expectedBytes) {
-                throw new Failure(
-                        "DOWNLOAD_FAILED",
-                        "Downloaded artifact was truncated (" + total + " of " + expectedBytes + " bytes)");
-            }
+        for (int attempt = 0; attempt < 10_000; attempt++) {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded file");
-            Object partKey = dir.getFileAttributeView(partName, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
-                    .readAttributes().fileKey();
-
-            // Try kernel-atomic hard-link publish first (never overwrites existing, zero partial visibility).
-            Path partAbs = currentPath.resolve(partName);
-            boolean hardLinkSupported = true;
-            for (int attempt = 0; attempt < 10_000; attempt++) {
-                checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded file");
-                String candidateName = candidateWithSuffix(baseName, attempt);
-                Path candidateRel = Paths.get(candidateName);
-                Path candidateAbs = currentPath.resolve(candidateRel);
-                if (hardLinkSupported) {
-                    try {
-                        verifyDirIdentity(currentPath, currentKey);
-                        Files.createLink(candidateAbs, partAbs);
-                        verifyDirIdentity(currentPath, currentKey);
-                        Object linkedKey = dir.getFileAttributeView(candidateRel, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
-                                .readAttributes().fileKey();
-                        if (partKey != null && !partKey.equals(linkedKey)) {
-                            throw new Failure("PATH_NOT_ALLOWED", "Target directory changed during publish");
-                        }
-                        Object provableKey = (partKey != null && partKey.equals(linkedKey)) ? partKey : null;
-                        return new SavedFile(candidateName, candidateAbs.toString(), total, candidateAbs, provableKey);
-                    } catch (FileAlreadyExistsException collision) {
-                        continue;
-                    } catch (UnsupportedOperationException | SecurityException | IOException linkUnsupported) {
-                        if (linkUnsupported instanceof Failure) throw linkUnsupported;
-                        verifyDirIdentity(currentPath, currentKey);
-                        hardLinkSupported = false;
-                    }
-                }
-                // FUSE/FAT32 fallback where hard links are unsupported: CREATE_NEW + strict failure cleanup.
-                SeekableByteChannel createdOut;
-                try {
-                    createdOut = dir.newByteChannel(candidateRel, createOpts);
-                } catch (FileAlreadyExistsException collision) {
-                    continue;
-                }
-                boolean published = false;
-                try {
-                    try (SeekableByteChannel outCh = createdOut;
-                            SeekableByteChannel inCh = dir.newByteChannel(partName, readOpts)) {
-                        copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
-                    }
-                    // Cannot fstat(fd) on FileChannel after fallback copy; do not assume rollback ownership.
-                    SavedFile result = new SavedFile(candidateName, candidateAbs.toString(), total, candidateAbs, null);
-                    published = true;
-                    return result;
-                } finally {
-                    if (!published) {
-                        try {
-                            dir.deleteFile(candidateRel);
-                        } catch (IOException ignored) {
-                        }
-                    }
-                }
-            }
-            throw new Failure("STORAGE_ERROR", "Too many existing files with name " + baseName);
-        } finally {
+            String candidateName = candidateWithSuffix(baseName, attempt);
+            Path candidateRel = Paths.get(candidateName);
+            Path candidateAbs = currentPath.resolve(candidateRel);
+            SeekableByteChannel createdOut;
             try {
-                dir.deleteFile(partName);
-            } catch (IOException ignored) {
+                createdOut = dir.newByteChannel(candidateRel, createOpts);
+            } catch (FileAlreadyExistsException collision) {
+                continue;
+            }
+            try (SeekableByteChannel outCh = createdOut;
+                    SeekableByteChannel inCh = FileChannel.open(stagedFile.toPath(), readOpts)) {
+                long written = copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
+                if (written != expectedBytes) {
+                    throw new Failure(
+                            "STORAGE_ERROR",
+                            "Published file size mismatch (" + written + " of " + expectedBytes
+                                    + " bytes; incomplete file at " + candidateAbs + ")");
+                }
+                return new SavedFile(candidateName, candidateAbs.toString(), written);
+            } catch (Failure f) {
+                if (f.getMessage() != null && f.getMessage().contains(candidateAbs.toString())) {
+                    throw f;
+                }
+                throw new Failure(
+                        f.code,
+                        f.getMessage() + " (incomplete file may remain at " + candidateAbs + ")");
+            } catch (IOException io) {
+                throw new Failure(
+                        "STORAGE_ERROR",
+                        "Failed writing published file " + candidateAbs + ": " + safeMessage(io));
             }
         }
+        throw new Failure("STORAGE_ERROR", "Too many existing files with name " + baseName);
     }
 
-    private static SavedFile publishAtomicallyFallback(
+    private static SavedFile publishFallback(
             Path dir,
+            Path realDir,
             Object dirKey,
-            Path partPath,
+            File stagedFile,
             String baseName,
-            long total,
+            long expectedBytes,
             long deadlineNanos,
             BooleanSupplier cancelled) throws Exception {
         Set<OpenOption> createOpts = new HashSet<>(Arrays.asList(
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS));
         Set<OpenOption> readOpts = new HashSet<>(Arrays.asList(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
-        boolean hardLinkSupported = true;
         for (int attempt = 0; attempt < 10_000; attempt++) {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded file");
+            verifyDirIdentity(dir, dirKey);
             String candidateName = candidateWithSuffix(baseName, attempt);
             Path candidatePath = dir.resolve(candidateName);
-            if (hardLinkSupported) {
-                try {
-                    verifyDirIdentity(dir, dirKey);
-                    Object partKey = Files.readAttributes(partPath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
-                    Files.createLink(candidatePath, partPath);
-                    verifyDirIdentity(dir, dirKey);
-                    Object linkedKey = Files.readAttributes(candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
-                    Object provableKey = (partKey != null && partKey.equals(linkedKey)) ? partKey : null;
-                    return new SavedFile(candidateName, candidatePath.toRealPath().toString(), total, candidatePath, provableKey);
-                } catch (FileAlreadyExistsException collision) {
-                    continue;
-                } catch (UnsupportedOperationException | SecurityException | IOException linkUnsupported) {
-                    if (linkUnsupported instanceof Failure) throw linkUnsupported;
-                    verifyDirIdentity(dir, dirKey);
-                    hardLinkSupported = false;
-                }
-            }
+            Path candidateDisplay = realDir.resolve(candidateName);
             SeekableByteChannel createdOut;
             try {
                 createdOut = FileChannel.open(candidatePath, createOpts);
             } catch (FileAlreadyExistsException collision) {
                 continue;
             }
-            boolean published = false;
-            try {
-                try (SeekableByteChannel outCh = createdOut;
-                        SeekableByteChannel inCh = FileChannel.open(partPath, readOpts)) {
-                    copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
+            try (SeekableByteChannel outCh = createdOut;
+                    SeekableByteChannel inCh = FileChannel.open(stagedFile.toPath(), readOpts)) {
+                long written = copyChannelToChannel(inCh, outCh, deadlineNanos, cancelled);
+                if (written != expectedBytes) {
+                    throw new Failure(
+                            "STORAGE_ERROR",
+                            "Published file size mismatch (" + written + " of " + expectedBytes
+                                    + " bytes; incomplete file at " + candidateDisplay + ")");
                 }
-                String realDisplay = candidatePath.toRealPath().toString();
-                SavedFile result = new SavedFile(candidateName, realDisplay, total, candidatePath, null);
-                published = true;
-                return result;
-            } finally {
-                if (!published) {
-                    try {
-                        Files.deleteIfExists(candidatePath);
-                    } catch (IOException ignored) {
-                    }
+                return new SavedFile(candidateName, candidateDisplay.toString(), written);
+            } catch (Failure f) {
+                if (f.getMessage() != null && f.getMessage().contains(candidateDisplay.toString())) {
+                    throw f;
                 }
+                throw new Failure(
+                        f.code,
+                        f.getMessage() + " (incomplete file may remain at " + candidateDisplay + ")");
+            } catch (IOException io) {
+                throw new Failure(
+                        "STORAGE_ERROR",
+                        "Failed writing published file " + candidateDisplay + ": " + safeMessage(io));
             }
         }
         throw new Failure("STORAGE_ERROR", "Too many existing files with name " + baseName);
@@ -2684,7 +2716,7 @@ final class TakuServices {
         return total;
     }
 
-    private static void copyChannelToChannel(
+    private static long copyChannelToChannel(
             SeekableByteChannel in,
             SeekableByteChannel out,
             long deadlineNanos,
@@ -2692,12 +2724,15 @@ final class TakuServices {
         byte[] buf = new byte[8192];
         InputStream src = Channels.newInputStream(in);
         OutputStream dst = Channels.newOutputStream(out);
+        long total = 0;
         int n;
         while ((n = src.read(buf)) != -1) {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded file");
             dst.write(buf, 0, n);
+            total += n;
         }
         dst.flush();
+        return total;
     }
 
     private ResolvedPath parseUnderRoot(String rawPath, boolean requireFileSegment) throws Failure {
@@ -2780,7 +2815,11 @@ final class TakuServices {
             if (Files.isSymbolicLink(stagingRoot.toPath()) || !stagingRoot.isDirectory()) {
                 throw new Failure("STORAGE_ERROR", "Broker upload staging root is invalid");
             }
-            setPosixPermissionsAtomic(stagingRoot.toPath(), DIR_0700);
+            try {
+                setPosixPermissionsAtomic(stagingRoot.toPath(), DIR_0700, true);
+            } catch (IOException io) {
+                throw new Failure("STORAGE_ERROR", "Cannot secure broker upload staging directory: " + safeMessage(io));
+            }
             stagingRootReady = true;
         }
     }
@@ -2794,10 +2833,10 @@ final class TakuServices {
             } catch (UnsupportedOperationException nonPosix) {
                 Files.createDirectory(dirPath);
             }
-            setPosixPermissionsAtomic(dirPath, DIR_0700);
+            setPosixPermissionsAtomic(dirPath, DIR_0700, true);
             return dirPath.toFile();
         } catch (IOException io) {
-            throw new Failure("STORAGE_ERROR", "Cannot create upload staging directory");
+            throw new Failure("STORAGE_ERROR", "Cannot create upload staging directory: " + safeMessage(io));
         }
     }
 
@@ -2808,13 +2847,19 @@ final class TakuServices {
         } catch (UnsupportedOperationException nonPosix) {
             Files.createFile(path);
         }
-        setPosixPermissionsAtomic(path, FILE_0600);
+        setPosixPermissionsAtomic(path, FILE_0600, true);
     }
 
-    private static void setPosixPermissionsAtomic(Path path, Set<PosixFilePermission> perms) {
+    private static void setPosixPermissionsAtomic(
+            Path path, Set<PosixFilePermission> perms, boolean required) throws IOException {
         try {
             Files.setPosixFilePermissions(path, perms);
-        } catch (UnsupportedOperationException | IOException ignored) {
+        } catch (UnsupportedOperationException nonPosix) {
+            if (required && isLinuxOrAndroid()) {
+                throw new IOException("POSIX permissions unsupported on staging filesystem", nonPosix);
+            }
+        } catch (IOException io) {
+            if (required) throw io;
         }
     }
 
@@ -2841,6 +2886,11 @@ final class TakuServices {
 
     private static boolean isAndroidRuntime() {
         return "Dalvik".equalsIgnoreCase(System.getProperty("java.vm.name", ""));
+    }
+
+    private static boolean isLinuxOrAndroid() {
+        return isAndroidRuntime()
+                || System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux");
     }
 
     private static Map<String, String> parseStringMap(Object raw, String name, int maxEntries, int maxTotalChars)
@@ -3094,6 +3144,14 @@ final class TakuServices {
         return trimmed;
     }
 
+    private static boolean isJsonContentType(String contentType) {
+        if (contentType == null) return false;
+        String lower = contentType.toLowerCase(Locale.ROOT);
+        int semi = lower.indexOf(';');
+        if (semi >= 0) lower = lower.substring(0, semi).trim();
+        return "application/json".equals(lower) || lower.endsWith("+json");
+    }
+
     private static boolean isBinaryContentType(String contentType) {
         if (contentType == null) return false;
         String lower = contentType.toLowerCase(Locale.ROOT);
@@ -3327,15 +3385,11 @@ final class TakuServices {
         final String name;
         final String displayPath;
         final long bytes;
-        final Path publishedPath;
-        final Object publishedFileKey;
 
-        SavedFile(String name, String displayPath, long bytes, Path publishedPath, Object publishedFileKey) {
+        SavedFile(String name, String displayPath, long bytes) {
             this.name = name;
             this.displayPath = displayPath;
             this.bytes = bytes;
-            this.publishedPath = publishedPath;
-            this.publishedFileKey = publishedFileKey;
         }
     }
 }
