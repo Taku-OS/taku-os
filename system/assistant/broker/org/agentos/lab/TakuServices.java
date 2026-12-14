@@ -22,6 +22,8 @@ import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
@@ -145,6 +147,8 @@ final class TakuServices {
     static final class Failure extends IOException {
         final String code;
         int status;
+        JSONArray saved;
+        JSONArray incomplete;
 
         Failure(String code, String message) {
             super(message);
@@ -394,6 +398,7 @@ final class TakuServices {
     private volatile boolean stagingRootReady;
     volatile DirectorySyncer directorySyncer = TakuServices::syncDirectoryDefault;
     volatile Runnable testAfterPublishCopyHook;
+    volatile Runnable testBeforeDigestFinalizeHook;
 
     private static volatile TakuServices shared;
 
@@ -498,14 +503,14 @@ final class TakuServices {
     /** Validates endpoint identity and side-effect flags without reading files or fetching tokens. */
     static CallIntent inspectIntent(JSONObject input) throws Failure {
         if (input == null) throw new Failure("INVALID_ARGUMENT", "Input object required");
-        String service = requireServiceId(input.optString("service", ""));
-        String method = input.optString("method", "POST").trim().toUpperCase(Locale.ROOT);
+        String service = requireServiceId(optStringStrict(input, "service", ""));
+        String method = optStringStrict(input, "method", "POST").trim().toUpperCase(Locale.ROOT);
         if (!"POST".equals(method) && !"GET".equals(method)) {
             throw new Failure("INVALID_ARGUMENT", "method must be GET or POST");
         }
-        String path = requireServicePath(service, input.optString("path", ""));
+        String path = requireServicePath(service, optStringStrict(input, "path", ""));
         boolean free = isFreeEndpoint(service, method, path);
-        boolean writesDisk = !input.optString("saveDir", "").trim().isEmpty();
+        boolean writesDisk = !optStringStrict(input, "saveDir", "").trim().isEmpty();
         boolean uploadsFiles = hasFiles(input.opt("files"));
         return new CallIntent(service, method, path, free, writesDisk, uploadsFiles);
     }
@@ -516,20 +521,20 @@ final class TakuServices {
 
     JSONObject control(JSONObject input, BooleanSupplier cancelled) throws Exception {
         if (input == null) throw new Failure("INVALID_ARGUMENT", "Input object required");
-        String action = input.optString("action").trim();
+        String action = optStringStrict(input, "action", "").trim();
         switch (action) {
             case "catalog":
-                return catalog(input.optString("query", ""), input.optInt("limit", 25));
+                return catalog(optStringStrict(input, "query", ""), input.optInt("limit", 25));
             case "docs":
-                return docs(input.optString("service", ""));
+                return docs(optStringStrict(input, "service", ""));
             case "receipts":
-                return listReceipts(input.optString("requestId", ""));
+                return listReceipts(optStringStrict(input, "requestId", ""));
             case "call":
                 return executeCall(
                         input,
                         input.optBoolean("confirmed", false),
-                        input.optString("pin", ""),
-                        input.optString("stageId", ""),
+                        optStringStrict(input, "pin", ""),
+                        optStringStrict(input, "stageId", ""),
                         cancelled);
             default:
                 throw new Failure("UNSUPPORTED_SERVICE_ACTION", "Unknown takuService action: " + action);
@@ -557,13 +562,13 @@ final class TakuServices {
             long deadlineMs,
             BooleanSupplier cancelled) throws Exception {
         checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out preparing service request");
-        String service = requireServiceId(input.optString("service", ""));
-        String method = input.optString("method", "POST").trim().toUpperCase(Locale.ROOT);
+        String service = requireServiceId(optStringStrict(input, "service", ""));
+        String method = optStringStrict(input, "method", "POST").trim().toUpperCase(Locale.ROOT);
         if (!"POST".equals(method) && !"GET".equals(method)) {
             throw new Failure("INVALID_ARGUMENT", "method must be GET or POST");
         }
-        String path = requireServicePath(service, input.optString("path", ""));
-        if (input.has("saveTo") && !input.isNull("saveTo") && !input.optString("saveTo", "").isBlank()) {
+        String path = requireServicePath(service, optStringStrict(input, "path", ""));
+        if (input.has("saveTo") && !input.isNull("saveTo") && !optStringStrict(input, "saveTo", "").isBlank()) {
             throw new Failure("UNSUPPORTED_PARAMETER", "Use saveDir instead of saveTo");
         }
 
@@ -585,10 +590,10 @@ final class TakuServices {
         }
 
         Map<String, String> fields = parseStringMap(input.opt("fields"), "fields", 64, 16_384);
-        String rawSaveDir = input.optString("saveDir", "").trim();
+        String rawSaveDir = optStringStrict(input, "saveDir", "").trim();
         ResolvedPath saveDir = rawSaveDir.isEmpty() ? null : parseUnderRoot(rawSaveDir, false);
 
-        String explicitRequestId = input.optString("requestId", "").trim();
+        String explicitRequestId = optStringStrict(input, "requestId", "").trim();
         String requestId;
         if (explicitRequestId.isEmpty()) {
             requestId = "taku-os-" + UUID.randomUUID();
@@ -602,7 +607,7 @@ final class TakuServices {
         boolean free = isFreeEndpoint(service, method, path);
         if (free) {
             jsonBody = validateFreeEndpointContract(service, path, query, jsonBody, fields, input.opt("files"), saveDir);
-        } else if (jsonBody != null && parseStrictJsonValue(jsonBody) == null) {
+        } else if (jsonBody != null && parseStrictJsonContainer(jsonBody) == null) {
             throw new Failure("INVALID_ARGUMENT", "Malformed JSON body");
         }
 
@@ -613,7 +618,7 @@ final class TakuServices {
             throw new Failure("INVALID_ARGUMENT", "body cannot be combined with multipart fields or files");
         }
 
-        String existingStageId = input.optString("stageId", "").trim();
+        String existingStageId = optStringStrict(input, "stageId", "").trim();
         List<UploadFile> files;
         String stageId = "";
         File ownedStageDir = null;
@@ -759,7 +764,7 @@ final class TakuServices {
         if (jsonBody == null) {
             throw new Failure("INVALID_ARGUMENT", "Free endpoint /service/" + service + path + " requires a JSON object body");
         }
-        Object strict = parseStrictJsonValue(jsonBody);
+        Object strict = parseStrictJsonContainer(jsonBody);
         if (!(strict instanceof JSONObject)) {
             throw new Failure("INVALID_ARGUMENT", "Malformed JSON body");
         }
@@ -1635,10 +1640,10 @@ final class TakuServices {
                             receiptSettled = true;
                             return ok;
                         } catch (Exception saveFailure) {
+                            JSONArray savedJson = toSavedJsonArray(partialSaved);
+                            JSONArray incompleteJson = toStringJsonArray(incompletePaths);
                             if (!call.free) {
                                 String detail = deadlineExpired.get() ? "request timed out" : saveFailure.getMessage();
-                                JSONArray savedJson = toSavedJsonArray(partialSaved);
-                                JSONArray incompleteJson = toStringJsonArray(incompletePaths);
                                 finishPaidReceipt(
                                         call, dispatchToken, ownsPrimaryReceipt, "save_failed", status,
                                         "PAID_SAVE_FAILED", savedJson, incompleteJson, capturedTaskUuid[0]);
@@ -1662,25 +1667,39 @@ final class TakuServices {
                                             .append('.');
                                 }
                                 msg.append(" Do not resubmit the paid request");
-                                throw new Failure("PAID_SAVE_FAILED", msg.toString());
+                                Failure outFail = new Failure("PAID_SAVE_FAILED", msg.toString());
+                                if (savedJson.length() > 0) outFail.saved = savedJson;
+                                if (incompleteJson.length() > 0) outFail.incomplete = incompleteJson;
+                                throw outFail;
                             }
                             String freePathsSuffix = buildFreePathSuffix(partialSaved, incompletePaths);
                             if (deadlineExpired.get()) {
-                                throw new Failure("TIMEOUT", "Taku service request timed out" + freePathsSuffix);
+                                Failure outFail = new Failure("TIMEOUT", "Taku service request timed out" + freePathsSuffix);
+                                if (savedJson.length() > 0) outFail.saved = savedJson;
+                                if (incompleteJson.length() > 0) outFail.incomplete = incompleteJson;
+                                throw outFail;
                             }
-                            if (!freePathsSuffix.isEmpty() && saveFailure instanceof Failure) {
+                            if (saveFailure instanceof Failure) {
                                 Failure f = (Failure) saveFailure;
-                                String fMsg = f.getMessage() == null ? f.code : f.getMessage();
-                                StringBuilder merged = new StringBuilder(fMsg);
-                                if (!partialSaved.isEmpty() && !fMsg.contains("already published:")) {
-                                    merged.append(buildAlreadyPublishedSuffix(partialSaved));
+                                Failure outFail;
+                                if (!freePathsSuffix.isEmpty()) {
+                                    String fMsg = f.getMessage() == null ? f.code : f.getMessage();
+                                    StringBuilder merged = new StringBuilder(fMsg);
+                                    if (!partialSaved.isEmpty() && !fMsg.contains("already published:")) {
+                                        merged.append(buildAlreadyPublishedSuffix(partialSaved));
+                                    }
+                                    if (!incompletePaths.isEmpty() && !fMsg.contains("incomplete file(s):")) {
+                                        merged.append(" (incomplete file(s): ")
+                                                .append(String.join(", ", incompletePaths))
+                                                .append(')');
+                                    }
+                                    outFail = new Failure(f.code, merged.toString());
+                                } else {
+                                    outFail = f;
                                 }
-                                if (!incompletePaths.isEmpty() && !fMsg.contains("incomplete file(s):")) {
-                                    merged.append(" (incomplete file(s): ")
-                                            .append(String.join(", ", incompletePaths))
-                                            .append(')');
-                                }
-                                throw new Failure(f.code, merged.toString());
+                                if (savedJson.length() > 0) outFail.saved = savedJson;
+                                if (incompleteJson.length() > 0) outFail.incomplete = incompleteJson;
+                                throw outFail;
                             }
                             throw saveFailure;
                         }
@@ -1750,10 +1769,12 @@ final class TakuServices {
                             && !"TURN_NOT_ACTIVE".equals(failure.code)
                             && !"TIMEOUT".equals(failure.code)) {
                         String msg = failure.getMessage();
-                        if (msg != null && (msg.contains("already published:") || msg.contains("incomplete file(s):"))) {
-                            throw new Failure("TIMEOUT", "Taku service request timed out: " + msg);
-                        }
-                        throw new Failure("TIMEOUT", "Taku service request timed out");
+                        Failure wrapped = (msg != null && (msg.contains("already published:") || msg.contains("incomplete file(s):")))
+                                ? new Failure("TIMEOUT", "Taku service request timed out: " + msg)
+                                : new Failure("TIMEOUT", "Taku service request timed out");
+                        wrapped.saved = failure.saved;
+                        wrapped.incomplete = failure.incomplete;
+                        throw wrapped;
                     }
                     throw failure;
                 } catch (UnknownHostException | ConnectException preSend) {
@@ -1852,12 +1873,29 @@ final class TakuServices {
             List<String> incompletePaths,
             String[] capturedTaskUuid) throws Exception {
         boolean artifactEndpoint = isArtifactDownloadEndpoint(call.service, call.method, call.path);
+        boolean isRodinEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/rodin".equals(call.path);
+        boolean isStatusEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/status".equals(call.path);
 
-        if (call.saveDir != null && !artifactEndpoint && isBinaryContentType(contentType)) {
-            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out before saving response");
-            if (status == 206 || status == 204 || conn.getHeaderField("Content-Range") != null) {
-                throw new Failure("DOWNLOAD_FAILED", "Unexpected partial content response (HTTP " + status + ")");
+        // Unsolicited HTTP 206 / Content-Range is always partial content and must never be accepted as complete.
+        if (status == 206 || conn.getHeaderField("Content-Range") != null) {
+            throw new Failure("UPSTREAM_ERROR", "Unexpected partial content response (HTTP " + status + ")");
+        }
+
+        if (isBinaryContentType(contentType)) {
+            if (artifactEndpoint || isRodinEndpoint || isStatusEndpoint) {
+                throw new Failure(
+                        "UPSTREAM_ERROR",
+                        "Expected JSON response from /service/" + call.service + call.path + ", got " + contentType);
             }
+            if (call.saveDir == null) {
+                throw new Failure(
+                        "UPSTREAM_ERROR",
+                        "Service returned binary response (" + contentType + "), which requires saveDir");
+            }
+            if (status == 204) {
+                throw new Failure("DOWNLOAD_FAILED", "Empty HTTP 204 binary response");
+            }
+            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out before saving response");
             long expectedBytes = expectedIdentityLength(conn);
             if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
                 throw new Failure("FILE_TOO_LARGE", "Response exceeds 128 MiB limit");
@@ -1890,20 +1928,22 @@ final class TakuServices {
                     "UPSTREAM_ERROR",
                     "Service response was truncated (" + body.bytes.length + " of " + expectedBodyBytes + " bytes)");
         }
-        String text = new String(body.bytes, StandardCharsets.UTF_8);
+        String strictUtf8 = decodeStrictUtf8OrNull(body.bytes);
+        boolean invalidUtf8 = strictUtf8 == null;
+        String text = invalidUtf8 ? new String(body.bytes, StandardCharsets.UTF_8) : strictUtf8;
         String trimmedText = text.trim();
-        Object strictJson = parseStrictJsonValue(text);
-        Object parsed = strictJson != null ? strictJson : parseJsonOrString(text);
-        if (strictJson instanceof JSONObject) {
-            String uuid = sanitizeReceiptUuid(((JSONObject) strictJson).opt("uuid"));
+        Object strictAny = invalidUtf8 ? null : parseStrictJsonAny(strictUtf8);
+        Object parsed = strictAny != null ? strictAny : parseJsonOrString(text);
+        if (strictAny instanceof JSONObject) {
+            String uuid = sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid"));
             if (!uuid.isEmpty()) capturedTaskUuid[0] = uuid;
         }
 
         if (artifactEndpoint) {
-            if (body.truncated || !(strictJson instanceof JSONObject)) {
+            if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Artifact download manifest was truncated or invalid");
             }
-            JSONObject manifest = (JSONObject) strictJson;
+            JSONObject manifest = (JSONObject) strictAny;
             if (!manifest.has("list") || !(manifest.opt("list") instanceof JSONArray)) {
                 throw new Failure("UPSTREAM_ERROR", "Artifact download manifest is missing a valid 'list' array");
             }
@@ -1939,28 +1979,28 @@ final class TakuServices {
                     .put("saved", saved);
         }
 
-        if ("hyper3d".equals(call.service) && "POST".equals(call.method) && "/rodin".equals(call.path)) {
-            if (body.truncated || !(strictJson instanceof JSONObject)) {
+        if (isRodinEndpoint) {
+            if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin returned truncated or malformed JSON response");
             }
-            JSONObject rodin = (JSONObject) strictJson;
-            Object rawUuid = rodin.opt("uuid");
+            JSONObject rodin = (JSONObject) strictAny;
+            String validatedUuid = sanitizeReceiptUuid(rodin.opt("uuid"));
             JSONObject jobs = rodin.optJSONObject("jobs");
             Object rawSubKey = jobs == null ? null : jobs.opt("subscription_key");
-            if (!(rawUuid instanceof String) || ((String) rawUuid).trim().isEmpty()
-                    || !(rawSubKey instanceof String) || ((String) rawSubKey).trim().isEmpty()) {
+            String subKey = rawSubKey instanceof String ? ((String) rawSubKey).trim() : "";
+            if (validatedUuid.isEmpty() || !isValidCredentialToken(subKey, 256)) {
                 throw new Failure(
                         "UPSTREAM_ERROR",
-                        "Hyper3D /rodin response is missing required task credentials (uuid / jobs.subscription_key)");
+                        "Hyper3D /rodin response has invalid or missing task credentials (uuid / jobs.subscription_key)");
             }
-        } else if ("hyper3d".equals(call.service) && "POST".equals(call.method) && "/status".equals(call.path)) {
-            if (body.truncated || !(strictJson instanceof JSONObject)) {
+        } else if (isStatusEndpoint) {
+            if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /status returned truncated or malformed JSON response");
             }
-        } else if (!call.free && isJsonContentType(contentType) && (body.truncated || strictJson == null)) {
+        } else if (!call.free && isJsonContentType(contentType) && (body.truncated || strictAny == null)) {
             throw new Failure(
                     "UPSTREAM_ERROR",
-                    "Paid service returned truncated, empty, or malformed JSON response");
+                    "Paid service returned truncated, empty, invalid UTF-8, or malformed JSON response");
         }
 
         if (call.saveDir != null) {
@@ -1972,14 +2012,14 @@ final class TakuServices {
             boolean looksJson = isJsonContentType(contentType)
                     || trimmedText.startsWith("{")
                     || trimmedText.startsWith("[");
-            if (looksJson && strictJson == null) {
+            if (looksJson && strictAny == null) {
                 throw new Failure(
                         "UPSTREAM_ERROR",
-                        "Empty or malformed JSON response while saveDir was requested");
+                        "Empty, invalid UTF-8, or malformed JSON response while saveDir was requested");
             }
-            if (strictJson instanceof JSONObject) {
+            if (strictAny instanceof JSONObject) {
                 JSONArray saved = downloadGenericArtifactsFromJson(
-                        (JSONObject) strictJson, call.saveDir, call.free, deadlineNanos, cancelled,
+                        (JSONObject) strictAny, call.saveDir, call.free, deadlineNanos, cancelled,
                         partialSaved, incompletePaths);
                 if (saved.length() > 0) {
                     return new JSONObject()
@@ -2103,12 +2143,17 @@ final class TakuServices {
         }
 
         // Empty 'list'/'images' falls through to single-URL keys; malformed non-empty arrays do not.
+        // Check instanceof String explicitly because Android org.json.JSONObject.optString converts
+        // JSONObject.NULL to the literal string "null".
         if (specs.isEmpty() && malformedError == null) {
             for (String key : Arrays.asList("model_url", "file_url", "url")) {
-                String url = payload.optString(key, "").trim();
-                if (!url.isEmpty()) {
-                    specs.add(new DownloadSpec("", url));
-                    break;
+                Object raw = payload.opt(key);
+                if (raw instanceof String) {
+                    String url = ((String) raw).trim();
+                    if (!url.isEmpty()) {
+                        specs.add(new DownloadSpec("", url));
+                        break;
+                    }
                 }
             }
         }
@@ -2540,16 +2585,16 @@ final class TakuServices {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out staging upload files");
             JSONObject item = arr.optJSONObject(i);
             if (item == null) throw new Failure("INVALID_ARGUMENT", "Each file entry must be an object");
-            String field = item.optString("field", "images").trim();
+            String field = optStringStrict(item, "field", "images").trim();
             if (!FIELD_NAME.matcher(field).matches()) {
                 throw new Failure("INVALID_ARGUMENT", "Invalid upload field name");
             }
-            String rawPath = item.optString("path", "").trim();
+            String rawPath = optStringStrict(item, "path", "").trim();
             ResolvedPath resolved = parseUnderRoot(rawPath, true);
-            String filename = item.optString("filename", "").trim();
+            String filename = optStringStrict(item, "filename", "").trim();
             if (filename.isEmpty()) filename = resolved.segments.get(resolved.segments.size() - 1);
             filename = sanitizeFilename(filename, "", i);
-            String contentType = item.optString("contentType", "").trim();
+            String contentType = optStringStrict(item, "contentType", "").trim();
             if (contentType.isEmpty()) contentType = guessContentType(filename);
             if (contentType.indexOf('\r') >= 0 || contentType.indexOf('\n') >= 0) {
                 throw new Failure("INVALID_ARGUMENT", "Invalid contentType");
@@ -2942,6 +2987,10 @@ final class TakuServices {
                         candidateAbs, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!dirEntryAfter.isRegularFile() || dirEntryAfter.isSymbolicLink()
                         || !pathAttrsAfter.isRegularFile() || pathAttrsAfter.isSymbolicLink()
+                        || dirEntryAfter.size() != expected.bytes
+                        || pathAttrsAfter.size() != expected.bytes
+                        || !dirEntryBefore.lastModifiedTime().equals(dirEntryAfter.lastModifiedTime())
+                        || !dirEntryBefore.lastModifiedTime().equals(pathAttrsAfter.lastModifiedTime())
                         || (dirEntryBefore.fileKey() != null
                                 && (!dirEntryBefore.fileKey().equals(dirEntryAfter.fileKey())
                                         || !dirEntryBefore.fileKey().equals(pathAttrsAfter.fileKey())))) {
@@ -3026,6 +3075,8 @@ final class TakuServices {
                         candidatePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!dir.toRealPath().equals(realDir)
                         || !attrsAfter.isRegularFile() || attrsAfter.isSymbolicLink()
+                        || attrsAfter.size() != expected.bytes
+                        || !attrsBefore.lastModifiedTime().equals(attrsAfter.lastModifiedTime())
                         || (attrsBefore.fileKey() != null && !attrsBefore.fileKey().equals(attrsAfter.fileKey()))) {
                     throw new Failure("PATH_NOT_ALLOWED", "Target file changed during publish verification");
                 }
@@ -3042,7 +3093,7 @@ final class TakuServices {
         throw new Failure("STORAGE_ERROR", "Too many existing files with name " + baseName);
     }
 
-    private static void verifyPublishedDigest(
+    private void verifyPublishedDigest(
             SeekableByteChannel channel,
             StagedCopy expected,
             long deadlineNanos,
@@ -3060,7 +3111,11 @@ final class TakuServices {
             }
             md.update(buf, 0, n);
         }
-        if (total != expected.bytes || !expected.sha256.equals(toHex(md.digest()))) {
+        Runnable hook = testBeforeDigestFinalizeHook;
+        if (hook != null) hook.run();
+        if (channel.size() != expected.bytes
+                || total != expected.bytes
+                || !expected.sha256.equals(toHex(md.digest()))) {
             throw new Failure("PATH_NOT_ALLOWED", "Target file was replaced or modified during publish");
         }
     }
@@ -3557,14 +3612,49 @@ final class TakuServices {
         return true;
     }
 
+    private static String optStringStrict(JSONObject obj, String key, String fallback) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback;
+        Object raw = obj.opt(key);
+        return raw instanceof String ? (String) raw : fallback;
+    }
+
+    private static boolean isValidCredentialToken(String token, int maxChars) {
+        if (token == null || token.isEmpty() || token.length() > maxChars) return false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c < 0x20 || c == 0x7f) return false;
+        }
+        return true;
+    }
+
+    private static String decodeStrictUtf8OrNull(byte[] bytes) {
+        if (bytes == null) return "";
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException invalidUtf8) {
+            return null;
+        }
+    }
+
     private static Object scrubResponseValue(Object value) throws Exception {
         if (value instanceof String) return redactSignedUrls((String) value);
         if (value instanceof JSONObject) {
             JSONObject in = (JSONObject) value;
             JSONObject out = new JSONObject();
             for (Iterator<String> it = in.keys(); it.hasNext(); ) {
-                String k = it.next();
-                out.put(k, scrubResponseValue(in.get(k)));
+                String rawKey = it.next();
+                String cleanKey = redactSignedUrls(rawKey);
+                Object cleanVal = scrubResponseValue(in.get(rawKey));
+                if (out.has(cleanKey)) {
+                    int suffix = 2;
+                    while (out.has(cleanKey + "#" + suffix)) suffix++;
+                    cleanKey = cleanKey + "#" + suffix;
+                }
+                out.put(cleanKey, cleanVal);
             }
             return out;
         }
@@ -3579,7 +3669,7 @@ final class TakuServices {
         return value;
     }
 
-    private static boolean isOnlyJsonWhitespace(String s) {
+    static boolean isOnlyJsonWhitespace(String s) {
         if (s == null || s.isEmpty()) return true;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -3593,7 +3683,7 @@ final class TakuServices {
      * (rejecting embedded NULs, trailing tokens, comments, single-quoted strings, unquoted keys,
      * and trailing commas that Android's {@code org.json.JSONTokener} otherwise accepts).
      */
-    private static Object parseStrictJsonValue(String text) {
+    static Object parseStrictJsonContainer(String text) {
         if (text == null || !new StrictJsonValidator(text).isValidContainer()) {
             return null;
         }
@@ -3604,6 +3694,25 @@ final class TakuServices {
         } catch (Exception ignored) {
         }
         return null;
+    }
+
+    /**
+     * Strictly validates any RFC 8259 JSON value (object, array, string, number, boolean, or null)
+     * across the entire input string. Returns {@link JSONObject#NULL} for JSON {@code null}, or
+     * Java {@code null} if invalid.
+     */
+    private static Object parseStrictJsonAny(String text) {
+        if (text == null || !new StrictJsonValidator(text).isValidValue()) {
+            return null;
+        }
+        String trimmed = text.trim();
+        try {
+            if (trimmed.startsWith("{")) return new JSONObject(trimmed);
+            if (trimmed.startsWith("[")) return new JSONArray(trimmed);
+            return new JSONArray("[" + trimmed + "]").get(0);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static final class StrictJsonValidator {
@@ -3622,6 +3731,14 @@ final class TakuServices {
             if (pos >= len) return false;
             char c = s.charAt(pos);
             if (c != '{' && c != '[') return false;
+            if (!parseValue(0)) return false;
+            skipWs();
+            return pos == len;
+        }
+
+        boolean isValidValue() {
+            skipWs();
+            if (pos >= len) return false;
             if (!parseValue(0)) return false;
             skipWs();
             return pos == len;
@@ -3787,7 +3904,7 @@ final class TakuServices {
     private static Object parseJsonOrString(String text) {
         String trimmed = text.trim();
         if (trimmed.isEmpty()) return new JSONObject();
-        Object strict = parseStrictJsonValue(text);
+        Object strict = parseStrictJsonContainer(text);
         return strict != null ? strict : trimmed;
     }
 

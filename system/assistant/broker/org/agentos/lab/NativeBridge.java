@@ -284,7 +284,11 @@ final class NativeBridge {
     while(cause.getCause()!=null)cause=cause.getCause();
     if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
     if(cause instanceof Connectors.Failure connector)error.put("code",connector.code);
-    if(cause instanceof TakuServices.Failure serviceFailure)error.put("code",serviceFailure.code);
+    if(cause instanceof TakuServices.Failure serviceFailure){
+     error.put("code",serviceFailure.code);
+     if(serviceFailure.saved!=null&&serviceFailure.saved.length()>0)error.put("saved",serviceFailure.saved);
+     if(serviceFailure.incomplete!=null&&serviceFailure.incomplete.length()>0)error.put("incomplete",serviceFailure.incomplete);
+    }
     if(cause instanceof SecurityException && "PERMISSION_DENIED".equals(cause.getMessage()))error.put("code","PERMISSION_DENIED");
     if(cause instanceof IOException && "UI_CONFIRMATION_REQUIRED".equals(cause.getMessage()))error.put("code","UI_CONFIRMATION_REQUIRED");
     if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai

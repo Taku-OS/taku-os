@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -83,6 +84,9 @@ public final class TakuServicesTest {
         volatile boolean dropRodin;
         volatile boolean dropAudioMidStream;
         volatile boolean audioPartial206;
+        volatile boolean audioContentRange200;
+        volatile boolean rodinBinaryResponse;
+        volatile byte[] customRodinRawBytes;
         volatile String audioDispositionFilename;
         volatile byte[] customAudioBytes;
         volatile String customRodinRawBody;
@@ -283,6 +287,14 @@ public final class TakuServicesTest {
                             if (entered != null) entered.countDown();
                             if (release != null) release.await(10, TimeUnit.SECONDS);
                         }
+                        if (rodinBinaryResponse) {
+                            sendBytes(exchange, 200, "audio/mpeg", "NOT-RODIN-JSON".getBytes(StandardCharsets.UTF_8));
+                            return;
+                        }
+                        if (customRodinRawBytes != null) {
+                            sendBytes(exchange, rodinStatus, "application/json", customRodinRawBytes);
+                            return;
+                        }
                         if (customRodinRawBody != null) {
                             sendBytes(exchange, rodinStatus, "application/json",
                                     customRodinRawBody.getBytes(StandardCharsets.UTF_8));
@@ -379,6 +391,11 @@ public final class TakuServicesTest {
                             sendBytes(exchange, 206, "audio/mpeg", "0123456789".getBytes(StandardCharsets.UTF_8));
                             return;
                         }
+                        if (audioContentRange200) {
+                            exchange.getResponseHeaders().set("Content-Range", "bytes 0-9/100");
+                            sendBytes(exchange, 200, "audio/mpeg", "0123456789".getBytes(StandardCharsets.UTF_8));
+                            return;
+                        }
                         if (dropAudioMidStream) {
                             exchange.getResponseHeaders().set("Content-Type", "audio/mpeg");
                             exchange.sendResponseHeaders(200, 10000);
@@ -473,6 +490,33 @@ public final class TakuServicesTest {
                         sendJson(exchange, 200, new JSONObject()
                                 .put("url", "https://example.invalid/jane's.png?sig=APOSTROPHE999&exp=1")
                                 .put("note", "see 'https://example.invalid/jane's.png?sig=PROSE888'"));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/partial206-json")) {
+                        exchange.getResponseHeaders().set("Content-Range", "bytes 0-1/100");
+                        sendBytes(exchange, 206, "application/json", "{}".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/signed-keys")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("https://example.invalid/a?sig=KEYSECRET1", new JSONObject().put("status", "ok1"))
+                                .put("https://example.invalid/a?sig=KEYSECRET2", new JSONObject().put("status", "ok2")));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/null-model-url")) {
+                        sendJson(exchange, 200, new JSONObject()
+                                .put("list", new JSONArray())
+                                .put("images", new JSONArray())
+                                .put("model_url", JSONObject.NULL)
+                                .put("file_url", base() + "/cdn/model"));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/scalar-true")) {
+                        sendBytes(exchange, 200, "application/json", "true".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/scalar-null")) {
+                        sendBytes(exchange, 200, "application/json", "null".getBytes(StandardCharsets.UTF_8));
                         return;
                     }
                     sendJson(exchange, 404, new JSONObject().put("error", "not found"));
@@ -1055,29 +1099,33 @@ public final class TakuServicesTest {
                     && "REQUEST_CONFLICT".equals(afterCrashRetry.getString("lastDuplicateError")),
                     "409 retry after crash NEVER downgrades promoted outcome_unknown receipt to failed");
 
-            // Huge upstream uuid (>200 KiB) & signed-URL uuid are rejected by TASK_UUID so journal stays bounded & secret-free (R4 #6, R5 #6)
+            // Huge upstream uuid (>200 KiB) & signed-URL uuid fail Rodin credential validation & are omitted from receipts (R4 #6, R5 #6, R8 #2)
             gateway.hugeRodinUuid = true;
             JSONObject hugeUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-huge-uuid");
-            services.control(new JSONObject(hugeUuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(hugeUuidIn).pin));
+            expectFailure(() -> services.control(new JSONObject(hugeUuidIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(hugeUuidIn).pin)),
+                    "PAID_SAVE_FAILED", "oversized Rodin uuid fails credential validation with PAID_SAVE_FAILED");
             gateway.hugeRodinUuid = false;
             JSONObject hugeRec = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
                     stagingDir.toFile(), true, InetAddress::getAllByName, null)
                     .control(new JSONObject().put("action", "receipts").put("requestId", "req-huge-uuid"))
                     .getJSONArray("receipts").getJSONObject(0);
-            check(!hugeRec.has("taskUuid"),
-                    "oversized upstream taskUuid is omitted by strict TASK_UUID validation and journal survives restart");
+            check("save_failed".equals(hugeRec.getString("state")) && !hugeRec.has("taskUuid"),
+                    "oversized Rodin taskUuid records save_failed without taskUuid and journal survives restart");
 
             gateway.customRodinUuid = "https://cdn.example/job?sig=uuidSecret888&token=xyz";
             JSONObject urlUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-url-uuid");
-            services.control(new JSONObject(urlUuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(urlUuidIn).pin));
+            expectFailure(() -> services.control(new JSONObject(urlUuidIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(urlUuidIn).pin)),
+                    "PAID_SAVE_FAILED", "signed-URL Rodin uuid fails credential validation with PAID_SAVE_FAILED");
             gateway.customRodinUuid = null;
             JSONObject urlUuidList = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-url-uuid"));
             JSONObject urlUuidRec = urlUuidList.getJSONArray("receipts").getJSONObject(0);
-            check(!urlUuidRec.has("taskUuid") && !urlUuidList.toString().contains("uuidSecret888"),
-                    "signed-URL taskUuid is never stored or returned in receipts");
+            check("save_failed".equals(urlUuidRec.getString("state"))
+                    && !urlUuidRec.has("taskUuid")
+                    && !urlUuidList.toString().contains("uuidSecret888"),
+                    "signed-URL taskUuid records save_failed and is never stored or returned in receipts");
             String journalDiskText = Files.readString(stagingDir.getParent().resolve("service-receipts.json"));
             check(!journalDiskText.contains("uuidSecret888"),
                     "signed-URL taskUuid is never written to service-receipts.json");
@@ -1712,6 +1760,168 @@ public final class TakuServicesTest {
                     && freePubTimeout.getMessage().contains("preview.webp"),
                     "free /download timeout preserves both already-published and incomplete paths: "
                             + freePubTimeout.getMessage());
+            // R8 P3 #8: Structured saved/incomplete arrays are attached to Failure so truncation never loses them
+            check(freePubTimeout.saved != null && freePubTimeout.saved.length() == 1
+                    && freePubTimeout.saved.getJSONObject(0).getString("name").equals("base_basic_pbr.glb")
+                    && freePubTimeout.incomplete != null && freePubTimeout.incomplete.length() == 1
+                    && freePubTimeout.incomplete.getString(0).endsWith("preview.webp"),
+                    "free /download timeout attaches structured saved & incomplete arrays to Failure");
+
+            // R8 P2 #1: Partial content (HTTP 206 / Content-Range) and binary responses without saveDir fail closed
+            gateway.audioPartial206 = true;
+            JSONObject noDir206In = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("requestId", "req-audio-nodir-206");
+            expectFailure(() -> services.control(new JSONObject(noDir206In.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(noDir206In).pin)),
+                    "PAID_SAVE_FAILED", "HTTP 206 binary without saveDir returns PAID_SAVE_FAILED");
+            gateway.audioPartial206 = false;
+
+            gateway.audioContentRange200 = true;
+            JSONObject noDirCrIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("requestId", "req-audio-nodir-cr200");
+            expectFailure(() -> services.control(new JSONObject(noDirCrIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(noDirCrIn).pin)),
+                    "PAID_SAVE_FAILED", "HTTP 200 binary with Content-Range without saveDir returns PAID_SAVE_FAILED");
+            gateway.audioContentRange200 = false;
+
+            JSONObject noDirBinIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("requestId", "req-audio-nodir-bin");
+            expectFailure(() -> services.control(new JSONObject(noDirBinIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(noDirBinIn).pin)),
+                    "PAID_SAVE_FAILED", "complete binary response without saveDir fails instead of UTF-8 corruption");
+
+            JSONObject json206In = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/partial206-json")
+                    .put("requestId", "req-json-206");
+            expectFailure(() -> services.control(new JSONObject(json206In.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(json206In).pin)),
+                    "PAID_SAVE_FAILED", "HTTP 206 application/json without saveDir returns PAID_SAVE_FAILED");
+
+            // R8 P2 #2: Rodin enforces credential length/format & rejects binary response even when saveDir is set
+            gateway.customRodinRawBody = new JSONObject()
+                    .put("uuid", "a".repeat(257))
+                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
+            JSONObject rodin257UuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-uuid");
+            expectFailure(() -> services.control(new JSONObject(rodin257UuidIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(rodin257UuidIn).pin)),
+                    "PAID_SAVE_FAILED", "Rodin 257-char uuid fails with PAID_SAVE_FAILED");
+
+            gateway.customRodinRawBody = new JSONObject()
+                    .put("uuid", "task-ok-1")
+                    .put("jobs", new JSONObject().put("subscription_key", "s".repeat(257))).toString();
+            JSONObject rodin257SubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-sub");
+            expectFailure(() -> services.control(new JSONObject(rodin257SubIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(rodin257SubIn).pin)),
+                    "PAID_SAVE_FAILED", "Rodin 257-char subscription_key fails with PAID_SAVE_FAILED");
+            gateway.customRodinRawBody = null;
+
+            gateway.rodinBinaryResponse = true;
+            Path rodinBinDir = allowedDir.resolve("3d/rodin-binary");
+            JSONObject rodinBinIn = new JSONObject(rodinInput.toString())
+                    .put("saveDir", rodinBinDir.toString()).put("requestId", "req-rodin-binary");
+            expectFailure(() -> services.control(new JSONObject(rodinBinIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(rodinBinIn).pin)),
+                    "PAID_SAVE_FAILED", "Rodin binary response with saveDir fails instead of bypassing credential validation");
+            gateway.rodinBinaryResponse = false;
+            check(!Files.exists(rodinBinDir), "rejected binary Rodin response leaves saveDir untouched");
+
+            // R8 P2 #3: In-place truncation during digest verification (keeping same inode) is detected
+            Path truncInPlaceDir = allowedDir.resolve("audio-truncate-inplace");
+            Files.createDirectories(truncInPlaceDir);
+            JSONObject truncInPlaceIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", truncInPlaceDir.toString()).put("requestId", "req-audio-trunc-inplace");
+            TakuServices.PreparedCall truncInPlacePrep = services.prepareCall(truncInPlaceIn);
+            services.testBeforeDigestFinalizeHook = () -> {
+                try {
+                    Files.write(truncInPlaceDir.resolve("clip.mp3"), new byte[0],
+                            java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                } catch (IOException ignored) {
+                }
+            };
+            expectFailure(() -> services.control(new JSONObject(truncInPlaceIn.toString())
+                    .put("confirmed", true).put("pin", truncInPlacePrep.pin)),
+                    "PAID_SAVE_FAILED", "in-place file truncation during digest verification fails");
+            services.testBeforeDigestFinalizeHook = null;
+            JSONObject truncInPlaceRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-audio-trunc-inplace"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(truncInPlaceRec.getString("state"))
+                    && (!truncInPlaceRec.has("saved") || truncInPlaceRec.getJSONArray("saved").length() == 0),
+                    "in-place truncation during publish verification records save_failed with zero saved paths");
+
+            // R8 P2 #4: JSON object keys containing signed URLs are redacted with deterministic collision suffixing
+            JSONObject sigKeyIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/signed-keys")
+                    .put("requestId", "req-signed-keys");
+            JSONObject sigKeyRes = services.control(new JSONObject(sigKeyIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(sigKeyIn).pin));
+            check(!sigKeyRes.toString().contains("KEYSECRET1") && !sigKeyRes.toString().contains("KEYSECRET2"),
+                    "scrubResponseValue redacts signed URL query params inside JSON object keys");
+            JSONObject sigKeyData = sigKeyRes.getJSONObject("data");
+            check(sigKeyData.length() == 2
+                    && sigKeyData.has("https://example.invalid/a?[redacted]")
+                    && sigKeyData.has("https://example.invalid/a?[redacted]#2"),
+                    "colliding redacted JSON object keys are preserved without overwriting");
+
+            // R8 P2 #5: Explicit JSON null on model_url does not block fallback to file_url; null saveDir is not writesDisk
+            Path nullFallbackDir = allowedDir.resolve("images/null-model-url");
+            JSONObject nullFbIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/null-model-url")
+                    .put("saveDir", nullFallbackDir.toString()).put("requestId", "req-null-model-url");
+            JSONObject nullFbRes = services.control(new JSONObject(nullFbIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(nullFbIn).pin));
+            check(nullFbRes.getJSONArray("saved").length() == 1,
+                    "explicit null model_url falls through to file_url cleanly");
+            TakuServices.CallIntent nullSaveDirIntent = TakuServices.inspectIntent(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("saveDir", JSONObject.NULL));
+            check(!nullSaveDirIntent.writesDisk, "JSONObject.NULL saveDir does not mark writesDisk=true");
+
+            // R8 P2 #6: Invalid UTF-8 bytes in paid JSON response fail with PAID_SAVE_FAILED instead of U+FFFD
+            ByteArrayOutputStream badUtf8Out = new ByteArrayOutputStream();
+            badUtf8Out.write("{\"uuid\":\"bad".getBytes(StandardCharsets.UTF_8));
+            badUtf8Out.write(new byte[]{(byte) 0xFF, (byte) 0xFE});
+            badUtf8Out.write("\",\"jobs\":{\"subscription_key\":\"sub-key-99\"}}".getBytes(StandardCharsets.UTF_8));
+            gateway.customRodinRawBytes = badUtf8Out.toByteArray();
+            JSONObject badUtf8In = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-bad-utf8");
+            expectFailure(() -> services.control(new JSONObject(badUtf8In.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(badUtf8In).pin)),
+                    "PAID_SAVE_FAILED", "invalid UTF-8 bytes in paid JSON fail strict decoding with PAID_SAVE_FAILED");
+            gateway.customRodinRawBytes = null;
+            JSONObject badUtf8Rec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-rodin-bad-utf8"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(badUtf8Rec.getString("state")),
+                    "invalid UTF-8 paid JSON records save_failed receipt");
+
+            // R8 P3 #7: TakuServiceTools.toCallControl enforces strict RFC 8259 JSON before parsing
+            for (String badToolJson : Arrays.asList(
+                    "{\"subscription_key\":\"k\"}\u0000",
+                    "{\"subscription_key\":\"k\"}{\"other\":1}",
+                    "{'subscription_key':'k'}")) {
+                expectFailure(() -> TakuServiceTools.toCallControl(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                        .put("json_body", badToolJson)),
+                        "INVALID_ARGUMENT", "TakuServiceTools rejects non-strict json_body: " + badToolJson);
+            }
+
+            // R8 P3 #9: Generic paid application/json endpoints accept RFC 8259 top-level JSON scalars (true, null)
+            JSONObject scalarTrueIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/scalar-true")
+                    .put("requestId", "req-scalar-true");
+            JSONObject scalarTrueRes = services.control(new JSONObject(scalarTrueIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(scalarTrueIn).pin));
+            check(Boolean.TRUE.equals(scalarTrueRes.get("data")),
+                    "generic paid application/json accepts top-level boolean true scalar");
+            JSONObject scalarNullIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/scalar-null")
+                    .put("requestId", "req-scalar-null");
+            JSONObject scalarNullRes = services.control(new JSONObject(scalarNullIn.toString())
+                    .put("confirmed", true).put("pin", services.prepareCall(scalarNullIn).pin));
+            check(scalarNullRes.isNull("data"),
+                    "generic paid application/json accepts top-level null scalar");
 
             // R7 P3 #8: Free endpoints reject concatenated/loose/NUL JSON strings and re-serialize canonical JSON
             for (String badFreeBody : Arrays.asList(

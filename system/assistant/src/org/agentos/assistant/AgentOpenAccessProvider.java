@@ -314,6 +314,12 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             if (detail != null && !detail.isBlank()) {
                 try { env.put("message", detail); } catch (Exception ignored) { }
             }
+            if (svcFailure.getSaved() != null && svcFailure.getSaved().length() > 0) {
+                try { env.put("saved", svcFailure.getSaved()); } catch (Exception ignored) { }
+            }
+            if (svcFailure.getIncomplete() != null && svcFailure.getIncomplete().length() > 0) {
+                try { env.put("incomplete", svcFailure.getIncomplete()); } catch (Exception ignored) { }
+            }
             out.putString("result", env.toString());
             return out;
         } catch (Exception failure) {

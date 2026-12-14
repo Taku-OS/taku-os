@@ -131,34 +131,34 @@ final class TakuServiceTools {
         if (input == null) throw new TakuServices.Failure("INVALID_ARGUMENT", "Arguments required");
         JSONObject out = new JSONObject()
                 .put("action", "call")
-                .put("service", input.optString("service", "").trim())
-                .put("method", input.optString("method", "POST").trim())
-                .put("path", input.optString("path", "").trim());
+                .put("service", optStringArg(input, "service", "").trim())
+                .put("method", optStringArg(input, "method", "POST").trim())
+                .put("path", optStringArg(input, "path", "").trim());
 
-        String jsonBody = input.optString("json_body", "").trim();
-        if (!jsonBody.isEmpty()) {
+        String jsonBody = optStringArg(input, "json_body", "");
+        if (!TakuServices.isOnlyJsonWhitespace(jsonBody)) {
             if (jsonBody.getBytes(StandardCharsets.UTF_8).length > TakuServices.MAX_JSON_BODY_BYTES) {
                 throw new TakuServices.Failure("PAYLOAD_TOO_LARGE", "json_body exceeds 32 KiB UTF-8 limit");
             }
             out.put("body", parseJsonValue(jsonBody, "json_body"));
         }
-        String fieldsJson = input.optString("fields_json", "").trim();
-        if (!fieldsJson.isEmpty()) {
+        String fieldsJson = optStringArg(input, "fields_json", "");
+        if (!TakuServices.isOnlyJsonWhitespace(fieldsJson)) {
             out.put("fields", parseJsonObject(fieldsJson, "fields_json"));
         }
-        String filesJson = input.optString("files_json", "").trim();
-        if (!filesJson.isEmpty()) {
+        String filesJson = optStringArg(input, "files_json", "");
+        if (!TakuServices.isOnlyJsonWhitespace(filesJson)) {
             out.put("files", parseJsonArray(filesJson, "files_json"));
         }
-        String queryJson = input.optString("query_json", "").trim();
-        if (!queryJson.isEmpty()) {
+        String queryJson = optStringArg(input, "query_json", "");
+        if (!TakuServices.isOnlyJsonWhitespace(queryJson)) {
             out.put("query", parseJsonObject(queryJson, "query_json"));
         }
-        String saveDir = input.optString("save_dir", "").trim();
+        String saveDir = optStringArg(input, "save_dir", "").trim();
         if (!saveDir.isEmpty()) {
             out.put("saveDir", saveDir);
         }
-        String requestId = input.optString("request_id", "").trim();
+        String requestId = optStringArg(input, "request_id", "").trim();
         if (!requestId.isEmpty()) {
             out.put("requestId", requestId);
         }
@@ -436,32 +436,34 @@ final class TakuServiceTools {
         return new JSONObject().put("label", label).put("value", safeVal).put("style", style);
     }
 
+    private static String optStringArg(JSONObject input, String key, String fallback) {
+        if (input == null || !input.has(key) || input.isNull(key)) return fallback;
+        Object raw = input.opt(key);
+        return raw instanceof String ? (String) raw : fallback;
+    }
+
     private static Object parseJsonValue(String raw, String name) throws TakuServices.Failure {
-        try {
-            if (raw.startsWith("{")) return new JSONObject(raw);
-            if (raw.startsWith("[")) return new JSONArray(raw);
-            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a JSON object or array");
-        } catch (TakuServices.Failure f) {
-            throw f;
-        } catch (Exception bad) {
-            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " is not valid JSON");
+        Object parsed = TakuServices.parseStrictJsonContainer(raw);
+        if (parsed == null) {
+            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a valid JSON object or array");
         }
+        return parsed;
     }
 
     private static JSONObject parseJsonObject(String raw, String name) throws TakuServices.Failure {
-        try {
-            return new JSONObject(raw);
-        } catch (Exception bad) {
-            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a JSON object");
+        Object parsed = TakuServices.parseStrictJsonContainer(raw);
+        if (!(parsed instanceof JSONObject)) {
+            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a valid JSON object");
         }
+        return (JSONObject) parsed;
     }
 
     private static JSONArray parseJsonArray(String raw, String name) throws TakuServices.Failure {
-        try {
-            return new JSONArray(raw);
-        } catch (Exception bad) {
-            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a JSON array");
+        Object parsed = TakuServices.parseStrictJsonContainer(raw);
+        if (!(parsed instanceof JSONArray)) {
+            throw new TakuServices.Failure("INVALID_ARGUMENT", name + " must be a valid JSON array");
         }
+        return (JSONArray) parsed;
     }
 
     private static String clean(String value) {

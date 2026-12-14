@@ -20,6 +20,8 @@ internal object NativeClient {
         val candidates: org.json.JSONArray? = null,
         /** Why the call failed, when the service says (e.g. Shortcut `AI_UNAVAILABLE` reasons). */
         val reason: String? = null,
+        val saved: org.json.JSONArray? = null,
+        val incomplete: org.json.JSONArray? = null,
     ) : IOException(message)
 
     @JvmField val io: ExecutorService = Executors.newCachedThreadPool()
@@ -58,7 +60,14 @@ internal object NativeClient {
             val message = answer.optString("message", "Native service returned no result")
             val code = answer.optString("code")
             if (code.isNotEmpty()) {
-                throw Failure(code, message, answer.optJSONArray("candidates"), answer.optString("reason").ifEmpty { null })
+                throw Failure(
+                    code,
+                    message,
+                    answer.optJSONArray("candidates"),
+                    answer.optString("reason").ifEmpty { null },
+                    answer.optJSONArray("saved"),
+                    answer.optJSONArray("incomplete"),
+                )
             }
             throw IOException(message)
         }

@@ -19,7 +19,12 @@ internal object TakuServiceBridge {
     private const val CALL_IPC_TIMEOUT_MS = 165_000
     private const val META_IPC_TIMEOUT_MS = 40_000
 
-    internal class ServiceFailure(val code: String, val detail: String) : IOException(code)
+    internal class ServiceFailure(
+        val code: String,
+        val detail: String,
+        val saved: org.json.JSONArray? = null,
+        val incomplete: org.json.JSONArray? = null,
+    ) : IOException(code)
 
     @JvmStatic
     @Throws(IOException::class)
@@ -41,7 +46,7 @@ internal object TakuServiceBridge {
             return NativeClient.exchange(request, timeoutMs)
         } catch (failure: NativeClient.Failure) {
             val detail = failure.message?.takeIf { it.isNotBlank() } ?: failure.code
-            throw ServiceFailure(failure.code, detail)
+            throw ServiceFailure(failure.code, detail, failure.saved, failure.incomplete)
         }
     }
 }
