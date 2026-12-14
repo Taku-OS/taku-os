@@ -1,7 +1,7 @@
 import type {Language} from './index';
 
 const en = {
-  claudeUsage: "Claude Code usage is managed by your Claude account.",
+  externalUsage: "Check usage in the account connected to this engine.",
   geminiUsage: "Gemini usage is managed by your Google subscription.",
   limitHeading: "Account limits",
   usageHeading: "Token usage",
@@ -163,7 +163,7 @@ const en = {
 export type SystemAiTextKey = keyof typeof en;
 
 const zh: Record<SystemAiTextKey, string> = {
-  claudeUsage: "可在 Claude 账号中查看 Claude Code 用量。",
+  externalUsage: "请在当前引擎绑定的账号中查看用量。",
   geminiUsage: "可在 Google 订阅中查看 Gemini 用量。",
   limitHeading: "账号额度",
   usageHeading: "Token 用量",

@@ -32,7 +32,7 @@ final class AgyGemini {
  private static String phase="idle", url="", error="";
  private static long loginStarted;
 
- static String binary(){return new File(AgyAcpPolicy.SYSTEM_BINARY).canExecute()?AgyAcpPolicy.SYSTEM_BINARY:AgyAcpPolicy.DATA_BINARY;}
+ static String binary(){return RuntimeRegistry.AGY.binary();}
  static boolean installed(){return trustedExecutable(new File(binary()));}
  static boolean trustedExecutable(File executable) {
   try {

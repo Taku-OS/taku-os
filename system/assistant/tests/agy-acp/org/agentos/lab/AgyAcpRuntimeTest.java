@@ -393,12 +393,12 @@ public final class AgyAcpRuntimeTest {
     static void claudeConnectionGuard() throws Exception {
         Recorder recorder = new Recorder();
         recorder.setup = agent -> agent.authStatus = "authenticated";
-        var runtime = new AgyAcpRuntime(recorder,AgyAcpPolicy.CLAUDE_BINARY,new MemoryBindings(),new Events(),
+        var runtime = new AgyAcpRuntime(recorder,RuntimeRegistry.CLAUDE.systemBinary,new MemoryBindings(),new Events(),
                 Map.of("ANTHROPIC_API_KEY","do-not-forward","HOME","/not-the-profile"));
         try {
-            check("ready".equals(runtime.claudeStatus().getString("state")), "first connection reports ready");
+            check("ready".equals(runtime.authStatus().getString("state")), "first connection reports ready");
             check(recorder.last().methods.equals(List.of("initialize","auth/status")), "probe only checks status");
-            check(recorder.envs.get(0).get("HOME").equals(AgyAcpPolicy.CLAUDE_HOME)
+            check(recorder.envs.get(0).get("HOME").equals("/data/local/agentos/acp/claude-home")
                     && !recorder.envs.get(0).containsKey("ANTHROPIC_API_KEY"), "private Claude environment");
             runtime.close();
             recorder.setup = agent -> agent.authStatus = "unauthenticated";

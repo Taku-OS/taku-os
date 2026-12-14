@@ -270,9 +270,14 @@ internal object ComposerOptions {
     @Throws(Exception::class)
     @JvmOverloads
     fun switchConnection(context: Context, mode: String, model: String, codexOnly: Boolean = false): JSONObject = synchronized(connectionLock) {
-        if (mode !in setOf("openai", "magpie", "agy_acp", "claude_acp") ||
-            (mode == "magpie" || mode == "agy_acp") != model.isNotBlank() || model.length > 256)
-            invalid()
+        // Only check the wire shape here. The compiled broker registry validates
+        // the driver and its model policy before anything is selected.
+        val direct = mode.matches(Regex("[a-z][a-z0-9_]{0,41}_acp"))
+        if (model.length > 256 || when (mode) {
+                "openai" -> model.isNotEmpty()
+                "magpie" -> model.isBlank()
+                else -> codexOnly || !direct
+            }) invalid()
         synchronized(monitor) {
             // Broker changes mode before select returns. Exclude send reservation throughout
             // that RPC and preference commit, not just while changing the local generation.
@@ -281,8 +286,10 @@ internal object ComposerOptions {
             cachedCatalog = null
             connectionUncertain = true
             val action = if (codexOnly) "selectCodex" else "select"
-            val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", action)
-                .put("mode", mode).put("model", model))
+            val request = JSONObject().put("op", "modelConnection").put("action", action)
+                .put("mode", mode).put("model", model)
+            if (direct) request.put("explicitModel", true)
+            val selected = NativeClient.exchange(request)
             // A direct default keeps its model preferences when the Codex route alone changes.
             syncConnection(context, selected, resetModel = !codexOnly || selected.optString("mode") == mode)
             connectionUncertain = false
@@ -337,7 +344,7 @@ internal object ComposerOptions {
             }
             editor.putString("modelSettings.$previous", saved.toString())
         }
-        if (mode == "magpie" || mode == "agy_acp" || mode == "claude_acp") {
+        if (mode == "magpie" || mode.endsWith("_acp")) {
             editor.putString("model", state.getString("model").takeUnless(String::isEmpty))
                 .remove("effort").remove("serviceTier")
         }
@@ -410,10 +417,7 @@ internal object ComposerOptions {
 
     private fun overridesDefault(prefs: SharedPreferences, binding: JSONObject?): Boolean =
         binding != null && binding.getString("runtime") !=
-            when (val mode = prefs.getString("modelConnectionMode", "openai")) {
-                "agy_acp", "claude_acp" -> mode
-                else -> "codex"
-            }
+            (prefs.getString("modelConnectionMode", "openai")?.takeIf { it.endsWith("_acp") } ?: "codex")
 
     private fun fetchCatalog(thread: String? = null): Catalog {
         val params = JSONObject().put("limit", 100)

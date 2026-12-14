@@ -1,6 +1,7 @@
 import type {Language} from './index';
 
 const en = {
+  errorExternalLogin: "This engine requires a signed-in account on the device.",
   errorDisabled: "Enable system AI in settings first.",
   errorScreen: "Return the background screen to Taku before sending again.",
   errorAttachment: "Remove the unreadable attachment and send again.",
@@ -95,7 +96,7 @@ const en = {
   directGoogle: "Antigravity · Google subscription, direct",
   gatewayService: "Magpie model service",
   connectionUnknown: "Connection status unavailable",
-  claudeAccounts: "Claude Code · ChatGPT sign-in and API keys",
+  externalAccounts: "{name} · ChatGPT sign-in and API keys",
   geminiAccounts: "Gemini (Antigravity) direct · ChatGPT sign-in and API keys",
   gatewayOnline: "Magpie connected · ChatGPT sign-in and API keys",
   gatewayOffline: "Magpie unavailable · ChatGPT sign-in and API keys",
@@ -159,6 +160,7 @@ const en = {
 
 export type ConnectionKey = keyof typeof en;
 const zh: Record<ConnectionKey, string> = {
+  errorExternalLogin: "此引擎需要已在本机登录的账号。",
   errorDisabled: "系统 AI 已暂停，请先在设置中启用。",
   errorScreen: "请先将后台屏幕交还给 Taku，再重新发送。",
   errorAttachment: "无法读取附件，请移除后重新发送。",
@@ -253,7 +255,7 @@ const zh: Record<ConnectionKey, string> = {
   directGoogle: "Antigravity · 直连 Google 订阅",
   gatewayService: "Magpie 模型服务",
   connectionUnknown: "无法读取连接状态",
-  claudeAccounts: "Claude Code · ChatGPT 登录和 API 密钥",
+  externalAccounts: "{name} · ChatGPT 登录和 API 密钥",
   geminiAccounts: "Gemini (Antigravity) 直连 · ChatGPT 登录和 API 密钥",
   gatewayOnline: "Magpie 已连接 · ChatGPT 登录和 API 密钥",
   gatewayOffline: "Magpie 不可用 · ChatGPT 登录和 API 密钥",
@@ -329,6 +331,9 @@ export function connectionTextFor(language: Language): ConnectionText {
 }
 
 const failures: Readonly<Record<string, ConnectionKey>> = {
+  ACP_SIGN_IN_REQUIRED: 'errorExternalLogin',
+  ACP_NOT_INSTALLED: 'missing',
+  ACP_UNAVAILABLE: 'unavailable',
   ACP_AI_DISABLED: 'errorDisabled',
   ACP_SCREEN_BUSY: 'errorScreen',
   ACP_ATTACHMENT_FAILURE: 'errorAttachment',
@@ -432,8 +437,9 @@ export function connectionError(error: unknown, text: ConnectionText): string {
 }
 
 /** Translate the broker's question without changing any tool-supplied details. */
-export function approvalTitle(language: Language, runtime: string | undefined, tool: string, reason: string) {
-  const engine = runtime === 'claude_acp' ? 'Claude Code' : runtime === 'agy_acp' ? 'Gemini' : null;
+export function approvalTitle(language: Language, runtime: string | undefined, tool: string, reason: string, source?: string) {
+  if (!runtime || !/^[a-z][a-z0-9_]{0,41}_acp$/.test(runtime)) return reason;
+  const engine = source || (runtime === 'claude_acp' ? 'Claude Code' : runtime === 'agy_acp' ? 'Gemini' : null);
   if (!engine || !tool || reason !== 'Allow ' + engine + ' to run ' + tool + '?') return reason;
   const text = connectionTextFor(language);
   return tool === 'this action' ? text('approvalUnnamed', {engine}) : text('approval', {engine, tool});

@@ -27,16 +27,9 @@ final class AgyAcpPolicy {
  static final String NAME="Gemini (Antigravity)";
  static final String DEFAULT_MODEL="gemini-3.8-flash";
  /** Where an image ships agy, preferred when present. */
- static final String SYSTEM_BINARY="/system_ext/bin/agy";
- /** Claude Code requires its own ACP executable and private profile. */
- static final String CLAUDE_MODE="claude_acp";
- static final String CLAUDE_BINARY="/system_ext/bin/claude-agent-acp";
- static final String CLAUDE_DEV_BINARY="/data/local/agentos/acp/bin/claude-agent-acp";
- static final String CLAUDE_HOME="/data/local/agentos/acp/claude-home";
- static boolean claudeBinary(String binary) {
-  return CLAUDE_BINARY.equals(binary) || CLAUDE_DEV_BINARY.equals(binary);
- }
- static final String DATA_BINARY="/data/local/agentos/acp/bin/agy";
+ static final String EXECUTABLE="agy";
+ static final String SYSTEM_BINARY="/system_ext/bin/"+EXECUTABLE;
+ static final String DATA_BINARY="/data/local/agentos/acp/bin/"+EXECUTABLE;
  /** agy's HOME for the Taku provider: its Google sign-in lives in {@code <home>/.gemini}. */
  static final String HOME="/data/local/agentos/magpie/agy-profile";
  static final String APP_DATA="taku-acp";
@@ -53,12 +46,6 @@ final class AgyAcpPolicy {
  static final String DIRECT_HOME="/data/local/agentos/acp/home";
  /** The working directory every direct ACP session is opened in. */
  static final String DIRECT_CWD="/data/local/agentos/work";
-
- /**
-  * The only executables Taku starts as {@code agy}: the image's copy or the root-only development
-  * install. Anything else (PATH lookups, shell-writable locations, symlink tricks) is refused.
-  */
- static boolean trustedBinary(String path){return SYSTEM_BINARY.equals(path)||DATA_BINARY.equals(path);}
 
  /** Throws when [provider]'s {@code acp} object must not reach the root-run Magpie. No acp: nothing to check. */
  static void requireSafe(JSONObject provider)throws IOException{

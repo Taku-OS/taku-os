@@ -1,8 +1,6 @@
 package org.agentos.lab;
 
 import java.io.IOException;
-import java.util.Set;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -21,15 +19,9 @@ final class RuntimeSwitch {
             throw new IOException("THREAD_REMOVED");
         String target = input.optString("runtime");
         if (target.isEmpty()) {
-            JSONObject info = AgyGemini.read(false);
-            return bindings.selection(thread)
-                    .put("choices", new JSONArray().put(AgyAcpSessions.CODEX).put(AgyAcpSessions.AGY).put(AgyAcpSessions.CLAUDE))
-                    .put("claude", ClaudeCode.status())
-                    .put("agyStatus", info.optString("state"))
-                    .put("codexConnection", ModelConnection.codexRoute());
+            return AcpDrivers.SHARED.describe(bindings.selection(thread).put("codexConnection", ModelConnection.codexRoute()));
         }
-        if (!Set.of(AgyAcpSessions.CODEX, AgyAcpSessions.AGY, AgyAcpSessions.CLAUDE).contains(target))
-            throw new IOException("INVALID_RUNTIME");
+        RuntimeAdapter driver = RuntimeRegistry.BUILTINS.require(target);
         String revision = input.getString("expectedRevision");
         JSONObject current = bindings.selection(thread);
         if (!revision.equals(current.getString("revision"))) throw new IOException("RUNTIME_CHANGED");
@@ -43,9 +35,8 @@ final class RuntimeSwitch {
         // Codex thread as a continuation of a stand-alone legacy ACP conversation.
         if (bindings.acp(thread) && !bindings.shared(thread)) throw new IOException("THREAD_NOT_PORTABLE");
         String model = "";
-        if (AgyAcpSessions.isAcp(target)) {
-            if (target.equals(AgyAcpSessions.CLAUDE)) ClaudeCode.requireReady();
-            else model = AgyGemini.prepareUse("");
+        if (driver.acp()) {
+            model = AcpDrivers.SHARED.prepare(target, "");
             if (!bindings.acp(thread)) requireNoQueue(thread);
         } else {
             CodexAppServer server = CodexAppServer.shared();

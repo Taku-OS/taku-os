@@ -71,7 +71,7 @@ public final class RuntimeSwitchTest {
             check(restart.cursor(id).equals("b"),"returning AGY sees its own cursor");
             String version = restart.selection(id).getString("revision");
             var agy = restart.forDriver(AgyAcpSessions.AGY);
-            var cc = restart.forDriver(AgyAcpSessions.CLAUDE);
+            var cc = restart.forDriver(RuntimeRegistry.CLAUDE.id);
             String ccRev = restart.select(id, "claude_acp", version, "", "e").getString("revision");
             check(agy.removed(id) && !cc.removed(id), "revoked prior ACP owner");
             check(cc.acpSession(id).isEmpty(), "no AGY session in Claude");
@@ -82,9 +82,9 @@ public final class RuntimeSwitchTest {
             catch (IOException expected) { check(agy.acpSession(id).equals("provider-local"), "late AGY cannot bind"); }
             restart.select(id, "agy_acp", ccRev, "gemini", "e");
             check(!agy.removed(id) && cc.removed(id), "provider guard on return");
-            check(AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.INFERENCE, AgyAcpPolicy.CLAUDE_BINARY)
-                    .equals(java.util.List.of(AgyAcpPolicy.CLAUDE_BINARY)), "pinned Claude ACP command");
-            try { AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.LOGIN, AgyAcpPolicy.CLAUDE_BINARY);
+            check(AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.INFERENCE, RuntimeRegistry.CLAUDE.systemBinary)
+                    .equals(java.util.List.of("/system_ext/bin/claude-agent-acp")), "pinned Claude ACP command");
+            try { AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.LOGIN, RuntimeRegistry.CLAUDE.systemBinary);
                   throw new AssertionError("must not sign in Claude"); }
             catch (IOException expected) { check(expected.getMessage().equals("CLAUDE_OPERATION_FORBIDDEN"), "no Claude login"); }
             restart.removalFence(id::equals);

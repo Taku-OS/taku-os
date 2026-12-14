@@ -37,11 +37,11 @@ final class AgentAccount {
         publish();
     }
 
-    static void claudeDirect(boolean ready) throws Exception {
+    static void provisioned(String id, String name, boolean ready) throws Exception {
         clearChallenge();
-        connected = ready; kind = AgyAcpPolicy.CLAUDE_MODE; plan = "";
+        connected = ready; kind = id; plan = "";
         phase = ready ? "connected" : "disconnected";
-        message = ready ? "Claude Code is connected." : "Claude Code is unavailable or not signed in.";
+        message = name + (ready ? " is connected." : " is unavailable or not signed in.");
         publish();
     }
 
@@ -52,6 +52,7 @@ final class AgentAccount {
                         .put("phase", phase)
                         .put("plan", plan)
                         .put("kind", kind)
+                        .put("directRuntime", RuntimeRegistry.BUILTINS.acp(kind))
                         .put("url", url)
                         .put("code", code)
                         .put("message", message)

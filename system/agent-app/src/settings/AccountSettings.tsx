@@ -4,6 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import {callAgent, holdSecureScreen} from '../native/agent';
 import {SecretField, type SecretFieldHandle} from '../native/SecretField';
 import type {AccountText, AccountTextKey} from '../i18n/accounts';
+import {isDirect} from '../model/assistantConnection';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {colors} from '../theme';
 
@@ -184,7 +185,7 @@ export function ChatGptAccount({palette, t, onChanged}: Shared) {
     void Linking.openURL(page).catch(() => { if (mounted.current) setError(t('browserRequired')); });
   };
 
-  const otherEngine = status?.kind === 'agy_acp' || status?.kind === 'claude_acp';
+  const otherEngine = isDirect(status?.kind);
   const summary = !status ? '' : otherEngine ? t('phaseOtherEngine') : status.connected
     ? status.kind === 'magpie' ? t('phaseMagpie') : status.plan ? t('phaseConnectedPlan', {plan: status.plan}) : t('phaseConnected')
     : status.phase === 'starting' ? t('phaseStarting')

@@ -1,4 +1,4 @@
-import {engines, type ChatEngineBinding, type Engine} from './assistantConnection.ts';
+import {isEngine, type ChatEngineBinding, type Engine} from './assistantConnection.ts';
 
 export type SettingsChat = Readonly<{threadId: string; title: string; main: boolean}>;
 export type EngineScope = 'chat' | 'default';
@@ -17,14 +17,14 @@ export function settingsChat(nonce?: string): SettingsChat | undefined {
 
 export function currentSelection(nonce: string | undefined, binding: ChatEngineBinding | undefined) {
   const chat = settingsChat(nonce);
-  return chat && binding?.threadId === chat.threadId && binding.revision && engines.includes(binding.runtime)
+  return chat && binding?.threadId === chat.threadId && binding.revision && isEngine(binding.runtime)
     ? binding : undefined;
 }
 
 /** Run on confirmation, including the case where another task has opened settings in the meantime. */
 export function switchRequest(nonce: string | undefined, binding: ChatEngineBinding, engine: Engine) {
   const current = currentSelection(nonce, binding);
-  if (!current || current.runtime === engine) return null;
+  if (!current || !isEngine(engine) || current.runtime === engine) return null;
   return {operation: 'selectRuntime', threadId: current.threadId, runtime: engine,
     expectedRevision: current.revision, shareHistory: true} as const;
 }

@@ -383,7 +383,7 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
   let description = string(args.summary), options: {label: string; response: Json; primary?: boolean}[] = [];
   if (method === 'phone/askUser') options = list(args.options).filter(v => typeof v === 'string').map((label, optionIndex) => ({label: string(label), response: {optionIndex}, primary: optionIndex === 0}));
   if (method === 'phone/confirmAction') options = [{label: string(args.confirmLabel) || t('confirm'), response: {decision: 'confirm'}, primary: true}, {label: t('editDetails'), response: {decision: 'modify'}}, {label: t('notNow'), response: {decision: 'cancel'}}];
-  if (method === 'phone/action/requestApproval') { title = approvalTitle(language, question.runtime, string(question.params.tool), string(question.params.reason)) || t('needsYou'); options = [{label: t('allowOnce'), response: {decision: 'accept'}, primary: true}, {label: t('decline'), response: {decision: 'decline'}}]; }
+  if (method === 'phone/action/requestApproval') { title = approvalTitle(language, question.runtime, string(question.params.tool), string(question.params.reason), string(question.params.engineName)) || t('needsYou'); options = [{label: t('allowOnce'), response: {decision: 'accept'}, primary: true}, {label: t('decline'), response: {decision: 'decline'}}]; }
   const questions = method === 'item/tool/requestUserInput' ? list(question.params.questions).map(record) : [];
   const supported = options.length > 0 || questions.length > 0;
   const submitAnswers = () => onAnswer(question.key, {answers: Object.fromEntries(questions.map(q => [string(q.id), {answers: [answers[string(q.id)].trim()]}]))});

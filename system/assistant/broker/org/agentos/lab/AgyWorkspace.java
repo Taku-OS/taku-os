@@ -44,13 +44,12 @@ final class AgyWorkspace {
     /** The model readiness a workspace interaction checks first (no Codex): the agy lane and its model. */
     static JSONObject preflight(String thread) throws Exception {
         SystemAi.requireEnabled();
-        if (AgyAcpSessions.CLAUDE.equals(NativeBridge.runtimeFor(thread))) {
-            if (!ClaudeCode.ready()) throw new IOException("WORKSPACE_MODEL_UNAVAILABLE");
-            return new JSONObject().put("model", "").put("provider", "claude_acp").put("systemRevision", SystemAi.config().getLong("revision"));
-        }
-        if (!AgyGemini.installed()) throw new IOException("WORKSPACE_MODEL_UNAVAILABLE");
-        String model = AgyGemini.prepareUse(NativeBridge.agySessions.agyModel(thread));
-        return new JSONObject().put("model", model).put("provider", "agy").put("systemRevision", SystemAi.config().getLong("revision"));
+        RuntimeAdapter driver = AcpDrivers.SHARED.require(NativeBridge.runtimeFor(thread));
+        String model;
+        try { model = AcpDrivers.SHARED.prepare(driver.id, NativeBridge.agySessions.model(thread)); }
+        catch (IOException unavailable) { throw new IOException("WORKSPACE_MODEL_UNAVAILABLE"); }
+        return new JSONObject().put("model", model).put("provider", driver.usesCatalog() ? "agy" : driver.id)
+                .put("systemRevision", SystemAi.config().getLong("revision"));
     }
 
     /**

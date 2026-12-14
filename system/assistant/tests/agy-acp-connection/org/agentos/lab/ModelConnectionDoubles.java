@@ -45,6 +45,14 @@ final class CodexAppServer {
     void close() { closes++; }
 }
 final class AgentAccount { static boolean refreshRequested; }
+final class AcpDrivers {
+    static final AcpDrivers SHARED = new AcpDrivers();
+    JSONObject describe(JSONObject result) throws Exception { return result.put("claude",ClaudeCode.status()); }
+    String prepare(String mode,String model) throws Exception {
+        if (RuntimeRegistry.BUILTINS.require(mode).usesCatalog()) return AgyAcpChat.prepareUse(model);
+        ClaudeCode.requireReady(); return "";
+    }
+}
 final class ClaudeCode {
     static boolean connected;
     static void requireReady() throws IOException { if(!connected)throw new IOException("CLAUDE_SIGN_IN_REQUIRED"); }

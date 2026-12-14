@@ -115,6 +115,10 @@ public final class ModelConnectionTest {
         check(ModelConnection.agyDefault() && ModelConnection.settings().getString("model").equals("gemini-4-pro"),"Codex route preserves AGY and its model");
         try {ModelConnection.control(new JSONObject().put("action","selectCodex").put("mode","claude_acp")); throw new AssertionError("foreign runtime");}
         catch (IOException expected) {check(ModelConnection.agyDefault(),"Codex-only route refuses ACP targets");}
+        try {ModelConnection.control(new JSONObject().put("action","select").put("mode","agy_acp").put("model","").put("explicitModel",true)); throw new AssertionError("blank catalog model");}
+        catch (IOException expected) {check("INVALID_CONNECTION".equals(expected.getMessage()),"default AGY requires explicit model");}
+        try {ModelConnection.control(new JSONObject().put("action","select").put("mode","claude_acp").put("model","foreign")); throw new AssertionError("foreign native model");}
+        catch (IOException expected) {check("INVALID_CONNECTION".equals(expected.getMessage()),"native model forbids override");}
         // File rules.
         try { ModelConnectionFile.next("agy_acp", "bad model!"); throw new AssertionError("invalid id"); }
         catch (IOException expected) { check(true, "invalid agy model id refused"); }

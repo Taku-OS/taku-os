@@ -53,11 +53,12 @@ final class SystemAiUiBridge {
                           .put("configured", !p.optString("credentialRef").isEmpty()));
         }
         // One snapshot of the connection (mode + model, no Magpie catalog request) serves the whole overview.
-        String assistantMode = "unknown", connectionModel = "";
+        String assistantMode = "unknown", connectionModel = "", defaultName = "";
         try {
           JSONObject connection = ComposerOptions.readConnectionSettings(c);
           assistantMode = connection.optString("mode", "unknown");
           connectionModel = connection.optString("model");
+          defaultName = connection.optString("defaultName");
         } catch (Exception ignored) {
         }
         if ("openai".equals(assistantMode)) refreshAssistantModel(c);
@@ -69,7 +70,8 @@ final class SystemAiUiBridge {
         } catch (Exception ignored) {
         }
         return new JSONObject()
-            .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : "agy_acp".equals(assistantMode) ? connectionModel : "")
+            .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : assistantMode.endsWith("_acp") ? connectionModel : "")
+            .put("defaultName", defaultName)
             .put("enabled", state.optBoolean("enabled"))
             .put("assistScreenshotsEnabled", Settings.Secure.getInt(c.getContentResolver(), ASSIST_SCREENSHOTS, 1) != 0)
             .put("apps", apps(c, state.getJSONObject("apps")))
@@ -387,13 +389,12 @@ final class SystemAiUiBridge {
         fields(input, "threadId");
         String id = string(input, "threadId");
         if (id.isEmpty()) {
-          String mode = ComposerOptions.readConnectionSettings(c).getString("mode");
-          String runtime = switch (mode) {
-            case "magpie", "openai" -> "codex";
-            case "agy_acp", "claude_acp" -> mode;
-            default -> throw new IOException("INVALID_RUNTIME");
-          };
-          return new JSONObject().put("threadId", "").put("runtime", runtime);
+          JSONObject settings = ComposerOptions.readConnectionSettings(c);
+          String mode = settings.getString("mode");
+          String owner = settings.optString("defaultRuntime", mode.endsWith("_acp") ? mode : "codex");
+          if (!("openai".equals(mode) || "magpie".equals(mode) || mode.endsWith("_acp")))
+            throw new IOException("INVALID_RUNTIME");
+          return new JSONObject().put("threadId", "").put("runtime", owner).put("runtimeName", settings.optString("defaultName"));
         }
         if (!AgentGatewayProtocol.Companion.isUuid(id)) throw new IOException("INVALID_THREAD_ID");
         return NativeClient.exchange(new JSONObject().put("op", "runtimeBinding").put("threadId", id));
@@ -408,7 +409,7 @@ final class SystemAiUiBridge {
         JSONObject request = new JSONObject().put("threadId", id);
         if (select) {
           String runtime = string(input, "runtime");
-          if (!runtime.equals("codex") && !runtime.equals("agy_acp") && !runtime.equals("claude_acp")) throw new IOException("INVALID_RUNTIME");
+          if (!runtime.equals("codex") && !runtime.matches("[a-z][a-z0-9_]{0,41}_acp")) throw new IOException("INVALID_RUNTIME");
           request.put("runtime", runtime).put("expectedRevision", string(input, "expectedRevision"))
               .put("shareHistory", bool(input, "shareHistory"));
         }
@@ -427,8 +428,6 @@ final class SystemAiUiBridge {
       case "selectConnection": {
         fields(input, "mode", "model");
         String mode = string(input, "mode"), model = string(input, "model");
-        if (!((mode.equals("openai") || mode.equals("claude_acp")) && model.isEmpty() || (mode.equals("magpie") || mode.equals("agy_acp")) && !model.isEmpty()))
-          throw new IOException("INVALID_CONNECTION");
         return ComposerOptions.switchConnection(c, mode, model);
       }
       case "readAccount": {

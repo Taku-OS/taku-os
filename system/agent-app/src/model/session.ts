@@ -438,7 +438,7 @@ export function projectSession(value: unknown): SessionView {
     id, title: label(thread.name) || label(thread.preview), blocks,
     questions: list(native.requests).map(record).filter(q => label(q.key) && id && record(q.params).threadId === id)
       .map(q => ({key: string(q.key), method: string(q.method), params: record(q.params),
-        ...(q.runtime === 'agy_acp' || q.runtime === 'claude_acp' ? {runtime: q.runtime as string} : {})})),
+        ...(typeof q.runtime === 'string' && /^[a-z][a-z0-9_]{0,41}_acp$/.test(q.runtime) ? {runtime: q.runtime} : {})})),
     running, activeTurnId, ready: native.ready === true,
     turnIds: turns.map((raw, turnIndex) => label(record(raw).id) || `turn-${turnIndex}`),
     error: string(native.error), historyComplete: complete, knownEmpty,

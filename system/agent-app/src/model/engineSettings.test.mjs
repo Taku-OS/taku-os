@@ -32,3 +32,12 @@ test('delayed reads, stale confirmations and empty chats cannot redirect changes
   assert.equal(settingsChat(fresh), undefined);
   assert.equal(switchRequest(next, own, 'agy_acp'), null);
 });
+
+test('a registered ACP binding can switch without ever becoming the Codex default', () => {
+  const key = rememberSettingsChat('fourth',task);
+  const picked = {...binding,runtime:'sample_acp'};
+  assert.equal(currentSelection(key,picked), picked);
+  assert.equal(switchRequest(key,picked,'codex').threadId,task.threadId);
+  assert.equal(switchRequest(key,binding,'sample_acp').operation,'selectRuntime');
+  assert.equal(switchRequest(key,binding,'../../other'),null);
+});

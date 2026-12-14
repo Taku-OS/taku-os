@@ -6,18 +6,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * The broker side of {@code agy_acp} conversations: creating them, running their chat turns on
+ * The broker side of ACP conversations: creating them, running their chat turns on
  * {@link AgyAcpRuntime}, and answering the native calls the chat page makes for them. A conversation
- * belongs to agy only when {@link NativeBridge#agySessions} says so; everything else stays on Codex.
+ * runs on the registered adapter recorded in {@link NativeBridge#agySessions}.
  *
  * <p>The conversation's display lives in the same projection Codex conversations use
  * ({@code agent-view/<id>.json}); agy turns are fed into it as native-shaped notifications and go
@@ -31,9 +28,7 @@ import org.json.JSONObject;
 final class AgyAcpChat {
     private AgyAcpChat() {}
 
-    private static volatile AgyAcpRuntime runtime;
     private static AgyMcpServer mcp;
-    static final String RUNTIME_LABEL = "Antigravity CLI (agy acp)";
 
     static final AgyAcpRuntime.Host HOST = new AgyAcpRuntime.Host() {
         @Override public void event(JSONObject event) throws Exception {
@@ -59,8 +54,7 @@ final class AgyAcpChat {
         // Bound on arrival (on the connection's reader thread) to the one turn it may act for: the live
         // turn of the grant's own agent process that already sent its prompt.
         @Override public AgyMcpServer.Binding bind(String thread, Object owner) {
-            AgyAcpRuntime.Ticket ticket = runtime == null ? null : runtime.bind(thread, owner);
-            if (ticket == null) ticket = ClaudeCode.bind(thread, owner);
+            AgyAcpRuntime.Ticket ticket = AcpDrivers.SHARED.bind(thread, owner);
             return ticket == null ? null : new Bound(ticket);
         }
         @Override public void call(String thread, AgyMcpServer.Binding turn, String tool, JSONObject arguments, BooleanSupplier granted, CompletableFuture<JSONObject> answer) throws Exception {
@@ -102,29 +96,7 @@ final class AgyAcpChat {
         return mcp;
     }
 
-    private static ScheduledExecutorService reaper;
-
-    static synchronized AgyAcpRuntime runtime() {
-        if (runtime == null) {
-            runtime = new AgyAcpRuntime(AgyAcpRuntime.PROCESS, AgyGemini.binary(), NativeBridge.agySessions.forDriver(AgyAcpSessions.AGY), HOST, System.getenv());
-            // The ~240 MB agent is retired once idle; the next turn restarts it and resumes with session/load.
-            reaper = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "agy-acp-idle"); t.setDaemon(true); return t; });
-            final AgyAcpRuntime watched = runtime;
-            reaper.scheduleWithFixedDelay(() -> {
-                try { if (watched.retireIdle()) System.err.println("agy acp retired after idle"); }
-                catch (Throwable ignored) { }
-            }, 1, 1, TimeUnit.MINUTES);
-        }
-        return runtime;
-    }
-
-    /** The running turn of [thread] without starting anything (empty when none or no runtime yet). */
-    private static String activeTurnIfAny(String thread) {
-        AgyAcpRuntime r;
-        synchronized (AgyAcpChat.class) { r = runtime; }
-        String turn = r == null ? "" : r.activeTurn(thread);
-        return turn.isEmpty() ? ClaudeCode.activeTurn(thread) : turn;
-    }
+    private static String activeTurnIfAny(String thread) { return AcpDrivers.SHARED.activeTurn(thread); }
 
     static JSONObject runtimeControl(JSONObject input) throws Exception { return RuntimeSwitch.control(input); }
 
@@ -143,10 +115,7 @@ final class AgyAcpChat {
     }
 
     private static AgyAcpRuntime engine(String thread) throws Exception {
-        String owner = NativeBridge.runtimeFor(thread);
-        if (AgyAcpSessions.CLAUDE.equals(owner)) return ClaudeCode.runtime();
-        if (AgyAcpSessions.AGY.equals(owner)) return runtime();
-        throw new IOException("RUNTIME_CHANGED");
+        return AcpDrivers.SHARED.client(NativeBridge.runtimeFor(thread));
     }
 
     static boolean running(String thread) { return !activeTurnIfAny(thread).isEmpty(); }
@@ -154,10 +123,7 @@ final class AgyAcpChat {
 
     /** Stops [thread]'s running turn (the user took its screen over or paused it); empty [turn] means any. */
     static void interrupt(String thread, String turn) {
-        AgyAcpRuntime r;
-        synchronized (AgyAcpChat.class) { r = runtime; }
-        if (r != null) r.cancel(thread, turn);
-        ClaudeCode.cancel(thread, turn);
+        AcpDrivers.SHARED.cancel(thread, turn);
     }
 
     /**
@@ -191,18 +157,17 @@ final class AgyAcpChat {
 
     /** NativeBridge refused this turn at its start (screen taken over, session closed): stop it. */
     static void refused(String thread, String turn) {
-        AgyAcpRuntime r;
-        synchronized (AgyAcpChat.class) { r = runtime; }
-        if (r != null) r.cancel(thread, turn);
-        ClaudeCode.cancel(thread, turn);
+        AcpDrivers.SHARED.cancel(thread, turn);
     }
 
-    static boolean anyRunning() { AgyAcpRuntime r; synchronized (AgyAcpChat.class) { r = runtime; } return (r != null && r.anyRunning()) || ClaudeCode.busy(); }
+    static boolean anyRunning() { return AcpDrivers.SHARED.busy(); }
 
-    static JSONObject probe() throws Exception { return runtime().probe(); }
+    static JSONObject probe() throws Exception { return AcpDrivers.SHARED.client(AgyAcpSessions.AGY).probe(); }
 
-    /** Restarts the agent when no turn uses it, so it re-reads its profile (after a sign-in). */
-    static void restartIdle() { AgyAcpRuntime r = runtime(); if (!r.anyRunning()) r.close(); }
+    static void restartIdle() throws IOException {
+        AgyAcpRuntime client = AcpDrivers.SHARED.client(AgyAcpSessions.AGY);
+        if (!client.anyRunning()) client.close();
+    }
 
     /** The connection page's view of the direct lane (no Magpie or Codex state). */
     static JSONObject connectionView() {
@@ -219,17 +184,15 @@ final class AgyAcpChat {
 
     /** Publishes the agy profile's sign-in state as the account view, from the cached handshake only. */
     static void publishAccount() throws Exception {
-        if (AgyAcpSessions.CLAUDE.equals(ModelConnection.mode())) {
-            AgentAccount.claudeDirect(ClaudeCode.ready());
+        RuntimeAdapter driver = AcpDrivers.SHARED.require(ModelConnection.mode());
+        if (driver.needsAuthStatus()) {
+            AgentAccount.provisioned(driver.id, driver.name, "ready".equals(AcpDrivers.SHARED.status(driver).optString("state")));
             return;
         }
         JSONObject agy = AgyGemini.cached();
         String state = agy == null ? "checking" : agy.optString("state");
         AgentAccount.agyDirect("ready".equals(state), "needs_login".equals(state) ? "Sign in to Gemini (Antigravity) in Taku AI settings." : "Checking Gemini (Antigravity)…");
     }
-
-    /** Before switching the default connection to {@code agy_acp}: returns the model to store. */
-    static String prepareUse(String model) throws Exception { return AgyGemini.prepareUse(model); }
 
     // ---- conversations ------------------------------------------------------------------------
 
@@ -300,7 +263,7 @@ final class AgyAcpChat {
             }
             case "harness/read": case "harness/refresh":
                 // The same receipts Codex conversations show; a refresh is delivered with the next prompt.
-                return HarnessContext.read(thread, AgyAcpSessions.CLAUDE.equals(NativeBridge.runtimeFor(thread)) ? "Claude Code (ACP)" : RUNTIME_LABEL).put("threadId", thread);
+                return HarnessContext.read(thread, AcpDrivers.SHARED.require(NativeBridge.runtimeFor(thread)).name + " (ACP)").put("threadId", thread);
             default:
                 throw new IOException("AGY_ACP_UNSUPPORTED");
         }
@@ -350,11 +313,11 @@ final class AgyAcpChat {
 
     /** {@code model/list} while the default connection is {@code agy_acp}: the session catalog in the composer's shape. */
     static JSONObject defaultModels() throws Exception {
-        return AgyAcpSessions.CLAUDE.equals(ModelConnection.mode()) ? ClaudeCode.models() : models();
+        return AcpDrivers.SHARED.models(ModelConnection.mode());
     }
 
     static JSONObject modelsFor(String thread) throws Exception {
-        return AgyAcpSessions.CLAUDE.equals(NativeBridge.runtimeFor(thread)) ? ClaudeCode.models() : models();
+        return AcpDrivers.SHARED.models(NativeBridge.runtimeFor(thread));
     }
 
     static JSONObject models() throws Exception {
@@ -400,9 +363,15 @@ final class AgyAcpChat {
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         try { SystemAi.requireEnabled(); }
         catch (Exception disabled) { end(directory, request, "failed", "System AI is disabled."); return; }
-        boolean claude = AgyAcpSessions.CLAUDE.equals(NativeBridge.runtimeFor(thread));
-        if (claude && !ClaudeCode.ready()) { end(directory, request, "needs_user", "Claude Code is not connected."); return; }
-        if (!claude && !AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
+        RuntimeAdapter driver = AcpDrivers.SHARED.require(NativeBridge.runtimeFor(thread));
+        if (driver.needsAuthStatus() && !"ready".equals(AcpDrivers.SHARED.status(driver).getString("state"))) {
+            end(directory, request, "needs_user", driver.id.equals(RuntimeRegistry.CLAUDE.id)
+                    ? "Claude Code is not connected." : "This device has no connected account. Connect an account to start a conversation; your message draft remains on the phone.");
+            return;
+        }
+        if (driver.usesCatalog() && !AcpDrivers.SHARED.installed(driver)) {
+            end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return;
+        }
         if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
             end(directory, request, "failed", "This conversation was archived or deleted.");
             return;
@@ -427,8 +396,8 @@ final class AgyAcpChat {
         AgyAcpRuntime agy = engine(thread);
         JSONObject catalog = agy.catalog();
         String model = pick(catalog.optJSONArray("models"), request.optString("model"));
-        if (!claude && model.isEmpty()) model = pick(catalog.optJSONArray("models"), NativeBridge.agySessions.agyModel(thread));
-        if (!claude && model.isEmpty() && ModelConnection.agyDefault()) model = pick(catalog.optJSONArray("models"), ModelConnection.settings().optString("model"));
+        if (driver.usesCatalog() && model.isEmpty()) model = pick(catalog.optJSONArray("models"), NativeBridge.agySessions.model(thread));
+        if (driver.usesCatalog() && model.isEmpty() && driver.id.equals(ModelConnection.mode())) model = pick(catalog.optJSONArray("models"), ModelConnection.settings().optString("model"));
         String effort = pick(catalog.optJSONArray("efforts"), request.optString("effort"));
         TaskBroker.write(new File(directory, "runtime-info.json"), new JSONObject().put("taskId", request.getString("id"))
                 .put("threadId", thread).put("conversationId", thread).put("turnId", turnId).put("runtime", NativeBridge.runtimeFor(thread))
@@ -476,8 +445,8 @@ final class AgyAcpChat {
                 message = "Stopped. Completed actions will not be automatically undone.";
                 break;
             default:
-                status = "AGY_SIGN_IN_REQUIRED".equals(outcome.error) || "CLAUDE_SIGN_IN_REQUIRED".equals(outcome.error) ? "needs_user" : "failed";
-                message = claude ? claudeFailure(outcome.error) : failureMessage(outcome.error);
+                status = "AGY_SIGN_IN_REQUIRED".equals(outcome.error) || (driver.errorPrefix + "_SIGN_IN_REQUIRED").equals(outcome.error) ? "needs_user" : "failed";
+                message = driverFailure(driver, outcome.error);
         }
         end(directory, request, status, message);
     }
@@ -549,20 +518,14 @@ final class AgyAcpChat {
 
     /** The removal store reached [thread] (archive or delete): stop it, close its session and tools, and mark it. */
     static void removed(String thread, String target) throws Exception {
-        AgyAcpRuntime r;
-        synchronized (AgyAcpChat.class) { r = runtime; }
-        if (r != null) { r.cancel(thread, ""); r.release(thread); }
-        ClaudeCode.release(thread);
+        AcpDrivers.SHARED.release(thread);
         mcp().revokeThread(thread);
         NativeBridge.agySessions.markRemoved(thread, target);
     }
 
     /** Cancellation step of a removal: [thread]'s running agy turn, if any, is asked to stop. */
     static void cancelTurn(String thread) {
-        AgyAcpRuntime r;
-        synchronized (AgyAcpChat.class) { r = runtime; }
-        if (r != null) r.cancel(thread, "");
-        ClaudeCode.cancel(thread, "");
+        AcpDrivers.SHARED.cancel(thread, "");
     }
 
     /**
@@ -584,6 +547,12 @@ final class AgyAcpChat {
     static String pick(JSONArray offered, String wanted) {
         if (wanted == null || wanted.isEmpty() || offered == null) return "";
         return AgyAcpRuntime.offers(offered, wanted) ? wanted : "";
+    }
+
+    static String driverFailure(RuntimeAdapter driver, String error) {
+        if (driver.setup == RuntimeAdapter.Setup.GOOGLE) return failureMessage(error);
+        if (driver.id.equals(RuntimeRegistry.CLAUDE.id)) return claudeFailure(error);
+        return "This turn failed. Please retry.";
     }
 
     private static String claudeFailure(String code) {

@@ -31,9 +31,8 @@ import org.json.JSONObject;
  */
 final class ModelConnectionFile {
     static final String OPENAI = "openai", MAGPIE = "magpie", AGY = AgyAcpPolicy.DIRECT_MODE;
-    static final String CLAUDE = AgyAcpPolicy.CLAUDE_MODE;
-    static final List<String> MODES = Arrays.asList(OPENAI, MAGPIE, AGY, CLAUDE);
-    static boolean direct(String mode) { return AGY.equals(mode) || CLAUDE.equals(mode); }
+    static final List<String> MODES = RuntimeRegistry.BUILTINS.modes;
+    static boolean direct(String mode) { return RuntimeRegistry.BUILTINS.acp(mode); }
 
     private ModelConnectionFile() {}
 
@@ -42,17 +41,19 @@ final class ModelConnectionFile {
         JSONObject value = file.isFile() ? new JSONObject(text(file)) : new JSONObject().put("mode", OPENAI);
         if (!MODES.contains(value.optString("mode")))
             throw new IOException("Invalid model connection configuration. Select the connection again.");
-        if (CLAUDE.equals(value.optString("mode")) && (!CODEX_ROUTES.contains(value.optString("codex"))
-                || !"".equals(value.opt("model"))))
-            throw new IOException("Invalid Claude connection configuration.");
-        if (AGY.equals(value.optString("mode"))) {
-            if (!AgyAcpPolicy.validModel(value.optString("model")))
-                throw new IOException("Invalid model connection configuration. Select the connection again.");
-            // Absent only in records written before the Codex route was kept; ModelConnection resolves it.
-            if (value.has("codex") && !CODEX_ROUTES.contains(value.optString("codex")))
+        String mode = value.getString("mode");
+        if (direct(mode)) {
+            // Only legacy AGY records may omit the retained Codex route.
+            if (!validModel(mode, value.opt("model")) ||
+                    (!(AGY.equals(mode) && !value.has("codex")) && !CODEX_ROUTES.contains(value.optString("codex"))))
                 throw new IOException("Invalid model connection configuration. Select the connection again.");
         }
         return value;
+    }
+
+    private static boolean validModel(String mode, Object model) throws IOException {
+        return model instanceof String && (RuntimeRegistry.BUILTINS.require(mode).usesCatalog()
+                ? AgyAcpPolicy.validModel((String) model) : "".equals(model));
     }
 
     /** The routes Codex itself can run on. */
@@ -64,14 +65,9 @@ final class ModelConnectionFile {
     /** As {@link #next(String, String)}; [codex] is the route Codex keeps for its own conversations in {@code agy_acp}. */
     static JSONObject next(String mode, String model, String codex) throws Exception {
         if (!MODES.contains(mode)) throw new IOException("Unknown model connection");
-        if (CLAUDE.equals(mode)) {
-            if (!"".equals(model) || !CODEX_ROUTES.contains(codex)) throw new IOException("INVALID_ARGUMENT");
-            return new JSONObject().put("mode", mode).put("model", "").put("codex", codex);
-        }
-        if (AGY.equals(mode)) {
-            if (model == null || !AgyAcpPolicy.validModel(model)) throw new IOException("INVALID_ARGUMENT");
-            if (!CODEX_ROUTES.contains(codex)) throw new IOException("INVALID_ARGUMENT");
-            return new JSONObject().put("mode", AGY).put("model", model).put("codex", codex);
+        if (direct(mode)) {
+            if (!validModel(mode, model) || !CODEX_ROUTES.contains(codex)) throw new IOException("INVALID_ARGUMENT");
+            return new JSONObject().put("mode", mode).put("model", model).put("codex", codex);
         }
         return new JSONObject().put("mode", mode);
     }

@@ -79,3 +79,10 @@ test('usage metrics translate fields, leaving provider identifiers intact', () =
   assert.equal(metricLabel(field,systemAiTextFor('zh')), '额度组 · gpt-5 · 短周期 · 已用比例');
   assert.equal(metricLabel(field,systemAiTextFor('en')), 'Limit groups · gpt-5 · Short window · Usage');
 });
+
+test('a fourth adapter uses the broker approval name only with matching request details', () => {
+  const reason = 'Allow Sample to run Edit notes?';
+  assert.equal(approvalTitle('zh','sample_acp','Edit notes',reason,'Sample'),'允许 Sample 执行「Edit notes」吗？');
+  assert.equal(approvalTitle('zh','sample_acp','Edit notes',reason,'Other'),reason);
+  assert.equal(approvalTitle('zh','codex','Edit notes',reason,'Sample'),reason);
+});

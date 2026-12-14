@@ -7,7 +7,7 @@ SERIAL=emulator-5634
 [ "$("$ADB" -s "$SERIAL" emu avd name | head -1 | tr -d '\r')" = Taku_ImageIntegration_20261010 ] || exit 1
 OUTPUT=../../out/agent-account-tests
 mkdir -p "$OUTPUT/classes" "$OUTPUT/dex"
-"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/classes" broker/org/agentos/lab/AgentAccount.java tests/org/agentos/lab/AccountStateTest.java tests/org/agentos/tests/AccountBridgeProbe.java
+"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/classes" broker/org/agentos/lab/{AgyAcpPolicy,RuntimeAdapter,RuntimeRegistry,AgentAccount}.java tests/org/agentos/lab/AccountStateTest.java tests/org/agentos/tests/AccountBridgeProbe.java
 "$JDK/bin/jar" --create --file "$OUTPUT/classes.jar" -C "$OUTPUT/classes" .
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$OUTPUT/dex" "$OUTPUT/classes.jar"
 "$JDK/bin/jar" --create --file "$OUTPUT/test.jar" -C "$OUTPUT/dex" classes.dex

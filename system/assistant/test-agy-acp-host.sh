@@ -13,6 +13,8 @@ task_json="$PWD/out/ime-replies-host/json-20240303.jar"
 if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; fi
 rm -rf "$task_out" && mkdir -p "$task_out/android-check" "$task_out/runtime" "$task_out/connection"
 task_sources=(
+ system/assistant/broker/org/agentos/lab/RuntimeAdapter.java
+ system/assistant/broker/org/agentos/lab/RuntimeRegistry.java
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java
  system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java
  system/assistant/broker/org/agentos/lab/AgyAcpSessions.java
@@ -28,11 +30,14 @@ task_sources=(
  system/assistant/tests/agy-acp/org/agentos/lab/FakeAcpAgent.java \
  system/assistant/tests/agy-acp/org/agentos/lab/Pipe.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpRuntimeTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/RuntimeRegistryTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpSessionsTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPhase2Test.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpServerTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPromptTest.java
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/connection" \
+ system/assistant/broker/org/agentos/lab/RuntimeAdapter.java \
+ system/assistant/broker/org/agentos/lab/RuntimeRegistry.java \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
  system/assistant/broker/org/agentos/lab/ModelConnectionFile.java \
  system/assistant/broker/org/agentos/lab/ModelConnection.java \
@@ -42,6 +47,7 @@ task_sources=(
  system/assistant/tests/magpie-host/android/system/Os.java
 {
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpRuntimeTest
+ "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.RuntimeRegistryTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpSessionsTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpPhase2Test
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpServerTest
@@ -56,8 +62,13 @@ compile_jvm "$task_out/broker" "$task_json:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/agy-acp/org/agentos/lab/RuntimeSwitchTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/FakeAcpAgent.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/Pipe.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpRuntimeTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/AcpDriversTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/CodexServicesTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpChatCatalogTest.java
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgyAcpChatCatalogTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.RuntimeSwitchTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexServicesTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AcpDriversTest | tee -a "$task_out/result.txt"

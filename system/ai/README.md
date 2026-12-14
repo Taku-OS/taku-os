@@ -129,3 +129,30 @@ The adapters are not bundled or downloaded by this change. Code signing, driver 
 acceptance are separate from the host tests.
 
 Run `bash system/assistant/test-agy-acp-host.sh` from the repository root for protocol and transition tests.
+
+### Registering another runtime
+
+The broker compiles the product allowlist in [RuntimeRegistry](../assistant/broker/org/agentos/lab/RuntimeRegistry.java).
+[RuntimeAdapter](../assistant/broker/org/agentos/lab/RuntimeAdapter.java) defines each engine's identity, invocation,
+private profile and supported connections. Settings reads the public descriptors from
+`manageSystemAi` → `readConnection.runtimes`. The order of registration is the picker order.
+The chat engine and the Live Talk audio provider remain independent.
+
+For an argument-free ACP v1 bridge with native model selection and a pre-provisioned account,
+add one `RuntimeAdapter.provisioned(id, displayName, executableName)` entry to the compiled registry.
+The ID must end in `_acp`. Keep it stable across upgrades. Use a distinct executable basename and
+package it under the trusted system path with the correct image label, pinned provenance and license.
+A test-only registration exercises this path in `RuntimeRegistryTest`. No runtime can be installed or
+registered through a setting, a URL, or a command from a model.
+
+The bridge must advertise `auth/status` and report `authenticated` on the actual connection before
+receiving a session ID, MCP grants or history. The generic profile does not initiate sign-in.
+An adapter with a different authentication flow, CLI arguments, model catalog or wire protocol
+needs explicit implementation and tests. Native Codex still allocates Taku thread IDs. Keep the
+existing admission and removal fences, transport-specific interruption and one-time approval rules.
+The v1 store retains `acpSessionId` and `claudeSessionId` for existing chats. Additional bridges receive
+a separate `session_<id>` field and their own history cursor. An unknown saved owner blocks routing.
+
+Before enabling another adapter, run `bash system/assistant/test-agy-acp-host.sh`, the agent-app
+tests and device trials for sign-in, a real tool, approval, stop, a restart and a round trip with an
+existing conversation. An in-process test agent establishes protocol behavior only.

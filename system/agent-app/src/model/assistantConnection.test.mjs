@@ -73,3 +73,28 @@ test('default changes preserve the Codex route and cannot select disconnected ad
   assert.equal(connectionSummary('claude_acp'), 'Claude Code');
   assert.deepEqual(connectionWarnings(connection({mode:'claude_acp', models:[]})), []);
 });
+
+test('the broker drives picker order, scope and auth actions for a fourth engine', () => {
+  const sample = {id:'sample_acp', name:'Sample', subtitle:'External', transport:'acp', setup:'provisioned',
+    modelSelection:'native', connections:['provisioned'], capabilities:['chat','default'], state:'ready'};
+  const native = {id:'codex', name:'Codex', subtitle:'ChatGPT', transport:'app-server', setup:'codex',
+    modelSelection:'connection', connections:['chatgpt'], capabilities:['default'], state:'configured'};
+  const conn = connection({runtimes:[sample, native], mode:sample.id});
+  assert.deepEqual(engineRows(conn, sample.id).map(row => row.title), ['Sample']);
+  assert.deepEqual(engineRows(conn, sample.id, 'default').map(row => row.title), ['Sample','Codex']);
+  assert.equal(engineRows(conn,sample.id)[0].checked, true);
+  assert.equal(engineRows(conn,sample.id)[0].setup, 'provisioned');
+  assert.equal(defaultEngine(conn.mode),sample.id);
+  assert.deepEqual(defaultSelection(sample.id,conn),{mode:sample.id,model:''});
+  assert.equal(defaultSelection('claude_acp',conn),null);
+  const signedOut = {...conn, runtimes:[{...sample,state:'needs_login'}]};
+  assert.equal(defaultSelection(sample.id,signedOut),null);
+  assert.equal(engineRows(signedOut)[0].state,'needs_login');
+  const chatOnly = {...conn, runtimes:[{...sample,capabilities:['chat']}]};
+  assert.equal(defaultSelection(sample.id,chatOnly),null);
+  assert.deepEqual(engineRows(chatOnly,undefined,'default'),[]);
+  for (const runtimes of [[],null,[sample,sample],[{...sample,id:'other'}],[{...sample,setup:'codex'}]]) {
+    assert.deepEqual(engineRows({...conn,runtimes}),[]);
+    assert.equal(defaultSelection('codex',{...conn,runtimes}),null);
+  }
+});

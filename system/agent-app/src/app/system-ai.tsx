@@ -51,7 +51,7 @@ import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
 import { readCardImageFetch, saveCardImageFetch } from "../native/cardImageFetch";
 import { useTakuFonts } from "../theme/useTakuFonts";
-import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, defaultEngine, defaultSelection, engineName, isDirect, type ChatEngineBinding, type AssistantConnection } from "../model/assistantConnection";
+import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, defaultEngine, defaultSelection, engineName, isDirect, runtimeDescriptors, codexConnections, type ChatEngineBinding, type AssistantConnection } from "../model/assistantConnection";
 import { colors } from "../theme";
 import { currentSelection, settingsChat, switchRequest, type EngineScope } from "../model/engineSettings";
 import { CodexConnections } from "../settings/CodexConnections";
@@ -68,6 +68,7 @@ type Group = { id: string; name?: string; members: string[] };
 type State = {
   enabled: boolean;
   assistScreenshotsEnabled: boolean;
+  defaultName?: string;
   assistantMode: string;
   jevEnabled: boolean;
   models: Model[];
@@ -327,13 +328,13 @@ async function readSettingsBinding(chatKey?: string) {
   return currentSelection(chatKey, binding);
 }
 
-function engineSummary(mode: string | undefined, text: ConnectionText, binding?: ChatEngineBinding) {
+function engineSummary(mode: string | undefined, text: ConnectionText, binding?: ChatEngineBinding, defaultName?: string) {
   const engine = defaultEngine(mode);
   if (!engine) return text("defaultUnavailable");
-  const name = engineName(engine);
+  const name = engineName(engine, defaultName);
   if (!binding) return text("defaultSummary", {name});
-  const current = engineName(binding.runtime);
-  return current === name ? text("sameEngine", {name}) : text("differentEngines", {current, name});
+  const current = engineName(binding.runtime, binding.runtimeName);
+  return binding.runtime === engine ? text("sameEngine", {name}) : text("differentEngines", {current, name});
 }
 
 function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, onManagement, onSelectJev, onOpenAccounts, onOpenCodex, assistantMode }: {
@@ -415,7 +416,7 @@ function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, 
   }, [refresh]);
   const connection = details?.section === "connection" ? details.value : null;
   const probeReads = useRef(0);
-  const checking = connection?.agy?.state === "checking" && connection.agy.installed;
+  const checking = connection && runtimeDescriptors(connection).some(driver => driver.state === "checking");
   useEffect(() => {
     if (!checking) { probeReads.current = 0; return; }
     if (busy || error || probeReads.current >= 5) return;
@@ -467,7 +468,7 @@ function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, 
         <Label color={palette.sub} size={14}>{text(chat ? "newOnly" : "fromSidebar")}</Label>}
       {scope === "chat" && !current ?
         <Label color={palette.sub} size={14}>{text("readFailed")}</Label> :
-        <EnginePicker connection={connection} selected={scope === "chat" ? current?.runtime : defaultEngine(connection.mode)}
+        <EnginePicker connection={connection} scope={scope} selected={scope === "chat" ? current?.runtime : connection.defaultRuntime ?? defaultEngine(connection.mode)}
           text={text} palette={palette} busy={busy || !!error} openAccounts={() => onOpenAccounts?.()} openCodex={() => onOpenCodex?.()} onChoose={(engine, name) => {
             if (scope === "default") {
               const selection = defaultSelection(engine, connection);
@@ -484,8 +485,8 @@ function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, 
                 else if (active.current) setOperationError("reopen");
               }}]);
           }} />}
-      <Row palette={palette} title={text("codexTitle")}
-        sub={text("codexSubtitle")} onPress={() => onOpenCodex?.()} />
+      {codexConnections(connection).length > 0 && <Row palette={palette} title={text("codexTitle")}
+        sub={text("codexSubtitle")} onPress={() => onOpenCodex?.()} />}
       {scope === "chat" ?
         <Row palette={palette} title={text("accountServices")} onPress={() => onOpenAccounts?.()} /> : <>
       <Row palette={palette} title={text("modelsTitle")}
@@ -519,7 +520,7 @@ function ManagementDetails({ section, chatKey, palette, accountText, onUpdated, 
       <Row palette={palette} title={text("manageGateway")} sub={text("gatewayHint")} onPress={onManagement} />
     </> : null}
     {details?.section === "usage" && isDirect(assistantMode) ? <Label color={palette.sub} size={14}>
-      {assistantMode === "claude_acp" ? t("claudeUsage") : t("geminiUsage")}
+      {assistantMode === "agy_acp" ? t("geminiUsage") : t("externalUsage")}
     </Label> : null}
     {details?.section === "usage" && !isDirect(assistantMode) ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
       <Label color={palette.ink} medium>{kind === "limits" ? t("limitHeading") : t("usageHeading")}</Label>
@@ -881,7 +882,7 @@ export default function SystemAiScreen() {
             </View>
             <View style={[styles.card, styles.manage, { backgroundColor: palette.card }]}>
               <Row palette={palette} title={text("chatEngines")} icon="engines"
-                sub={engineSummary(data.assistantMode, text, currentSelection(chatKey, binding))}
+                sub={engineSummary(data.assistantMode, text, currentSelection(chatKey, binding), data.defaultName)}
                 onPress={() => setSection("connection")} />
               <Row
                 palette={palette}
@@ -917,7 +918,7 @@ export default function SystemAiScreen() {
                     f.scene === "assistant" && data.assistantMode !== "magpie"
                       ? data.assistantMode === "openai"
                         ? data.assistantModel ? `ChatGPT · ${data.assistantModel}` : t("chatGptSubscription")
-                        : isDirect(data.assistantMode) ? connectionSummary(data.assistantMode, data.assistantModel, text)
+                        : isDirect(data.assistantMode) ? connectionSummary(data.assistantMode, data.assistantModel, text, data.defaultName)
                         : featureGroup(data, f.scene, t)
                       : featureGroup(data, f.scene, t)
                   }
@@ -978,7 +979,7 @@ export default function SystemAiScreen() {
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               <Row palette={palette} title={text("accountServices")}
-                sub={accountsSummary(data.assistantMode, data.connected, text)}
+                sub={accountsSummary(data.assistantMode, data.connected, text, data.defaultName)}
                 onPress={() => setSection("account")} />
               <Row palette={palette} title={t("subscriptionUsage")} sub={t("usageHint")} onPress={() => setSection("usage")} />
               {data.providers.map((provider, index) => <View key={`${provider.name}-${index}`} style={styles.switchRow}>

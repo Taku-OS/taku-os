@@ -39,9 +39,9 @@ every voice model is ready.
 | `unbindScene` | `scene` | `{scene}`. Removes an added scene's binding. A built-in scene returns `INVALID_SCENE` and an unbound one `SCENE_NOT_FOUND`. |
 | `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy. |
 | `readChatEngine` | `threadId` | Read a specific chat’s engine and revision without a provider probe. An empty string reads the initial engine for an empty main chat and returns no revision. |
-| `readRuntime` | `threadId` | The chat engine, opaque revision, choices, AGY status, Claude Code adapter status and retained Codex connection. |
+| `readRuntime` | `threadId` | The chat engine, opaque revision, registered choices and runtime descriptors, plus the retained Codex connection. |
 | `selectRuntime` | `threadId`, `runtime`, `expectedRevision`, `shareHistory` | Select `codex`, `agy_acp` or `claude_acp` for one idle chat with explicit permission to share recent text. Returns the committed owner and revision. |
-| `readConnection` | None. | `{mode,model,models,running,message,version,agy,claude,codexModel}` from the current broker. Reconciles composer options with the selected connection. |
+| `readConnection` | None. | `{mode,model,models,running,message,version,agy,claude,codexModel}` and the engine descriptors described below. Reconciles composer options with the selected connection. |
 | `selectCodexConnection` | `mode`, `model` | Trusted. Apply ChatGPT (`openai`, empty model) or an exact catalog ID (`magpie`) to all Codex conversations. Preserves an AGY or Claude default. |
 | `selectConnection` | `mode`, `model` | Default for new chats. `agy_acp` requires an offered AGY model. `openai` and `claude_acp` require an empty model. Claude Code must already be signed in. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
 | `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
@@ -346,6 +346,19 @@ microphone access reports `PERMISSION_DENIED`, and disabled/unavailable policy
 reports `POLICY_DISABLED`. Do not replace model files through an Agent action;
 model upgrades are sealed ROM/component releases. GUI reading preferences and
 voice enablement use the shared Audio settings endpoint above.
+
+## Discovering chat engines
+
+`readConnection` returns `defaultRuntime`, `defaultName`, `choices` and `runtimes`.
+`readRuntime` also lists the registered engines. `readChatEngine` is a lightweight binding read.
+Each descriptor has `id`, `name`, `subtitle`, `transport`, `setup`, `connections`, `capabilities`,
+`modelSelection` and `state`. Only use capabilities advertised on the device.
+`chat` selects the scope of an existing thread. `default` applies at creation.
+For `modelSelection:"native"` pass an empty model. For `catalog` select an offered model.
+Codex uses `openai` or `magpie` as its connection mode. A `configured` route still needs an
+account or model connection. For an unavailable or unsigned provisioned bridge, leave the chat unchanged.
+A `checking` state means the background probe is pending. Refresh the list after a short delay.
+Selection and sending verify the target independently. No descriptor includes credentials or launch parameters.
 
 ## Changing the engine for the main chat
 

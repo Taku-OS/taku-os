@@ -110,6 +110,9 @@ final class AccountStatus {
         try {
             boolean connected = view.optBoolean("connected");
             String kind = view.optString("kind");
+            // Before the registry, the two direct drivers published only their kind.
+            boolean direct = view.has("directRuntime") ? view.optBoolean("directRuntime")
+                    : "agy_acp".equals(kind) || "claude_acp".equals(kind);
             return new JSONObject()
                     .put("connected", connected)
                     .put("phase", view.optString("phase", "loading"))
@@ -117,7 +120,7 @@ final class AccountStatus {
                     .put("plan", view.optString("plan"))
                     .put("message", view.optString("message"))
                     .put("chatgptConnected", connected && "chatgpt".equals(kind))
-                    .put("aiAvailable", connected && ("chatgpt".equals(kind) || "magpie".equals(kind) || "agy_acp".equals(kind) || "claude_acp".equals(kind)));
+                    .put("aiAvailable", connected && ("chatgpt".equals(kind) || "magpie".equals(kind) || direct));
         } catch (org.json.JSONException impossible) {
             throw new IllegalStateException(impossible);
         }

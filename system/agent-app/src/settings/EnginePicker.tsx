@@ -18,9 +18,10 @@ export async function readEngineChoices(): Promise<AssistantConnection> {
 }
 
 /** The parent supplies exactly one selection and one action. This list never writes either scope. */
-export function EnginePicker({connection, selected, palette, text, busy, onChoose, openAccounts, openCodex}: {
+export function EnginePicker({connection, selected, scope, palette, text, busy, onChoose, openAccounts, openCodex}: {
   connection: AssistantConnection;
   selected?: Engine;
+  scope: 'chat' | 'default';
   palette: EnginePalette;
   text: ConnectionText;
   busy: boolean;
@@ -28,16 +29,16 @@ export function EnginePicker({connection, selected, palette, text, busy, onChoos
   openAccounts: () => void;
   openCodex: () => void;
 }) {
-  return <View>{engineRows(connection, selected).map(({engine, title, state, subtitle, checked}) => {
+  return <View>{engineRows(connection, selected, scope).map(({engine, title, state, subtitle, checked, setup}) => {
     const sub = state === 'ready' ? (subtitle === 'Magpie' ? text('apiConnection') : subtitle)
-      : state === 'needs_login' ? (engine === 'claude_acp' ? text('signedOut') : text('providerLogin', {provider: subtitle}))
+      : state === 'needs_login' ? (setup === 'provisioned' ? text('signedOut') : text('providerLogin', {provider: subtitle}))
       : state === 'missing' || state === 'agy_missing' ? text('missing')
       : state === 'checking' ? text('checking') : text('unavailable');
     const select = () => {
       if (busy) return;
-      if (engine === 'codex' && (checked || state === 'needs_login')) { openCodex(); return; }
+      if (setup === 'codex' && (checked || state !== 'ready')) { openCodex(); return; }
       if (state !== 'ready') {
-        if (state === 'needs_login' && engine !== 'claude_acp') { openAccounts(); return; }
+        if (state === 'needs_login' && setup === 'google') { openAccounts(); return; }
         Alert.alert(title, text('kept', {status: sub}),
           [{text: text('ok')}]);
         return;

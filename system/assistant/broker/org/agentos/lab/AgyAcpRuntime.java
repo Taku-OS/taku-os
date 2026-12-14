@@ -61,25 +61,19 @@ final class AgyAcpRuntime {
 
     /** The one command line for [purpose]. Throws for an untrusted executable. */
     static List<String> argv(Purpose purpose, String binary) throws IOException {
-        if (AgyAcpPolicy.claudeBinary(binary)) {
-            if (purpose != Purpose.INFERENCE) throw new IOException("CLAUDE_OPERATION_FORBIDDEN");
-            return List.of(binary);
-        }
-        if (!AgyAcpPolicy.trustedBinary(binary)) throw new IOException("AGY_BINARY_UNTRUSTED");
-        switch (purpose) {
-            case INFERENCE: return List.of(binary, "acp");
-            case LOGIN: return List.of(binary, "acp", "--login");
-            case VERSION: return List.of(binary, "--version");
-            default: throw new IOException("ACP_ARGV_FORBIDDEN");
-        }
+        return RuntimeRegistry.BUILTINS.forBinary(binary).arguments(binary, purpose == Purpose.LOGIN, purpose == Purpose.VERSION);
     }
 
     /** Exactly the whitelisted command line for [purpose], element for element; nothing more. */
     static void requireAllowed(Purpose purpose, List<String> command) throws IOException {
+        requireAllowed(RuntimeRegistry.BUILTINS, purpose, command);
+    }
+
+    private static void requireAllowed(RuntimeRegistry registry, Purpose purpose, List<String> command) throws IOException {
         if (command == null || command.isEmpty()) throw new IOException("ACP_ARGV_FORBIDDEN");
         for (String part : command) if (part == null || part.equals("--agent") || part.startsWith("--agent=")) throw new IOException("ACP_ARGV_FORBIDDEN");
-        if (!AgyAcpPolicy.trustedBinary(command.get(0)) && !AgyAcpPolicy.claudeBinary(command.get(0))) throw new IOException("AGY_BINARY_UNTRUSTED");
-        if (!command.equals(argv(purpose, command.get(0)))) throw new IOException("ACP_ARGV_FORBIDDEN");
+        String binary = command.get(0);
+        if (!command.equals(registry.forBinary(binary).arguments(binary, purpose == Purpose.LOGIN, purpose == Purpose.VERSION))) throw new IOException("ACP_ARGV_FORBIDDEN");
     }
 
     /** Variables the platform itself defines; their values come from the broker's own environment. */
@@ -91,17 +85,18 @@ final class AgyAcpRuntime {
      * agy's version) and the platform's own variables. No proxy, endpoint, key or caller value.
      */
     static Map<String, String> environment(Purpose purpose, Map<String, String> broker) {
+        return environment(purpose, broker, RuntimeRegistry.AGY, AgyAcpPolicy.SYSTEM_BINARY);
+    }
+
+    private static Map<String, String> environment(Purpose purpose, Map<String, String> broker, RuntimeAdapter driver, String binary) {
         Map<String, String> env = new LinkedHashMap<>();
         for (String key : PLATFORM_VARIABLES) {
             String value = broker == null ? null : broker.get(key);
             if (value != null && value.startsWith("/")) env.put(key, value);
         }
-        env.put("HOME", AgyAcpPolicy.DIRECT_HOME);
-        env.put("TMPDIR", AgyAcpPolicy.DIRECT_HOME + "/.tmp");
         env.put("PATH", "/system/bin:/system_ext/bin");
-        env.put("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
-        // agy prints Google's page instead of looking for a desktop browser; the settings screen opens it.
-        if (purpose == Purpose.LOGIN) env.put("BROWSER", "/system/bin/echo");
+        // Only a compiled adapter may supply its private profile and fixed environment.
+        driver.configure(env, binary, purpose == Purpose.LOGIN);
         return env;
     }
 
@@ -159,22 +154,16 @@ final class AgyAcpRuntime {
 
     /** The single way any agy child is started. */
     static Agent launch(Launcher launcher, Purpose purpose, String binary, Map<String, String> brokerEnv) throws IOException {
-        List<String> command = argv(purpose, binary);
-        requireAllowed(purpose, command);
+        return launch(RuntimeRegistry.BUILTINS, launcher, purpose, binary, brokerEnv);
+    }
+
+    private static Agent launch(RuntimeRegistry registry, Launcher launcher, Purpose purpose, String binary,
+                                Map<String, String> brokerEnv) throws IOException {
+        RuntimeAdapter driver = registry.forBinary(binary);
+        List<String> command = driver.arguments(binary, purpose == Purpose.LOGIN, purpose == Purpose.VERSION);
+        requireAllowed(registry, purpose, command);
         File cwd = purpose == Purpose.INFERENCE ? new File(AgyAcpPolicy.DIRECT_CWD) : null;
-        if (AgyAcpPolicy.claudeBinary(binary)) {
-            Map<String,String> env = environment(purpose, brokerEnv);
-            env.remove("AGY_CLI_DISABLE_AUTO_UPDATE");
-            String home = AgyAcpPolicy.CLAUDE_HOME;
-            env.put("HOME", home);
-            env.put("TMPDIR", home + "/.tmp");
-            env.put("CLAUDE_CONFIG_DIR", home + "/.claude");
-            env.put("CLAUDE_AGENT_ACP_PROTOCOL", "v1");
-            env.put("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-            env.put("CLAUDE_CODE_EXECUTABLE", new File(binary).getParent() + "/claude");
-            return launcher.start(command, env, cwd);
-        }
-        return launcher.start(command, environment(purpose, brokerEnv), cwd);
+        return launcher.start(command, environment(purpose, brokerEnv, driver, binary), cwd);
     }
 
     // ---- host -------------------------------------------------------------------------------
@@ -219,6 +208,7 @@ final class AgyAcpRuntime {
 
     // ---- state --------------------------------------------------------------------------------
 
+    private final RuntimeRegistry registry;
     private final Launcher launcher;
     private final String binary;
     private final Bindings bindings;
@@ -264,6 +254,11 @@ final class AgyAcpRuntime {
     private volatile JSONObject catalog = new JSONObject();
 
     AgyAcpRuntime(Launcher launcher, String binary, Bindings bindings, Host host, Map<String, String> brokerEnv) {
+        this(RuntimeRegistry.BUILTINS, launcher, binary, bindings, host, brokerEnv);
+    }
+
+    AgyAcpRuntime(RuntimeRegistry registry, Launcher launcher, String binary, Bindings bindings, Host host, Map<String,String> brokerEnv) {
+        this.registry = registry;
         this.launcher = launcher;
         this.binary = binary;
         this.bindings = bindings;
@@ -309,18 +304,18 @@ final class AgyAcpRuntime {
 
     JSONObject catalog() throws Exception { return new JSONObject(catalog.toString()); }
 
-    /** Claude's unauthenticated initialize may succeed. Only auth/status decides readiness.
+    /** A provisioned bridge can initialize while signed out. Only auth/status decides readiness.
      * This path must never initiate login, create a conversation, or submit a prompt. */
-    JSONObject claudeStatus() throws Exception {
-        if (!AgyAcpPolicy.claudeBinary(binary)) throw new IOException("INVALID_RUNTIME");
+    JSONObject authStatus() throws Exception {
+        if (!registry.requiresAuth(binary)) throw new IOException("INVALID_RUNTIME");
         users.incrementAndGet();
         try {
             Connection c = connection(Stop.deadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(10)));
-            return capabilities(c.init).put("state", claudeState(c, Stop.NONE));
+            return capabilities(c.init).put("state", authenticationState(c, Stop.NONE));
         } finally { used(); }
     }
 
-    private static String claudeState(Connection c, Stop stop) throws Exception {
+    private static String authenticationState(Connection c, Stop stop) throws Exception {
         JSONObject caps = c.init.optJSONObject("agentCapabilities");
         JSONObject auth = caps == null ? null : caps.optJSONObject("auth");
         if (auth == null || !(auth.opt("status") instanceof JSONObject)) return "unavailable";
@@ -331,7 +326,7 @@ final class AgyAcpRuntime {
 
     /** The Gemini probe may create a scratch session. Claude only supports auth/status. */
     JSONObject probe() throws Exception {
-        if (AgyAcpPolicy.claudeBinary(binary)) return claudeStatus();
+        if (registry.requiresAuth(binary)) return authStatus();
         users.incrementAndGet();
         try {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requestTimeoutMillis * 2);
@@ -558,10 +553,10 @@ final class AgyAcpRuntime {
             c = connection(stop);
             // Settings can have probed a different process. Authorize the actual
             // connection before granting it tools, session IDs or history.
-            if (AgyAcpPolicy.claudeBinary(binary)) {
-                String state = claudeState(c, stop);
-                if (!"ready".equals(state)) throw new IOException("needs_login".equals(state)
-                        ? "CLAUDE_SIGN_IN_REQUIRED" : "CLAUDE_UNAVAILABLE");
+            if (registry.requiresAuth(binary)) {
+                String state = authenticationState(c, stop);
+                if (!"ready".equals(state)) throw new IOException(registry.forBinary(binary).errorPrefix
+                        + ("needs_login".equals(state) ? "_SIGN_IN_REQUIRED" : "_UNAVAILABLE"));
             }
             boolean[] fresh = {false};
             String session = open(c, request.thread, stop, fresh);
@@ -634,11 +629,11 @@ final class AgyAcpRuntime {
             return new Outcome(status, error, turn.reply(), stopReason);
         } catch (ExecutionException wrapped) {
             Throwable cause = wrapped.getCause();
-            error = cause instanceof AcpError && ((AcpError) cause).code == AUTH_REQUIRED ? "AGY_SIGN_IN_REQUIRED"
+            error = cause instanceof AcpError && ((AcpError) cause).code == AUTH_REQUIRED ? registry.forBinary(binary).errorPrefix + "_SIGN_IN_REQUIRED"
                     : cause instanceof AcpError ? "AGY_AGENT_ERROR" : "AGY_AGENT_EXITED";
             return new Outcome("failed", error, turn.reply(), "");
         } catch (AcpError failure) {
-            error = failure.code == AUTH_REQUIRED ? "AGY_SIGN_IN_REQUIRED" : failure.getMessage() != null && failure.getMessage().startsWith("AGY_") ? failure.getMessage() : "AGY_AGENT_ERROR";
+            error = failure.code == AUTH_REQUIRED ? registry.forBinary(binary).errorPrefix + "_SIGN_IN_REQUIRED" : failure.getMessage() != null && failure.getMessage().startsWith("AGY_") ? failure.getMessage() : "AGY_AGENT_ERROR";
             return new Outcome("failed", error, turn.reply(), "");
         } catch (IOException failure) {
             String message = failure.getMessage() == null ? "" : failure.getMessage();
@@ -851,8 +846,8 @@ final class AgyAcpRuntime {
                 if (connection != null && !connection.dead) return connection;
                 startedIn = epoch;
             }
-            new File(AgyAcpPolicy.claudeBinary(binary) ? AgyAcpPolicy.CLAUDE_HOME : AgyAcpPolicy.DIRECT_HOME, ".tmp").mkdirs();
-            Agent agent = launch(launcher, Purpose.INFERENCE, binary, brokerEnv);
+            new File(registry.forBinary(binary).home, ".tmp").mkdirs();
+            Agent agent = launch(registry, launcher, Purpose.INFERENCE, binary, brokerEnv);
             synchronized (this) {
                 // close() ran while the child was being started: it never saw this child, so end it here.
                 if (epoch != startedIn) { agent.kill(); agent.awaitExit(killWaitMillis); throw new IOException("AGY_AGENT_EXITED"); }

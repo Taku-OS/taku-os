@@ -122,11 +122,17 @@ final class ModelConnection {
         return false;
     }
 
+    private static JSONObject withRuntime(JSONObject settings) throws Exception {
+        String mode = settings.getString("mode");
+        RuntimeAdapter driver = RuntimeRegistry.BUILTINS.require(ModelConnectionFile.direct(mode) ? mode : "codex");
+        return settings.put("defaultRuntime", driver.id).put("defaultName", driver.name);
+    }
+
     static JSONObject control(JSONObject params) throws Exception {
         switch (params.optString("action", "read")) {
-            case "read": return read().put("codexModel", codexModel()).put("claude", ClaudeCode.status());
+            case "read": return AcpDrivers.SHARED.describe(withRuntime(read()).put("codexModel", codexModel()));
             // Mode and model only: no Magpie catalog request and no agy status, for overview screens.
-            case "settings": return settings();
+            case "settings": return withRuntime(settings());
             case "manage":
                 File key = new File(ROOT, "web.key");
                 if (!key.isFile()) throw new IOException("Local Magpie has not started");
@@ -143,8 +149,12 @@ final class ModelConnection {
                     throw new IOException("Unknown model connection");
                 if (ModelConnectionFile.direct(mode)) {
                     // Direct engines leave the Codex connection and Magpie scene alone.
-                    if (mode.equals(ModelConnectionFile.CLAUDE)) ClaudeCode.requireReady();
-                    else model = AgyAcpChat.prepareUse(model);
+                    RuntimeAdapter driver = RuntimeRegistry.BUILTINS.require(mode);
+                    // The public settings picker requires an explicit catalog selection.
+                    // Internal select callers may still ask AGY to choose its offered default.
+                    if (driver.usesCatalog() ? params.optBoolean("explicitModel") && model.isBlank() : !model.isEmpty())
+                        throw new IOException("INVALID_CONNECTION");
+                    model = AcpDrivers.SHARED.prepare(mode, model);
                     // Codex keeps its current route for the conversations it owns; it is not restarted,
                     // because nothing about how it runs changes.
                     JSONObject next = ModelConnectionFile.next(mode, model, codexRoute());

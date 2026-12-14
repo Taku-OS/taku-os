@@ -50,7 +50,7 @@ final class NativeBridge {
   * An explicit switch changes one thread. Default connection changes only select the engine of new chats.
   */
  static volatile AgyAcpSessions agySessions=new AgyAcpSessions(new File("/data/local/agentos/runtime/agy-acp/sessions.json"));
- /** {@code agy_acp} or {@code codex}: which runtime serves [thread]. */
+ /** Registered owner of the conversation, including its original Codex fallback. */
  static String runtimeFor(String thread)throws IOException{return agySessions.runtime(thread);}
  /** For cleanup only: true when [thread] is agy-owned or ownership cannot be read (its state is then kept). */
  static boolean agyOrUnknown(String thread){try{return agySessions.acp(thread);}catch(IOException unreadable){return true;}}
@@ -150,12 +150,12 @@ final class NativeBridge {
   String owner=runtimeFor(thread);
   JSONObject params=new JSONObject().put("threadId",thread).put("turnId",turn);
   if(!AgyAcpSessions.isAcp(owner)||!phoneTurnActive(params))return CompletableFuture.completedFuture("cancel");
-  String name=AgyAcpSessions.CLAUDE.equals(owner)?"Claude Code":"Gemini";
+  String name=RuntimeRegistry.BUILTINS.require(owner).approvalName;
   JSONObject call=request.optJSONObject("toolCall");
   String title=call==null?"":approvalText(call.optString("title"));
   if(title.isEmpty())title="this action";
   String key=UUID.randomUUID().toString();CompletableFuture<String> answer=new CompletableFuture<>();
-  params.put("tool",title).put("arguments",new JSONObject()).put("reason","Allow "+name+" to run "+title+"?");
+  params.put("engineName",name).put("tool",title).put("arguments",new JSONObject()).put("reason","Allow "+name+" to run "+title+"?");
   // Only show bounded ACP display fields. rawInput and tool results can contain secrets.
   JSONArray details=new JSONArray();
   if(call!=null){

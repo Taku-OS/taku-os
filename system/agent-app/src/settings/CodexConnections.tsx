@@ -3,6 +3,7 @@ import {ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View} 
 import {callAgent} from '../native/agent';
 import {SecretField, type SecretFieldHandle} from '../native/SecretField';
 import {Action, ChatGptAccount, Copy, danger, useSecureScreen, type AccountPalette} from './AccountSettings';
+import {codexConnections} from '../model/assistantConnection';
 import {readEngineChoices} from './EnginePicker';
 import {colors} from '../theme';
 import {connectionErrorKey, type ConnectionKey, type ConnectionText} from '../i18n/connections';
@@ -57,6 +58,7 @@ export function CodexConnections({palette: p, text, t, onChanged, onManage}: Pro
     return () => { mounted.current = false; };
   }, [load, run]);
   const go = (next: Page) => { setPage(next); setError(''); setNotice(''); setQuery(''); };
+  const connections = snapshot ? codexConnections(snapshot.connection) : [];
   const selected = snapshot && activeService(snapshot);
   const activeKind = typeof selected === 'string' ? selected : selected?.kind;
   const chosen = snapshot?.services.find(s => s.id === serviceId);
@@ -103,10 +105,10 @@ export function CodexConnections({palette: p, text, t, onChanged, onManage}: Pro
     </Pressable>}
     {page === 'menu' && <>
       <Copy color={p.sub}>{text('sharedRoute')}</Copy>
-      {row('account', text('officialAccount'), snapshot?.connection.chatgptConnected === false ? text('chatGptLogin') : 'ChatGPT',
+      {connections.includes('chatgpt') && row('account', text('officialAccount'), snapshot?.connection.chatgptConnected === false ? text('chatGptLogin') : 'ChatGPT',
         () => go('account'), activeKind === 'account')}
-      {row('openai', text('officialKey'), text('billing'), () => open('openai'), activeKind === 'openai')}
-      {row('custom', text('customApi'), text('customHint'), () => open('custom'), activeKind === 'custom')}
+      {connections.includes('openai_api') && row('openai', text('officialKey'), text('billing'), () => open('openai'), activeKind === 'openai')}
+      {connections.includes('custom_api') && row('custom', text('customApi'), text('customHint'), () => open('custom'), activeKind === 'custom')}
       {selected && typeof selected !== 'string' && <Copy color={p.sub}>{selected.host} · {selected.activeModel.slice(selected.id.length + 1)}</Copy>}
       <View style={{height: StyleSheet.hairlineWidth, backgroundColor: p.line}}/>
       {row('advanced', text('advanced'), text('advancedHint'), onManage, activeKind === 'advanced')}

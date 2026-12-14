@@ -20,8 +20,7 @@ import org.json.JSONObject;
  * Conversations missing here are Codex conversations (everything created before this file existed).
  *
  * <p>Fail-closed. When the file exists but cannot be read (I/O error, damaged JSON, wrong version,
- * over {@link #MAX_BYTES}, or any single record malformed or naming a runtime other than
- * {@code codex}/{@code agy_acp}/{@code claude_acp}), no conversation is answered as {@code codex}: {@link #runtime} throws
+ * over {@link #MAX_BYTES}, malformed record or unknown runtime), {@link #runtime} throws
  * {@code AGY_SESSIONS_UNREADABLE}, so an agy conversation is never handed to another provider. The
  * damaged file is left in place for recovery; nothing is written over it. A write that would grow the
  * file past the limit is refused ({@code AGY_SESSIONS_FULL}) instead of producing a file that could
@@ -41,11 +40,11 @@ import org.json.JSONObject;
  */
 final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
     static final String CODEX = "codex";
-    static final String CLAUDE = AgyAcpPolicy.CLAUDE_MODE;
-    static boolean isAcp(String runtime) { return AGY.equals(runtime) || CLAUDE.equals(runtime); }
-    boolean acp(String thread) throws IOException { return isAcp(runtime(thread)); }
+    static boolean isAcp(String runtime) { return RuntimeRegistry.BUILTINS.acp(runtime); }
+    boolean acp(String thread) throws IOException { return registry.acp(runtime(thread)); }
     static final String AGY = AgyAcpPolicy.DIRECT_MODE;
     static final int MAX_BYTES = 16 * 1024 * 1024;
+    private final RuntimeRegistry registry;
     private final File file;
     private final int maxBytes;
     /** The last read or written content. Never mutated once published. */
@@ -61,7 +60,12 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
 
     AgyAcpSessions(File file) { this(file, MAX_BYTES); }
     /** Tests use a small limit. */
-    AgyAcpSessions(File file, int maxBytes) { this.file = file; this.maxBytes = maxBytes; }
+    AgyAcpSessions(File file, int maxBytes) { this(file, maxBytes, RuntimeRegistry.BUILTINS); }
+    AgyAcpSessions(File file, int maxBytes, RuntimeRegistry registry) {
+        this.file = file;
+        this.maxBytes = maxBytes;
+        this.registry = registry;
+    }
 
     static boolean validThread(String thread) { return thread != null && thread.matches("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"); }
 
@@ -85,13 +89,14 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
     JSONObject selection(String thread) throws Exception {
         JSONObject entry = threads().optJSONObject(thread);
         // Read owner and revision from the same immutable snapshot.
-        return new JSONObject().put("threadId", thread).put("runtime", entry == null ? CODEX : entry.getString("runtime"))
+        String owner = entry == null ? CODEX : entry.getString("runtime");
+        return new JSONObject().put("threadId", thread).put("runtime", owner).put("runtimeName", registry.require(owner).name)
                 .put("revision", entry == null ? "0" : entry.optString("revision", "0"));
     }
 
     JSONObject select(String thread, String target, String revision, String model, String lastTurn) throws Exception {
         if (!validThread(thread)) throw new IOException("INVALID_THREAD_ID");
-        if (!isAcp(target) && !CODEX.equals(target)) throw new IOException("INVALID_RUNTIME");
+        RuntimeAdapter driver = registry.require(target);
         synchronized (writing) {
             if (removalPending.test(thread) || !removal(thread).isEmpty()) throw new IOException("THREAD_REMOVED");
             JSONObject current = selection(thread);
@@ -110,7 +115,7 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
             boolean pending = !lastTurn.isEmpty() && !lastTurn.equals(row.optString("seen_" + target));
             row.put("shared", true).put("runtime", target).put("pendingRecap", pending)
                     .put("revision", java.util.UUID.randomUUID().toString()).put("updatedAt", System.currentTimeMillis());
-            if (AGY.equals(target)) row.put("agyModel", model);
+            if (driver.usesCatalog()) row.put(driver.modelField, model);
             save(all);
             return selection(thread);
         }
@@ -126,9 +131,11 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
         return row == null ? "" : row.optString("seen_" + row.optString("runtime"));
     }
 
-    String agyModel(String thread) throws IOException {
+    String model(String thread) throws IOException {
         JSONObject row = threads().optJSONObject(thread);
-        return row == null ? "" : row.optString("agyModel");
+        if (row == null) return "";
+        RuntimeAdapter driver = registry.require(row.optString("runtime"));
+        return driver.usesCatalog() ? row.optString(driver.modelField) : "";
     }
 
     void delivered(String thread, String owner) throws Exception {
@@ -155,7 +162,7 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
 
     /** Bind native session IDs to the specific driver, including removal and late replies. */
     AgyAcpRuntime.Bindings forDriver(String driver) {
-        if (!isAcp(driver)) throw new IllegalArgumentException("INVALID_RUNTIME");
+        if (!registry.acp(driver)) throw new IllegalArgumentException("INVALID_RUNTIME");
         return new AgyAcpRuntime.Bindings() {
             public String acpSession(String thread) throws Exception {
                 JSONObject entry = threads().optJSONObject(thread);
@@ -169,7 +176,7 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
         };
     }
 
-    private static String sessionKey(String driver) { return CLAUDE.equals(driver) ? "claudeSessionId" : "acpSessionId"; }
+    private String sessionKey(String driver) throws IOException { return registry.require(driver).sessionField; }
 
     @Override
     public String acpSession(String thread) throws Exception {
@@ -202,7 +209,7 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
         if (!validThread(thread) || removalPending.test(thread)) return true;
         try {
             JSONObject entry = threads().optJSONObject(thread);
-            return entry == null || !isAcp(entry.optString("runtime")) || !entry.optString("removed").isEmpty();
+            return entry == null || !registry.acp(entry.optString("runtime")) || !entry.optString("removed").isEmpty();
         } catch (IOException unreadable) {
             return true;
         }
@@ -242,7 +249,7 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
         for (Iterator<String> it = threads.keys(); it.hasNext(); ) {
             String id = it.next();
             JSONObject entry = threads.optJSONObject(id);
-            if (entry != null && isAcp(entry.optString("runtime")) && entry.optString("removed").isEmpty()) ids.add(id);
+            if (entry != null && registry.acp(entry.optString("runtime")) && entry.optString("removed").isEmpty()) ids.add(id);
         }
         return ids;
     }
@@ -281,22 +288,23 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
     }
 
     /**
-     * Every record must be well formed: a valid thread id mapped to an object whose {@code runtime} is
-     * {@code codex} or {@code agy_acp} and whose {@code acpSessionId}, when present, is a short string.
+     * Every record needs a valid thread ID, a registered owner and bounded native session IDs.
      * One damaged record makes the whole file unreadable rather than letting it read as {@code codex}.
      */
-    private static void validRecords(JSONObject threads) throws IOException {
+    private void validRecords(JSONObject threads) throws IOException {
         for (Iterator<String> it = threads.keys(); it.hasNext(); ) {
             String id = it.next();
             Object entry = threads.opt(id);
             if (!validThread(id) || !(entry instanceof JSONObject)) throw new IOException("invalid record");
             JSONObject record = (JSONObject) entry;
             Object runtime = record.opt("runtime");
-            if (!CODEX.equals(runtime) && !AGY.equals(runtime) && !CLAUDE.equals(runtime)) throw new IOException("invalid runtime");
-            Object claude = record.opt("claudeSessionId");
-            if (claude != null && !(claude instanceof String && ((String) claude).length() <= 256)) throw new IOException("invalid Claude session");
-            Object session = record.opt("acpSessionId");
-            if (session != null && !(session instanceof String && ((String) session).length() <= 256)) throw new IOException("invalid session");
+            if (!(runtime instanceof String) || !registry.contains((String) runtime)) throw new IOException("invalid runtime");
+            for (RuntimeAdapter driver : registry.adapters) {
+                if (!driver.acp()) continue;
+                Object session = record.opt(driver.sessionField);
+                if (session != null && (!(session instanceof String) || ((String) session).length() > 256))
+                    throw new IOException("invalid session");
+            }
             if (record.has("shared") && (!Boolean.TRUE.equals(record.opt("shared"))
                     || !validThread(record.optString("revision")) || !(record.opt("pendingRecap") instanceof Boolean)))
                 throw new IOException("invalid runtime transition");
