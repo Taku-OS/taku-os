@@ -236,6 +236,15 @@ final class Connectors {
         }
     }
 
+    /** Only an explicit items array can establish that the gateway has no connections. */
+    private JSONObject readProjection(boolean refresh) throws Exception {
+        String path = refresh ? "/v1/projection?refresh=manual" : "/v1/projection";
+        JSONObject projection = request("GET", path, null, READ_TIMEOUT_MS).optJSONObject("projection");
+        if (projection == null || projection.optJSONArray("items") == null)
+            throw new Failure("GATEWAY_INVALID_RESPONSE", "The connector service answered without a connection list");
+        return projection;
+    }
+
     /**
      * Every catalog app with its state: {@code connected}, {@code authorizing} (the user started a
      * sign-in that has not finished, or the connection needs signing in again) or {@code available}.
@@ -252,14 +261,14 @@ final class Connectors {
         Failure failed = null;
         String account = account();
         try {
-            projection = request("GET", "/v1/projection?refresh=manual", null, READ_TIMEOUT_MS).optJSONObject("projection");
+            projection = readProjection(true);
         } catch (Failure failure) {
             if (failure.code.equals("SIGN_IN_REQUIRED") || failure.code.equals("ACCOUNT_SETUP_REQUIRED")) signInCode = failure.code;
             else {
                 failed = failure;
                 // The refresh asks Composio; the stored connections may still be readable without it.
                 if (!failure.code.equals("OFFLINE")) try {
-                    projection = request("GET", "/v1/projection", null, READ_TIMEOUT_MS).optJSONObject("projection");
+                    projection = readProjection(false);
                 } catch (Failure alsoFailed) {
                     // Nothing is known about the connections right now.
                 }
@@ -361,10 +370,10 @@ final class Connectors {
         }
         // A stale revision means another device changed the projection; read it again once.
         for (int attempt = 0; ; attempt++) {
-            JSONObject projection = request("GET", "/v1/projection?refresh=manual", null, READ_TIMEOUT_MS).getJSONObject("projection");
-            JSONArray items = projection.optJSONArray("items");
+            JSONObject projection = readProjection(true);
+            JSONArray items = projection.getJSONArray("items");
             String ref = null;
-            for (int index = 0; items != null && index < items.length(); index++) {
+            for (int index = 0; index < items.length(); index++) {
                 JSONObject item = items.optJSONObject(index);
                 if (item != null && app.toolkit.equals(item.optString("toolkitSlug").toLowerCase(Locale.ROOT))
                         && !item.optString("status").equals("deleted") && !item.optString("status").equals("disabled")
