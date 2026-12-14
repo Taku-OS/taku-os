@@ -572,6 +572,7 @@ final class NativeBridge {
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
    boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   if(matchesTool(tool,"public_discussion"))observation=true;
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);

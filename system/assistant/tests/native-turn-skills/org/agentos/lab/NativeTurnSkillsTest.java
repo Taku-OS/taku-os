@@ -20,7 +20,7 @@ public final class NativeTurnSkillsTest {
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar");
+            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar", "taku-tiktok");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -41,15 +41,28 @@ public final class NativeTurnSkillsTest {
         target.get(null); // Initialize before replacing a non-constant static final object.
         unsafe.putObject(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), home);
     }
+    // The fake APK and skills/list RPC must agree with the production install list.
+    // Keep the baseline above as an independent assertion against accidental removals.
+    private static List<String> packagedSkills() {
+        try {
+            Field field = AgentSkills.class.getDeclaredField("BUILTINS");
+            field.setAccessible(true);
+            List<String> names = ((List<?>) field.get(null)).stream().map(String.class::cast).toList();
+            if (!names.containsAll(BUILTINS)) throw new AssertionError("missing baseline skill");
+            return names;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
     private static String document(String name) throws IOException {
-        if (name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS) || name.equals("taku-calendar")) {
+        if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS) || name.equals("taku-calendar")) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
     }
     private static JSONArray scan(File home) throws Exception {
         JSONArray rows = new JSONArray();
-        for (String name : BUILTINS) {
+        for (String name : packagedSkills()) {
             File body = new File(home, name + "/SKILL.md");
             if (!body.isFile()) continue;
             rows.put(AgentSkills.metadata(body).put("path", body.getPath()).put("enabled", true));
@@ -72,7 +85,7 @@ public final class NativeTurnSkillsTest {
             field(HarnessContext.class, "store", null);
             NativeBridge.state.clear();
             MemoryGen.threads.clear();
-            for (String name : BUILTINS) {
+            for (String name : packagedSkills()) {
                 if (name.equals(newBuiltin)) continue;
                 TaskBroker.write(new File(home, name + "/SKILL.md"), name.equals(NAME) ? V1 : document(name));
             }
@@ -102,7 +115,7 @@ public final class NativeTurnSkillsTest {
         }
         private void bundle(String text, String excludedSkill) throws Exception {
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(new File(root, "assistant.apk")))) {
-                for (String name : BUILTINS) {
+                for (String name : packagedSkills()) {
                     if (name.equals(excludedSkill)) continue;
                     zip.putNextEntry(new ZipEntry("assets/skills/" + name + "/SKILL.md"));
                     zip.write((name.equals(NAME) ? text : document(name)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -316,6 +329,7 @@ public final class NativeTurnSkillsTest {
         File original = AgentSkills.HOME;
         try {
             installsFigmaMotionFromBundle();
+            for (String name : packagedSkills()) if (!BUILTINS.contains(name)) installBuiltinOnNativeTurn(name);
             installBuiltinOnNativeTurn(LIBTV);
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(MUSIC_WIDGETS);
