@@ -187,7 +187,7 @@ final class PhoneNativeTools {
     .put("takuReplies",new JSONObject().put("type","boolean").put("description","true: include Taku's own earlier replies; false: leave them out; omit to decide from the query")));
   memorySearch.getJSONObject("inputSchema").put("required",new JSONArray().put("query"));
   tools.put(memorySearch);
-  tools.put(tool("public_discussion","Search public Reddit discussion titles and snippets using the signed-in Taku search proxy. Search may use credits. Use public terms only. Cite post URLs, summarize supported views, and report partial coverage. No comment retrieval or account actions.",new JSONObject()
+  tools.put(tool("public_discussion","Search public Reddit discussion titles and snippets. The signed-in Taku search service sends the query to external search providers and may use credits. Use public terms only. Available in writable conversations that have not used connected apps. Ask mode requires approval for each search. Cite post URLs, summarize supported views, and report partial coverage. No comment retrieval or account actions.",new JSONObject()
     .put("provider",new JSONObject().put("type","string").put("enum",new JSONArray().put("reddit")))
     .put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("search")))
     .put("community",string(21)).put("query",string(300))

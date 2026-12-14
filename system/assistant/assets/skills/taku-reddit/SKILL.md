@@ -7,8 +7,10 @@ Use `taku_phone.public_discussion({"provider":"reddit","action":"search","query"
 when public Reddit search is requested. The optional `community` restricts the search
 to one subreddit. Use a public query of 1–300 characters and a limit of 1–50.
 Do not include confidential message text, account details or private identifiers.
-The query goes to the Taku search proxy using the current Taku account and may
-use credits. A Reddit login is not required.
+The current Taku account sends the query through the Taku search service to its
+external search providers and may use credits. A Reddit login is not required.
+Use this tool in writable conversations that have not used connected apps.
+Ask mode shows the exact search text and subreddit for approval once per search.
 
 Summarize only what the returned `summaryInput.posts` titles and snippets support.
 Group recurring points and disagreements, link each claim to a returned post URL,

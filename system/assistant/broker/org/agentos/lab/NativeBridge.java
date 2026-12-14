@@ -298,6 +298,8 @@ final class NativeBridge {
   String thread = input.optString("threadId");
   switch (input.getString("action")) {
    case "tool": {
+    if(matchesTool(input.getString("tool"),"public_discussion"))
+     throw new IOException("PUBLIC_DISCUSSION_REQUIRES_CONVERSATION");
     String turn = UUID.randomUUID().toString();
     PhoneGestures.startTurn(thread, turn);
     JSONObject arguments = input.optJSONObject("arguments");
@@ -540,7 +542,13 @@ final class NativeBridge {
   if(phoneTool){
    if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),inactivePhoneTool(params,"This execution turn has stopped; the late phone operation was not performed"));return;}
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params,false,inspectionDeadline);return;}
-   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   String thread=params.optString("threadId");
+   boolean publicDiscussion=matchesTool(tool,"public_discussion");
+   String mode=phonePermissions.getOrDefault(thread,publicDiscussion?"":"full");
+   if(publicDiscussion){
+    String refusal=publicDiscussionRefusal(thread,mode);
+    if(refusal!=null){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,refusal));return;}
+   }
    PhoneSurf.Prepared surf=null;
    if(matchesTool(tool,"surf")){
     try{params=new JSONObject(params.toString());surf=PhoneSurf.prepare(params);surfCalls.put(params,surf);}
@@ -572,7 +580,6 @@ final class NativeBridge {
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
    boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
-   if(matchesTool(tool,"public_discussion"))observation=true;
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
@@ -599,6 +606,12 @@ final class NativeBridge {
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
+    visible.remove("publicDiscussionApproval");
+    if(publicDiscussion) {
+     try{visible.put("approvalDetails",RedditPhoneActions.approvalDetails(visible.optJSONObject("arguments")))
+             .put("publicDiscussionApproval",true);}
+     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
     if(calendarApproval) {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
@@ -615,6 +628,17 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ private static String publicDiscussionRefusal(String thread,String mode){
+  if("readOnly".equals(mode))return "This conversation is read-only and cannot send Reddit search text";
+  if(!"ask".equals(mode)&&!"full".equals(mode))return "This conversation does not have a confirmed permission mode for Reddit search";
+  if(Connectors.shared().usedIn(thread))return "This conversation has read from a connected app, so it cannot send Reddit search text";
+  return null;
+ }
+ private static String publicDiscussionDispatchRefusal(String thread,boolean approved){
+  String mode=phonePermissions.get(thread);
+  String refusal=publicDiscussionRefusal(thread,mode);
+  return refusal==null&&"ask".equals(mode)&&!approved?"This Reddit search requires explicit approval":refusal;
+ }
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
@@ -623,6 +647,7 @@ final class NativeBridge {
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this public video link to the configured cloud video analysis service to answer your question?";
+  if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
       : "Allow opening this Notebook item on the main screen?";
@@ -732,6 +757,14 @@ final class NativeBridge {
    return;
   }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
+  boolean publicDiscussion=matchesTool(tool,"public_discussion");
+  if(changes.isEmpty()&&publicDiscussion){
+   String refusal=publicDiscussionDispatchRefusal(params.optString("threadId"),approved);
+   if(refusal!=null){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,refusal));}catch(Exception ignored){}
+    return;
+   }
+  }
   if(changes.isEmpty()&&matchesTool(params.optString("tool"),"calendar")&&CalendarBridge.requiresApproval(params.optJSONObject("arguments"))
       &&(!approved||"readOnly".equals(phonePermissions.get(params.optString("threadId"))))) {
    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This calendar operation requires approval in a writable conversation"));}catch(Exception ignored){}
@@ -741,7 +774,7 @@ final class NativeBridge {
   boolean surfTool=matchesTool(tool,"surf");
   ShortcutEngine.PreparedModelRun preparedShortcut=shortcutCalls.remove(params);
   boolean shortcutTool=matchesTool(tool,"run_shortcut");
-  boolean turnBound = surfTool || inspectTool || shortcutTool || PhoneNativeTools.observedAction(params);
+  boolean turnBound = publicDiscussion || surfTool || inspectTool || shortcutTool || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{
@@ -761,6 +794,13 @@ final class NativeBridge {
        return kotlin.Unit.INSTANCE;
       });
       result=PhoneNativeTools.text(new JSONObject().put("ok",true).put("result",receipt).toString());
+     }else if(publicDiscussion){
+      String refusal;
+      try(CleanupWork.Held held=lock()){
+       if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
+       refusal=publicDiscussionDispatchRefusal(params.optString("threadId"),approved);
+      }
+      result=refusal==null?dispatch.run():PhoneNativeTools.rejected(params,refusal);
      }else result=dispatch.run();
     }else {
      if(preparedShortcut!=null)preparedShortcut.clearInputs();

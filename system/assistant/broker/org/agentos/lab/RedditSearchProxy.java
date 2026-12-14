@@ -44,15 +44,6 @@ final class RedditSearchProxy {
         this.transport = transport;
     }
 
-    static boolean observation(JSONObject args) {
-        try {
-            request(args);
-            return true;
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
-    }
-
     JSONObject lookup(JSONObject args) throws JSONException {
         long started = System.nanoTime();
         Request request;
@@ -180,7 +171,7 @@ final class RedditSearchProxy {
     private static JSONObject result(boolean ok, String code, long started) throws JSONException {
         return new JSONObject().put("ok", ok).put("code", code).put("provider", PROVIDER)
                 .put("elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
-                .put("readOnly", true).put("requiresScreen", false).put("requiresTakuAccount", true);
+                .put("readOnly", false).put("requiresScreen", false).put("requiresTakuAccount", true);
     }
 
     private static String httpCode(int status) {

@@ -65,20 +65,21 @@ public final class RedditSearchProxyTest {
         check(auth.equals(List.of(false, true)), "only one forced account refresh on 401");
         check(calls.equals(List.of("stale-token", FIXTURE_TOKEN)), "refreshed token bound to transport");
         check(result.getString("provider").equals("taku_proxy_serpapi") && result.getLong("elapsedMs") >= 0, "provider and elapsed");
-        check(result.getBoolean("requiresTakuAccount") && !result.getBoolean("requiresScreen"), "read-only proxy channel");
+        check(result.getBoolean("requiresTakuAccount") && !result.getBoolean("requiresScreen")
+                && !result.getBoolean("readOnly"), "account-backed search is not a local observation");
         check(result.getInt("count") == 1 && result.getBoolean("partial"), "filter and deduplicate links");
         check(result.getJSONArray("posts").getJSONObject(0).getString("url").equals(PUBLIC), "canonical source without tracking");
         check(result.getJSONArray("posts").getJSONObject(0).getString("postId").equals("abc124"), "exact post identifier");
         check(!result.toString().contains(FIXTURE_TOKEN), "redact accidental bearer echo");
         check(!result.getBoolean("commentsRead") && !result.getBoolean("consensusVerified"), "no unsupported claims");
         check(result.getJSONObject("summaryInput").getJSONArray("comments").length() == 0, "no fabricated comments");
-        check(RedditSearchProxy.observation(query()), "search requests are observations");
-        check(!RedditSearchProxy.observation(query().put("authorization", "fixture")), "cannot inject headers");
-        check(!RedditSearchProxy.observation(query().put("limit", 1.1)), "reject fraction");
-        check(!RedditSearchProxy.observation(query().put("action", "vote")), "no writes");
-        check(!RedditSearchProxy.observation(query().put("query", "line\nbreak")), "no controls");
-        check(!RedditSearchProxy.observation(query().put("community", "a/b")), "no path injection");
-        check(!RedditSearchProxy.observation(query().put("subreddit", "other")), "ambiguous community rejected");
+        check(RedditSearchProxy.request(query()).query().equals("Pixel 电池 & Android"), "search query validation");
+        checkInvalid(query().put("authorization", "fixture"), "cannot inject headers");
+        checkInvalid(query().put("limit", 1.1), "reject fraction");
+        checkInvalid(query().put("action", "vote"), "no writes");
+        checkInvalid(query().put("query", "line\nbreak"), "no controls");
+        checkInvalid(query().put("community", "a/b"), "no path injection");
+        checkInvalid(query().put("subreddit", "other"), "ambiguous community rejected");
 
         int[] networkCalls = {0};
         RedditSearchProxy noAccount = new RedditSearchProxy(force -> TakuProxyRelay.TokenResult.error("ERR_NOT_SIGNED_IN"),
@@ -129,9 +130,19 @@ public final class RedditSearchProxyTest {
         for(String action : List.of("home","thread","post","save","vote","comment","history","top","hot","consensus")) {
             JSONObject blocked = RedditPhoneActions.publicDiscussion(new JSONObject(example.toString()).put("action",action),
                     input -> { throw new AssertionError("unexpected lookup"); });
-            check(!blocked.getBoolean("ok") && blocked.getBoolean("readOnly"),"not exposed: "+action);
+            check(!blocked.getBoolean("ok") && blocked.getInt("httpStatus")==0,"not exposed: "+action);
         }
         System.out.printf("RedditSearchProxyTest: %d checks passed, %.6f ms%n",
                 assertions, (System.nanoTime() - started) / 1_000_000.0);
+    }
+
+    private static void checkInvalid(JSONObject arguments, String explanation) {
+        try {
+            RedditSearchProxy.request(arguments);
+        } catch (IllegalArgumentException expected) {
+            assertions++;
+            return;
+        }
+        throw new AssertionError(explanation);
     }
 }

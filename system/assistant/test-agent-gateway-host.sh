@@ -21,6 +21,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/src/org/agentos/assistant/AgentGatewaySubmissions.kt \
  system/assistant/src/org/agentos/assistant/PanelProtocol.kt \
+ system/assistant/src/org/agentos/assistant/AssistantAccounts.kt \
+ system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/src/org/agentos/assistant/TaskDetails.kt \
  system/assistant/src/org/agentos/assistant/ComposerOptions.kt \
  system/assistant/src/org/agentos/assistant/NativeClient.kt \
@@ -55,6 +57,7 @@ mkdir -p "$connection_classes"
  system/assistant/tests/composer-connection-host/android/os/*.java \
  system/assistant/tests/composer-connection-host/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerConnectionTest
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RedditApprovalRequestsTest
 
 # Menu delivery needs a files directory in addition to the shared broker transport.
 delivery_classes="$task_out/delivery-classes"
