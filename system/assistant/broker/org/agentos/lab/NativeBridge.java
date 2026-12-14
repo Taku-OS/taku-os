@@ -130,6 +130,7 @@ final class NativeBridge {
   phonePolicyChanges.computeIfAbsent(thread+"\n"+turn,k->new ArrayList<>()).add(notice);
   return notice;
  } }
+ static String phonePermission(String thread){try(CleanupWork.Held held=lock()){return phonePermissions.getOrDefault(thread,"full");}}
  static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
@@ -577,6 +578,12 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(matchesTool(tool,"food_delivery")) {
+    JSONObject arguments=params.optJSONObject("arguments");
+    try { FoodDeliveryTool.validate(arguments); }
+    catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(publicError(invalid)));return; }
+    observation=false;
+   }
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
