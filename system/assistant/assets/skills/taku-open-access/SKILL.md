@@ -42,13 +42,14 @@ use the shared installer above to preserve signing, policy validation, and appro
 
 On `$D`, third-party callers need an explicit `taku.root` grant for `manageAssistant`
 (the whole endpoint, regardless of its inner `operation`), plugin installation/removal,
-configuration writes/reloads, System AI mutations, and writes under `accounts/`,
-`composer/` and `skills/`. This includes account login/cancel/refresh/key changes,
-draft/option changes and message submission.
-Answers to requests (`requests/respond`, `requests/submit`, `requests/cancel`) and every
-`events/*` call are for trusted callers only (root, system, shell, platform-signed): a
-third-party app gets `PERMISSION_DENIED` whatever it was granted, because an answer
-confirms, approves or chooses for the user and the event bus acts as the user.
+configuration writes/reloads, System AI mutations, and writes under `accounts/` and
+`skills/`. This includes account login/cancel/refresh/key changes.
+Answers to requests (`requests/respond`, `requests/submit`, `requests/cancel`), every
+`composer/*` write (drafts, attachments, quotes, options including `permissionMode`,
+`submit`, `restoreTask`) and every `events/*` call are for trusted callers only (root,
+system, shell, platform-signed): a third-party app gets `PERMISSION_DENIED` whatever it
+was granted, because an answer confirms, approves or chooses for the user, a composer
+write is the user's message or a conversation's options, and the event bus acts as the user.
 All `capture/*`, `jev/*`, `account/login/*` operations (including reads), `interrupt`, `cancelQueued` and
 `readTaskDetail` also require root: capture can analyze screenshots and start tasks,
 and task control/detail must not be available through a control-only grant.

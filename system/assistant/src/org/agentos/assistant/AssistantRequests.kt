@@ -36,7 +36,8 @@ internal object AssistantRequests {
         "item/fileChange/requestApproval", "item/permissions/requestApproval")
 
     /**
-     * [trusted] callers are the settings app and the on-device Agent. Only they may read a request
+     * [trusted] callers are root, system, shell and platform-signed components (the settings app, the
+     * on-device Agent), as AgentOpenAccessPolicy admits them. Only they may read a request
      * that is [Request.trustedOnly], or answer, submit or cancel any request; a third-party app gets
      * `SECURE_INPUT_REQUIRED`. (The open-access provider already refuses third-party answers with
      * `PERMISSION_DENIED`; this holds even if that check is bypassed.)

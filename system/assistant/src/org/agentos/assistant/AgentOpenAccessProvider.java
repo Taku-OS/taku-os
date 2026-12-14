@@ -78,8 +78,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
-        String denied = AgentOpenAccessPolicy.denial(method,
-                AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
+        // Root, system, shell and platform-signed components; the same rule admits them here and in AssistantRequests.
+        boolean trusted = AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
+        String denied = AgentOpenAccessPolicy.denial(method, trusted,
                 scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
         if (denied != null) {
             out.putString("result", error(denied).toString());
@@ -106,8 +107,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         // the Permission Center grants: a ChatGPT sign-in hands out its device code, a Jev key
         // replaces the user's own, and a Taku sign-in or sign-out changes whose Credits the device
         // spends, as Taku Audio refuses Fal key changes.
-        if (CREDENTIAL_METHODS.contains(method)
-                && !AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
+        if (CREDENTIAL_METHODS.contains(method) && !trusted) {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
@@ -229,7 +229,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 // A granted third-party app sees sign-in progress, not the one-time code or its page.
                 result = AssistantAccounts.command(context, method, input, extras, agent);
             }
-            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, agent);
+            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, AssistantManagement.parse(arg), extras);
             else if (method.equals("readTaskDetail")) {
                 result = TaskDetails.read(context.getFilesDir(), AgentGatewayProtocol.request(method, arg).getString("taskId"));
