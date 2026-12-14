@@ -575,6 +575,8 @@ final class NativeBridge {
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
+   if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
+   if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(!observation&&mode.equals("readOnly")){

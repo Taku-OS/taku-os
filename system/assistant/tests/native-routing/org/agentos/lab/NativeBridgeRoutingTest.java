@@ -314,6 +314,24 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.closed(); server.replies.clear();
     }
 
+    private static void travelPhonePermissions(CodexAppServer server) throws Exception {
+        String thread = "travel-thread", turn = "travel-turn";
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        int before = PhoneNativeTools.executions.get(), request = 9200;
+        for (String[] step : new String[][]{{"location", "current"}, {"travel_plan", "plan"},
+                {"location", "register"}, {"location", "cancel"}, {"travel_plan", "remind"}}) {
+            boolean allowed = request < 9202;
+            NativeBridge.request(server, call(request, thread, turn, "taku_phone." + step[0], new JSONObject().put("action", step[1])));
+            awaitReply(server, request);
+            check(server.replies.get(request++).getBoolean("success") == allowed, "Read-only gate: " + step[1]);
+        }
+        awaitCleanup();
+        check(PhoneNativeTools.executions.get() == before + 2, "Only current location and plan reach the runtime");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
     private static void notebookPhonePermissions(CodexAppServer server) throws Exception {
         String thread = "notebook-thread", turn = "notebook-turn";
         start(thread, turn);
@@ -426,6 +444,7 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
+            travelPhonePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);
             JSONObject original=args(),event=call(1,THREAD,TURN,"confirm_action",original);

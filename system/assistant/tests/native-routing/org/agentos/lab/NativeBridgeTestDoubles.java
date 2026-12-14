@@ -13,6 +13,9 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static JSONObject tool(String name, String description, JSONObject fields, String... required) {
+        return new JSONObject().put("name", name).put("properties", fields);
+    }
     static JSONObject string(int max) throws Exception {return new JSONObject().put("type","string").put("maxLength",max); }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
@@ -126,7 +129,9 @@ final class ModelConnection {
 }
 final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
 final class MemoryBridge {
+    static String locationOutput;
     static String command(String... args) throws Exception {
+        if (locationOutput != null && args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) return locationOutput;
         if (args.length == 10 && args[7].equals("approval_event")) {
             if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
             return new JSONObject().put("ok", true).put("result", new JSONObject()
@@ -253,7 +258,10 @@ final class WorkspaceLaunch {
 final class WorkspaceJevClose {
     static DedicatedScreens.CloseDecision forTurn(String thread,JSONObject completed){return close -> {};}
 }
-final class PhoneAppCatalog {static JSONObject requireLaunchable(String pkg){return new JSONObject();}}
+final class PhoneAppCatalog {
+    static int currentUser() { return 0; }
+    static JSONObject requireLaunchable(String pkg){return new JSONObject();}
+}
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
 final class MagpieSettings {

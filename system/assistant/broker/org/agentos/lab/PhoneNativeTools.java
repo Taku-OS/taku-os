@@ -192,6 +192,8 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(CalendarBridge.definition());
+  tools.put(LocationBridge.definition());
+  tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
@@ -211,7 +213,7 @@ final class PhoneNativeTools {
   properties.keys().forEachRemaining(fields::add);
   return tool(name,description,properties,fields.toArray(new String[0]));
  }
- private static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
+ static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
   return new JSONObject().put("type","function").put("name",name).put("description",description)
     .put("inputSchema",new JSONObject().put("type","object").put("properties",properties)
       .put("required",new JSONArray(java.util.Arrays.asList(required))).put("additionalProperties",false));
@@ -297,6 +299,8 @@ final class PhoneNativeTools {
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
+  if(name.equals("location"))return text(LocationBridge.control(p.optString("threadId"),args).toString());
+  if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
   if(name.equals("card_layout_guide")){
