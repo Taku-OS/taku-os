@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -103,6 +103,49 @@ taku_call "$C" setEnabled '{"enabled":false}'
 
 Both operations require the ordinary `taku.control` permission. Errors are `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `UNKNOWN_METHOD` and `SETTINGS_UNAVAILABLE`. The separate capture trigger accepts a photo descriptor only from the installed system Aperture camera while the device is unlocked. The settings operations expose no photo, OCR data, or way to trigger a scan.
 
+### Photo library
+
+The read-only photo provider exposes published, non-trashed images from Android MediaStore, including the images shown by Gallery for that Android user. It covers images in the local published library. Cloud-only, unpublished and trashed items, videos and files outside that library are unavailable through this interface.
+
+Run on the device and replace the example filters and item ID with the user's actual selection. Quote each URI, and URL-encode individual filter values before constructing it.
+
+```sh
+P=content://org.agentos.assistant.photos
+android_user=$(am get-current-user)
+content query --user "$android_user" --uri "$P/images?album=NightLamp&limit=50"
+content query --user "$android_user" --uri "$P/images?album=NightLamp&limit=50&afterId=42"
+content query --user "$android_user" --uri "$P/images/42"
+```
+
+Query `/images` for a list or `/images/<id>` for metadata on one item. The columns are `_id`, `_display_name`, `datetaken`, `relative_path`, `mime_type`, `_size`, `bucket_display_name`, `width` and `height`. Results are ordered by ascending `_id`. For a next page keep the same filters and set `afterId` to the last returned ID. An empty query is valid and may mean no matching published images. The accepted URI parameters are:
+
+| Parameter | Value |
+| --- | --- |
+| `album`, `name` | Exact album display name and exact filename. Each is 1–255 characters. |
+| `from`, `before` | Capture time in Unix milliseconds. `from` is inclusive, `before` is exclusive, and `from` must be less than `before`. |
+| `afterId` | Nonnegative lower bound for the image ID, exclusive. |
+| `limit` | 1–100 rows, default 50. |
+
+`content read --user "$android_user" --uri "$P/images/42"` writes the original image bytes to stdout. Use the same filters on the item URI to ensure it still belongs to the intended selection. For an authorized workflow that needs a local file, redirect to a private task-specific temporary path, check stderr and verify the byte count against `_size`, and remove the temporary copy when finished. An item must have a published size greater than zero and at most 64 MiB. Close the read descriptor when done so its anonymous snapshot can be freed.
+
+Root, system, ADB shell (UID 0/1000/2000) and platform-signed callers may query or read. The provider has no third-party app grant or write operation. Its errors are:
+
+| Code | Meaning and action |
+| --- | --- |
+| `PHOTO_READ_BUSY` | Two snapshots are being prepared, or this calling process already has one in progress. Wait briefly and retry once. |
+| `PHOTO_CHANGED_DURING_READ` | The returned length differed from the selected published size. Re-query, confirm the same selection and retry once. |
+| `PHOTO_READ_TIMEOUT` | The snapshot could not be prepared within 30 seconds. Report that the read timed out. |
+| `PHOTO_NO_SPACE` | The staging filesystem cannot reserve the image bytes while keeping 64 MiB free. Report insufficient storage. |
+| `PHOTO_SIZE_LIMIT` | The reported size is missing, zero or over 64 MiB. Report the unsupported size. |
+| `PHOTO_SOURCE_UNAVAILABLE`, `PHOTO_READ_UNAVAILABLE` | The source query or byte read failed. Report that the library or item could not be read. |
+| `PHOTO_STAGE_UNAVAILABLE`, `PHOTO_STAGE_CHANGED` | Secure local staging could not be prepared or verified. Report that the read is unavailable. |
+| `PHOTO_NOT_FOUND` | The selected item no longer matches or no longer opens. Re-query for the current selection. |
+| `PHOTO_INVALID_URI`, `PHOTO_INVALID_FILTER`, `PHOTO_INVALID_NUMBER`, `PHOTO_INVALID_TIME_RANGE` | Correct the URI, duplicate or unsupported filters, ID or numeric value, or capture-time range. |
+| `PHOTO_USE_URI_FILTERS` | Use URI parameters with the fixed column set and ordering. |
+| `PHOTO_READ_ONLY`, `PHOTO_TRUSTED_CALLER_REQUIRED` | The operation or caller is outside this provider's access. |
+
+A provider lookup or reading failure does not establish an empty album. If the source is unavailable or absent on an older build, offer the system photo picker if the user can select the files there.
+
 ### Taku Surf
 
 Android Settings owns the default browser. Read `cmd role get-role-holders --user 0 android.app.role.BROWSER`. Open an HTTP or HTTPS link using `am start -a android.intent.action.VIEW -d 'https://example.org/'`. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
@@ -200,7 +243,7 @@ taku_call "$D" manageAssistant '{"operation":"thread/goal/get","threadId":"THREA
 | `skills/credentials/status`, `skills/credentials/remove`, `skills/credentials/set` | `repo`; set adds `token` (8–1024 printable ASCII characters, else `INVALID_CREDENTIAL`) or a read-only regular FD in `extras["credential"]`. Returns `configured`, never the token. |
 | `harness/read`, `harness/refresh` | `threadId`; refresh uses current screenshot and response style preferences. |
 | `plugin/list`, `plugin/install`, `plugin/uninstall`, `plugin/set-enabled` | List takes no fields; install takes `pluginName,marketplacePath`; uninstall takes `pluginId`; enable adds boolean `enabled`. `mcpReloaded:false` requires a separate reload. |
-| `app/list`, `mcpServerStatus/list`, `mcpServer/tool/call`, `config/mcpServer/reload` | Lists take optional `cursor` (use returned `nextCursor`). Call takes `threadId,server,tool,arguments` (JSON object) and returns the result with `isError`. Use the conversation's catalog and policy. Reload takes no fields. |
+| `app/list`, `mcpServerStatus/list`, `mcpServer/tool/call`, `config/mcpServer/reload` | Lists take optional `cursor` (use returned `nextCursor`). Call takes `threadId,server,tool,arguments` (JSON object) and returns the result with `isError`. MCP tool calls require a trusted caller. Third-party apps get `PERMISSION_DENIED` even with `taku.root`. Direct Higgsfield calls also require Full mode for that thread and otherwise return `MCP_TOOL_PERMISSION_DENIED`. Ask mode uses the conversation's native tool approval. Reload takes no fields. |
 
 Workspace text files are UTF-8 `.txt/.md/.csv/.tsv/.log`; reads are bounded to 128 KiB and reject traversal and symlinks. Invalid title or non-object tool arguments return `INVALID_ARGUMENT`; missing tool/server returns `MCP_TOOL_UNAVAILABLE`. See [Panels](#panels) for large responses via `resultUri`.
 

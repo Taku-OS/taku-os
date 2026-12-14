@@ -10,7 +10,9 @@ internal object AssistantRequests {
     data class Request(val owner: String, val key: String, val method: String, val params: JSONObject) {
         val secret: Boolean get() = when (method) {
             "attestation/generate", "account/chatgptAuthTokens/refresh", "mcpServer/elicitation/request" -> true
-            "item/tool/requestUserInput" -> questions().any { it.optBoolean("isSecret") }
+            "item/tool/requestUserInput" -> questions().any {
+                it.optBoolean("isSecret") || it.optString("id").startsWith("mcp_tool_call_approval_")
+            }
             else -> false
         }
         /**
