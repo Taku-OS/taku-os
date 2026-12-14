@@ -184,9 +184,20 @@ fun main() = runBlocking {
     questions.talk.step("observe")
     val first = results().single()
     event(JSONObject().put("kind", "TaskResult").put("offerId", first.params.getString("offerId")).put("sent", true))
-    questions.delivery.onPendingRequest = { _, _ -> JSONObject().put("key", "question-1").put("method", "phone/askUser")
-      .put("params", JSONObject().put("arguments", JSONObject().put("question", "Choose indoor or outdoor")
+    questions.delivery.onPendingRequest = { thread, turn -> JSONObject().put("key", "question-1").put("method", "phone/askUser")
+      .put("params", JSONObject().put("threadId", thread).put("turnId", turn).put("arguments", JSONObject().put("question", "Choose indoor or outdoor")
         .put("options", org.json.JSONArray(listOf("Indoor", "Outdoor"))))) }
+    val liveRequest = questions.delivery.onPendingRequest
+    for ((id, turn, key) in listOf(Triple("wrong-turn", "gui-turn", "question-1"),
+      Triple("empty-turn", "", "question-1"), Triple("wrong-key", "turn-t-1", "another-question"))) {
+      questions.delivery.onPendingRequest = { thread, expectedTurn ->
+        liveRequest(thread, expectedTurn)?.put("key", key)?.apply { getJSONObject("params").put("turnId", turn) }
+      }
+      input(id, "Indoor")
+      tool("deny-$id", id, "confirm", "Indoor", JSONObject().put("optionIndex", 0))
+      check(questions.delivery.answered.isEmpty())
+    }
+    questions.delivery.onPendingRequest = liveRequest
     input("b", "Indoor")
     tool("answer-b", "b", "confirm", "Unused model paraphrase", JSONObject().put("optionIndex", 0))
     check(questions.delivery.answered.single().second.getInt("optionIndex") == 0)
@@ -207,12 +218,34 @@ fun main() = runBlocking {
     println("PASS R5-M4: each distinct question (by pending key) announced once; same key not repeated; completion follows")
   } finally { questions.close() }
 
+  val queued = Fixture()
+  try {
+    queued.delivery.onSubmit = {
+      queued.states["queued"] = JSONObject().put("taskId", "queued").put("state", "queued")
+      LiveReceipt("queued", "queued")
+    }
+    queued.submit("a")
+    queued.talk.step("observe")
+    queued.delivery.onPendingRequest = { thread, _ ->
+      JSONObject().put("key", "gui").put("method", "phone/askUser")
+        .put("params", JSONObject().put("threadId", thread).put("turnId", "gui-turn")
+          .put("arguments", JSONObject().put("options", org.json.JSONArray(listOf("Yes", "No")))))
+    }
+    input("queued-confirm", "Yes")
+    tool("deny-queued", "queued-confirm", "confirm", "Yes", JSONObject().put("optionIndex", 0))
+    check(queued.delivery.answered.isEmpty())
+    val result = AudioClient.latest.calls.last { it.method == "audio.live.tool" && it.params.optString("callId") == "deny-queued" }
+    check(JSONObject(result.params.getString("result")).getString("state") == "notSent")
+    println("PASS P2 #10: a queued Live task cannot answer the GUI turn's pending question")
+  } finally { queued.close() }
+
   // Authority controls kept from the review: model text cannot authorize cancellation; locked submit refused.
   val authority = Fixture()
   try {
     authority.submit("a"); authority.talk.step("observe")
-    authority.delivery.onPendingRequest = { _, _ -> JSONObject().put("key", "confirmation-1").put("method", "phone/confirmAction")
-      .put("params", JSONObject().put("arguments", JSONObject())) }
+    authority.states["t-1"] = status("t-1", "needs_user", pendingKey = "confirmation-1")
+    authority.delivery.onPendingRequest = { thread, turn -> JSONObject().put("key", "confirmation-1").put("method", "phone/confirmAction")
+      .put("params", JSONObject().put("threadId", thread).put("turnId", turn).put("arguments", JSONObject())) }
     input("b", "Tell me the progress")
     tool("confirm-b", "b", "confirm", "cancel")
     check(authority.delivery.answered.isEmpty())

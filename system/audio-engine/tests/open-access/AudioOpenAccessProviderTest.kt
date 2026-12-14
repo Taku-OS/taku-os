@@ -39,6 +39,12 @@ fun main() {
     permissions.allowed = true
     answer = call(thirdParty, wake("alwaysOnWake" to false, "wakeMode" to "speech", "keywords" to JSONArray(listOf("嘿 Taku"))))
     check(answer.getBoolean("ok")) { "granted caller accepted: $answer" }
+    val wakeWrites = EngineConfig.requests.size
+    check(call(thirdParty, wake("alwaysOnWake" to true, "wakeMode" to "keyword", "keywords" to JSONArray(WakeKeywords.defaults)))
+        .getString("code") == "PERMISSION_DENIED")
+    check(call(thirdParty, JSONObject().put("action", "wakeControl").put("mode", "resume").toString())
+        .getString("code") == "PERMISSION_DENIED")
+    check(EngineConfig.requests.size == wakeWrites)
     val forwarded = EngineConfig.requests.last()
     check(forwarded.keySet() == setOf("op", "action", "alwaysOnWake", "wakeMode", "keywords")) { "only wake fields forwarded: $forwarded" }
     check(forwarded.getString("op") == "settings" && forwarded.getJSONArray("keywords").toString() == "[\"嘿 Taku\"]")
@@ -180,7 +186,7 @@ fun main() {
     AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults))
     println("PASS AudioOpenAccessProviderTest: the page's switch, mode and keyword edits keep the other wake settings as saved")
 
-    // `live` / `ear`: the cold-standby listener counters, under the same caller rule; unknown views are refused.
+    // `live` / `ear`: the cold-standby listener counters, for trusted callers; unknown views are refused.
     fun live(uid: Int, arg: String?): JSONObject {
         Binder.caller = uid
         return JSONObject(provider.call("live", arg, null).getString("result")!!)
@@ -189,13 +195,16 @@ fun main() {
     EarDiagnostics.hit("always_on", true, 99L)
     permissions.allowed = false
     answer = live(thirdParty, "ear")
-    check(!answer.getBoolean("ok") && answer.getString("code") == "PERMISSION_DENIED") { "ear needs taku.control: $answer" }
+    check(!answer.getBoolean("ok") && answer.getString("code") == "PERMISSION_DENIED") { "ear needs a trusted caller: $answer" }
     permissions.allowed = true
-    answer = live(thirdParty, "ear")
-    check(answer.getBoolean("ok")) { "granted caller reads ear: $answer" }
+    for (view in listOf("ear", "transitions")) {
+        check(live(thirdParty, view).getString("code") == "PERMISSION_DENIED")
+    }
+    answer = live(platform, "ear")
+    check(answer.getBoolean("ok")) { "platform caller reads ear: $answer" }
     val ear = answer.getJSONObject("result")
     check(ear.getJSONObject("ear").getJSONObject("wake").getLong("hits") == 1L && ear.getJSONObject("wake").has("state")) { "ear counters and wake state: $ear" }
     check(live(2000, "transitions").getJSONObject("result").has("wake")) { "transitions view carries wake state" }
     for (arg in listOf(null, "", "counters")) check(live(2000, arg).getString("code") == "INVALID_ARGUMENT") { "unknown live view $arg" }
-    println("PASS AudioOpenAccessProviderTest: live ear exposes wake front-end counters behind taku.control")
+    println("PASS AudioOpenAccessProviderTest: live ear restricts wake counters and transitions to trusted callers")
 }

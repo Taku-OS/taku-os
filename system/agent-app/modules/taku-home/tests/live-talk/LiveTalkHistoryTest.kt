@@ -162,9 +162,14 @@ fun main() = runBlocking {
       }
       input("u1", "What did we talk about in other chats?")
       tool("h1", "u1", "history", JSONObject().put("scope", "threads"))
-      val threads = JSONObject(reply("h1").getJSONObject("page").getString("content"))
-      check(reply("h1").getString("state") == "history" && threads.getJSONArray("threads").getJSONObject(0).getString("name") == "Trip to Kyoto" &&
-        !threads.toString().contains("secretInternal")) { "${reply("h1")}" }
+      check(reply("h1").getString("state") == "notSent")
+      tool("foreign-thread", "u1", "history", JSONObject().put("threadId", "chat-9"))
+      tool("foreign-task", "u1", "history", JSONObject().put("scope", "task").put("taskId", "77"))
+      check(listOf("foreign-thread", "foreign-task").all { reply(it).getString("state") == "notSent" })
+      check(delivery.gatewayReads.none { (method, args) ->
+        method == "readTaskDetail" || method == "listThreads" || args.optString("threadId") == "chat-9"
+      })
+      println("PASS P2 #3: history refuses global listing, foreign threads, and unowned task IDs before reading the gateway")
 
       tool("h2", "u1", "history", JSONObject().put("scope", "session").put("limit", 20))
       val first = reply("h2").getJSONObject("page")
@@ -183,20 +188,23 @@ fun main() = runBlocking {
       check(!text.contains("search restaurants")) { "conversation pages carry messages, not tool logs" }
       check(AudioClient.latest.calls.filter { it.method == "audio.live.tool" }.all { it.params.getString("result").length <= 12_000 })
 
-      tool("h3", "u1", "history", JSONObject().put("scope", "task").put("taskId", "77"))
+      delivery.onSubmit = { LiveReceipt("accepted", "77") }
+      tool("own-task", "u1", "submit", text = "Plan the trip")
+      input("u2", "Read the report")
+      tool("h3", "u2", "history", JSONObject().put("scope", "task").put("taskId", "77"))
       var task = reply("h3").getJSONObject("page").getString("content"); var next = reply("h3").getJSONObject("page")
       var n = 0
       while (next.getBoolean("hasMore")) {
-        tool("h3-${++n}", "u1", "history", JSONObject().put("cursor", next.getString("nextCursor")))
+        tool("h3-${++n}", "u2", "history", JSONObject().put("cursor", next.getString("nextCursor")))
         next = reply("h3-$n").getJSONObject("page"); task += next.getString("content")
       }
       val detail = JSONObject(task)
       check(detail.getString("reply").endsWith(" END") && detail.getJSONArray("steps").toString().contains("search restaurants")) { detail.toString().take(400) }
-      println("PASS history: threads list, paged conversation (newest first), and a task's full result with its steps")
+      println("PASS history: paged conversation (newest first), and a task's full result with its steps")
 
-      tool("h4", "u1", "history", JSONObject().put("cursor", "unknown:0"))
+      tool("h4", "u2", "history", JSONObject().put("cursor", "unknown:0"))
       check(reply("h4").getString("code") == "HISTORY_CURSOR_EXPIRED")
-      tool("h5", "u1", "history", JSONObject().put("scope", "task"))
+      tool("h5", "u2", "history", JSONObject().put("scope", "task"))
       check(reply("h5").getString("state") == "notSent")
       println("PASS history: an expired cursor and a task query without taskId are refused clearly")
     } finally { close() }
@@ -287,6 +295,9 @@ fun main() = runBlocking {
         if (method == "readTaskDetail") JSONObject().put("taskId", "88").put("state", "completed").put("resultAvailable", true).put("reply", body)
         else JSONObject()
       }
+      delivery.onSubmit = { LiveReceipt("accepted", "88") }
+      input("task-owner", "Write a big report")
+      tool("own-big", "task-owner", "submit", text = "Write a big report")
       input("u1", "Read me the whole report")
       tool("big", "u1", "history", JSONObject().put("scope", "task").put("taskId", "88"))
       val first = reply("big")

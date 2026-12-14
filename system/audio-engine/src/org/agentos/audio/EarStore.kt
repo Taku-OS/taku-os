@@ -50,17 +50,16 @@ internal class EarStore(context: Context) {
     }
 }
 
-/** After a reboot, a wake the user had armed asks once to be enabled again; one tap opens and re-arms it. */
+/** After a reboot, a wake the user had armed asks once to be enabled again; the reminder opens settings for the user to re-arm it. */
 internal object EarReminder {
     private const val CHANNEL = "audio-wake-rearm"
     private const val ID = 101
-    const val EXTRA_REARM = "org.agentos.audio.extra.REARM_WAKE"
 
     fun post(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, AlwaysOnWake.label(context, "rearm_channel"), NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(context, 4, Intent(context, AudioHomeActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(EXTRA_REARM, true),
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(AlwaysOnWake.label(context, "rearm_title")).setContentText(AlwaysOnWake.label(context, "rearm_text"))

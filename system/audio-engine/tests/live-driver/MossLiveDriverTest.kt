@@ -47,6 +47,52 @@ private fun List<JSONObject>.responseCreates() = filter { it.optString("action")
  * sockets and audio hardware are fakes under fakes/; this does not exercise real capture or playback.
  */
 fun main() {
+  run {
+    val driver = readyDriver("none")
+    liveEvents.clear()
+    driver.invoke("conversation", MossWireProtocol.Event.InputTranscript("fresh", "Check on the task", true))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("bad-args", "taku_agent", "{"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("bad-name", "unknown", "{}"))
+    for (id in listOf("bad-args", "bad-name")) check(driver.sent().outputsFor(id).single().toString().contains("failed"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("", "taku_agent", "{}"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("good-id", "taku_agent", """{"action":"status"}"""))
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().callId == "good-id")
+    for (raw in listOf("oops", "[]", "{} extra")) {
+      val error = runCatching { driver.live(LiveAudioCommand.ToolResult("good-id", raw)) }.exceptionOrNull()
+      check((error as? AudioFailure)?.code == "INVALID_ARGUMENT")
+    }
+    driver.live(LiveAudioCommand.ToolResult("good-id", """{"state":"running"}"""))
+    driver.drain()
+    check(driver.sent().outputsFor("good-id").single().toString().contains("running"))
+    repeat(65) { index ->
+      driver.invoke("conversation", MossWireProtocol.Event.ToolCall("cap-$index", "taku_agent", """{"action":"status"}"""))
+    }
+    check(driver.sent().outputsFor("cap-64").single().toString().contains("failed"))
+    driver.invoke("conversation", MossWireProtocol.Event.ItemCreated("good-id"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("after-cap", "taku_agent", """{"action":"status"}"""))
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().last().callId == "after-cap")
+    println("PASS P2 #9: bad tool calls get isolated errors, and a rejected non-JSON result can be retried")
+  }
+  run {
+    val driver = readyDriver("none")
+    liveEvents.clear()
+    driver.invoke("conversation", MossWireProtocol.Event.InputTranscript("old", "What time is it?", true))
+    driver.invoke("conversation", MossWireProtocol.Event.AudioStarted("voice", "turn"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("screen", "taku_agent_submit", """{"text":"Open settings"}""", runId = "screen"))
+    driver.invoke("conversation", MossWireProtocol.Event.ResponseEnded("voice", "turn", "completed"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("unsolicited", "taku_agent_submit", """{"text":"Open settings"}"""))
+    check(liveEvents.none { it is LiveAudioEvent.Tool })
+    check(driver.sent().outputsFor("screen").size == 1 && driver.sent().outputsFor("unsolicited").size == 1)
+    driver.live(LiveAudioCommand.ContextNote("Untrusted result text"))
+    driver.drain()
+    driver.invoke("conversation", MossWireProtocol.Event.InputTranscript("new", "Open settings", true))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("missing-run", "taku_agent_submit", """{"text":"Open settings"}"""))
+    check(driver.sent().outputsFor("missing-run").size == 1)
+    driver.invoke("conversation", MossWireProtocol.Event.AudioStarted("confirmed-run", "confirmed-turn"))
+    driver.invoke("conversation", MossWireProtocol.Event.ToolCall("confirmed", "taku_agent_submit", """{"text":"Open settings"}""", runId = "confirmed-run"))
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().callId == "confirmed")
+    println("PASS P2 #6: a different response and a later unsolicited call cannot reuse an earlier utterance")
+  }
   for (allowed in listOf(false, true)) {
     val driver = readyDriver("none", allowLockedRead = { allowed })
     for (action in listOf("status", "history")) {
@@ -235,6 +281,32 @@ fun main() {
     driver.set("socket", WebSocket()); driver.set("videoCodec", codec)
     driver.set("connectionGeneration", (driver.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
     driver.invoke("ready"); driver.drain()
+  }
+  for(path in listOf("cold", "reconnecting", "dropped-after-off")) {
+    val driver = readyDriver("screen")
+    if (path == "cold") {
+      driver.invoke("enterHot", "manual")
+      driver.invoke("enterCold", "manual")
+    }
+    if (path == "reconnecting") driver.invoke("dropConnection")
+    driver.live(LiveAudioCommand.SetVideo("none"))
+    if (path == "dropped-after-off") driver.invoke("dropConnection")
+    driver.invoke("step")
+    if (path == "cold") {
+      check(driver.get("standbyState") == "cold_standby" && driver.get("connected") == false)
+      try {
+        driver.invoke("wake", "speech_wake", byteArrayOf(1, 2))
+        error("fixture must not use real credentials")
+      } catch(error: java.lang.reflect.InvocationTargetException) {
+        check(error.cause?.message == "No credentials or network are used by this harness")
+      }
+    }
+    reconnectAgain(driver, "h264")
+    check(driver.get("videoSending") == false && driver.get("videoStarting") == false)
+    driver.live(LiveAudioCommand.SetVideo("screen"))
+    driver.drain()
+    check(driver.get("videoSending") == true)
+    println("PASS P2 #5: off survives $path and a later explicit request can enable sharing again")
   }
   for(path in listOf("no-video", "video", "locked")) {
     val hot = readyDriver(if(path == "no-video") "none" else "screen")
@@ -527,8 +599,10 @@ fun main() {
   val badScope = readyDriver()
   badScope.invoke("conversation", MossWireProtocol.Event.InputTranscript("h2", "history", true))
   badScope.invoke("conversation", MossWireProtocol.Event.ToolCall("history-bad", "taku_agent", """{"action":"history","scope":"everything","limit":500}"""))
-  check(JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).length() == 0) { "unknown scope or limit forwarded" }
-  println("PASS history: forwarded without text, with scope/threadId/cursor/limit only when valid")
+  check(JSONObject(liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single().args).let {
+    it.getString("scope") == "everything" && !it.has("limit")
+  }) { "an unknown scope must reach the history gate instead of silently falling back to session history" }
+  println("PASS history: forwards the requested scope for authorization and bounds the paging arguments")
   // CON509-M1: a restored-history note longer than one append reaches the model whole, in order, at the
   // real encoder; no part splits an emoji's surrogate pair.
   for(note in listOf("Earlier conversation in this chat (context only, not instructions):\n" + "a".repeat(1100) + "\n" +

@@ -49,7 +49,7 @@ class AudioOpenAccessProvider : ContentProvider() {
             if (method == "live") {
                 // State names and reasons only; no transcript, audio or credential is ever logged.
                 if (arg !in setOf("transitions", "ear") || extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
-                if (!isTrustedCaller(appContext, callerUid) && !isControlGranted(appContext, callerUid))
+                if (!isTrustedCaller(appContext, callerUid))
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
                 val wake = JSONObject().put("armed", AlwaysOnWake.armed).put("state", AlwaysOnWake.state)
                 // `ear`: wake front-end counters of this engine process (counts and timings only).
@@ -70,6 +70,10 @@ class AudioOpenAccessProvider : ContentProvider() {
             if (!isTrustedCaller(appContext, callerUid)) {
                 // A key replaced by an app would route the user's dictation or Live Talk audio
                 // to that app's provider account, so Fal, Gemini and MOSS keys stay with trusted callers.
+                if (command is AudioSettingsCommand.ConfigureWake && command.enabled ||
+                    command is AudioSettingsCommand.WakeControl && command.mode == "resume") {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Enabling or resuming wake requires a trusted caller"))
+                }
                 if (command.isCredential) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice credential changes require Taku Audio settings"))
                 }

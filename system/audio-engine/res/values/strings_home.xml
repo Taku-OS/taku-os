@@ -118,5 +118,5 @@
  <string name="audio_wake_state_stop">Stop</string>
  <string name="audio_wake_state_rearm_channel">Wake word reminders</string>
  <string name="audio_wake_state_rearm_title">Hey Taku is off after restart</string>
- <string name="audio_wake_state_rearm_text">Tap to turn wake word listening back on</string>
+ <string name="audio_wake_state_rearm_text">Open Taku Audio to turn wake word listening back on</string>
 </resources>

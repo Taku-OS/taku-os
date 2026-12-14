@@ -8,10 +8,12 @@ test('video button toggles screen sharing on and off', () => {
   assert.equal(nextVideoSource('screen'), 'none');
 });
 
-test('video is offered only on an active, unmuted MOSS-Live connection', () => {
+test('starting video requires an active connection and stopping remains available during reconnect', () => {
   assert.equal(liveVideoSupported('moss-live', 'active', false), true);
   assert.equal(liveVideoSupported('moss-live', 'active', true), false);
   assert.equal(liveVideoSupported('moss-live', 'connecting', false), false);
+  assert.equal(liveVideoSupported('moss-live', 'connecting', false, 'screen'), true);
+  assert.equal(liveVideoSupported('moss-live', 'active', true, 'screen'), true);
   assert.equal(liveVideoSupported('gemini-live', 'active', false), false);
   assert.equal(liveVideoSupported(null, 'active', false), false);
 });

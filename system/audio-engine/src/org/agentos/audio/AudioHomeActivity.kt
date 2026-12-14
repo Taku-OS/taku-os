@@ -159,22 +159,6 @@ class AudioHomeActivity : Activity() {
         ui.navigation(features, ui.s("audio_home_status"), ui.s("audio_home_status_summary"), "audio_status") { openPage("status") }
         render()
         if (savedInstanceState == null) intent.getStringExtra("page")?.let { openPage(it) }
-        if (savedInstanceState == null) takeRearm(intent)
-    }
-
-    /** Opened from the post-reboot reminder: re-arm once the saved settings are read, if wake is still wanted. */
-    private var pendingRearm=false
-    private fun takeRearm(intent: Intent?) {
-        if(intent?.getBooleanExtra(EarReminder.EXTRA_REARM,false)!=true)return
-        intent.removeExtra(EarReminder.EXTRA_REARM)
-        pendingRearm=true
-        EarReminder.dismiss(this)
-    }
-    private fun rearmIfPending() {
-        if(!pendingRearm || busy)return
-        val standby=snapshot?.live?.standby ?: return
-        pendingRearm=false
-        if(standby.alwaysOnWake && !AlwaysOnWake.armed)request(AudioSettingsCommand.EditWake(enabled = true))
     }
 
     private val wakeStatusHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -225,7 +209,6 @@ class AudioHomeActivity : Activity() {
         super.onNewIntent(next)
         setIntent(next)
         next.getStringExtra("page")?.let { openPage(it) }
-        takeRearm(next)
     }
 
     private fun openPage(page: String) {
@@ -259,7 +242,6 @@ class AudioHomeActivity : Activity() {
             })
             render()
             // A read that is about to be repeated may predate a Stop; re-arm from the fresh one instead.
-            if (error == null && command === AudioSettingsCommand.Read && !requests.refreshDue) rearmIfPending()
         },
     )
     private fun request(command: AudioSettingsCommand) = requests.request(command)

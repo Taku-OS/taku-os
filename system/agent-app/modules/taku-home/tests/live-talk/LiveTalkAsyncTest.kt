@@ -343,8 +343,8 @@ fun main() = runBlocking {
     answer.states["t-1"] = status("t-1", "needs_user").put("pendingKey", "question-1")
     answer.talk.step("observe")
     results().lastOrNull()?.let { event(JSONObject().put("kind", "TaskResult").put("offerId", it.params.getString("offerId")).put("sent", true)) }
-    answer.delivery.onPendingRequest = { _, _ -> JSONObject().put("key", "question-1").put("method", "phone/askUser")
-      .put("params", JSONObject().put("arguments", JSONObject().put("question", "Indoor or outdoor?")
+    answer.delivery.onPendingRequest = { thread, turn -> JSONObject().put("key", "question-1").put("method", "phone/askUser")
+      .put("params", JSONObject().put("threadId", thread).put("turnId", turn).put("arguments", JSONObject().put("question", "Indoor or outdoor?")
         .put("options", org.json.JSONArray(listOf("Indoor", "Outdoor"))))) }
     val gate = CompletableDeferred<Unit>()
     answer.delivery.answerGate = gate

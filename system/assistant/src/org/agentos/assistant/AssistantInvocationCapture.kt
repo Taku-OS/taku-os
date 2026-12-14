@@ -245,7 +245,18 @@ internal object AssistantInvocationCapture {
     /** Live Talk may attach the shared screen only while screenshots are allowed and the device is unlocked. */
     fun liveScreenshotAllowed(context: Context): Boolean = screenshotsAllowed(context) &&
         context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false &&
-        context.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true
+        context.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true &&
+        liveForegroundAllowed(context)
+
+    private fun liveForegroundAllowed(context: Context): Boolean {
+        val foreground = AssistantCaptureBackend.foreground(context, includeTaku = true)
+        return runCatching {
+            SensitiveAppPolicy.allowsLiveScreenshot(foreground) { pkg ->
+                val blocked = WorkspaceCommands.catalog(context).getJSONObject("policy").getJSONArray("blockedPackages")
+                (0 until blocked.length()).any { blocked.getString(it) == pkg }
+            }
+        }.getOrDefault(false)
+    }
 
     /** Stores Live Talk's screenshot for [requestId]; it is swept like any request screenshot. */
     fun storeLive(context: Context, requestId: String, image: Bitmap) {

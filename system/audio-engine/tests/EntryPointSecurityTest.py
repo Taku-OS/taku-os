@@ -55,6 +55,13 @@ class EntryPointSecurityTest(unittest.TestCase):
         for forbidden in ('startForegroundService', 'startService', 'AudioRecord', 'StandbyVadEngine'):
             self.assertNotIn(forbidden, body)
 
+    def test_launcher_intent_cannot_request_wake_rearm(self):
+        self.assertEqual(self.component('activity', '.AudioHomeActivity').get(ANDROID + 'exported'), 'true')
+        source = (ROOT / 'system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt').read_text()
+        self.assertNotIn('REARM_WAKE', source)
+        self.assertNotIn('takeRearm', source)
+        self.assertNotIn('rearmIfPending', source)
+
     def test_engine_has_no_camera_entry(self):
         # Live video is screen sharing only.
         requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}

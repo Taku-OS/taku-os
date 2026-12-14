@@ -61,7 +61,7 @@ fun main() {
     check(toolProperties.getJSONObject("videoSource").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("screen", "none") }, "videoSource enum")
     check(toolProperties.getJSONObject("standbyMode").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("hot", "cold", "wake") }, "standbyMode enum")
     check(tool.getJSONObject("parameters").getJSONArray("required").length() == 1, "status needs no text")
-    check(toolProperties.getJSONObject("scope").getJSONArray("enum").toString() == "[\"threads\",\"session\",\"task\"]" &&
+    check(toolProperties.getJSONObject("scope").getJSONArray("enum").toString() == "[\"session\",\"task\"]" &&
         toolProperties.getJSONObject("threadId").getString("type") == "string" && toolProperties.getJSONObject("cursor").getString("type") == "string" &&
         toolProperties.getJSONObject("limit").getString("type") == "integer", "history scope, threadId, cursor and limit")
     check("history" in MossWireProtocol.TEXT_OPTIONAL_ACTIONS, "history needs no text")

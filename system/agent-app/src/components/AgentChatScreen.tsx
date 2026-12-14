@@ -855,8 +855,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const coldStandby = voice?.standbyState === 'cold_standby';
   const wakeLive = () => { void live.wake().catch(error => onVoiceFailure(failureOf(error?.code))); };
   const liveVideoInfo = liveVideoStatus(voice?.video);
-  const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted);
-  const videoSwitching = voice?.video?.phase === 'switching';
+  const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted, voice?.video?.source);
   const selectVideoSource = (target: 'none' | 'screen') => {
     void live.setVideo(target).catch(error => onVoiceFailure(failureOf(error?.code)));
   };
@@ -1239,9 +1238,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         <View style={styles.liveControlGroup}>
           <Pressable accessibilityRole="button" accessibilityLabel="More tools" onPress={openSidebar} style={styles.liveControl}><VoiceIcon name="plusLive"/></Pressable>
           <Pressable testID="live-talk-video" accessibilityRole="button" accessibilityLabel={ct(liveVideoLabel(voice.video?.source ?? 'none', videoSupported))}
-            accessibilityState={{disabled: !videoSupported || videoSwitching, selected: !!voice.video?.active}} disabled={!videoSupported || videoSwitching}
+            accessibilityState={{disabled: !videoSupported, selected: !!voice.video?.active}} disabled={!videoSupported}
             onPress={() => selectVideoSource(nextVideoSource(voice.video?.source ?? 'none'))}
-            style={[styles.liveControl, (!videoSupported || videoSwitching) && {opacity: 0.45}, !!voice.video?.active && {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="video"/></Pressable>
+            style={[styles.liveControl, (!videoSupported) && {opacity: 0.45}, !!voice.video?.active && {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="video"/></Pressable>
         </View>
         <View style={styles.liveControlGroup}>
           <Pressable testID="live-talk-mic" accessibilityRole="button" accessibilityLabel={ct(voice.muted ? 'liveMicResume' : 'liveMicPause')}

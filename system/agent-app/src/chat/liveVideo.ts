@@ -8,9 +8,9 @@ export function nextVideoSource(current: LiveVideoSource): LiveVideoSource {
   return current === 'none' ? 'screen' : 'none';
 }
 
-/** Video is offered only by providers whose engine driver streams frames, on a live, unmuted connection. */
-export function liveVideoSupported(provider: string | null | undefined, lifecycle: string | undefined, muted: boolean | undefined): boolean {
-  return provider === 'moss-live' && lifecycle === 'active' && !muted;
+/** Stop a requested share even while its connection or capture is changing. */
+export function liveVideoSupported(provider: string | null | undefined, lifecycle: string | undefined, muted: boolean | undefined, source: LiveVideoSource = 'none'): boolean {
+  return provider === 'moss-live' && (source === 'screen' || (lifecycle === 'active' && !muted));
 }
 
 /** Accessibility label key describing what the next press does. */

@@ -118,5 +118,5 @@
  <string name="audio_wake_state_stop">停止</string>
  <string name="audio_wake_state_rearm_channel">唤醒词提醒</string>
  <string name="audio_wake_state_rearm_title">重启后 Hey Taku 已关闭</string>
- <string name="audio_wake_state_rearm_text">轻点以重新打开唤醒词监听</string>
+ <string name="audio_wake_state_rearm_text">打开 Taku Audio，手动打开唤醒词监听</string>
 </resources>

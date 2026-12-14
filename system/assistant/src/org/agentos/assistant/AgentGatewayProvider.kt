@@ -505,7 +505,10 @@ class AgentGatewayProvider : ContentProvider() {
         descriptor.use {
             if (!AssistantInvocationCapture.liveScreenshotAllowed(context!!)) throw IOException("SCREENSHOT_UNAVAILABLE")
             val image = AssistantCaptureBackend.decode(it, false)
-            try { AssistantInvocationCapture.storeLive(context!!, input.getString("requestId"), image) } finally { image.recycle() }
+            try {
+                if (!AssistantInvocationCapture.liveScreenshotAllowed(context!!)) throw IOException("SCREENSHOT_UNAVAILABLE")
+                AssistantInvocationCapture.storeLive(context!!, input.getString("requestId"), image)
+            } finally { image.recycle() }
         }
         val request = JSONObject(input.toString()).put("liveScreenshot", true)
         // A failed submission leaves no screenshot behind (a replay stores it again).

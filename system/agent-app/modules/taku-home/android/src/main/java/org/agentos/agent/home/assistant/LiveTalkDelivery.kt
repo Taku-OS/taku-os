@@ -76,7 +76,13 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
     if (!allowed()) return@run LiveReceipt("notSent", code = "INPUT_REVOKED").also { persist(request, it) }
     val receipt = try {
       if (screenshot == null) gateway.call("sendMessage", request.arguments()).receipt(request)
-      else gateway.call("live/sendMessage", request.arguments(), android.os.Bundle().apply { putParcelable("screenshot", screenshot) }).receipt(request)
+      else try {
+        gateway.call("live/sendMessage", request.arguments(), android.os.Bundle().apply { putParcelable("screenshot", screenshot) }).receipt(request)
+      } catch (failure: GatewayException) {
+        if (failure.code != "SCREENSHOT_UNAVAILABLE") throw failure
+        if (!allowed()) LiveReceipt("notSent", code = "INPUT_REVOKED")
+        else gateway.call("sendMessage", request.arguments()).receipt(request)
+      }
     } catch (failure: Exception) {
       if (HomeComposer.deliveryCouldBeUnknown(failure)) LiveReceipt("deliveryUnknown")
       else LiveReceipt("notSent", code = (failure as? GatewayException)?.code)
@@ -109,12 +115,12 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   }
 
   /** The pending native request (question, confirmation, approval) of [threadId]'s [turnId], if any. */
-  suspend fun pendingRequest(threadId: String, turnId: String?): JSONObject? = withContext(worker) {
+  suspend fun pendingRequest(threadId: String, turnId: String): JSONObject? = withContext(worker) {
     val requests = gateway.call("readSession", JSONObject().put("threadId", threadId).put("statusOnly", true))
       .optJSONObject("native")?.optJSONArray("requests") ?: return@withContext null
     (0 until requests.length()).mapNotNull { requests.optJSONObject(it) }.firstOrNull { request ->
       val params = request.optJSONObject("params")
-      params?.optString("threadId") == threadId && (turnId == null || params.optString("turnId").let { it.isEmpty() || it == turnId }) &&
+      params?.optString("threadId") == threadId && params.optString("turnId") == turnId &&
         request.optString("key").isNotBlank()
     }
   }

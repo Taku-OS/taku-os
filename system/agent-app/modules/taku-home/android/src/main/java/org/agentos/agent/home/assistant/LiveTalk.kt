@@ -1375,7 +1375,7 @@ internal class LiveTalk(
     require(source in VIDEO_SOURCES)
     val s = session ?: return
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
-    if (!s.connected || s.view.muted) throw AssistantException("LIVE_CONNECTING", "Resume Live Talk before sharing video")
+    if (source != "none" && (!s.connected || s.view.muted)) throw AssistantException("LIVE_CONNECTING", "Resume Live Talk before sharing video")
     if (s.view.provider !in VIDEO_PROVIDERS) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
     s.videoIntent = source
     if (source != "none") s.client?.promoteForeground()
@@ -1646,32 +1646,34 @@ internal class LiveTalk(
   }
 
   /**
-   * `taku_agent(action="history")`: earlier conversations (`threads`), one conversation (`session`,
-   * the current one by default) or one task's full result and steps (`task`), read from the Agent
-   * gateway and returned in pages; `cursor` continues a query.
+   * Reads this Live Talk's conversation or its own tasks through the Agent gateway.
+   * A cursor continues a query authorized by this session.
    */
   private fun handleHistoryTool(s: Session, callId: String, args: JSONObject) {
     val generation = s.view.generation
     val link = s.link
     fun current() = session === s && s.view.open && s.connected && s.view.generation == generation && s.link == link
     val cursor = (args.opt("cursor") as? String)?.takeIf(String::isNotBlank)
+    val kind = (args.opt("scope") as? String)?.takeIf(String::isNotBlank) ?: "session"
+    val thread = s.view.threadId
+    val requestedThread = args.opt("threadId") as? String
+    val task = (args.opt("taskId") as? String)?.takeIf(String::isNotBlank)
+    val owned = (listOfNotNull(s.task) + s.background + s.completed).any { it.receipt?.taskId == task }
+    val refused = when {
+      kind !in LiveHistoryContext.SCOPES -> "History supports scope=session or scope=task."
+      args.has("threadId") && (requestedThread == null || requestedThread != thread) -> "That conversation does not belong to this Live Talk."
+      kind == "task" && (task == null || !owned) -> "Supply a taskId owned by this Live Talk."
+      cursor == null && kind == "session" && thread == null -> "This Live Talk has no conversation yet."
+      else -> null
+    }
+    if (refused != null) { toolReply(s, callId, "notSent", refused); return }
     if (cursor != null) {
       val page = runCatching { s.historical.page(cursor) }.getOrNull()
       if (page == null) toolReply(s, callId, "failed", "This history cursor has expired. Start the query again without cursor.", "HISTORY_CURSOR_EXPIRED")
       else historyReply(s, callId, page)
       return
     }
-    val kind = (args.opt("scope") as? String)?.takeIf(String::isNotBlank) ?: "session"
-    val thread = (args.opt("threadId") as? String)?.takeIf(String::isNotBlank) ?: s.view.threadId
-    val task = (args.opt("taskId") as? String)?.takeIf(String::isNotBlank)
     val limit = (args.opt("limit") as? Number)?.toInt()?.coerceIn(1, LiveHistoryContext.MAX_LIMIT) ?: LiveHistoryContext.DEFAULT_LIMIT
-    val missing = when {
-      kind !in LiveHistoryContext.SCOPES -> "scope must be threads, session or task."
-      kind == "session" && thread == null -> "This Live Talk has no conversation yet; give threadId or use scope=threads."
-      kind == "task" && task == null -> "scope=task needs taskId."
-      else -> null
-    }
-    if (missing != null) { toolReply(s, callId, "notSent", missing); return }
     scope.launch {
       val text = try { delivery.history(kind, thread, task, limit) { current() && !privateReadsBlocked() } } catch (failure: Exception) {
         if (failure is CancellationException) throw failure
@@ -1972,15 +1974,27 @@ internal class LiveTalk(
    * confirmation, approval or secret answer must be given on screen.
    */
   private suspend fun confirm(s: Session, command: Command, task: Task) {
-    val request = delivery.pendingRequest(task.request.threadId, task.turnId)
-    if (!current(s, command)) return
     val permit = s.permit
+    val allowed = { permit.valid && command.permit.valid && !locked() }
+    val turn = task.turnId
+    val taskId = task.receipt?.taskId
+    val request = if (turn.isNullOrBlank() || taskId == null) null else {
+      val status = delivery.task("live/task-read", task.request, taskId, allowed)
+      val state = if (status.optBoolean("needsUser")) "needs_user" else status.optString("state")
+      val key = pendingKey(status, state)
+      if (status.opt("turnId") != turn || key == null || !current(s, command) || !allowed()) null
+      else delivery.pendingRequest(task.request.threadId, turn)?.takeIf {
+        it.optString("key") == key && it.optJSONObject("params")?.optString("turnId") == turn &&
+          it.optJSONObject("params")?.optString("threadId") == task.request.threadId
+      }
+    }
+    if (!current(s, command)) return
     // The command stays owned until the answer has gone through: a lock in between makes
     // delivery.answer throw, and ensureWork then still replies UNLOCK_REQUIRED for this command.
     LiveVoiceAnswer.confirmStep(request?.optString("method")?.ifEmpty { null }, request?.optString("key"),
       request?.optJSONObject("params")?.optJSONObject("arguments") ?: JSONObject(), command.args.opt("optionIndex") as? Int,
       command.inputs.joinToString(" ", transform = LiveInput::text),
-      answer = { key, response -> delivery.answer(task.request.threadId, key, response) { permit.valid && command.permit.valid && !locked() } },
+      answer = { key, response -> delivery.answer(task.request.threadId, key, response, allowed) },
       settle = { state, message ->
         if (s.command === command) s.command = null
         if (current(s, command)) commandReply(s, command, state, message)

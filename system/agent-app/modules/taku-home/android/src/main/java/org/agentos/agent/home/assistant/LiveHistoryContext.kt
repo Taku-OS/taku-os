@@ -63,12 +63,11 @@ internal class LiveHistoryContext {
     const val MAX_CHARS = 12_000
     const val DEFAULT_LIMIT = 10
     const val MAX_LIMIT = 50
-    val SCOPES = setOf("threads", "session", "task")
+    val SCOPES = setOf("session", "task")
 
     /** Reads [scope] through [request] (a gateway call) and projects it into the text a page shows. */
     fun query(scope: String, threadId: String?, taskId: String?, limit: Int, request: (String, JSONObject) -> JSONObject): String =
       when (scope) {
-        "threads" -> threads(request("listThreads", JSONObject()), limit)
         "session" -> session(request("readSession", JSONObject().put("threadId", threadId).put("refresh", true)), limit)
         "task" -> request("readTaskDetail", JSONObject().put("taskId", taskId)).let { detail ->
           val out = JSONObject()
@@ -87,20 +86,6 @@ internal class LiveHistoryContext {
         }
         else -> throw IllegalArgumentException("Unknown history scope")
       }
-
-    /** The most recent conversations, newest first, as the chat list shows them. */
-    private fun threads(value: JSONObject, limit: Int): String {
-      val rows = value.optJSONArray("data") ?: value.optJSONArray("threads") ?: JSONArray()
-      val out = JSONArray()
-      for (i in 0 until minOf(rows.length(), limit)) {
-        val row = rows.optJSONObject(i) ?: continue
-        val item = JSONObject()
-        for (key in listOf("id", "name", "preview", "lastUserText", "lastReplyText", "lastUserAt", "lastReplyAt", "updatedAt"))
-          if (row.has(key) && !row.isNull(key)) item.put(key, row.get(key))
-        out.put(item)
-      }
-      return JSONObject().put("threads", out).put("total", rows.length()).toString()
-    }
 
     /** The [limit] most recent turns of one conversation, newest first, with readable messages only. */
     private fun session(value: JSONObject, limit: Int): String {
