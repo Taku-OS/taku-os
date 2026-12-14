@@ -158,6 +158,9 @@ public final class TaskBroker {
 
     /** The code of one of Taku's own task messages, or null for any other text (a model's own result). */
     static String messageCode(String message) {
+        // The Agent reads a precise fixed diagnostic. Keep the existing localized failure
+        // message on clients without a dedicated translation for the individual cause.
+        if (message != null && message.startsWith("[TURN_") && TurnFailure.recognized(message)) return "TURN_FAILED";
         return message == null ? null : MESSAGE_CODES.get(message);
     }
 
