@@ -36,14 +36,53 @@ public final class AssistantRequestsTest {
         catch (IOException failure) { check(code.equals(failure.getMessage()), "Unexpected reply error " + failure); }
     }
 
-    private static void rejectImplicitDecision() throws Exception {
+    private static JSONObject requestId() {
+        return new JSONObject().put("threadId", THREAD).put("key", KEY);
+    }
+
+    private static void rejectOperation(String method, JSONObject input, boolean trusted, String code) throws Exception {
         try {
-            AssistantRequests.execute("requests/submit", new JSONObject().put("threadId", THREAD).put("key", KEY)
-                    .put("values", new JSONObject()), null, true);
-            throw new AssertionError("Never submit an implicit decision");
+            AssistantRequests.execute(method, input, null, trusted);
+            throw new AssertionError("Expected " + code + " for " + method);
         } catch (Exception failure) {
-            check(failure instanceof IOException && "INVALID_ARGUMENT".equals(failure.getMessage()), "Reject generic approval");
+            check(failure instanceof IOException && code.equals(failure.getMessage()),
+                    "Unexpected " + method + " error " + failure);
         }
+    }
+
+    private static void rejectImplicitDecision() throws Exception {
+        rejectOperation("requests/submit", requestId().put("values", new JSONObject()), true, "INVALID_ARGUMENT");
+    }
+
+    private static void restrictPhoneCard(JSONObject response) throws Exception {
+        refused(false, "SECURE_INPUT_REQUIRED");
+        rejectReply(false, response, "SECURE_INPUT_REQUIRED");
+        rejectOperation("requests/submit", requestId().put("values", new JSONObject()), false, "SECURE_INPUT_REQUIRED");
+        rejectOperation("requests/cancel", requestId(), false, "SECURE_INPUT_REQUIRED");
+        rejectImplicitDecision();
+    }
+
+    private static void trustedDecisions(JSONObject row, String decision) throws Exception {
+        JSONArray pending = new JSONArray().put(row);
+        JSONArray responses = new JSONArray();
+        NativeClient.transport = input -> {
+            if ("state".equals(input.getString("op"))) {
+                check(THREAD.equals(input.getString("threadId")), "Read only the target thread");
+                return new JSONObject().put("requests", pending);
+            }
+            check("respond".equals(input.getString("op")) && KEY.equals(input.getString("key")),
+                    "Use the pending request key");
+            responses.put(input.getJSONObject("response"));
+            pending.remove(0);
+            return new JSONObject();
+        };
+        JSONObject explicit = new JSONObject().put("decision", decision);
+        check(reply(true, explicit).getBoolean("resolved"), "Trusted explicit decision");
+        pending.put(row);
+        check(AssistantRequests.execute("requests/cancel", requestId(), null, true).getBoolean("resolved"),
+                "Trusted cancellation");
+        check(responses.similar(new JSONArray().put(explicit).put(new JSONObject().put("decision", "cancel"))),
+                "Explicit decision and cancel preserve broker payloads");
     }
 
     private static void askUser() throws Exception {
@@ -80,16 +119,12 @@ public final class AssistantRequestsTest {
         check(!form.toString().contains(PRIVATE), "No transport data, approval fallback or return target");
         check(!AssistantRequests.execute("requests/list", new JSONObject().put("threadId", THREAD), null, true)
                 .toString().contains(card.title()), "No question in list");
-        JSONObject hidden = read(false);
-        check(hidden.getJSONArray("details").length() == 0 && hidden.getJSONArray("fields").length() == 0,
-                "No third-party question or choices");
         JSONObject answer = new JSONObject().put("optionIndex", 1);
-        rejectReply(false, answer, "SECURE_INPUT_REQUIRED");
+        restrictPhoneCard(answer);
         for (Object value : new Object[]{-1, 3, "1", 1.0, true, JSONObject.NULL})
             rejectReply(true, new JSONObject().put("optionIndex", value), "INVALID_ARGUMENT");
         rejectReply(true, new JSONObject().put("decision", "accept"), "INVALID_ARGUMENT");
         rejectReply(true, new JSONObject().put("optionIndex", 1).put("answer", "forged"), "INVALID_ARGUMENT");
-        rejectImplicitDecision();
         args.put("options", new JSONArray());
         refused(true, "REQUEST_UNAVAILABLE");
         rejectReply(true, answer, "REQUEST_UNAVAILABLE");
@@ -145,10 +180,9 @@ public final class AssistantRequestsTest {
         check(details.getString(details.length() - 1).equals(ui.actions().get(0).label()), "Confirm button");
         check(form.getJSONArray("fields").length() == 0 && "action".equals(form.getString("kind")), "No new input schema");
         check(!form.toString().contains(PRIVATE), "No transport or unrecognized fields");
-        check(read(false).getJSONArray("details").length() == 0, "No new third-party disclosure");
+        restrictPhoneCard(new JSONObject().put("decision", "confirm"));
         check(!AssistantRequests.execute("requests/list", new JSONObject().put("threadId", THREAD), null, true)
                 .toString().contains(ui.title()), "Listing does not read card contents");
-        rejectImplicitDecision();
         params.put("threadId", "");
         refused(true, "REQUEST_EXPIRED");
         params.put("threadId", THREAD);
@@ -166,11 +200,22 @@ public final class AssistantRequestsTest {
         params.remove("connector");
         params.remove("arguments");
         refused(true, "REQUEST_UNAVAILABLE");
+        params.put("arguments", card);
+        fields.getJSONObject(0).put("style", "field");
+        trustedDecisions(row, "confirm");
         row.put("method", "phone/action/requestApproval");
         params.put("reason", "Allow once");
+        NativeClient.transport = input -> {
+            if (!"state".equals(input.getString("op")) || !THREAD.equals(input.getString("threadId")))
+                throw new AssertionError("A blocked response must not reach the broker");
+            return new JSONObject().put("requests", new JSONArray().put(row));
+        };
         check(read(true).getJSONArray("details").similar(new JSONArray().put("Allow once")), "Legacy reason unchanged");
+        restrictPhoneCard(new JSONObject().put("decision", "accept"));
         row.put("key", THREAD);
         refused(true, "REQUEST_EXPIRED");
+        row.put("key", KEY);
+        trustedDecisions(row, "accept");
         askUser();
         System.out.println("AssistantRequestsTest: " + checks + " checks passed");
     }
