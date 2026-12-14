@@ -103,6 +103,15 @@ def answer_in_vault(pending, approve=True):
     raise AssertionError('Taku Vault confirmation did not appear on screen')
 
 
+def assistant_call(method, arg_obj=None, as_root=False):
+    """The Agent's path to the Vault: `vault/<method>` on the Assistant's open-access provider."""
+    use_identity(as_root)
+    arg = json.dumps(arg_obj or {}, separators=(',', ':'))
+    inner = (f"content call --user 0 --uri content://org.agentos.assistant.open-access "
+             f"--method {shlex.quote('vault/' + method)} --arg {shlex.quote(arg)}")
+    return parse_call_result(adb('shell', inner), f"vault/{method}")
+
+
 def await_confirmation(confirmation_id, as_root=False):
     return content_call('confirmations/await', {'confirmationId': confirmation_id, 'waitMs': 8000}, as_root=as_root)
 
@@ -194,7 +203,7 @@ def main():
 def restore_settings(original):
     """Put back every setting the run changes, even after a failure. Restoring a looser value
     is itself a loosening, so it may need the on-screen confirmation."""
-    keys = ('captureSmsOtp', 'maskFilledFieldsInScreenshots')
+    keys = ('captureSmsOtp', 'maskFilledFieldsInScreenshots', 'allowLoopbackWebFills')
     try:
         current = content_call('settings/read', as_root=True)['result']
         patch = {k: original[k] for k in keys if current.get(k) != original.get(k)}
@@ -389,6 +398,12 @@ def root_phase(created):
 
     # Live Taku Surf Blind Web Checkout + Document Secret-Tainting + Redaction Rects.
     # Stays in this phase: restarting adbd would drop the adb reverse port it relies on.
+    # The checkout page is served on http://127.0.0.1, which web fills accept only while the
+    # developer setting is on; turning it on is a loosening, so the user approves it on screen.
+    loopback = content_call('settings/set', {'allowLoopbackWebFills': True}, as_root=True)
+    if loopback['ok'] and loopback['result'].get('status') == 'pending_user_confirmation':
+        loopback = await_confirmation(answer_in_vault(loopback), as_root=True)
+    assert loopback['ok'] is True, loopback
     verify_surf_blind_checkout(card_id, secrets)
 
     audit = content_call('audit/list', {'limit': 30}, as_root=True)
@@ -411,6 +426,16 @@ def shell_phase(ids, created):
     assert res['protocol'] == 'taku.vault/1', res
     assert set(res['kinds']) >= {'login', 'card', 'totp', 'api_key', 'identity', 'ephemeral_otp'}, res
     print(f"[PASS] capabilities: backend={res['keystoreBackend']}, biometric={res['biometricEnrolled']}")
+
+    # The Agent's forwarding gives the same answers and never forwards internal/*.
+    forwarded = assistant_call('settings/read')
+    assert forwarded['ok'] is True and forwarded['result'] == content_call('settings/read')['result'], forwarded
+    for method in ('internal/resolveFill', 'internal/prepareFill', 'internal/upsertItem'):
+        r = assistant_call(method, {'grantNonce': 'fake'})
+        assert r['ok'] is False and r['code'] == 'PERMISSION_DENIED', (method, r)
+    stale = content_call('settings/set', {'autoLockTimeoutSec': 600})
+    assert stale['ok'] is False and stale['code'] == 'INVALID_ARGUMENT', stale
+    print("[PASS] vault/* forwarding for the Agent; internal/* and unknown settings refused")
 
     # Turning SMS capture on loosens protection: the shell's request waits for the user in Vault.
     content_call('settings/set', {'captureSmsOtp': False})

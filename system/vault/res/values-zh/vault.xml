@@ -28,4 +28,6 @@
     <string name="vault_policy_guide_intro">无论选择哪种模式，Agent 都永远无法读取密码、卡号、CVV 或验证码明文。标签仅控制是否允许由系统代为盲填，以及何时向你确认。</string>
     <string name="vault_confirm_approve">批准</string>
     <string name="vault_confirm_deny">拒绝</string>
+    <string name="vault_autofill_verify_title">填入 %1$s</string>
+    <string name="vault_autofill_verify_subtitle">目标：%1$s</string>
 </resources>

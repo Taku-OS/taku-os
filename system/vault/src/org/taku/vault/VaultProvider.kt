@@ -90,7 +90,7 @@ class VaultProvider : ContentProvider() {
         }
         val isSelfGui = uid == Process.myUid()
         return when (method) {
-            "capabilities" -> store.capabilities()
+            "capabilities" -> store.capabilities(ownerPackages = app)
             "items/list" -> {
                 val includeHidden = isSelfGui && args.optBoolean("includeHidden", false)
                 val list = store.listItems(
@@ -171,6 +171,7 @@ class VaultProvider : ContentProvider() {
                 packages = meta.bindings.packages.filter { it in app },
                 approvedOrigins = emptyList(),
                 allowedHttpHosts = emptyList(),
+                packageSigners = meta.bindings.packageSigners.filterKeys { it in app },
             ),
         ).toJson()
 

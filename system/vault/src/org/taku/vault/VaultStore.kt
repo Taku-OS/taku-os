@@ -1,9 +1,7 @@
 package org.taku.vault
 
 import android.content.Context
-import android.content.Intent
 import android.system.Os
-import android.view.autofill.AutofillManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -14,10 +12,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
-internal class VaultStore private constructor(private val context: Context) {
+internal class VaultStore internal constructor(private val host: VaultHost) {
     private val lock = Any()
-    private val crypto = VaultCrypto(context)
-    private val rootDir = File(context.filesDir, "vault").apply {
+    private val crypto = host.cipher
+    private val rootDir = File(host.filesDir, "vault").apply {
         mkdirs()
         runCatching { Os.chmod(absolutePath, 448) } // 0700
     }
@@ -136,15 +134,21 @@ internal class VaultStore private constructor(private val context: Context) {
         snapshot.forEach { runCatching { it() } }
     }
 
-    fun capabilities(): JSONObject = synchronized(lock) {
-        val afm = context.getSystemService(AutofillManager::class.java)
+    /**
+     * [ownerPackages] is null for a trusted caller. An app learns only how many items are bound to
+     * its own packages, as `items/list` would show it, not how many the whole Vault holds.
+     */
+    fun capabilities(ownerPackages: Set<String>? = null): JSONObject = synchronized(lock) {
+        val count = if (ownerPackages == null) items.size else items.values.count { meta ->
+            meta.agentVisible && meta.policy.mode != VaultPolicyMode.NEVER_AGENT && ownedBy(meta, ownerPackages)
+        }
         JSONObject()
             .put("protocol", "taku.vault/1")
             .put("keystoreBackend", crypto.keystoreBackend())
             .put("biometricEnrolled", crypto.isDeviceSecure())
-            .put("autofillEnabled", afm?.hasEnabledAutofillServices() == true)
+            .put("autofillEnabled", host.autofillEnabled())
             .put("kinds", JSONArray(VaultKind.ALL))
-            .put("itemCount", items.size)
+            .put("itemCount", count)
             .put("agentAccessEnabled", settings.agentAccessEnabled)
     }
 
@@ -178,28 +182,33 @@ internal class VaultStore private constructor(private val context: Context) {
         return out
     }
 
-    private fun parseSettingsLocked(patch: JSONObject): VaultSettings = VaultSettings(
-        agentAccessEnabled = if (patch.has("agentAccessEnabled")) patch.getBoolean("agentAccessEnabled") else settings.agentAccessEnabled,
-        defaultCardPolicy = if (patch.has("defaultCardPolicy")) {
-            val p = patch.getString("defaultCardPolicy")
-            if (p != VaultPolicyMode.CONFIRM_ALWAYS && p != VaultPolicyMode.NEVER_AGENT) {
-                vaultFail("INVALID_ARGUMENT", "Card default policy must be confirm_always or never_agent")
-            }
-            p
-        } else settings.defaultCardPolicy,
-        defaultLoginPolicy = if (patch.has("defaultLoginPolicy")) {
-            val p = patch.getString("defaultLoginPolicy")
-            if (p !in VaultPolicyMode.ALL) vaultFail("INVALID_ARGUMENT", "Unsupported login policy")
-            p
-        } else settings.defaultLoginPolicy,
-        captureSmsOtp = if (patch.has("captureSmsOtp")) patch.getBoolean("captureSmsOtp") else settings.captureSmsOtp,
-        maskFilledFieldsInScreenshots = if (patch.has("maskFilledFieldsInScreenshots")) {
-            patch.getBoolean("maskFilledFieldsInScreenshots")
-        } else settings.maskFilledFieldsInScreenshots,
-        autoLockTimeoutSec = if (patch.has("autoLockTimeoutSec")) {
-            patch.getInt("autoLockTimeoutSec").coerceIn(30, 3600)
-        } else settings.autoLockTimeoutSec,
-    )
+    private fun parseSettingsLocked(patch: JSONObject): VaultSettings {
+        for (key in patch.keys()) {
+            if (key !in VaultSettings.KEYS) vaultFail("INVALID_ARGUMENT", "Unknown Vault setting: $key")
+        }
+        return VaultSettings(
+            agentAccessEnabled = if (patch.has("agentAccessEnabled")) patch.getBoolean("agentAccessEnabled") else settings.agentAccessEnabled,
+            defaultCardPolicy = if (patch.has("defaultCardPolicy")) {
+                val p = patch.getString("defaultCardPolicy")
+                if (p != VaultPolicyMode.CONFIRM_ALWAYS && p != VaultPolicyMode.NEVER_AGENT) {
+                    vaultFail("INVALID_ARGUMENT", "Card default policy must be confirm_always or never_agent")
+                }
+                p
+            } else settings.defaultCardPolicy,
+            defaultLoginPolicy = if (patch.has("defaultLoginPolicy")) {
+                val p = patch.getString("defaultLoginPolicy")
+                if (p !in VaultPolicyMode.ALL) vaultFail("INVALID_ARGUMENT", "Unsupported login policy")
+                p
+            } else settings.defaultLoginPolicy,
+            captureSmsOtp = if (patch.has("captureSmsOtp")) patch.getBoolean("captureSmsOtp") else settings.captureSmsOtp,
+            maskFilledFieldsInScreenshots = if (patch.has("maskFilledFieldsInScreenshots")) {
+                patch.getBoolean("maskFilledFieldsInScreenshots")
+            } else settings.maskFilledFieldsInScreenshots,
+            allowLoopbackWebFills = if (patch.has("allowLoopbackWebFills")) {
+                patch.getBoolean("allowLoopbackWebFills")
+            } else settings.allowLoopbackWebFills,
+        )
+    }
 
     private fun commitSettingsLocked(next: VaultSettings, caller: String, approvalMethod: String): VaultSettings {
         settings = next
@@ -227,7 +236,7 @@ internal class VaultStore private constructor(private val context: Context) {
             strictness(next.defaultLoginPolicy) < strictness(before.defaultLoginPolicy) ||
             (!before.captureSmsOtp && next.captureSmsOtp) ||
             (before.maskFilledFieldsInScreenshots && !next.maskFilledFieldsInScreenshots) ||
-            next.autoLockTimeoutSec > before.autoLockTimeoutSec
+            (!before.allowLoopbackWebFills && next.allowLoopbackWebFills)
 
     private fun settingsChanges(before: VaultSettings, next: VaultSettings): List<Pair<String, String>> {
         val a = before.toJson()
@@ -380,12 +389,12 @@ internal class VaultStore private constructor(private val context: Context) {
             policy.copy(mode = VaultPolicyMode.CONFIRM_ALWAYS)
         } else policy
 
-        val bindings = VaultBindings(
+        val bindings = withRecordedSigners(prev?.bindings, VaultBindings(
             origins = origins.mapNotNull(::normalizeOrigin).distinct(),
             packages = packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             approvedOrigins = prev?.bindings?.approvedOrigins ?: emptyList(),
             allowedHttpHosts = allowedHttpHosts.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct(),
-        )
+        ))
 
         val meta = VaultMeta(
             vaultId = vaultId,
@@ -403,10 +412,20 @@ internal class VaultStore private constructor(private val context: Context) {
             lastUsedAtMs = prev?.lastUsedAtMs,
         )
 
+        // The envelope's AAD names the version, so each version gets its own file and the old one
+        // stays until meta.json names the new version. A crash in between leaves the item as it
+        // was (the stray new file is removed on the next start) instead of undecryptable.
         val encrypted = crypto.encryptSecrets(vaultId, kind, version, normalizedSecrets)
-        writeSecretEnvelopeLocked(vaultId, encrypted)
+        writeSecretEnvelopeLocked(vaultId, version, encrypted)
         items[vaultId] = meta
-        saveMetaLocked()
+        try {
+            saveMetaLocked()
+        } catch (error: Exception) {
+            if (prev != null) items[vaultId] = prev else items.remove(vaultId)
+            secretFile(vaultId, version).delete()
+            throw error
+        }
+        deleteSecretVersionsLocked(vaultId, keep = version)
         appendAuditLocked(
             vaultId = vaultId,
             label = cleanLabel,
@@ -435,7 +454,9 @@ internal class VaultStore private constructor(private val context: Context) {
             if (single == null) vaultFail("INVALID_ARGUMENT", "At least one valid origin is required")
         }
         val allOrigins = (origins + listOfNotNull(normalizeOrigin(args.optString("origin", "")))).distinct()
-        if (allOrigins.any { !isSecureOriginOrLoopback(it) }) {
+        // A generated password is remembered for good, so it is never bound to a loopback page,
+        // whatever the developer setting says.
+        if (allOrigins.any { !isHttpsOrigin(it) }) {
             vaultFail("HTTPS_REQUIRED", "Login origins must use HTTPS")
         }
         val length = args.optInt("length", 20).coerceIn(14, 64)
@@ -583,7 +604,7 @@ internal class VaultStore private constructor(private val context: Context) {
         } else prev.policy
 
         val nextBindings = if (args.has("bindings")) {
-            VaultBindings.fromJson(args.optJSONObject("bindings"))
+            withRecordedSigners(prev.bindings, VaultBindings.fromJson(args.optJSONObject("bindings")))
         } else prev.bindings
 
         // Omitting agentVisible keeps it; leaving never_agent makes the item visible again.
@@ -672,9 +693,9 @@ internal class VaultStore private constructor(private val context: Context) {
 
     private fun deleteItemLocked(vaultId: String, caller: String, approvalMethod: String): Boolean {
         val prev = items.remove(vaultId) ?: vaultFail("VAULT_ITEM_NOT_FOUND", "Vault item not found")
-        File(secretsDir, "$vaultId.enc").delete()
         grants.values.removeAll { it.vaultId == vaultId }
         saveMetaLocked()
+        deleteSecretVersionsLocked(vaultId, keep = null)
         appendAuditLocked(
             vaultId = vaultId,
             label = prev.label,
@@ -922,7 +943,7 @@ internal class VaultStore private constructor(private val context: Context) {
         }
         val normalizedTarget = if (t.targetType == "web") {
             val normOrigin = normalizeOrigin(t.originOrPkg) ?: vaultFail("ORIGIN_MISMATCH", "Invalid target web origin")
-            if (!isSecureOriginOrLoopback(normOrigin)) {
+            if (!isHttpsOrigin(normOrigin) && !(settings.allowLoopbackWebFills && isHttpLoopbackOrigin(normOrigin))) {
                 appendAuditLocked(meta.vaultId, meta.label, "vault_fill", "agent", normOrigin, t.fields, "blocked", "none", "HTTPS_REQUIRED")
                 vaultFail("HTTPS_REQUIRED", "Vault refuses to fill credentials over cleartext HTTP")
             }
@@ -944,8 +965,10 @@ internal class VaultStore private constructor(private val context: Context) {
         return normalizedTarget
     }
 
-    private fun canAlwaysAllow(meta: VaultMeta): Boolean =
-        meta.kind != VaultKind.CARD && meta.kind != VaultKind.EPHEMERAL_OTP && meta.kind != VaultKind.IDENTITY
+    /** "Always allow" is never offered for cards, codes, identities, or a loopback page. */
+    private fun canAlwaysAllow(meta: VaultMeta, target: String): Boolean =
+        meta.kind != VaultKind.CARD && meta.kind != VaultKind.EPHEMERAL_OTP && meta.kind != VaultKind.IDENTITY &&
+            !isHttpLoopbackOrigin(target)
 
     fun prepareFill(args: JSONObject): JSONObject = synchronized(lock) {
         purgeExpiredOtpsLocked()
@@ -977,7 +1000,7 @@ internal class VaultStore private constructor(private val context: Context) {
             .put("frameOrigin", t.frameOrigin ?: JSONObject.NULL)
             .put("fields", JSONArray(t.fields))
             .put("requireBiometric", meta.policy.requireBiometric)
-            .put("canAlwaysAllow", canAlwaysAllow(meta))
+            .put("canAlwaysAllow", canAlwaysAllow(meta, normalizedTarget))
             .put("originMismatchWarning", originMismatchWarning)
             .put("maskFilledFieldsInScreenshots", settings.maskFilledFieldsInScreenshots)
 
@@ -1008,7 +1031,7 @@ internal class VaultStore private constructor(private val context: Context) {
                 vaultFail("USER_DENIED", "User declined Vault fill request")
             }
             val normalizedTarget = checkFillLocked(meta, t)
-            val alwaysAllow = args.optBoolean("alwaysAllowForOrigin", false) && canAlwaysAllow(meta)
+            val alwaysAllow = args.optBoolean("alwaysAllowForOrigin", false) && canAlwaysAllow(meta, normalizedTarget)
             if (meta.policy.requireBiometric) {
                 if (!crypto.isDeviceSecure()) {
                     appendAuditLocked(t.vaultId, meta.label, "vault_fill", "agent", normalizedTarget, t.fields, "blocked", "none", "BIOMETRIC_UNAVAILABLE")
@@ -1254,34 +1277,130 @@ internal class VaultStore private constructor(private val context: Context) {
             .put("allowedHosts", JSONArray(allowedHosts))
     }
 
-    /** Autofill lookup for Android AutofillService (human typing). */
-    fun findForAutofill(webDomain: String?, packageName: String?, wantCard: Boolean): List<Pair<VaultMeta, Map<String, String>>> =
+    // -------------------------------------------------------------------------
+    // Android Autofill (the user filling another app or a Surf page by hand)
+    // -------------------------------------------------------------------------
+
+    /** What one Autofill suggestion may release, kept here so nothing in an Intent decides it. */
+    private class AutofillAuth(
+        val nonce: String,
+        val vaultId: String,
+        val version: Int,
+        val caller: VaultAutofillCaller,
+        val wantCard: Boolean,
+        val fields: List<String>,
+        val targets: Map<String, Any>,
+        val expiresAtMs: Long,
+    )
+
+    /** The request [VaultAutofillAuthActivity] shows: what goes where, and whether to verify. */
+    internal class AutofillRequest(
+        val label: String,
+        val maskedHint: String,
+        val destination: String,
+        val requireVerification: Boolean,
+        val targets: Map<String, Any>,
+    )
+
+    private val autofillAuths = LinkedHashMap<String, AutofillAuth>()
+
+    /**
+     * Suggestions for an Android Autofill request. They carry labels only: each one is a nonce
+     * for [VaultAutofillAuthActivity], which releases the values after the user picks it (and
+     * passes BiometricPrompt for cards and `requireBiometric` items). [targets] maps the Vault
+     * field names to the requesting app's views (AutofillId on the device).
+     */
+    fun offerAutofill(caller: VaultAutofillCaller, wantCard: Boolean, targets: Map<String, Any>): List<VaultAutofillOffer> =
         synchronized(lock) {
             if (!runCatching { crypto.ensureDeviceUnlocked() }.isSuccess) return emptyList()
-            val out = ArrayList<Pair<VaultMeta, Map<String, String>>>()
+            purgeAutofillAuthsLocked()
+            val wanted = if (wantCard) VaultAutofillMatcher.CARD_FIELDS else VaultAutofillMatcher.LOGIN_FIELDS
+            val out = ArrayList<VaultAutofillOffer>()
             for (meta in items.values) {
-                val matches = if (wantCard) {
-                    meta.kind == VaultKind.CARD
-                } else {
-                    if (meta.kind != VaultKind.LOGIN) false
-                    else {
-                        val domainOk = !webDomain.isNullOrEmpty() && meta.bindings.origins.any {
-                            val h = extractHost(it) ?: return@any false
-                            h.equals(webDomain, ignoreCase = true) || webDomain.endsWith(".$h", ignoreCase = true)
-                        }
-                        val pkgOk = !packageName.isNullOrEmpty() && meta.bindings.packages.contains(packageName)
-                        domainOk || pkgOk
-                    }
-                }
-                if (matches) {
-                    runCatching {
-                        val decrypted = loadSecretsLocked(meta)
-                        out.add(meta to resolveFieldsForItem(meta, decrypted))
-                    }
-                }
+                if (!VaultAutofillMatcher.matches(meta, caller, wantCard)) continue
+                val available = autofillFieldNames(meta)
+                val fields = wanted.filter { it in targets && it in available }
+                if (fields.isEmpty()) continue
+                val nonce = "vfill_" + UUID.randomUUID().toString().replace("-", "")
+                autofillAuths[nonce] = AutofillAuth(
+                    nonce, meta.vaultId, meta.version, caller, wantCard, fields,
+                    fields.associateWith { targets.getValue(it) }, System.currentTimeMillis() + AUTOFILL_AUTH_TTL_MS,
+                )
+                out.add(VaultAutofillOffer(
+                    nonce = nonce,
+                    vaultId = meta.vaultId,
+                    presentation = listOf(meta.label, meta.maskedHint).filter { it.isNotEmpty() }.joinToString(" · "),
+                    fields = fields,
+                    requireVerification = VaultAutofillMatcher.requiresVerification(meta),
+                ))
             }
+            while (autofillAuths.size > MAX_AUTOFILL_AUTHS) autofillAuths.remove(autofillAuths.keys.first())
             out
         }
+
+    /** For [VaultAutofillAuthActivity]: the pending suggestion, or null once used, expired or stale. */
+    fun autofillRequest(nonce: String): AutofillRequest? = synchronized(lock) {
+        purgeAutofillAuthsLocked()
+        val auth = autofillAuths[nonce] ?: return null
+        val meta = currentAutofillItemLocked(auth) ?: return null
+        AutofillRequest(
+            meta.label, meta.maskedHint, auth.caller.destination(),
+            VaultAutofillMatcher.requiresVerification(meta), auth.targets,
+        )
+    }
+
+    /**
+     * Releases a suggestion's values once. [verified] says the activity saw BiometricPrompt or the
+     * screen lock succeed; an item that needs it gets nothing without. The item must still be the
+     * version that was offered and still match the same caller.
+     */
+    fun completeAutofill(nonce: String, verified: Boolean): Map<String, String> = synchronized(lock) {
+        crypto.ensureDeviceUnlocked()
+        purgeAutofillAuthsLocked()
+        val auth = autofillAuths.remove(nonce) ?: vaultFail("APPROVAL_EXPIRED", "This Autofill suggestion expired")
+        val meta = currentAutofillItemLocked(auth) ?: vaultFail("STALE_TARGET", "The item changed since it was suggested")
+        val needsVerification = VaultAutofillMatcher.requiresVerification(meta)
+        if (needsVerification && !verified) {
+            appendAuditLocked(meta.vaultId, meta.label, "autofill", "autofill", auth.caller.destination(), auth.fields, "blocked", "none", "VERIFICATION_REQUIRED")
+            vaultFail("VERIFICATION_REQUIRED", "Verify with biometrics or the screen lock to fill this item")
+        }
+        val resolved = resolveFieldsForItem(meta, loadSecretsLocked(meta))
+        val out = LinkedHashMap<String, String>()
+        for (field in auth.fields) resolved[field]?.let { out[field] = it }
+        items[meta.vaultId] = meta.copy(lastUsedAtMs = System.currentTimeMillis())
+        saveMetaLocked()
+        appendAuditLocked(
+            vaultId = meta.vaultId,
+            label = meta.label,
+            action = "autofill",
+            caller = "autofill",
+            targetOriginOrPkg = auth.caller.destination(),
+            fieldsUsed = out.keys.toList(),
+            outcome = "approved",
+            approvalMethod = if (needsVerification) "biometric" else "user_tap",
+        )
+        notifyChanged()
+        out
+    }
+
+    /** The user dismissed the verification: the suggestion is spent. */
+    fun cancelAutofill(nonce: String) {
+        synchronized(lock) { autofillAuths.remove(nonce) }
+    }
+
+    private fun currentAutofillItemLocked(auth: AutofillAuth): VaultMeta? {
+        val meta = items[auth.vaultId] ?: return null
+        if (meta.version != auth.version || !VaultAutofillMatcher.matches(meta, auth.caller, auth.wantCard)) return null
+        return meta
+    }
+
+    /** Field names Autofill can fill for [meta], from metadata alone (nothing is decrypted). */
+    private fun autofillFieldNames(meta: VaultMeta): Set<String> = meta.fields.map { it.name }.toSet()
+
+    private fun purgeAutofillAuthsLocked() {
+        val now = System.currentTimeMillis()
+        autofillAuths.values.removeAll { now > it.expiresAtMs }
+    }
 
     // -------------------------------------------------------------------------
     // Internal Helpers
@@ -1374,14 +1493,7 @@ internal class VaultStore private constructor(private val context: Context) {
 
     /** Shows the confirmation; call without the lock held. */
     private fun launchConfirmation(c: Confirmation) {
-        val started = runCatching {
-            context.startActivity(
-                Intent(context, VaultConfirmActivity::class.java)
-                    .putExtra(VaultConfirmActivity.EXTRA_CONFIRMATION_ID, c.id)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
-            )
-        }.isSuccess
-        if (!started) {
+        if (!host.showConfirmation(c.id)) {
             synchronized(lock) {
                 if (c.state == "pending") {
                     finishConfirmationLocked(c, "failed", "CONFIRMATION_UNAVAILABLE", "Taku Vault could not show the confirmation")
@@ -1598,14 +1710,54 @@ internal class VaultStore private constructor(private val context: Context) {
     private fun readSecrets(meta: VaultMeta): LinkedHashMap<String, String> = loadSecretsLocked(meta)
 
     private fun loadSecretsLocked(meta: VaultMeta): LinkedHashMap<String, String> {
-        val file = File(secretsDir, "${meta.vaultId}.enc")
+        val file = secretFile(meta.vaultId, meta.version)
         if (!file.isFile) vaultFail("VAULT_ITEM_NOT_FOUND", "Encrypted secret payload missing")
         val envelope = JSONObject(file.readText(StandardCharsets.UTF_8))
         return crypto.decryptSecrets(meta.vaultId, meta.kind, meta.version, envelope)
     }
 
-    private fun writeSecretEnvelopeLocked(vaultId: String, envelope: JSONObject) {
-        atomicWrite(File(secretsDir, "$vaultId.enc"), envelope.toString())
+    /** `secrets/<vaultId>.v<version>.enc`: the envelope for exactly the version meta.json names. */
+    private fun secretFile(vaultId: String, version: Int): File = File(secretsDir, "$vaultId.v$version.enc")
+
+    private fun writeSecretEnvelopeLocked(vaultId: String, version: Int, envelope: JSONObject) {
+        atomicWrite(secretFile(vaultId, version), envelope.toString())
+    }
+
+    /** Removes [vaultId]'s envelopes other than version [keep] (all of them when null). */
+    private fun deleteSecretVersionsLocked(vaultId: String, keep: Int?) {
+        val prefix = "$vaultId.v"
+        secretsDir.listFiles()?.forEach { file ->
+            val name = file.name
+            if (name.startsWith(prefix) && name.endsWith(".enc") && (keep == null || name != secretFile(vaultId, keep).name)) {
+                file.delete()
+            }
+        }
+    }
+
+    /**
+     * Drops envelopes meta.json does not name: a version written just before a crash, the version
+     * an edit replaced, or an item deleted before its files were. Leftover temporary files go too.
+     */
+    private fun pruneSecretFilesLocked() {
+        val wanted = items.values.map { secretFile(it.vaultId, it.version).name }.toSet()
+        secretsDir.listFiles()?.forEach { file ->
+            if (file.name !in wanted) file.delete()
+        }
+    }
+
+    /**
+     * The signing certificate each bound package had when it was bound. A package kept from
+     * [prev] keeps its recorded certificate, so a later re-install signed by someone else does not
+     * inherit the binding; a package that is new, or was not installed before, is recorded now.
+     */
+    private fun withRecordedSigners(prev: VaultBindings?, next: VaultBindings): VaultBindings {
+        val signers = LinkedHashMap<String, String>()
+        for (pkg in next.packages) {
+            val recorded = prev?.packageSigners?.get(pkg)?.takeIf { pkg in prev.packages }
+            val signer = recorded ?: host.packageSigners(pkg)?.lastOrNull()
+            if (signer != null) signers[pkg] = signer
+        }
+        return next.copy(packageSigners = signers)
     }
 
     private fun loadMetaLocked() {
@@ -1619,6 +1771,7 @@ internal class VaultStore private constructor(private val context: Context) {
                 val meta = VaultMeta.fromJson(obj)
                 items[meta.vaultId] = meta
             }
+            pruneSecretFilesLocked()
         }
     }
 
@@ -1690,6 +1843,7 @@ internal class VaultStore private constructor(private val context: Context) {
     }
 
     private fun atomicWrite(target: File, content: String) {
+        host.beforeWrite(target)
         val tmp = File(target.parentFile, "${target.name}.tmp.${UUID.randomUUID().toString().take(8)}")
         tmp.writeText(content, StandardCharsets.UTF_8)
         runCatching { Os.chmod(tmp.absolutePath, 384) } // 0600
@@ -1725,6 +1879,8 @@ internal class VaultStore private constructor(private val context: Context) {
         private const val MAX_PENDING_CONFIRMATIONS_PER_CALLER = 4
         private const val TURN_USE_TTL_MS = 6 * 60 * 60 * 1000L
         private const val MAX_TURN_USES = 1024
+        private const val AUTOFILL_AUTH_TTL_MS = 5 * 60_000L
+        private const val MAX_AUTOFILL_AUTHS = 64
 
         /** never_agent is the strictest mode, auto_for_bound_origin the loosest. */
         fun strictness(mode: String): Int = when (mode) {
@@ -1751,7 +1907,7 @@ internal class VaultStore private constructor(private val context: Context) {
 
         fun get(context: Context): VaultStore =
             instance ?: synchronized(this) {
-                instance ?: VaultStore(context.applicationContext).also { instance = it }
+                instance ?: VaultStore(AndroidVaultHost(context.applicationContext)).also { instance = it }
             }
     }
 }

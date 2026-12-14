@@ -9,6 +9,8 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -28,6 +30,9 @@ class VaultConfirmActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Another app's overlay could cover the title and lines with its own text and steer the
+        // tap onto Approve: hide overlays while this screen is up, and refuse covered touches.
+        window.setHideOverlayWindows(true)
 
         val store = VaultStore.get(this)
         confirmationId = intent.getStringExtra(EXTRA_CONFIRMATION_ID).orEmpty()
@@ -77,7 +82,7 @@ class VaultConfirmActivity : Activity() {
                 marginEnd = style.dp(10)
             }
             setOnClickListener { decide(false) }
-        }
+        }.also(::refuseObscuredTouches)
         val approve = style.pill(getString(R.string.vault_confirm_approve), style.accent, Color.WHITE, textSizeSp = 14f, padH = 16, padV = 11).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
             setOnClickListener {
@@ -110,12 +115,20 @@ class VaultConfirmActivity : Activity() {
                         },
                     )
             }
-        }
+        }.also(::refuseObscuredTouches)
         actions.addView(deny)
         actions.addView(approve)
         card.addView(actions)
         backdrop.addView(card)
         setContentView(backdrop)
+    }
+
+    /** Drops touches that reach [button] through or beside another window drawn over this one. */
+    private fun refuseObscuredTouches(button: View) {
+        button.filterTouchesWhenObscured = true
+        button.setOnTouchListener { _, event ->
+            event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
+        }
     }
 
     private fun decide(approved: Boolean) {

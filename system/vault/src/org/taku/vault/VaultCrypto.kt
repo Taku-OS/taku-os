@@ -26,11 +26,11 @@ import javax.crypto.spec.SecretKeySpec
  * - KEK_STANDARD: AES-256-GCM key in AndroidKeyStore (StrongBox with graceful TEE fallback).
  * - Per-item 256-bit random DEK wrapped by KEK, encrypting item secret fields with AAD = "vaultId|kind|version".
  */
-internal class VaultCrypto(private val context: Context) {
+internal class VaultCrypto(private val context: Context) : VaultCipher {
     private val rng = SecureRandom()
     private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
 
-    fun ensureDeviceUnlocked() {
+    override fun ensureDeviceUnlocked() {
         val um = context.getSystemService(UserManager::class.java)
         val km = context.getSystemService(KeyguardManager::class.java)
         if (um?.isUserUnlocked == false || km?.isDeviceLocked == true) {
@@ -38,10 +38,10 @@ internal class VaultCrypto(private val context: Context) {
         }
     }
 
-    fun isDeviceSecure(): Boolean =
+    override fun isDeviceSecure(): Boolean =
         context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
-    fun keystoreBackend(): String {
+    override fun keystoreBackend(): String {
         val key = getOrCreateStandardKek()
         return try {
             val factory = SecretKeyFactory.getInstance(key.algorithm, KEYSTORE_PROVIDER)
@@ -58,7 +58,7 @@ internal class VaultCrypto(private val context: Context) {
         }
     }
 
-    fun encryptSecrets(vaultId: String, kind: String, version: Int, secrets: Map<String, String>): JSONObject {
+    override fun encryptSecrets(vaultId: String, kind: String, version: Int, secrets: Map<String, String>): JSONObject {
         ensureDeviceUnlocked()
         val kek = getOrCreateStandardKek()
         val dekBytes = ByteArray(32)
@@ -92,7 +92,7 @@ internal class VaultCrypto(private val context: Context) {
         }
     }
 
-    fun decryptSecrets(vaultId: String, kind: String, version: Int, envelope: JSONObject): LinkedHashMap<String, String> {
+    override fun decryptSecrets(vaultId: String, kind: String, version: Int, envelope: JSONObject): LinkedHashMap<String, String> {
         ensureDeviceUnlocked()
         val kekAlias = envelope.optString("kekAlias", KEK_STANDARD_ALIAS)
         val kek = (keyStore.getKey(kekAlias, null) as? SecretKey)

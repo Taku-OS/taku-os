@@ -133,17 +133,24 @@ internal data class VaultPolicy(
     }
 }
 
+/**
+ * Where an item may be used. [packageSigners] maps a bound package to the SHA-256 digest of the
+ * signing certificate it had when the binding was made. The Vault records it from the package
+ * manager; a caller's value is never taken, so Autofill offers the login only to that same app.
+ */
 internal data class VaultBindings(
     val origins: List<String> = emptyList(),
     val packages: List<String> = emptyList(),
     val approvedOrigins: List<VaultApprovedOrigin> = emptyList(),
     val allowedHttpHosts: List<String> = emptyList(),
+    val packageSigners: Map<String, String> = emptyMap(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("origins", JSONArray(origins))
         .put("packages", JSONArray(packages))
         .put("approvedOrigins", JSONArray().apply { approvedOrigins.forEach { put(it.toJson()) } })
         .put("allowedHttpHosts", JSONArray(allowedHttpHosts))
+        .put("packageSigners", JSONObject().apply { packageSigners.forEach { (k, v) -> put(k, v) } })
 
     companion object {
         fun fromJson(obj: JSONObject?): VaultBindings {
@@ -161,7 +168,14 @@ internal data class VaultBindings(
                 .map { it.trim().lowercase(Locale.ROOT) }
                 .filter { it.isNotEmpty() && !it.contains('/') && !it.contains(' ') }
                 .distinct()
-            return VaultBindings(origins, packages, approved, hosts)
+            val signers = LinkedHashMap<String, String>()
+            obj.optJSONObject("packageSigners")?.let { map ->
+                for (k in map.keys()) {
+                    val v = map.optString(k, "")
+                    if (k in packages && v.isNotEmpty()) signers[k] = v
+                }
+            }
+            return VaultBindings(origins, packages, approved, hosts, signers)
         }
     }
 }
@@ -260,7 +274,12 @@ internal data class VaultSettings(
     val defaultLoginPolicy: String = VaultPolicyMode.CONFIRM_PER_ORIGIN,
     val captureSmsOtp: Boolean = false,
     val maskFilledFieldsInScreenshots: Boolean = true,
-    val autoLockTimeoutSec: Int = 300,
+    /**
+     * Developer setting: web fills may target `http://localhost` and `http://127.0.0.1`. Any app
+     * can serve a page there, so it is off by default, turning it on needs the user, and such an
+     * origin is never remembered with "Always allow".
+     */
+    val allowLoopbackWebFills: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("agentAccessEnabled", agentAccessEnabled)
@@ -268,7 +287,7 @@ internal data class VaultSettings(
         .put("defaultLoginPolicy", defaultLoginPolicy)
         .put("captureSmsOtp", captureSmsOtp)
         .put("maskFilledFieldsInScreenshots", maskFilledFieldsInScreenshots)
-        .put("autoLockTimeoutSec", autoLockTimeoutSec)
+        .put("allowLoopbackWebFills", allowLoopbackWebFills)
 
     companion object {
         fun fromJson(obj: JSONObject?): VaultSettings {
@@ -285,9 +304,14 @@ internal data class VaultSettings(
                 defaultLoginPolicy = loginPol,
                 captureSmsOtp = obj.optBoolean("captureSmsOtp", false),
                 maskFilledFieldsInScreenshots = obj.optBoolean("maskFilledFieldsInScreenshots", true),
-                autoLockTimeoutSec = obj.optInt("autoLockTimeoutSec", 300).coerceIn(30, 3600),
+                allowLoopbackWebFills = obj.optBoolean("allowLoopbackWebFills", false),
             )
         }
+
+        val KEYS = setOf(
+            "agentAccessEnabled", "defaultCardPolicy", "defaultLoginPolicy", "captureSmsOtp",
+            "maskFilledFieldsInScreenshots", "allowLoopbackWebFills",
+        )
     }
 }
 
@@ -358,11 +382,13 @@ internal fun normalizeOrigin(raw: String?): String? {
     return "$scheme://$host$port"
 }
 
-internal fun isSecureOriginOrLoopback(origin: String): Boolean {
+internal fun isHttpsOrigin(origin: String): Boolean = normalizeOrigin(origin)?.startsWith("https://") == true
+
+/** `http://localhost` or `http://127.0.0.1` on any port: served by whichever app listens there. */
+internal fun isHttpLoopbackOrigin(origin: String): Boolean {
     val norm = normalizeOrigin(origin) ?: return false
-    if (norm.startsWith("https://")) return true
-    val uri = try { URI(norm) } catch (_: Exception) { return false }
-    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    if (!norm.startsWith("http://")) return false
+    val host = try { URI(norm).host?.lowercase(Locale.ROOT) } catch (_: Exception) { null } ?: return false
     return host == "127.0.0.1" || host == "localhost"
 }
 

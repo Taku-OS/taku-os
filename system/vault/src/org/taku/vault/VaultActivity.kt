@@ -944,6 +944,14 @@ class VaultActivity : Activity() {
             store.updateSettings(JSONObject().put("captureSmsOtp", enabled), "gui")
         }
 
+        addToggle(
+            "Developer: Fill Loopback Test Pages",
+            "Let agent fills target http://localhost and http://127.0.0.1 pages. Any app can serve those, so leave this off outside testing. Such pages are never remembered with Always allow.",
+            current.allowLoopbackWebFills,
+        ) { enabled ->
+            store.updateSettings(JSONObject().put("allowLoopbackWebFills", enabled), "gui")
+        }
+
         // Android AutofillService link
         val autofillRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

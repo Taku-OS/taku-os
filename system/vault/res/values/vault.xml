@@ -63,4 +63,6 @@
     <string name="vault_policy_guide_intro">Agents can never read your plaintext passwords, card numbers, CVVs, or codes in any mode. Policies control whether and when the agent may blind-fill them.</string>
     <string name="vault_confirm_approve">Approve</string>
     <string name="vault_confirm_deny">Deny</string>
+    <string name="vault_autofill_verify_title">Fill %1$s</string>
+    <string name="vault_autofill_verify_subtitle">Into %1$s</string>
 </resources>
