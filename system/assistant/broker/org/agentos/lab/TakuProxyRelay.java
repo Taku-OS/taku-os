@@ -50,6 +50,14 @@ final class TakuProxyRelay {
         default TokenResult getAccessToken(boolean forceRefresh, int timeoutMs) throws IOException {
             return getAccessToken(forceRefresh);
         }
+
+        /**
+         * Returns the signed-in account's local subject ID ({@code sub}) without triggering a
+         * network token refresh, or {@code null} if this supplier only supports JWT access tokens.
+         */
+        default TokenResult getLocalAccountSubject(int timeoutMs) throws IOException {
+            return null;
+        }
     }
 
     static final class TokenResult {
@@ -784,6 +792,31 @@ final class TakuProxyRelay {
 
         @Override
         public TokenResult getAccessToken(boolean forceRefresh, int timeoutMs) throws IOException {
+            try {
+                JSONObject req = new JSONObject()
+                        .put("action", "getAccessToken")
+                        .put("forceRefresh", forceRefresh);
+                return sendSocketRequest(req, "accessToken", timeoutMs);
+            } catch (Exception e) {
+                return TokenResult.error("ERR_TRANSIENT_OFFLINE");
+            }
+        }
+
+        @Override
+        public TokenResult getLocalAccountSubject(int timeoutMs) throws IOException {
+            try {
+                JSONObject req = new JSONObject().put("action", "getAccountSubject");
+                TokenResult res = sendSocketRequest(req, "accountSub", timeoutMs);
+                if (res.accessToken == null && "UNKNOWN_ACTION".equals(res.errorCode)) {
+                    return null;
+                }
+                return res;
+            } catch (Exception e) {
+                return TokenResult.error("ERR_TRANSIENT_OFFLINE");
+            }
+        }
+
+        private TokenResult sendSocketRequest(JSONObject req, String responseField, int timeoutMs) {
             int effectiveMs = Math.max(1, Math.min(TOKEN_TIMEOUT_MS, timeoutMs));
             LocalSocket socket = new LocalSocket();
             java.util.concurrent.ScheduledFuture<?> abort = TIMEOUT_WATCHER.schedule(() -> {
@@ -799,9 +832,6 @@ final class TakuProxyRelay {
                     return TokenResult.error("ERR_INVALID_RUNTIME_IDENTITY");
                 }
                 s.setSoTimeout(effectiveMs);
-                JSONObject req = new JSONObject()
-                        .put("action", "getAccessToken")
-                        .put("forceRefresh", forceRefresh);
                 s.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
                 s.shutdownOutput();
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -817,10 +847,10 @@ final class TakuProxyRelay {
                 if (!resp.optBoolean("ok")) {
                     return TokenResult.error(resp.optString("code", "ERR_TRANSIENT_OFFLINE"));
                 }
-                String token = resp.optString("accessToken", "").trim();
-                return token.isEmpty()
+                String value = resp.optString(responseField, "").trim();
+                return value.isEmpty()
                         ? TokenResult.error("ERR_TRANSIENT_OFFLINE")
-                        : TokenResult.ok(token);
+                        : TokenResult.ok(value);
             } catch (Exception e) {
                 return TokenResult.error("ERR_TRANSIENT_OFFLINE");
             } finally {

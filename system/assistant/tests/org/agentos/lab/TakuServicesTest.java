@@ -82,6 +82,9 @@ public final class TakuServicesTest {
         volatile boolean rodinLongError;
         volatile boolean dropRodin;
         volatile boolean dropAudioMidStream;
+        volatile String audioDispositionFilename;
+        volatile byte[] customAudioBytes;
+        volatile boolean getPaidAlreadyStarted409;
         volatile boolean failPreview500;
         volatile boolean trickleStatus;
         volatile boolean trickleFailImage;
@@ -345,6 +348,10 @@ public final class TakuServicesTest {
                             exchange.close();
                             return;
                         }
+                        if (getPaidAlreadyStarted409) {
+                            sendJson(exchange, 409, new JSONObject().put("error", "request_already_started"));
+                            return;
+                        }
                         if (getPaidStatus >= 400) {
                             sendJson(exchange, getPaidStatus, new JSONObject().put("message", "backend down"));
                             return;
@@ -353,7 +360,8 @@ public final class TakuServicesTest {
                         return;
                     }
                     if (path.startsWith("/service/audio/raw")) {
-                        exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"clip.mp3\"");
+                        String cdName = audioDispositionFilename != null ? audioDispositionFilename : "clip.mp3";
+                        exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + cdName + "\"");
                         if (dropAudioMidStream) {
                             exchange.getResponseHeaders().set("Content-Type", "audio/mpeg");
                             exchange.sendResponseHeaders(200, 10000);
@@ -362,7 +370,10 @@ public final class TakuServicesTest {
                             exchange.close();
                             return;
                         }
-                        sendBytes(exchange, 200, "audio/mpeg", "MP3-RAW-BYTES-OK".getBytes(StandardCharsets.UTF_8));
+                        byte[] payload = customAudioBytes != null
+                                ? customAudioBytes
+                                : "MP3-RAW-BYTES-OK".getBytes(StandardCharsets.UTF_8);
+                        sendBytes(exchange, 200, "audio/mpeg", payload);
                         return;
                     }
                     if (path.startsWith("/service/images/multi")) {
@@ -392,6 +403,31 @@ public final class TakuServicesTest {
                     if (path.startsWith("/service/images/malformed")) {
                         sendBytes(exchange, 200, "application/json",
                                 "{broken-json".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/emptyjson")) {
+                        sendBytes(exchange, 200, "application/json",
+                                "   ".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/trailingjson")) {
+                        sendBytes(exchange, 200, "application/json",
+                                "{}garbage".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/signedname")) {
+                        JSONArray imgs = new JSONArray()
+                                .put(new JSONObject()
+                                        .put("file_name", "https://example.invalid/dir/pic.png?sig=nameSecret321#frag")
+                                        .put("url", base() + "/cdn/model"));
+                        sendJson(exchange, 200, new JSONObject().put("uuid", "img-sig-1").put("images", imgs));
+                        return;
+                    }
+                    if (path.startsWith("/service/images/partialmalformed")) {
+                        JSONArray imgs = new JSONArray()
+                                .put(new JSONObject().put("file_name", "good.png").put("url", base() + "/cdn/model"))
+                                .put(new JSONObject().put("file_name", "bad.png"));
+                        sendJson(exchange, 200, new JSONObject().put("uuid", "img-mal-1").put("images", imgs));
                         return;
                     }
                     sendJson(exchange, 404, new JSONObject().put("error", "not found"));
@@ -1204,6 +1240,258 @@ public final class TakuServicesTest {
                     && "MP3-RAW-BYTES-OK".equals(Files.readString(collisionDir.resolve("clip_1.mp3")))
                     && Files.list(collisionDir).noneMatch(p -> p.getFileName().toString().contains(".part-")),
                     "broker-staged binary publish preserves existing file and leaves zero .part files in saveDir");
+
+            // R6 P2 #1: Settlement compaction NEVER evicts any protected in-flight receipt even near 256 KiB
+            java.util.LinkedHashMap<String, JSONObject> protectedNearCap = new java.util.LinkedHashMap<>();
+            java.util.Set<String> allProtected = new java.util.HashSet<>();
+            String bigSavedPath = "/data/local/agentos/work/" + "s".repeat(1500) + ".glb";
+            for (int i = 0; i < 16; i++) {
+                JSONArray savedArr = new JSONArray();
+                for (int j = 0; j < 10; j++) {
+                    savedArr.put(new JSONObject().put("name", "m" + j + ".glb").put("path", bigSavedPath).put("bytes", 999));
+                }
+                String k = "10:user-sub-1:prot-retry-" + i;
+                protectedNearCap.put(k, new JSONObject()
+                        .put("requestId", "prot-retry-" + i).put("accountSub", "user-sub-1")
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("state", "succeeded").put("taskUuid", "task-hist-" + i).put("saved", savedArr));
+                allProtected.add(k);
+            }
+            String focusProtKey = "10:user-sub-1:prot-new-0";
+            protectedNearCap.put(focusProtKey, new JSONObject()
+                    .put("requestId", "prot-new-0").put("accountSub", "user-sub-1")
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("state", "succeeded").put("httpStatus", 201).put("taskUuid", "t".repeat(160)));
+            allProtected.add(focusProtKey);
+            String otherActiveKey = "10:user-sub-1:prot-new-1";
+            protectedNearCap.put(otherActiveKey, new JSONObject()
+                    .put("requestId", "prot-new-1").put("accountSub", "user-sub-1")
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("state", "transmitted"));
+            allProtected.add(otherActiveKey);
+            byte[] settledBytes = TakuServices.serializeReceiptsBoundedForTest(
+                    protectedNearCap, allProtected, focusProtKey, TakuServices.MAX_RECEIPT_JOURNAL_BYTES, false);
+            check(settledBytes.length <= TakuServices.MAX_RECEIPT_JOURNAL_BYTES,
+                    "protected settlement serialization stays within 256 KiB (" + settledBytes.length + " B)");
+            check(protectedNearCap.size() == 18 && protectedNearCap.keySet().containsAll(allProtected),
+                    "settlement compaction preserves ALL 18 protected in-flight receipts with ZERO evictions");
+
+            // R6 P2 #2: Directory fsync failure after renameTo rolls back unsent 'transmitted' receipt on disk
+            Path dirSyncParent = Files.createDirectories(tempRoot.resolve("dirsync-fail"));
+            Path dirSyncStage = Files.createDirectories(dirSyncParent.resolve("stage"));
+            TakuServices dirSyncSvc = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    dirSyncStage.toFile(), true, InetAddress::getAllByName, null);
+            dirSyncSvc.directorySyncer = (dir, reqDurable) -> {
+                if (reqDurable) throw new IOException("simulated dir fsync failure");
+            };
+            int rodinBeforeDirSync = gateway.countPath("/service/hyper3d/rodin");
+            JSONObject dirSyncIn = new JSONObject(rodinInput.toString()).put("requestId", "req-dirsync-fail");
+            TakuServices.PreparedCall dirSyncPrep = dirSyncSvc.prepareCall(dirSyncIn);
+            expectFailure(() -> dirSyncSvc.control(new JSONObject(dirSyncIn.toString())
+                    .put("confirmed", true).put("pin", dirSyncPrep.pin)),
+                    "STORAGE_ERROR", "post-rename directory fsync failure fails closed with STORAGE_ERROR");
+            check(gateway.countPath("/service/hyper3d/rodin") == rodinBeforeDirSync,
+                    "post-rename directory fsync failure sends ZERO upstream requests");
+            String dirSyncDisk = Files.readString(dirSyncParent.resolve("service-receipts.json"));
+            check(!dirSyncDisk.contains("req-dirsync-fail"),
+                    "post-rename directory fsync failure rolls back unsent transmitted entry on disk");
+            JSONObject afterDirSyncRestart = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    dirSyncStage.toFile(), true, InetAddress::getAllByName, null)
+                    .control(new JSONObject().put("action", "receipts").put("requestId", "req-dirsync-fail"));
+            check(afterDirSyncRestart.getJSONArray("receipts").length() == 0,
+                    "restarted broker sees ZERO phantom outcome_unknown after dir fsync rollback");
+
+            // R6 P2 #3: Empty/whitespace-only JSON and trailing-garbage JSON with saveDir fail as PAID_SAVE_FAILED
+            for (String badEndpoint : Arrays.asList("/emptyjson", "/trailingjson")) {
+                Path pDir = allowedDir.resolve("images/" + badEndpoint.substring(1));
+                String reqId = "req-paid-" + badEndpoint.substring(1);
+                JSONObject badIn = new JSONObject()
+                        .put("action", "call").put("service", "images").put("method", "POST").put("path", badEndpoint)
+                        .put("saveDir", pDir.toString()).put("requestId", reqId);
+                TakuServices.PreparedCall badPrep = services.prepareCall(badIn);
+                expectFailure(() -> services.control(new JSONObject(badIn.toString())
+                        .put("confirmed", true).put("pin", badPrep.pin)),
+                        "PAID_SAVE_FAILED", badEndpoint + " with saveDir fails as PAID_SAVE_FAILED");
+                JSONObject badRec = services.control(new JSONObject().put("action", "receipts").put("requestId", reqId))
+                        .getJSONArray("receipts").getJSONObject(0);
+                check("save_failed".equals(badRec.getString("state")),
+                        badEndpoint + " records save_failed receipt instead of succeeded");
+            }
+
+            // R6 P2 #4: Moving/renaming saveDir during publish copy is detected and never returns a stale path
+            Path movedDir = allowedDir.resolve("audio-moved");
+            Path movedAside = allowedDir.resolve("audio-moved-elsewhere");
+            Files.createDirectories(movedDir);
+            JSONObject movedIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", movedDir.toString()).put("requestId", "req-audio-moved");
+            TakuServices.PreparedCall movedPrep = services.prepareCall(movedIn);
+            services.testAfterPublishCopyHook = () -> {
+                try {
+                    Files.move(movedDir, movedAside);
+                } catch (IOException ignored) {
+                }
+            };
+            expectFailure(() -> services.control(new JSONObject(movedIn.toString())
+                    .put("confirmed", true).put("pin", movedPrep.pin)),
+                    "PAID_SAVE_FAILED", "directory moved during publish fails instead of returning stale path");
+            services.testAfterPublishCopyHook = null;
+            JSONObject movedRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-audio-moved"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(movedRec.getString("state"))
+                    && (!movedRec.has("saved") || movedRec.getJSONArray("saved").length() == 0),
+                    "moved saveDir during publish records save_failed with zero stale saved paths");
+
+            // R6 P2 #5: Signed URLs inside file_name / Content-Disposition / legacy saved receipts never leak query tokens
+            Path sigNameDir = allowedDir.resolve("images/signed-name");
+            JSONObject sigNameIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/signedname")
+                    .put("saveDir", sigNameDir.toString()).put("requestId", "req-signed-filename");
+            TakuServices.PreparedCall sigNamePrep = services.prepareCall(sigNameIn);
+            JSONObject sigNameRes = services.control(new JSONObject(sigNameIn.toString())
+                    .put("confirmed", true).put("pin", sigNamePrep.pin));
+            check("pic.png".equals(sigNameRes.getJSONArray("saved").getJSONObject(0).getString("name"))
+                    && Files.exists(sigNameDir.resolve("pic.png"))
+                    && !sigNameRes.toString().contains("nameSecret321"),
+                    "sanitizeFilename strips signed URL query/fragment from manifest file_name");
+            check(!Files.readString(stagingDir.getParent().resolve("service-receipts.json")).contains("nameSecret321"),
+                    "receipt journal contains ZERO query token from signed URL file_name");
+
+            Path sigCdDir = allowedDir.resolve("audio-signed-cd");
+            gateway.audioDispositionFilename = "https://example.invalid/voice/clip.mp3?sig=cdSecret654";
+            JSONObject sigCdIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", sigCdDir.toString()).put("requestId", "req-signed-cd");
+            TakuServices.PreparedCall sigCdPrep = services.prepareCall(sigCdIn);
+            JSONObject sigCdRes = services.control(new JSONObject(sigCdIn.toString())
+                    .put("confirmed", true).put("pin", sigCdPrep.pin));
+            gateway.audioDispositionFilename = null;
+            check("clip.mp3".equals(sigCdRes.getJSONArray("saved").getJSONObject(0).getString("name"))
+                    && !sigCdRes.toString().contains("cdSecret654")
+                    && !Files.readString(stagingDir.getParent().resolve("service-receipts.json")).contains("cdSecret654"),
+                    "sanitizeFilename strips signed URL query from Content-Disposition filename");
+
+            Path scrubSavedParent = Files.createDirectories(tempRoot.resolve("scrub-saved-receipts"));
+            Path scrubSavedStage = Files.createDirectories(scrubSavedParent.resolve("stage"));
+            Files.writeString(scrubSavedParent.resolve("service-receipts.json"), new JSONArray()
+                    .put(new JSONObject()
+                            .put("requestId", "req-legacy-saved")
+                            .put("accountSub", "user-sub-1")
+                            .put("service", "hyper3d")
+                            .put("method", "POST")
+                            .put("path", "/rodin")
+                            .put("state", "succeeded")
+                            .put("saved", new JSONArray().put(new JSONObject()
+                                    .put("name", "https://cdn.example/a.glb?sig=legacySaved999")
+                                    .put("path", "https://cdn.example/a.glb?sig=legacySaved999")
+                                    .put("bytes", 10)))
+                            .put("updatedAtMs", System.currentTimeMillis()))
+                    .toString());
+            TakuServices scrubSavedSvc = new TakuServices(
+                    gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
+                    scrubSavedStage.toFile(), true, InetAddress::getAllByName, null);
+            JSONObject scrubSavedOut = scrubSavedSvc.control(new JSONObject().put("action", "receipts").put("requestId", "req-legacy-saved"));
+            check(!scrubSavedOut.toString().contains("legacySaved999")
+                    && !Files.readString(scrubSavedParent.resolve("service-receipts.json")).contains("legacySaved999"),
+                    "loadReceipts scrubs signed URL tokens from historical saved entries");
+
+            // R6 P2 #6: Fresh paid GET/POST hitting 409 request_already_started settles as outcome_unknown (not failed)
+            gateway.getPaidAlreadyStarted409 = true;
+            JSONObject get409In = new JSONObject()
+                    .put("action", "call").put("service", "airbnb").put("method", "GET").put("path", "/autocomplete")
+                    .put("query", new JSONObject().put("q", "Tokyo"))
+                    .put("requestId", "req-get-409-started");
+            TakuServices.PreparedCall get409Prep = services.prepareCall(get409In);
+            expectFailure(() -> services.control(new JSONObject(get409In.toString())
+                    .put("confirmed", true).put("pin", get409Prep.pin)),
+                    "REQUEST_CONFLICT", "fresh paid GET 409 request_already_started returns REQUEST_CONFLICT");
+            gateway.getPaidAlreadyStarted409 = false;
+            JSONObject get409Rec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-get-409-started"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("outcome_unknown".equals(get409Rec.getString("state"))
+                    && get409Rec.getInt("httpStatus") == 409
+                    && "REQUEST_CONFLICT".equals(get409Rec.getString("errorCode")),
+                    "fresh paid 409 request_already_started settles receipt as outcome_unknown (not failed)");
+
+            // R6 P2 #7: Generic paid manifest with one valid entry and one missing-URL entry salvages valid file & fails PAID_SAVE_FAILED
+            Path partialMalDir = allowedDir.resolve("images/partial-malformed");
+            JSONObject partialMalIn = new JSONObject()
+                    .put("action", "call").put("service", "images").put("method", "POST").put("path", "/partialmalformed")
+                    .put("saveDir", partialMalDir.toString()).put("requestId", "req-paid-partial-malformed");
+            TakuServices.PreparedCall partialMalPrep = services.prepareCall(partialMalIn);
+            TakuServices.Failure partialMalFail = expectFailure(() -> services.control(new JSONObject(partialMalIn.toString())
+                    .put("confirmed", true).put("pin", partialMalPrep.pin)),
+                    "PAID_SAVE_FAILED", "manifest with malformed entry fails as PAID_SAVE_FAILED instead of silently succeeding");
+            check(Files.exists(partialMalDir.resolve("good.png")) && partialMalFail.getMessage().contains("good.png"),
+                    "paid manifest with malformed entry salvages & reports valid file before failing");
+            JSONObject partialMalRec = services.control(new JSONObject().put("action", "receipts").put("requestId", "req-paid-partial-malformed"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(partialMalRec.getString("state"))
+                    && "img-mal-1".equals(partialMalRec.getString("taskUuid"))
+                    && partialMalRec.getJSONArray("saved").length() == 1,
+                    "malformed generic manifest records save_failed receipt with salvaged file and taskUuid");
+
+            // R6 P2 #8: Non-canonical endpoint paths rejected consistently before billing classification
+            for (String nonCanonical : Arrays.asList("/./status", "//status", "/status/", "/%73tatus", "/status;v=1", "/./rodin", "/")) {
+                expectFailure(() -> TakuServices.inspectIntent(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", nonCanonical)),
+                        "INVALID_ARGUMENT", "non-canonical endpoint path rejected: " + nonCanonical);
+            }
+
+            // R6 P3 #1: listReceipts uses local account subject without triggering network token refresh
+            TakuProxyRelay.TokenSupplier offlineLocalSubSupplier = new TakuProxyRelay.TokenSupplier() {
+                @Override
+                public TakuProxyRelay.TokenResult getAccessToken(boolean forceRefresh) {
+                    throw new AssertionError("listReceipts must not call getAccessToken when local subject is available");
+                }
+
+                @Override
+                public TakuProxyRelay.TokenResult getLocalAccountSubject(int timeoutMs) {
+                    return TakuProxyRelay.TokenResult.ok("user-sub-1");
+                }
+            };
+            TakuServices offlineReceiptsSvc = new TakuServices(
+                    gateway.base(), offlineLocalSubSupplier, Collections.singletonList(allowedDir.toFile()),
+                    stagingDir.toFile(), true, InetAddress::getAllByName, null);
+            JSONObject offlineReceipts = offlineReceiptsSvc.control(
+                    new JSONObject().put("action", "receipts").put("requestId", "req-rodin-staged"));
+            check(offlineReceipts.getJSONArray("receipts").length() == 1,
+                    "listReceipts succeeds offline via local account subject without calling getAccessToken");
+
+            // R6 P3 #2: Publish-stage cancellation preserves & reports incomplete file path outside safeDetail truncation
+            Path pubCancelDir = allowedDir.resolve("audio-publish-cancel");
+            Files.createDirectories(pubCancelDir);
+            byte[] largeAudio = new byte[64 * 1024];
+            Arrays.fill(largeAudio, (byte) 'A');
+            gateway.customAudioBytes = largeAudio;
+            JSONObject pubCancelIn = new JSONObject()
+                    .put("action", "call").put("service", "audio").put("method", "POST").put("path", "/raw")
+                    .put("saveDir", pubCancelDir.toString()).put("requestId", "req-audio-publish-cancel");
+            TakuServices.PreparedCall pubCancelPrep = services.prepareCall(pubCancelIn);
+            // Trigger cancel once the destination file has been created and copied partway (2nd chunk in copyChannelToChannel).
+            AtomicInteger pubChecks = new AtomicInteger(0);
+            TakuServices.Failure pubCancelFail = expectFailure(() -> services.control(
+                    new JSONObject(pubCancelIn.toString()).put("confirmed", true).put("pin", pubCancelPrep.pin),
+                    () -> {
+                        if (Files.exists(pubCancelDir.resolve("clip.mp3"))) {
+                            return pubChecks.incrementAndGet() >= 2;
+                        }
+                        return false;
+                    }),
+                    "PAID_SAVE_FAILED", "cancellation during final publish copy returns PAID_SAVE_FAILED");
+            gateway.customAudioBytes = null;
+            String expectedIncomplete = pubCancelDir.resolve("clip.mp3").toString();
+            check(pubCancelFail.getMessage().contains(expectedIncomplete),
+                    "publish-stage cancellation reports incomplete path in PAID_SAVE_FAILED message");
+            JSONObject pubCancelRec = services.control(
+                    new JSONObject().put("action", "receipts").put("requestId", "req-audio-publish-cancel"))
+                    .getJSONArray("receipts").getJSONObject(0);
+            check("save_failed".equals(pubCancelRec.getString("state"))
+                    && pubCancelRec.has("incomplete")
+                    && expectedIncomplete.equals(pubCancelRec.getJSONArray("incomplete").getString(0)),
+                    "publish-stage cancellation records incomplete path in save_failed receipt");
 
             // Writer and loader enforce the same 256 KiB serialized receipt cap without discarding newest entries (R3 #3)
             java.util.LinkedHashMap<String, JSONObject> oversized = new java.util.LinkedHashMap<>();

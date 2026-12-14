@@ -152,6 +152,10 @@ final class TakuAccountTokenServer {
                         req.optString("voucher", ""));
                 return new JSONObject().put("ok", true).put("valid", valid);
             }
+            if ("getAccountSubject".equals(action)) {
+                String sub = manager.getLocalAccountSubject();
+                return new JSONObject().put("ok", true).put("accountSub", sub);
+            }
             if (!"getAccessToken".equals(action)) {
                 return new JSONObject().put("ok", false).put("code", "UNKNOWN_ACTION");
             }
