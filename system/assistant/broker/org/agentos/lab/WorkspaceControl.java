@@ -326,7 +326,9 @@ final class WorkspaceControl {
     static JSONObject frame(PhoneExecutionScreens.Screen screen) throws Exception {
         try (Channel channel = new Channel(screen)) {
             JSONObject meta = channel.status();
-            byte[] jpeg = channel.call("frame", 4_000_000);
+            // The same masks observe_background applies: a Vault fill on this screen stays covered.
+            byte[] jpeg = VaultSecretScrubber.redactImage(meta.getInt("displayId"), "image/jpeg",
+                    channel.call("frame", 4_000_000));
             String encoded = jpeg.length == 0 ? "" : java.util.Base64.getEncoder().encodeToString(jpeg);
             return new JSONObject()
                     .put("width", meta.getInt("width"))

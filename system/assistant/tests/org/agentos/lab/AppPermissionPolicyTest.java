@@ -54,6 +54,20 @@ public final class AppPermissionPolicyTest {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);
         }
+        // Leases are not owned by any app UID: reading another conversation's screen, its pixels
+        // included, stays with trusted callers whatever the app was granted.
+        for (String method : new String[]{"workspaces/list", "workspaces/inspectUi", "workspaces/frame",
+                "workspaces/configure", "workspaces/release"}) {
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
+                try { return store.check(app, scope).getBoolean("allowed"); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            })), "control-only caller must receive WORKSPACE_PERMISSION_DENIED: " + method);
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "no scope grant opens another conversation's screen: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted workspace access must not depend on a scope grant");
+            }) == null, "trusted workspace access must remain available: " + method);
+        }
     }
     private static void check(boolean cond, String msg) {
         if (!cond) throw new AssertionError(msg);
