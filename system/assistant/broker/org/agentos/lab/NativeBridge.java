@@ -817,6 +817,16 @@ final class NativeBridge {
       .put("confirmed",true)
       .put("pin",takuService.optString("pin",""))
       .put("stageId",stageId);
+    String svcThread=params.optString("threadId");
+    String liveRefusal;
+    try(CleanupWork.Held held=lock()){
+     if(!phoneTurnActive(params))return null;
+     String liveMode=phonePermissions.getOrDefault(svcThread,"full");
+     liveRefusal="readOnly".equals(liveMode)&&Connectors.shared().usedIn(svcThread)
+       ? "This read-only conversation has read from a connected app, so it cannot call an external service"
+       : TakuServiceTools.refusal(liveMode,TakuServices.inspectIntent(call));
+    }
+    if(liveRefusal!=null)return PhoneNativeTools.failure(TakuServiceTools.handedOver(liveRefusal,note));
     JSONObject result=TakuServices.shared().control(call,cancelled);
     return PhoneNativeTools.text((note==null?result:result.put("handedOver",note)).toString());
    }catch(Exception error){return PhoneNativeTools.failure(TakuServiceTools.handedOver(TakuServiceTools.failure(error),note));}
@@ -1027,8 +1037,18 @@ final class NativeBridge {
      if(!uiVoucherVerifier.consume(key,params.optString("threadId"),params.optString("turnId"),decision,uiVoucher)){
       throw new IOException("UI_CONFIRMATION_REQUIRED");
      }
-     JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(params.optString("threadId"));
-     serviceApproved=new JSONObject(takuService.toString());if(note!=null)serviceApproved.put("handedOver",note);reply=null;
+     String svcThread=params.optString("threadId");
+     String liveMode=phonePermissions.getOrDefault(svcThread,"full");
+     String liveRefusal="readOnly".equals(liveMode)&&Connectors.shared().usedIn(svcThread)
+       ? "This read-only conversation has read from a connected app, so it cannot call an external service"
+       : TakuServiceTools.refusal(liveMode,TakuServices.inspectIntent(takuService.getJSONObject("call")));
+     JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(svcThread);
+     if(liveRefusal!=null){
+      releaseStagedService(r);
+      reply=PhoneNativeTools.failure(TakuServiceTools.handedOver(liveRefusal,note));
+     }else{
+      serviceApproved=new JSONObject(takuService.toString());if(note!=null)serviceApproved.put("handedOver",note);reply=null;
+     }
     }else{
      releaseStagedService(r);
      JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(params.optString("threadId"));

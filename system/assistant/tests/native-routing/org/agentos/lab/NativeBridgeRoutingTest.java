@@ -575,6 +575,32 @@ public final class NativeBridgeRoutingTest {
             check(!server.replies.get(703).getBoolean("success") && upstreamHits.get() == 1,
                     "cancelling ask-mode /download sends no request");
 
+            // Switching thread to readOnly while a paid card is pending blocks confirmation even with valid UI voucher (R4 #7)
+            NativeBridge.setPhonePermission(th, "full");
+            NativeBridge.request(server, new JSONObject().put("id", 706).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", rodinArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            String roWaitKey = null;
+            while (System.nanoTime() < deadline && roWaitKey == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) roWaitKey = reqs.getJSONObject(0).getString("key");
+                else Thread.sleep(15);
+            }
+            check(roWaitKey != null && java.nio.file.Files.list(stage).findAny().isPresent(),
+                    "paid card queued and staged before permission switch");
+            NativeBridge.setPhonePermission(th, "readOnly");
+            expectedDecision.set("confirm");
+            expectedVoucher.set("valid-ui-voucher-ro");
+            NativeBridge.respond(roWaitKey, new JSONObject().put("decision", "confirm"), "valid-ui-voucher-ro");
+            awaitReply(server, 706);
+            check(!server.replies.get(706).getBoolean("success")
+                    && server.replies.get(706).getString("text").contains("read-only"),
+                    "confirming paid card after switching to readOnly is refused");
+            check(upstreamHits.get() == 1, "readOnly-revoked confirmation made zero upstream hits");
+            check(java.nio.file.Files.list(stage).findAny().isEmpty(),
+                    "readOnly-revoked confirmation cleans up staged upload dir");
+
             // stopPhoneTurn while a staged taku_service card is pending clears card AND deletes staged upload dir
             NativeBridge.setPhonePermission(th, "full");
             NativeBridge.request(server, new JSONObject().put("id", 705).put("method", "item/tool/call")

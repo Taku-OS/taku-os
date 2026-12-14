@@ -75,11 +75,11 @@ final class TakuServiceTools {
                         .put("fields_json", new JSONObject().put("type", "string").put("maxLength", 16000)
                                 .put("description", "JSON object of multipart form fields (e.g. {\"tier\":\"Gen-2.5-High\",\"prompt\":\"...\"}), or empty string"))
                         .put("files_json", new JSONObject().put("type", "string").put("maxLength", 8000)
-                                .put("description", "JSON array of multipart files [{\"field\":\"images\",\"path\":\"/sdcard/...\"}], or empty string"))
+                                .put("description", "JSON array of multipart files [{\"field\":\"images\",\"path\":\"/data/local/agentos/work/...\"}], or empty string"))
                         .put("query_json", new JSONObject().put("type", "string").put("maxLength", 2048)
                                 .put("description", "JSON object of URL query parameters, or empty string"))
                         .put("save_dir", new JSONObject().put("type", "string").put("maxLength", 512)
-                                .put("description", "Absolute directory under /data/local/agentos/work or /sdcard to save returned artifacts/binary output (required for hyper3d /download), or empty string"))
+                                .put("description", "Absolute directory under /data/local/agentos/work or /data/local/agentos/tmp to save returned artifacts/binary output (required for hyper3d /download), or empty string"))
                         .put("request_id", new JSONObject().put("type", "string").put("maxLength", 240)
                                 .put("description", "Optional idempotency key for X-Request-Id, or empty string to auto-generate"))));
         return new JSONObject()
@@ -269,6 +269,10 @@ final class TakuServiceTools {
             String escaped = escapeLiteral(call.saveDir.displayPath);
             entries.add(new CardEntry("Save to", escaped, escaped));
         }
+        if (!call.explicitRequestId.isEmpty()) {
+            String escaped = escapeLiteral(call.explicitRequestId);
+            entries.add(new CardEntry("Request ID", escaped, escaped));
+        }
 
         List<JSONObject> headerRows = new ArrayList<>();
         headerRows.add(row("Estimated cost", call.estimatedCost, "notice"));
@@ -323,48 +327,63 @@ final class TakuServiceTools {
     }
 
     /**
-     * Reversible JSON-string encoding: preserves empty strings ({@code ""}), leading/trailing/repeated
-     * spaces (via {@code \u0020}), and escapes control, BiDi, and non-ASCII space/format characters so
-     * no two distinct values can render identically on the confirmation card.
+     * Reversible JSON-string encoding by Unicode code point: preserves empty strings ({@code ""}),
+     * leading/trailing/repeated spaces (via {@code \u0020}), and escapes control, BiDi, supplementary
+     * format/tag characters (e.g. U+E0061), and non-ASCII space characters so no two distinct values
+     * can render identically on the confirmation card.
      */
     static String escapeLiteral(String raw) {
         String s = raw == null ? "" : raw;
         StringBuilder out = new StringBuilder(s.length() + 2);
         out.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '"') {
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            if (cp == '"') {
                 out.append("\\\"");
-            } else if (c == '\\') {
+            } else if (cp == '\\') {
                 out.append("\\\\");
-            } else if (c == '\b') {
+            } else if (cp == '\b') {
                 out.append("\\b");
-            } else if (c == '\f') {
+            } else if (cp == '\f') {
                 out.append("\\f");
-            } else if (c == '\n') {
+            } else if (cp == '\n') {
                 out.append("\\n");
-            } else if (c == '\r') {
+            } else if (cp == '\r') {
                 out.append("\\r");
-            } else if (c == '\t') {
+            } else if (cp == '\t') {
                 out.append("\\t");
-            } else if (c == ' ') {
-                boolean edgeOrRepeated = (i == 0 || i == s.length() - 1 || s.charAt(i - 1) == ' ');
+            } else if (cp == ' ') {
+                boolean edgeOrRepeated = (i == 0 || i + charCount == s.length() || s.charAt(i - 1) == ' ');
                 if (edgeOrRepeated) out.append("\\u0020");
                 else out.append(' ');
-            } else if (c < 0x20 || c == 0x7f
-                    || Character.isISOControl(c)
-                    || Character.isWhitespace(c)
-                    || Character.isSpaceChar(c)
-                    || Character.getType(c) == Character.FORMAT
-                    || (c >= 0x202A && c <= 0x202E)
-                    || (c >= 0x2066 && c <= 0x2069)) {
-                out.append(String.format(Locale.US, "\\u%04x", (int) c));
+            } else if (needsUnicodeEscape(cp)) {
+                if (cp <= 0xFFFF) {
+                    out.append(String.format(Locale.US, "\\u%04x", cp));
+                } else {
+                    out.append(String.format(Locale.US, "\\u%04x\\u%04x",
+                            (int) Character.highSurrogate(cp), (int) Character.lowSurrogate(cp)));
+                }
             } else {
-                out.append(c);
+                out.appendCodePoint(cp);
             }
+            i += charCount;
         }
         out.append('"');
         return out.toString();
+    }
+
+    private static boolean needsUnicodeEscape(int cp) {
+        if (cp < 0x20 || cp == 0x7f) return true;
+        if ((cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) return true;
+        int type = Character.getType(cp);
+        return Character.isISOControl(cp)
+                || Character.isWhitespace(cp)
+                || Character.isSpaceChar(cp)
+                || type == Character.FORMAT
+                || type == Character.SURROGATE
+                || type == Character.PRIVATE_USE
+                || type == Character.UNASSIGNED;
     }
 
     private static boolean addContinuationFields(List<JSONObject> rows, String label, String text, int maxRows)

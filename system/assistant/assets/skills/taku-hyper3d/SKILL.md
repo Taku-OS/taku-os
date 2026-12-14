@@ -13,8 +13,8 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 
 1. **Check docs if needed (free)**: Call `taku_service.read_docs` with `{"service":"hyper3d"}` whenever you need to verify optional parameters or current pricing.
 2. **Prepare input photos (for image-to-3D)**:
-   - Allowed local upload roots are `/data/local/agentos/work`, `/sdcard`, `/storage/emulated/0`, and `/data/local/tmp` (at most 8 files, 24 MiB total, no symlinks).
-   - If a selected album photo path is not directly readable, stage it under `/data/local/agentos/work/3d/input/` via `content read` first and inspect it with `view_image` to confirm the subject.
+   - Allowed broker upload roots are `/data/local/agentos/work` and `/data/local/agentos/tmp` (at most 8 files, 24 MiB total, no symlinks).
+   - Copy or stage album photos under `/data/local/agentos/work/3d/input/` via `content read` first and inspect them with `view_image` to confirm the subject.
 3. **Submit generation (`POST /rodin` — 108 credits, ~$0.30)**:
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
@@ -24,7 +24,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
        "path": "/rodin",
        "json_body": "",
        "fields_json": "{\"tier\":\"Gen-2.5-High\",\"geometry_file_format\":\"glb\",\"material\":\"PBR\",\"mesh_mode\":\"Raw\",\"prompt\":\"A ceramic espresso cup with a wooden handle, clean geometry, matte glaze, single centered object\"}",
-       "files_json": "[{\"field\":\"images\",\"path\":\"/sdcard/DCIM/Camera/item.jpg\"}]",
+       "files_json": "[{\"field\":\"images\",\"path\":\"/data/local/agentos/work/3d/input/item.jpg\"}]",
        "query_json": "",
        "save_dir": "",
        "request_id": ""
@@ -82,5 +82,5 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
 - `TOO_LARGE_TO_CONFIRM`: Request parameters exceed the native confirmation card's full-display limit (6 detail fields × 500 chars); shorten the prompt/parameters and retry.
 - `UI_CONFIRMATION_REQUIRED`: Paid service confirmation requires an explicit tap on a trusted user UI surface.
-- `PATH_NOT_ALLOWED` / `FILE_NOT_FOUND`: Stage files directly under `/data/local/agentos/work` or `/sdcard` without symlinks before calling `taku_service.call`.
+- `PATH_NOT_ALLOWED` / `FILE_NOT_FOUND`: Stage files directly under `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks before calling `taku_service.call`.
 - `TIMEOUT` / `RATE_LIMITED` / `OFFLINE`: Retry free `/status` or `/download` calls after a short pause; never auto-retry a paid `/rodin` without a clear pre-charge error.
