@@ -22,19 +22,21 @@ final class TaskExecution {
             TaskBroker.notifyUser(r.getString("id"));
             return;
         }
-        // Conversation tasks (including confirmed event proposals) use MCP/native tools and
-        // acquire managed screens only when needed. A legacy SurfaceFlinger/display failure
-        // must not prevent a screen-free turn from starting.
+        // Event wakes acquire managed screens on demand. Ordinary composer turns still
+        // need backgroundDisplayId for native builds, without a foreground capture.
         boolean chat = r.has("conversationId");
-        TaskBroker.state(dir, r, "running", chat ? "Taku is working. You can continue using your phone."
+        boolean event = chat && r.optJSONObject("eventWake") != null;
+        TaskBroker.state(dir, r, "running", event ? "Taku is working. You can continue using your phone."
                 : "Preparing the independent execution screen…");
         TaskBroker.notifyUser(r.getString("id"));
         r.put("displayId", "");
-        if (!chat) {
+        if (!event) {
             Thread.sleep(700);
-            File contextImage = new File(dir, "context.png");
-            command.run("/system/bin/screencap", "-p", contextImage.getPath());
-            r.put("screenshot", contextImage.getPath());
+            if (!chat) {
+                File contextImage = new File(dir, "context.png");
+                command.run("/system/bin/screencap", "-p", contextImage.getPath());
+                r.put("screenshot", contextImage.getPath());
+            }
             command.run("/system_ext/bin/phone-display", "start");
             String id = command.run("/system_ext/bin/phone-display", "id").trim();
             if (!id.matches("[1-9][0-9]*")) throw new IOException("invalid virtual display ID");

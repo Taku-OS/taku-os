@@ -347,6 +347,22 @@ public final class NativeTurnSkillsTest {
         } finally { field(ProactiveEvents.class, "shared", null); }
     }
 
+    private static void composerKeepsBuildDisplay() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            File task = new File(rig.root, "composer-display");
+            TaskBroker.write(new File(task, "request.json"), new JSONObject().put("id", "102")
+                    .put("prompt", "fixture").put("conversationId", rig.thread).toString());
+            TaskBroker.write(new File(task, "ready"), "1");
+            TaskExecution.run(task, args -> {
+                if (args[0].endsWith("screencap")) throw new AssertionError("composer captured foreground");
+                if (args[0].endsWith("phone-display") && args[1].equals("id")) return "8";
+                if (args[0].endsWith("dumpsys")) TaskBroker.write(new File(task, "cancel"), "1");
+                return "";
+            });
+            check(TaskBroker.read(new File(task, "display.id")).equals("8"), "composer retains its build display");
+        }
+    }
+
     private static void legacyDisplayStillRequired() throws Exception {
         try (Rig rig = new Rig(false, "")) {
             File task = new File(rig.root, "legacy-display");
@@ -456,6 +472,7 @@ public final class NativeTurnSkillsTest {
             confirmedPhotoTurn("ask", "", true);
             confirmedPhotoTurn("ask", "readOnly", false);
             confirmedPhotoTurn("readOnly", "ask", true);
+            composerKeepsBuildDisplay();
             legacyDisplayStillRequired();
             concurrentPreparation();
             legacyEntrypoints();
