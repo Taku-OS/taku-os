@@ -1,6 +1,6 @@
 ---
 name: taku-uber-eats
-description: Search Uber Eats stores and prepare, inspect or undo requested cart changes in the visible app.
+description: Search Uber Eats stores and prepare and inspect requested cart changes or undo an addition made by this task.
 ---
 
 # Uber Eats
@@ -24,13 +24,25 @@ Do not repeat an uncertain launch or try to bypass a login, CAPTCHA or permissio
    `request_apps`, `open_app` and `observe_background` on the managed screen.
    Use the visible search controls. Stop if delivery is unavailable or the address
    needs changing. Do not guess or save an address.
-2. Inspect the existing cart before editing. Only add the requested item, quantity
-   and options with the user's authorization and normal phone controls. Stop if
-   the app would replace the existing cart or a selected option is unclear.
-3. Open the cart and check the item. To undo a test addition, remove that line, then verify **Carts**.
-   Verify quantities, options and prices after each change. Only undo the changes
-   authorized for this task. Preserve existing items and report any unverified cleanup.
-4. Stop at cart preview. Never proceed to checkout, submit an order, select a payment
+2. Before the first edit, record a cart snapshot with the store, any visible cart identifier
+   and every line's item name, selected options and quantity. Record displayed prices as well. Keep
+   the original snapshot and track the quantity changes this task verifies. Stop if a line
+   or option is ambiguous or the app would replace the cart.
+3. Before every add, decrement or delete, use `taku_phone.confirm_action` in every permission
+   mode that allows cart edits. Show the store, operation (add or remove), exact item, options
+   and quantity to change, including the resulting quantity. Wait for `decision:"confirm"`
+   and `userProvided:true`. Changed details require a fresh confirmation.
+4. After confirmation, re-read the cart immediately before each change. Compare it with the
+   original snapshot plus the changes already verified in this task. If the cart, lines,
+   options, quantities or displayed prices differ, stop and report what changed. If the
+   snapshot cannot be verified, report the uncertainty and stop. Perform only the confirmed
+   change, then verify the resulting quantities, options and prices before continuing.
+5. To undo an item this task added, remove only the quantity added by this task. If the
+   line already existed, decrement it back to its original quantity. If multiple decrements
+   are needed, confirm, re-read and verify each one. Delete the entire line only if it was absent
+   from the original snapshot and its current quantity consists entirely of this task's addition.
+   On Uber Eats, use the remove control only for a line this task created. Verify **Carts** if the last item was removed.
+6. Stop at cart preview. Never proceed to checkout, submit an order, select a payment
    method or pay. Release the managed screen with `release_apps` when finished.
 
 The search tool has no cart or payment API. Report what the app actually showed.

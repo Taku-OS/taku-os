@@ -27,8 +27,21 @@ public final class FoodDeliveryHostTest {
         List<?> builtins=(List<?>)field.get(null);
         for(String skill:new String[]{"taku-doordash","taku-uber-eats"}) {
             check(builtins.contains(skill),"registered "+skill);
-            JSONObject metadata=AgentSkills.metadata(Files.readString(Path.of("system/assistant/assets/skills",skill,"SKILL.md")));
-            check(metadata.getString("name").equals(skill),"packaged skill metadata");
+            String source = Files.readString(Path.of("system/assistant/assets/skills", skill, "SKILL.md"));
+            JSONObject metadata = AgentSkills.metadata(source);
+            check(metadata.getString("name").equals(skill), "packaged skill metadata");
+            String cart = source.substring(source.indexOf("## Prepare and check a cart")).replaceAll("\\s+", " ");
+            check(cart.contains("record a cart snapshot") && cart.contains("line's item name, selected options and quantity"),
+                    skill + " records original cart lines");
+            check(cart.contains("Before every add, decrement or delete, use `taku_phone.confirm_action` in every permission mode")
+                    && cart.contains("`decision:\"confirm\"` and `userProvided:true`"), skill + " requires explicit confirmation");
+            check(cart.contains("After confirmation, re-read the cart immediately before each change")
+                    && cart.contains("original snapshot plus the changes already verified in this task")
+                    && cart.contains("stop and report what changed"), skill + " stops on a stale cart");
+            check(cart.contains("remove only the quantity added by this task")
+                    && cart.contains("decrement it back to its original quantity"), skill + " restores a pre-existing line");
+            check(cart.contains("Delete the entire line only if it was absent from the original snapshot")
+                    && cart.contains("its current quantity consists entirely of this task's addition"), skill + " removes only its new line");
         }
         JSONArray tools=PhoneNativeTools.definitions().getJSONObject(0).getJSONArray("tools");
         boolean found=false;for(int i=0;i<tools.length();i++) if(tools.getJSONObject(i).optString("name").equals("food_delivery")) found=true;
