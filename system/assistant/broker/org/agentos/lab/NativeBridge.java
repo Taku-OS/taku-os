@@ -764,9 +764,12 @@ final class NativeBridge {
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this video link and question to the configured cloud video analysis service?";
   if(matchesTool(tool,"fetch_card_image"))return "Allow opening this web page to get a picture for the card? The address leaves the device.";
-  if(matchesTool(tool,"food_delivery"))return FoodDeliveryTool.launchesApp(args)
-      ? "Allow opening the displayed search in this food delivery app? It can send the search to the service."
-      : "Allow preparing a link for the displayed food delivery search without opening the app?";
+  if(matchesTool(tool,"food_delivery")){
+   String app="doordash".equals(args.optString("platform"))?"DoorDash":"Uber Eats";
+   return FoodDeliveryTool.launchesApp(args)
+       ? "Allow opening "+app+" on the main screen for the displayed search? The search can be sent to "+app+"."
+       : "Allow preparing the displayed "+app+" search link without opening the app?";
+  }
   if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"

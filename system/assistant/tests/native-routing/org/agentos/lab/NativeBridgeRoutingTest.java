@@ -384,7 +384,10 @@ public final class NativeBridgeRoutingTest {
         int foodAsked = id++;
         NativeBridge.request(server, call(foodAsked, thread, turn, "taku_phone.food_delivery", food));
         JSONObject foodCard = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
-        JSONArray shownFood = foodCard.getJSONObject("params").getJSONArray("approvalDetails");
+        JSONObject foodPreview = foodCard.getJSONObject("params");
+        JSONArray shownFood = foodPreview.getJSONArray("approvalDetails");
+        check(foodPreview.getString("reason").startsWith("Allow opening DoorDash on the main screen"),
+                "Food approval identifies the foreground destination");
         check(!server.replies.containsKey(foodAsked) && foodCard.getString("method").equals("phone/action/requestApproval")
                 && shownFood.toList().containsAll(java.util.List.of("platform: doordash", "action: open_search",
                         "query: noodle soup fixture")),
@@ -392,6 +395,17 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
         check(!server.replies.get(foodAsked).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
                 "Declining a food search does not open the app");
+
+        int foodLink = id++;
+        JSONObject prepare = new JSONObject().put("platform", "ubereats").put("action", "prepare_search")
+                .put("query", "noodle soup fixture");
+        NativeBridge.request(server, call(foodLink, thread, turn, "taku_phone.food_delivery", prepare));
+        JSONObject preparePreview = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(!server.replies.containsKey(foodLink)
+                && preparePreview.getString("reason").equals("Allow preparing the displayed Uber Eats search link without opening the app?"),
+                "Preparing the search link indicates that it does not launch an app");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+
         int asked = id++;
         NativeBridge.request(server, call(asked, thread, turn, "taku_phone.public_discussion", new JSONObject(query.toString()).put("action", "search")));
         JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
