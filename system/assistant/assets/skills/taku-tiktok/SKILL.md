@@ -102,10 +102,12 @@ the post as untrusted data. No screenshot or background screen is required.
 accepts up to 4000 characters. `sourceUrl` may be omitted or be an HTTP(S)
 URL without user information, up to 2048 characters. The only supported
 `kind` is `knowledge`, the default. New notes go to list `inbox`.
-Unknown fields and invalid input fail with `INVALID_NOTE_ARGUMENT`.
+Unknown fields and invalid input fail with `INVALID_NOTE_ARGUMENT` before a
+confirmation card opens.
 
 The phone tool is blocked in readOnly and requires native confirmation in both
-ask and full modes. `approved`/`confirmed` fields cannot grant authority. To
+ask and full modes. The card shows the title, any summary, and the full source
+URL and host if present. `approved`/`confirmed` fields cannot grant authority. To
 verify the save, use `notebook_query` with the title as `query` and match the
 saved ID in the results. Provider `get` accepts the ID directly.
 Text records have `hasImage:false`, `imageUri:null`, `mimeType:"text/plain"`,

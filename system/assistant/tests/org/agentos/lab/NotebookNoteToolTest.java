@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import java.io.IOException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class NotebookNoteToolTest {
@@ -28,6 +29,25 @@ public final class NotebookNoteToolTest {
         rejects(new JSONObject(note.toString()).put("sourceUrl", "https://user@example.org/"), "full", true, "INVALID_NOTE_ARGUMENT");
         rejects(new JSONObject(note.toString()).put("title", " "), "full", true, "INVALID_NOTE_ARGUMENT");
         rejects(new JSONObject(note.toString()).put("summary", 12), "full", true, "INVALID_NOTE_ARGUMENT");
-        System.out.println("NotebookNoteToolTest: approval gates, limited fields and URL checks passed");
+        String summary = "x".repeat(1899) + "📌" + "y".repeat(2099);
+        String url = "https://example.com/" + "x".repeat(2028);
+        JSONArray details = NotebookNoteTool.prepareApproval(new JSONObject(note.toString())
+                .put("summary", summary).put("sourceUrl", url));
+        if (details.length() != 7 || !details.getString(2).startsWith("Summary (continued): 📌")
+                || !summary.equals(value(details, 1) + value(details, 2) + value(details, 3))
+                || !url.equals(value(details, 5) + value(details, 6))) {
+            throw new AssertionError("Long fields must be shown in full and preserve surrogate pairs");
+        }
+        for (int i = 0; i < details.length(); i++) {
+            if (details.getString(i).length() > 2000) throw new AssertionError("Oversized approval block");
+        }
+        if (!"Source URL: No link".equals(NotebookNoteTool.prepareApproval(new JSONObject().put("title", "Lesson"))
+                .getString(1))) throw new AssertionError("The card distinguishes a missing link");
+        System.out.println("NotebookNoteToolTest: approval gates, exact previews and URL checks passed");
+    }
+
+    private static String value(JSONArray details, int index) {
+        String detail = details.getString(index);
+        return detail.substring(detail.indexOf(": ") + 2);
     }
 }
