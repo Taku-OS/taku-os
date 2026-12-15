@@ -638,6 +638,36 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    private static void slackPhonePermissions(CodexAppServer server) throws Exception {
+        String thread = "slack-routing", turn = "slack-turn";
+        start(thread, turn);
+        int id = 9690, before = PhoneNativeTools.executions.get();
+        JSONObject read = new JSONObject().put("action", "extract_signals").put("messages", new JSONArray());
+        JSONObject unsupported = new JSONObject().put("action", "unsupported");
+        for (String mode : new String[] {"readOnly", "ask"}) {
+            NativeBridge.setPhonePermission(thread, mode);
+            int extraction = id++;
+            NativeBridge.request(server, call(extraction, thread, turn, "taku_phone__slack", read));
+            awaitReply(server, extraction);
+            awaitCleanup();
+            check(server.replies.get(extraction).getBoolean("success")
+                    && NativeBridge.state(thread).getJSONArray("requests").length() == 0, "Slack extraction bypasses approval in " + mode);
+
+            int other = id++;
+            NativeBridge.request(server, call(other, thread, turn, "taku_phone.slack", unsupported));
+            if (mode.equals("ask")) {
+                check(!server.replies.containsKey(other), "An unknown Slack action is not dispatched as an observation");
+                NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+            }
+            awaitReply(server, other);
+            check(!server.replies.get(other).getBoolean("success")
+                    && NativeBridge.state(thread).getJSONArray("requests").length() == 0, "Other Slack actions cannot bypass the gate");
+        }
+        check(PhoneNativeTools.executions.get() == before + 2, "Only the two local extractions dispatch");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
     private static void localPaymentDoesNotWaitForUi(CodexAppServer server) throws Exception {
         String thread = "payment-thread", turn = "payment-turn";
         int id = 9200, before = PhoneNativeTools.executions.get();
@@ -1299,6 +1329,7 @@ public final class NativeBridgeRoutingTest {
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
             offDevicePermissions(server);
+            slackPhonePermissions(server);
             localPaymentDoesNotWaitForUi(server);
             redditPhonePermissions(server);
             outboundPhonePermissions(server);

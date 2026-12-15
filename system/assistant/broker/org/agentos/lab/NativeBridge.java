@@ -666,6 +666,8 @@ final class NativeBridge {
    if(matchesTool(tool,"media_playback"))observation=true;
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
+   if(matchesTool(tool,"slack"))observation=params.optJSONObject("arguments")!=null
+     && "extract_signals".equals(params.getJSONObject("arguments").optString("action"));
    boolean notebookApproval=matchesTool(tool,"notebook_save_note");
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
