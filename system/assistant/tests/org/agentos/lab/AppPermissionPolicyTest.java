@@ -64,7 +64,7 @@ public final class AppPermissionPolicyTest {
                 "requests/respond", "requests/submit", "requests/cancel",
                 "requests/futureMutation", "events/list", "events/proposals", "events/confirm", "events/decline",
                 "events/snooze", "events/authorize", "events/set", "events/delete", "events/purge", "events/buffer",
-                "events/clearBuffer", "events/log", "events/status", "events/publish", "events/future"}) {
+                "events/clearBuffer", "events/log", "events/status", "events/publish", "events/future", "nativeContentWellbeing"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
                     "a root grant must not answer for the user: " + method);
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {

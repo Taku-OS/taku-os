@@ -206,6 +206,12 @@ final class PhoneNativeTools {
   tools.put(FoodDeliveryBridge.definition());
   tools.put(MatterBridge.definition());
   tools.put(ProactiveEvents.definition());
+  tools.put(tool("content_wellbeing","Instagram daily usage limit. Read with evaluate. set_budget and clear_budget need native approval even in full mode. Usage comes only from Android. See taku-instagram.",
+    new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("set_budget").put("clear_budget").put("evaluate")))
+    .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer")).put("warnAtPercent",new JSONObject().put("type","integer")),"action","packageName"));
+  tools.put(tool("app_usage","Read current-user Android UsageStatsManager foreground activity time for Instagram (com.instagram.android) in [from,to), epoch ms, at most 31 days. Retention can undercount; coverage lower_bound and zero never prove no use. This is cross-display app activity, not attention or video watch time.",new JSONObject().put("packageName",string(120)).put("from",new JSONObject().put("type","integer")).put("to",new JSONObject().put("type","integer"))));
+  tools.put(tool("content_assess","Check quoted Instagram post labels for proposed product, place, restaurant, music and knowledge routes. Caller supplies types and evidence. No actions taken. See taku-instagram.",
+    new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("entities"))).put("input",new JSONObject().put("type","object")),"action","input"));
   tools.put(AudioBridge.definition());
   tools.put(CalendarBridge.definition());
   tools.put(LocationBridge.definition());
@@ -379,6 +385,15 @@ final class PhoneNativeTools {
    }catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
   }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
+  if(name.equals("content_wellbeing"))return text(PhoneContentWellbeing.execute(p,approved).toString());
+  if(name.equals("app_usage"))return text(AppUsageReader.read(args).toString());
+  if(name.equals("content_assess")){
+   JSONObject input=args.getJSONObject("input");long now=System.currentTimeMillis();
+   JSONObject result=switch(args.getString("action")){
+    case "entities"->ContentSignals.entities(input,now);
+    default->throw new IllegalArgumentException("CONTENT_ACTION_INVALID");
+   };return text(result.toString());
+  }
   if(name.equals("media_playback"))return SpotifyApproval.toolReply(MediaPlayback.read(args),null);
   if(name.equals("card_layout_guide")){
    try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}

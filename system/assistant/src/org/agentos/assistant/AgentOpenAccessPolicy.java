@@ -39,7 +39,7 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
                 // Trusted callers only (see denial); the root scope is what is left if that check is ever bypassed.
                 || method.startsWith("connectors/")
-                || method.startsWith("taku_service/")
+                || method.startsWith("taku_service/") || method.equals("nativeContentWellbeing")
                 || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/");
@@ -58,6 +58,8 @@ public final class AgentOpenAccessPolicy {
                 method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/")) {
             return trusted ? null : "PERMISSION_DENIED";
         }
+        // App usage and daily budgets belong to the current user. A delegated scope is insufficient.
+        if (method.equals("nativeContentWellbeing")) return trusted ? null : "PERMISSION_DENIED";
         // A frame is a picture of whatever app is on the owner's BScreen, like workspaces/inspectUi.
         if (method.equals("workspaces/frame")) return trusted ? null : "PERMISSION_DENIED";
         // Connectors reach the phone owner's accounts in other services: their mail, files and
