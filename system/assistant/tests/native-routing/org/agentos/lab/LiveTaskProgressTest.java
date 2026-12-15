@@ -81,8 +81,30 @@ public final class LiveTaskProgressTest {
         String asked = progress(view(), null, List.of(plainQuestion), true);
         check(asked.equals("Waiting for user: Window or aisle?"), "an ordinary question is read out: " + asked);
 
+        // History steps (`history scope=task`) follow the same rules as progress.
+        JSONArray steps = LiveTaskProgress.historySteps(new JSONObject().put("items", new JSONArray()
+                .put(new JSONObject().put("type", "userMessage").put("content", new JSONArray()
+                        .put(new JSONObject().put("type", "text").put("text", "Book the table")).put(new JSONObject().put("type", "image"))))
+                .put(new JSONObject().put("type", "commandExecution").put("command", "curl -H 'Authorization: Bearer sk-live-abc' https://user:pass@api.example.com/x"))
+                .put(new JSONObject().put("type", "mcpToolCall").put("tool", "browser__fetch").put("arguments", "{\"url\":\"https://bob:pw@shop.example.com/cart\"}"))
+                .put(new JSONObject().put("type", "agentMessage").put("text", "Your verification code is 482913"))
+                .put(new JSONObject().put("type", "reasoning").put("summary", new JSONArray().put("Comparing two times")))
+                .put(new JSONObject().put("type", "agentMessage").put("text", "@taku.reply/abc"))
+                .put(new JSONObject().put("type", "agentMessage").put("text", "Booked for 7pm"))
+                .put(new JSONObject().put("type", "contextCompaction").put("summary", "raw"))));
+        String projected = steps.toString();
+        check(steps.length() == 5, "user words, two step labels, reasoning and the final reply: " + projected);
+        check(steps.getJSONObject(0).getString("text").equals("Book the table"), "user words kept: " + projected);
+        check(steps.getJSONObject(1).getString("text").equals("Running curl"), "command named only: " + projected);
+        check(steps.getJSONObject(2).getString("text").equals("Reading shop.example.com"), "tool host only: " + projected);
+        check(!projected.contains("sk-live") && !projected.contains("pass@") && !projected.contains("pw@") && !projected.contains("482913"),
+                "no argument, credential or code: " + projected);
+        check(steps.getJSONObject(3).getString("text").equals("Comparing two times") && steps.getJSONObject(4).getString("text").equals("Booked for 7pm"),
+                "clean reasoning and message kept: " + projected);
+        check(LiveTaskProgress.historySteps(null).length() == 0, "no turn, no steps");
+
         check(LiveTaskProgress.hostOf("https://a:b@Example.COM/x").equals("example.com"), "hostOf drops userinfo");
         check(LiveTaskProgress.commandName("\"python3\" script.py --token x").equals("python3"), "quoted executable");
-        System.out.println("PASS LiveTaskProgressTest: names without arguments, bare hosts, filtered notes, plans and questions");
+        System.out.println("PASS LiveTaskProgressTest: names without arguments, bare hosts, filtered notes, plans, questions and history steps");
     }
 }

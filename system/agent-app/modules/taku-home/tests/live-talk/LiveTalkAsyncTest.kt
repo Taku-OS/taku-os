@@ -37,12 +37,13 @@ private fun status(id: String, state: String = "running") =
 private fun results() = AudioClient.latest.calls.filter { it.method == "audio.live.result" }
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.getString("callId") == call }
 
-private class AsyncFixture(provider: String = "moss-live") {
+private class AsyncFixture(provider: String = "moss-live", lockedReads: Boolean = false) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
-  val talk = LiveTalk(Context(), scope, delivery, {}, {})
+  val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { lockedReads })
   init {
+    delivery.lockedReads = { lockedReads }
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
     org.agentos.agent.home.ScreenState.isUsable = true
     delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = status(id); LiveReceipt("accepted", id) }
@@ -144,6 +145,34 @@ fun main() = runBlocking {
     check(results().single().params.getString("text").contains("Alder")) { "details not reported after unlock" }
     println("PASS CON-518: locked at completion the call carries only the notice; the details follow after unlock")
   } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedDone.close() }
+
+  // Locked reads on (the default setting): the gateway gives the result and it is spoken while locked.
+  val lockedAllowed = AsyncFixture(lockedReads = true)
+  try {
+    lockedAllowed.asyncSubmit("a")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockedAllowed.states["t-1"] = status("t-1", "completed")
+    lockedAllowed.talk.step("observe")
+    val message = JSONObject(replies("async-a").single().params.getString("result")).getString("message")
+    check(message.contains("Alder") && message != LiveTalk.LOCKED_NOTICE) { "locked reads on, result held back: $message" }
+    println("PASS review #4: with locked reads on, a result that finishes while locked is spoken in full")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedAllowed.close() }
+
+  // Unlocked during the read: the gateway left the content out, so the task is read again, never
+  // reported as the generic completion.
+  val unlockedMidRead = AsyncFixture()
+  try {
+    unlockedMidRead.asyncSubmit("a")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    unlockedMidRead.states["t-1"] = status("t-1", "completed")
+    unlockedMidRead.delivery.onTask = { _, _, id -> org.agentos.agent.home.ScreenState.isUsable = true; unlockedMidRead.states.getValue(id) }
+    unlockedMidRead.talk.step("observe")
+    unlockedMidRead.talk.step("observe")
+    val spoken = replies("async-a").map { JSONObject(it.params.getString("result")).getString("message") } +
+      results().map { it.params.getString("text") }
+    check(spoken.none { it.contains("The Agent task completed") } && spoken.any { it.contains("Alder") }) { "spoken: $spoken" }
+    println("PASS review #2: a read whose content was withheld is read again after unlock, not reported as done")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; unlockedMidRead.close() }
 
   // The engine refuses the answer (call gone): the outcome is announced the ordinary way instead.
   val dropped = AsyncFixture()

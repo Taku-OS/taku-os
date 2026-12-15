@@ -190,6 +190,61 @@ public final class LiveTaskProgress {
         if (progress.length() > 0) result.put("progress", boundUtf16(progress.toString(), 400));
     }
 
+    /**
+     * The steps of one task turn for Live Talk's {@code history scope=task}, under the same rules as
+     * progress: the user's messages as written; agent messages and reasoning summaries bounded and left
+     * out when {@link OneTimeCodeFilter} flags them; each tool or command step named by its label only
+     * (no arguments, a page by its host). Items progress does not name are left out. Empty for no turn.
+     */
+    public static JSONArray historySteps(JSONObject turn) throws JSONException {
+        JSONArray out = new JSONArray();
+        JSONArray items = turn == null ? null : turn.optJSONArray("items");
+        if (items == null) return out;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String type = item.optString("type");
+            String text;
+            switch (type) {
+                case "userMessage": {
+                    JSONArray content = item.optJSONArray("content");
+                    StringBuilder words = new StringBuilder();
+                    for (int c = 0; content != null && c < content.length(); c++) {
+                        JSONObject part = content.optJSONObject(c);
+                        if (part == null || !"text".equals(part.optString("type"))) continue;
+                        if (words.length() > 0) words.append('\n');
+                        words.append(part.optString("text"));
+                    }
+                    text = boundUtf16(words.toString().trim(), HISTORY_MESSAGE_CHARS);
+                    break;
+                }
+                case "agentMessage": {
+                    String raw = item.optString("text");
+                    text = raw.startsWith("@taku.reply/") ? "" : safeSnippet(raw, HISTORY_MESSAGE_CHARS);
+                    break;
+                }
+                case "reasoning": {
+                    JSONArray summary = item.optJSONArray("summary");
+                    StringBuilder joined = new StringBuilder();
+                    for (int s = 0; summary != null && s < summary.length(); s++) {
+                        if (joined.length() > 0) joined.append(' ');
+                        joined.append(summary.optString(s));
+                    }
+                    text = safeSnippet(joined.toString(), 300);
+                    break;
+                }
+                default: {
+                    Step step = step(item, type);
+                    text = step == null ? "" : label(step);
+                }
+            }
+            if (!text.isEmpty()) out.put(new JSONObject().put("type", type).put("text", text));
+        }
+        return out;
+    }
+
+    private static final int HISTORY_MESSAGE_CHARS = 2_400;
+
     private static String formatPlanHint(JSONObject planObj) {
         if (planObj == null) return null;
         JSONArray steps = planObj.optJSONArray("plan");

@@ -10,7 +10,7 @@ class EngineConfig {
     companion object {
         val requests: MutableList<JSONObject> = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
         @Volatile var provider = AudioProfiles.LIVE_MOSS
-        /** Like the Broker: absent until configureLiveTalk stores it, so the snapshot omits it. */
+        /** Like the Broker: unset until configureLiveTalk stores it; the snapshot then publishes the default, true. */
         @Volatile var allowLockedReads: Boolean? = null
         @Synchronized fun control(request: JSONObject): JSONObject {
             requests.add(JSONObject(request.toString()))
@@ -22,7 +22,7 @@ class EngineConfig {
                     .put("models", JSONArray()).put("realtimeAvailable", false).put("error", JSONObject.NULL))
                 .put("live", JSONObject().put("profileId", provider).put("configured", true)
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
-                    .apply { allowLockedReads?.let { put("allowLockedReads", it) } })
+                    .put("allowLockedReads", allowLockedReads ?: true))
         }
     }
 }

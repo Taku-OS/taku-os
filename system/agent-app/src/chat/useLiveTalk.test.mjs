@@ -139,7 +139,23 @@ test('an empty chat never adopts the conversation of a detached Live session', a
   // A later snapshot of the same session (new sequence) still does not pull the empty chat into it.
   env.emit({liveTalk: {...snapshot('island-thread').liveTalk, generation: 1, muted: true}}); await env.settle();
   assert.deepEqual(env.selected, []);
+  // Nor does the empty chat show or control it: its mic, video and stop act only on its own session.
+  assert.equal(env.host.result.active, false);
+  env.host.result.stop(); await env.host.result.toggleMic(); await env.host.result.setVideo('screen'); await env.settle();
   assert.deepEqual(env.actions, []);
+});
+
+test('a new empty chat does not take over the session an earlier empty chat adopted', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  env.emit(snapshot('first-thread')); await env.settle();
+  assert.deepEqual(env.selected, ['first-thread']);
+  assert.equal(env.host.result.active, true);
+  // The user taps New chat while the call keeps running for first-thread.
+  env.host.threadId = ''; env.host.render(); await env.settle();
+  assert.equal(env.host.result.active, false);
+  assert.deepEqual(env.selected, ['first-thread']);
 });
 
 test('switching conversations keeps Live Talk running for its own thread', async t => {

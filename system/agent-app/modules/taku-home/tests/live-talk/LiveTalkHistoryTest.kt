@@ -47,6 +47,7 @@ private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = 
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { allowLockedRead })
+  init { delivery.lockedReads = { allowLockedRead } }
   lateinit var open: JSONObject
   init {
     org.agentos.agent.home.ScreenState.isUsable = true
@@ -162,8 +163,10 @@ fun main() = runBlocking {
             else -> sessionOf(id, *long, turn("turn-77", "Plan the trip", "Here is the plan"))
           }
           "readTaskDetail" -> args.getString("taskId").let { id ->
+            // The gateway projects the steps (`readTaskDetail live:true`); Live passes them through as given.
             JSONObject().put("taskId", id).put("state", "completed").put("threadId", ownerOf[id]).put("turnId", "turn-$id")
               .put("resultAvailable", true).put("reply", "Full report " + "y".repeat(3000) + " END")
+              .put("steps", JSONArray().put(JSONObject().put("type", "mcpToolCall").put("text", "Using search restaurants")))
           }
           else -> JSONObject()
         }

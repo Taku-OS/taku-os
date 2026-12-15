@@ -123,7 +123,9 @@ class IslandPublisherService : Service() {
       }
     }
     scope.launch {
-      combine(session.liveState, session.liveIsland) { live, shown -> live.takeIf { shown } }.sample(250).collect(::publishLive)
+      // Screen off and unlock re-post the capsule at once, with or without its transcript.
+      combine(session.liveState, session.liveIsland, session.screenUsable) { live, shown, _ -> live.takeIf { shown } }
+        .sample(250).collect(::publishLive)
     }
   }
 
@@ -138,7 +140,10 @@ class IslandPublisherService : Service() {
     }
     val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
       live.input?.text, live.output?.text, live.task?.state, live.video.source, live.video.active,
-      live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode,
+      // The lock as the system reports it now: Live Talk's own flag follows it only on its next check, and
+      // a capsule posted in between must not carry the transcript onto the lock screen.
+      live.video.masked, live.video.reason, live.connection.phase, live.error,
+      live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
       canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh")
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)

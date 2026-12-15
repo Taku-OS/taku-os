@@ -199,15 +199,21 @@ class AssistantSession private constructor(private val context: Context, private
   /** Live Talk is open and its chat is not on screen: the island's Live capsule hosts it. */
   internal val liveIsland = liveIslandFlow.asStateFlow()
   private val liveDelivery = LiveTalkDelivery(context, gateway, worker)
-  /** Taku Audio's `live.allowLockedReads` (default true), read when Live Talk opens and whenever the phone locks. */
-  @Volatile private var liveLockedReads = true
+  /**
+   * Taku Audio's `live.allowLockedReads`, read when Live Talk opens and whenever the phone locks. Until the
+   * first read, and after a failed one, locked reads are refused (see [LiveTalkSetup.allowLockedReads]).
+   */
+  @Volatile private var liveLockedReads = false
   private var liveLockedReadsJob: Job? = null
   private val live = LiveTalk(context, scope, liveDelivery, { snapshot ->
     val paused = snapshot.open && snapshot.muted
     if (flow.value.voiceContinuous != snapshot.open || flow.value.voicePaused != paused)
       flow.update { it.copy(voiceContinuous = snapshot.open, voicePaused = paused) }
+    val previous = liveFlow.value
     liveFlow.value = snapshot
-    refreshLiveIsland()
+    // Audio levels and captions publish many times a second; the island and the glow follow only these.
+    if (previous == null || previous.open != snapshot.open || previous.lifecycle != snapshot.lifecycle ||
+      previous.generation != snapshot.generation || previous.threadId != snapshot.threadId) refreshLiveIsland()
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
     endRequested = { endLiveTalk() },
@@ -762,7 +768,7 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  /** Reads the locked-read setting off the main thread; the newest read wins, and a failed read gives the default (true). */
+  /** Reads the locked-read setting off the main thread; the newest read wins, and a failed read refuses locked reads. */
   private fun readLiveLockedReads() {
     liveLockedReadsJob?.cancel()
     liveLockedReadsJob = scope.launch {
