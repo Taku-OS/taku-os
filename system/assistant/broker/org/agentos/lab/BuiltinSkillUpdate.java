@@ -107,8 +107,12 @@ final class BuiltinSkillUpdate {
         }
         if (record.has(PENDING) && !recover(legacyStage)) return;
         if (previous.exists()) {
-            notice("INVALID_UPDATE_RECORD");
-            return;
+            if (directory.exists() && trusted() && !stage.exists()) {
+                retire(previous);
+            } else {
+                notice("INVALID_UPDATE_RECORD");
+                return;
+            }
         }
         if (stage.exists()) SkillUninstall.deleteTree(stage.toPath());
         Map<String,String> baseline = trusted() ? manifest(record, "bodySha256") : null;
@@ -187,11 +191,32 @@ final class BuiltinSkillUpdate {
                 if (previous.exists() && !directory.exists()) move(previous, directory);
                 throw failure;
             }
-            if (previous.exists()) SkillUninstall.deleteTree(previous.toPath());
             save(official(target));
+            retire(previous);
         } finally {
             if (!previous.exists() && stage.exists()) SkillUninstall.deleteTree(stage.toPath());
         }
+    }
+
+    // Best-effort cleanup of the parked backup after the new official receipt is durable.
+    // Unlock read-only directories inside the backup without following symlinks so user
+    // mode bits (e.g. 0555) cannot block subsequent turns or recovery.
+    private static void retire(File tree) {
+        if (!tree.exists()) return;
+        try {
+            makeWritableForDelete(tree);
+            SkillUninstall.deleteTree(tree.toPath());
+        } catch (IOException ignored) {
+            // Leave cleanup for the next cycle; the activated bundle and receipt are already durable.
+        }
+    }
+
+    private static void makeWritableForDelete(File file) {
+        if (Files.isSymbolicLink(file.toPath()) || !file.isDirectory()) return;
+        file.setWritable(true, true);
+        file.setExecutable(true, true);
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) makeWritableForDelete(child);
     }
 
     private static void move(File source, File destination) throws IOException {
@@ -243,9 +268,11 @@ final class BuiltinSkillUpdate {
         }
         if (previous.exists() && !directory.exists()) move(previous, directory);
         if (previous.exists()) {
-            // The directory was published. A subsequent local edit must be compared to that version.
-            SkillUninstall.deleteTree(previous.toPath());
+            // The directory was published. Commit that activated baseline before retiring backup.
             record = official(next);
+            save(record);
+            retire(previous);
+            return true;
         } else if (check(directory, next, baseline) == null) {
             record = official(next);
         } else {

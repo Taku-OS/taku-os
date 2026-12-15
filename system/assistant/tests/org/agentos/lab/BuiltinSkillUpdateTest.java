@@ -170,6 +170,47 @@ public final class BuiltinSkillUpdateTest {
             rig.installed(smaller);
             check(!rig.file(VAULT).exists(), "pending removal is retried even if every remaining file is identical");
         }
+        // P1 regression: a user-created 0555 subdirectory inside the skill must not block upgrade or turns.
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            File lockedDir = rig.file("user-readonly");
+            check(lockedDir.mkdir(), "create readonly user dir");
+            File lockedFile = new File(lockedDir, "keep.txt");
+            TaskBroker.write(lockedFile, "keep");
+            check(lockedDir.setWritable(false, false), "lock user dir 0555");
+            try {
+                rig.sync(SPLIT);
+                rig.installed(SPLIT);
+                check(TaskBroker.read(rig.file("user-readonly/keep.txt")).equals("keep"),
+                        "readonly user subdir file preserved");
+                check(!new File(rig.receipt + ".previous").exists(), "parked backup with 0555 subdir retired");
+                rig.sync(SPLIT);
+                rig.installed(SPLIT);
+            } finally {
+                lockedDir.setWritable(true, true);
+            }
+        }
+        // P2 regression: crash after directory swap before receipt commit + user edit of new reference.
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            try {
+                BuiltinSkillUpdate.ensure(rig.body, rig.receipt, SPLIT, (file, text) -> {
+                    if (file.equals(rig.receipt) && !new JSONObject(text).has("pendingBuiltinUpdate")) throw new Crash();
+                    TaskBroker.write(file, text);
+                });
+                throw new AssertionError("post-activation crash not injected");
+            } catch (Crash expected) {}
+            check(new File(rig.receipt + ".previous").exists(), "backup remains until official receipt is durable");
+            TaskBroker.write(rig.file(AUDIO), "user edit after crash");
+            Map<String,String> next = Map.of("SKILL.md", V3, AUDIO, "latest");
+            rig.sync(next);
+            rig.retained("LOCAL_MODIFIED");
+            check(rig.record().getString("bodySha256").equals(HarnessStore.hash(V2)),
+                    "recovery committed activated SPLIT baseline");
+            TaskBroker.write(rig.file(AUDIO), "audio");
+            rig.sync(next);
+            rig.installed(next);
+        }
     }
 
     public static void main(String[] args) throws Exception {
