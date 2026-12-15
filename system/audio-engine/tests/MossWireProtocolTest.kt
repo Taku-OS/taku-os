@@ -28,7 +28,7 @@ fun main() {
     val tool = session.getJSONArray("tools").getJSONObject(0)
     check(update.getString("action") == "session.update" && tool.getString("type") == "function" && tool.getString("name") == "taku_agent", "client tool registered")
     val actions = tool.getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum")
-    check((0 until actions.length()).map(actions::getString) == listOf("steer", "cancel", "status", "history", "confirm", "video", "mute", "stop"), "Live Talk tool actions")
+    check((0 until actions.length()).map(actions::getString) == listOf("steer", "cancel", "status", "history", "confirm", "video", "stop"), "Live Talk tool actions")
     check(tool.getString("execution_mode") == "sync", "control tool stays synchronous")
     check("submit" in MossWireProtocol.TOOL_ACTIONS, "taku_agent action=submit is still accepted from a model that keeps using it")
     // CON-518: new tasks go to the official async tool, whose result the provider speaks in full.
@@ -83,7 +83,7 @@ fun main() {
         toolProperties.getJSONObject("silent").getString("description").contains("闭嘴"), "stop may be silent")
     for(phrase in listOf("闭嘴", "别说了", "安静", "退下", "挂了吧", "不聊了", "好了结束", "没你事了", "退出语音", "shut up", "be quiet", "stop talking", "hang up", "end live", "goodbye", "that's all"))
         check(instructions.contains(phrase), "stop guidance names $phrase")
-    check(instructions.contains("silent=true") && instructions.contains("action=mute") && instructions.contains("videoSource=none") &&
+    check(instructions.contains("silent=true") && instructions.contains("mute button") && !instructions.contains("action=mute") && instructions.contains("videoSource=none") &&
         instructions.contains("never stop"), "stop boundaries: mute, video, other apps")
     val basicGuidance = MossWireProtocol.stopGuidance(fullControl = false)
     check(!basicGuidance.contains("action=mute") && !basicGuidance.contains("videoSource") && basicGuidance.contains("silent=true") &&

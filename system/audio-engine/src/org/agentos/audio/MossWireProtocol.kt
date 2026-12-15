@@ -34,14 +34,14 @@ internal object MossWireProtocol {
     /** How long the provider waits for an async tool's result before it cancels the call. */
     const val ASYNC_TOOL_MS = 120_000L
     /** Live Talk delegation and direct Live control actions. */
-    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "mute", "stop")
+    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "stop")
     /**
      * Actions `taku_agent` declares; new tasks go to [SUBMIT_TOOL_NAME]. `submit` stays accepted in
      * [TOOL_ACTIONS] so a model that still calls `taku_agent` action=submit is served the old way.
      */
     val DECLARED_TOOL_ACTIONS = TOOL_ACTIONS - "submit"
     /** Actions that do not require a non-blank `text` argument. */
-    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "mute", "stop")
+    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "stop")
     /** `history` scopes: recent conversations, one conversation, or one task's full result and steps. */
     val HISTORY_SCOPES = listOf("session", "task")
     val VIDEO_SOURCES = listOf("screen", "none")
@@ -129,13 +129,13 @@ internal object MossWireProtocol {
 
     /**
      * When the model ends Live Talk itself and when it must not. [fullControl] is MOSS-Live's tool,
-     * which also mutes and switches video; Gemini and Grok only delegate and stop.
+     * which also switches video off; Gemini and Grok only delegate and stop.
      */
     fun stopGuidance(fullControl: Boolean): String =
         "When the user wants this voice conversation to end or wants you to be quiet now, call taku_agent action=stop at once instead of replying " +
             "($SILENCE_PHRASES, $GOODBYE_PHRASES, or the same in other words). " +
             "Set silent=true when they want silence now ($SILENCE_PHRASES) and say nothing before or after the call; a polite goodbye may omit it. " +
-            (if(fullControl) "Stop is only for ending Live Talk itself: pausing for a moment (暂停一下, 先别听) is action=mute, " +
+            (if(fullControl) "Stop is only for ending Live Talk itself: the user mutes their own microphone with the mute button, " +
                 "and turning off screen sharing is action=video with videoSource=none. "
             else "Stop is only for ending Live Talk itself; pausing for a moment or turning off screen sharing is not stop. ") +
             "Closing another app, an alarm or a light, or quoting someone who told a person to shut up, is a submit or ordinary conversation, never stop."
@@ -291,7 +291,7 @@ internal object MossWireProtocol {
         val tool = JSONObject().put("type", "function").put("name", TOOL_NAME).put("execution_mode", "sync")
             .put("description", "Control Live Talk and check on delegated Taku Agent tasks. New phone actions, on-device inspections, and lookups go to $SUBMIT_TOOL_NAME, not here. " +
                 "Use video with videoSource=none to turn screen sharing off when the user asks (you cannot turn it on); " +
-                "mute to pause the microphone; stop to end Live Talk (silent=true when the user wants silence now). " +
+                "stop to end Live Talk (silent=true when the user wants silence now). " +
                 "Use steer with updated instructions in text to adjust a running task; " +
                 "cancel only for an explicit cancellation; status to query live progress and full results from Taku Agent (prefer status over reading screen video); " +
                 "history with scope (session, task) to read this conversation or a session-owned task's complete result and steps, page by page with cursor; and confirm only to relay the user's " +

@@ -117,24 +117,22 @@ fun main() = runBlocking {
     println("PASS #6: status, history (untrusted data), video off and confirm's refusal answer the model's own calls; nothing is answered")
   } finally { model.close() }
 
-  // #6 cancel: the user's own explicit words, even outside the response answering them; one task per utterance then.
+  // #6 cancel: only the user's own explicit words in the response answering them; the model's own cancel
+  // (the engine also answers it itself) is refused.
   val cancel = RequestFixture()
   try {
     cancel.submit("a"); cancel.talk.step("observe")
     cancel.delivery.onSubmit = { cancel.states["t-2"] = status("t-2"); LiveReceipt("accepted", "t-2") }
     cancel.submit("b"); cancel.talk.step("observe")
     input("c", "Cancel the task")
-    tool("cancel-c1", "c", "cancel", "", JSONObject().put("taskId", "t-2"), userInput = "")
-    check(reply("cancel-c1").getString("state") == "cancellationRequested" && cancel.reads.count { it == "live/task-cancel" } == 1) { "${reply("cancel-c1")}" }
-    tool("cancel-c2", "c", "cancel", "", JSONObject().put("taskId", "t-1"), userInput = "")
-    check(reply("cancel-c2").getString("state") == "notSent" && cancel.reads.count { it == "live/task-cancel" } == 1) { "${reply("cancel-c2")}" }
-    input("d", "What happened?")
-    tool("cancel-d", "d", "cancel", "", JSONObject().put("taskId", "t-1"), userInput = "")
-    check(reply("cancel-d").getString("state") == "notSent" && cancel.reads.count { it == "live/task-cancel" } == 1)
-    println("PASS #6: a model cancel needs the user's explicit cancel words and cancels at most one task per utterance")
+    tool("cancel-model", "c", "cancel", "", JSONObject().put("taskId", "t-1"), userInput = "")
+    check(reply("cancel-model").getString("state") == "notSent" && cancel.reads.none { it == "live/task-cancel" }) { "${reply("cancel-model")}" }
+    tool("cancel-c", "c", "cancel", "", JSONObject().put("taskId", "t-2"))
+    check(reply("cancel-c").getString("state") == "cancellationRequested" && cancel.reads.count { it == "live/task-cancel" } == 1) { "${reply("cancel-c")}" }
+    println("PASS #6: a cancel needs the user's explicit cancel words in the response answering them; the model's own cancel is refused")
   } finally { cancel.close() }
 
-  // #4: the model has no mute, and it can only turn sharing off; stop stays its own.
+  // #4: the model has no mute and can only turn sharing off; stop needs the user's words.
   val actions = RequestFixture()
   try {
     input("a", "Mute yourself and share my screen")
@@ -143,9 +141,11 @@ fun main() = runBlocking {
     check(reply("mute-a").getString("message") == "Unsupported voice action." && !actions.talk.snapshot!!.muted)
     check(reply("share-a").getString("code") == "USER_ONLY" && AudioClient.latest.calls.none { it.method == "audio.live.video" })
     input("b", "Bye")
-    tool("stop-b", "b", "stop", "", JSONObject().put("silent", true), userInput = "")
-    check(actions.ends == 1) { "the model's stop did not end Live Talk" }
-    println("PASS #4: no model mute, no model screen sharing; stop is still the model's")
+    tool("stop-model", "b", "stop", "", JSONObject().put("silent", true), userInput = "")
+    check(actions.ends == 0) { "a stop the user did not ask for ended Live Talk" }
+    tool("stop-b", "b", "stop", "", JSONObject().put("silent", true))
+    check(actions.ends == 1) { "the user's stop did not end Live Talk" }
+    println("PASS #4: no model mute, no model screen sharing; stop ends Live Talk only for the user's own words")
   } finally { actions.close() }
 
   // #10: confirm answers only a task with a known turn whose fresh read shows the question the user heard.
