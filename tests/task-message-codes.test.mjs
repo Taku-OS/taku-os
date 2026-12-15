@@ -7,6 +7,7 @@ import test from 'node:test';
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const broker = read('system/assistant/broker/org/agentos/lab/TaskBroker.java');
 const runtime = read('system/assistant/broker/org/agentos/lab/CodexAppServer.java');
+const execution = read('system/assistant/broker/org/agentos/lab/TaskExecution.java');
 const gui = read('system/agent-app/src/model/taskMessage.ts');
 
 const entries = [...broker.matchAll(/Map\.entry\("((?:[^"\\]|\\.)*)", "([A-Z_]+)"\)/g)].map(([, message, code]) => ({message, code}));
@@ -25,6 +26,6 @@ test('every note the broker appends has a GUI translation and vice versa', () =>
 });
 
 test('every coded message is text the broker actually writes', () => {
-  const sources = broker.replace(/MESSAGE_CODES[\s\S]*?\);/, '') + runtime;
+  const sources = broker.replace(/MESSAGE_CODES[\s\S]*?\);/, '') + runtime + execution;
   for (const {message} of entries) assert.ok(sources.includes(`"${message}"`), `not written anywhere: ${message}`);
 });
