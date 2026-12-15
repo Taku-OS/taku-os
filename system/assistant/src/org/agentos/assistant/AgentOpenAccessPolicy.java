@@ -11,7 +11,6 @@ public final class AgentOpenAccessPolicy {
             "manageAssistant", "manageSystemAi", "setSystemAi", "bindSystemAi",
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
             "panels/continue", "matter/dispatch", "sessions/removals",
-            "interrupt", "cancelQueued", "readTaskDetail",
             // Lists every conversation's screen, task title and apps; inspectUi needs one of its leases.
             "workspaces/list",
             // Reads another App's visible controls, as capture/ reads screen content.
@@ -24,9 +23,10 @@ public final class AgentOpenAccessPolicy {
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
 
+    private static final Set<String> TRUSTED_TASKS = Set.of("interrupt", "cancelQueued", "readTaskDetail");
     // A frame shows everything inspectUi reads and more, including fields the Vault masks.
     private static final Set<String> TRUSTED_WORKSPACES = Set.of(
-            "workspaces/list", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
+            "workspaces/list", "workspaces/livePolicy", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
 
@@ -55,7 +55,8 @@ public final class AgentOpenAccessPolicy {
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
-                method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/")) {
+                method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/") ||
+                TRUSTED_TASKS.contains(method)) {
             return trusted ? null : "PERMISSION_DENIED";
         }
         // App usage and daily budgets belong to the current user. A delegated scope is insufficient.

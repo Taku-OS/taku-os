@@ -35,6 +35,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/DiningPollGroupSearch.java \
  system/assistant/src/org/agentos/assistant/DiningPollOperationLock.java \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/LiveGateway.kt \
+ system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/src/org/agentos/assistant/ConnectorsRequest.kt \
  system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt \
  system/assistant/src/org/agentos/assistant/TakuAccountStore.java \
@@ -53,6 +55,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationGrantTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentGatewaySubmissionTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.TaskDetailsTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.LiveGatewayTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerPanelContextTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerOptionsTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.DiningPollSendHostTest

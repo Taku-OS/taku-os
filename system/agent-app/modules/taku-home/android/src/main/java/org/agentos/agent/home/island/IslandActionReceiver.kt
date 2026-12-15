@@ -17,6 +17,13 @@ import org.json.JSONObject
 class IslandActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val session = AssistantSession.get(context)
+    if (intent.action == LiveIslandCard.MUTE || intent.action == LiveIslandCard.STOP) {
+      // Live capsule actions act only on the session the capsule was posted for.
+      val muted = if (intent.hasExtra(LiveIslandCard.EXTRA_MUTED)) intent.getBooleanExtra(LiveIslandCard.EXTRA_MUTED, false) else null
+      runCatching { session.liveIslandAction(intent.action!!, intent.getStringExtra(LiveIslandCard.EXTRA_SESSION), muted) }
+        .onFailure { android.util.Log.w("TakuIsland", "Live action rejected", it) }
+      return
+    }
     if (intent.action == CHARACTER_ISLAND_ACTION) {
       val state = session.state.value.characterTryOn ?: return
       val action = intent.getStringExtra("characterAction") ?: return

@@ -259,7 +259,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
-                result = TaskDetails.read(context.getFilesDir(), AgentGatewayProtocol.request(method, arg).getString("taskId"));
+                String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");
+                result = TaskDetails.read(context.getFilesDir(), taskId);
             } else if (TURN_CONTROL.contains(method)) {
                 JSONObject validated = AgentGatewayProtocol.request(method, arg);
                 String thread = validated.getString("threadId");

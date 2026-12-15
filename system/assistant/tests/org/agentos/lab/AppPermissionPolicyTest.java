@@ -26,7 +26,6 @@ public final class AppPermissionPolicyTest {
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
                 "sessions/removals",
-                "interrupt", "cancelQueued", "readTaskDetail",
                 "accounts/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
@@ -45,10 +44,11 @@ public final class AppPermissionPolicyTest {
         for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
                 "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
-                "panels/future", "card-view/future", "matter/future", "workspaces/frame"}) {
+                "panels/future", "card-view/future", "matter/future", "workspaces/frame",
+                "interrupt", "cancelQueued", "readTaskDetail"}) {
             String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
             check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
-                    "all scope grants must not expose the owner's cards or screens: " + method);
+                    "all scope grants must not expose the owner's cards, screens or tasks: " + method);
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);

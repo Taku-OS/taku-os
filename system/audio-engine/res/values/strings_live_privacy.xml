@@ -1,0 +1,4 @@
+<resources>
+    <string name="audio_live_locked_read">Read results while locked</string>
+    <string name="audio_live_locked_read_summary">While the phone is locked, Live Talk can still read task results, progress and this conversation\'s history and send them to the voice provider to speak them. Phone actions and screen sharing still need unlocking.</string>
+</resources>

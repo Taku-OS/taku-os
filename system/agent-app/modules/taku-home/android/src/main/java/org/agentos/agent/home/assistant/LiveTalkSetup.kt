@@ -32,6 +32,16 @@ internal object LiveTalkSetup {
     return FAL.takeIf { selected == FAL_GROK && !falConfigured }
   }
 
+  /**
+   * Taku Audio's `live.allowLockedReads`: whether Live Talk may read task status, questions and
+   * conversation history while the phone is locked. Taku Audio always publishes a boolean (on unless the
+   * user turned it off); only `true` allows, so an unreadable setting refuses, the same rule as Taku
+   * Audio's engine and the Agent gateway. Blocking.
+   */
+  fun allowLockedReads(context: Context): Boolean = allowLockedReads(readAudioSettings(context))
+
+  fun allowLockedReads(settings: JSONObject?): Boolean = settings?.optJSONObject("live")?.opt("allowLockedReads") == true
+
   /** Taku Audio's settings read (the same one onboarding uses); null when unavailable. Blocking. */
   fun readAudioSettings(context: Context): JSONObject? = try {
     val bundle = context.contentResolver.call(Uri.parse(AUDIO), "settings", JSONObject().put("action", "read").toString(), null)

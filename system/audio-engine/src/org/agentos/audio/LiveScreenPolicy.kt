@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.audio
+
+/**
+ * Which app the shared screen shows, and whether MOSS-Live may stream it. The same two policies a Live
+ * still follows in the Agent gateway: the built-in sensitive apps (banking, payments, wallets, password
+ * managers, authenticators, Taku Vault) and the apps the user blocked for workspaces, read from the
+ * assistant (`workspaces/livePolicy`, trusted callers only). While such an app is in front, or the app in
+ * front or the policy cannot be known, the share is masked with [SENSITIVE_APP].
+ *
+ * [reason] is cheap enough to call for every frame: the app in front is looked up at most every
+ * [FOREGROUND_MS], and the policy is read off the caller's thread, again every [POLICY_MS]. Pure; the
+ * Android sources are in [LiveScreenPolicySource].
+ */
+internal class LiveScreenPolicy(
+    private val foreground: () -> String?,
+    private val readPolicy: () -> Set<String>?,
+    private val clock: () -> Long,
+    private val refresh: (Runnable) -> Unit = { Thread(it, "live-screen-policy").start() },
+) {
+    @Volatile private var blocked: Set<String>? = null
+    @Volatile private var policyAt = NEVER
+    @Volatile private var reading = false
+    @Volatile private var attemptAt = NEVER
+    @Volatile private var top: String? = null
+    @Volatile private var topAt = NEVER
+
+    /** Null while the app in front may be streamed; otherwise the mask reason. */
+    fun reason(): String? {
+        val now = clock()
+        if ((now - policyAt >= POLICY_MS || blocked == null) && now - attemptAt >= RETRY_MS) read(now)
+        if (now - topAt >= FOREGROUND_MS) { top = runCatching(foreground).getOrNull(); topAt = now }
+        val policy = blocked ?: return SENSITIVE_APP
+        val app = top?.takeIf(String::isNotBlank) ?: return SENSITIVE_APP
+        return if (app in policy) SENSITIVE_APP else null
+    }
+
+    /** Reads the policy now, off the caller's thread; call when a share starts so it is known by the first frame. */
+    fun prefetch() = read(clock())
+
+    private fun read(now: Long) {
+        synchronized(this) { if (reading) return; reading = true; attemptAt = now }
+        refresh(Runnable {
+            try {
+                // A failed read keeps the last known policy; none known masks.
+                runCatching(readPolicy).getOrNull()?.let { blocked = it; policyAt = now }
+            } finally { reading = false }
+        })
+    }
+
+    companion object {
+        const val SENSITIVE_APP = "SENSITIVE_APP"
+        /** Long ago, without overflowing `now - NEVER`. */
+        private const val NEVER = Long.MIN_VALUE / 4
+        const val FOREGROUND_MS = 200L
+        const val POLICY_MS = 30_000L
+        /** A failed read is tried again after this long, not on every frame. */
+        const val RETRY_MS = 2_000L
+    }
+}
