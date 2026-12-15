@@ -52,7 +52,7 @@ public final class AppUsageProbe {
             while (events.hasNextEvent()) {
                 if (++scanned>200_000) throw new IllegalStateException("USAGE_EVENT_LIMIT");
                 events.getNextEvent(event); int type=event.getEventType();
-                if (pkg.equals(event.getPackageName()) || type==26 || type==27 || type==18) {
+                if (pkg.equals(event.getPackageName()) || AppUsageWindow.endsSession(type)) {
                     window.event(event.getTimeStamp(),event.getClassName(),type); matched++;
                 }
             }

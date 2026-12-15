@@ -1,5 +1,6 @@
 package org.agentos.lab;
 
+import android.app.usage.UsageEvents.Event;
 import java.time.Instant;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -19,12 +20,24 @@ public final class ContentSignalsTest {
         System.out.println("ContentSignalsTest: "+checks+" checks passed");
     }
     static void windows() {
-        AppUsageWindow w=new AppUsageWindow(100,1000);w.event(50,"a",1);w.event(200,"b",1);w.event(400,"a",2);w.event(500,"b",2);
+        AppUsageWindow w=new AppUsageWindow(100,1000);w.event(50,"a",Event.ACTIVITY_RESUMED);w.event(200,"b",Event.ACTIVITY_RESUMED);w.event(400,"a",Event.ACTIVITY_PAUSED);w.event(500,"b",Event.ACTIVITY_PAUSED);
         check(w.foregroundMs()==400,"overlapping activity union, clipped left");check(w.sessionMs()==0,"closed session");
-        w.event(800,"a",1);check(w.foregroundMs()==600,"open session clipped right");check(w.sessionMs()==950,"short activity navigation keeps browsing session");
-        AppUsageWindow missing=new AppUsageWindow(100,1000);missing.event(200,"a",2);check(missing.foregroundMs()==0&&missing.missingPauseStart(),"missing left boundary never invented");
-        AppUsageWindow shutdown=new AppUsageWindow(100,1000);shutdown.event(100,"a",1);shutdown.event(400,null,26);check(shutdown.foregroundMs()==300&&shutdown.sessionMs()==0,"shutdown closes activity");
-        AppUsageWindow locked=new AppUsageWindow(100,1000);locked.event(100,"a",1);locked.event(300,null,18);check(locked.foregroundMs()==200,"keyguard ends observation");
+        w.event(800,"a",Event.ACTIVITY_RESUMED);check(w.foregroundMs()==600,"open session clipped right");check(w.sessionMs()==950,"short activity navigation keeps browsing session");
+        AppUsageWindow missing=new AppUsageWindow(100,1000);missing.event(200,"a",Event.ACTIVITY_PAUSED);check(missing.foregroundMs()==0&&missing.missingPauseStart(),"missing left boundary never invented");
+        for (int event : new int[]{Event.DEVICE_SHUTDOWN, Event.DEVICE_STARTUP, Event.KEYGUARD_SHOWN}) {
+            AppUsageWindow boundary = new AppUsageWindow(100, 1000);
+            boundary.event(100, "a", Event.ACTIVITY_RESUMED);
+            boundary.event(400, null, event);
+            check(AppUsageWindow.endsSession(event) && boundary.foregroundMs() == 300 && boundary.sessionMs() == 0,
+                    "device or lock boundary closes foreground activity");
+        }
+        AppUsageWindow unlock = new AppUsageWindow(100, 1000);
+        unlock.event(100, "a", Event.ACTIVITY_RESUMED);
+        unlock.event(300, null, Event.KEYGUARD_HIDDEN);
+        unlock.event(600, "a", Event.ACTIVITY_PAUSED);
+        check(!AppUsageWindow.endsSession(Event.KEYGUARD_HIDDEN)
+                && unlock.foregroundMs() == 500 && !unlock.missingPauseStart(),
+                "unlock after resume keeps the full foreground interval");
         check(w.coverage().equals("lower_bound"),"retention uncertainty exposed");
     }
     static void entities() throws Exception {
