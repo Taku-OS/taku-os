@@ -5,6 +5,7 @@ import importlib.util
 import json
 import pathlib
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -54,6 +55,24 @@ class Checkpoint(unittest.TestCase):
         manifest['files'] = [item for item in manifest['files'] if item['path'] != str(name)]
         manifest['files'].append({'path': str(name), 'sha256': incremental.digest(path)})
         manifest_path.write_text(json.dumps(manifest))
+
+    def test_release_ime_overlay_keeps_snapshot_sealed(self):
+        ime = runpy.run_path(str(ROOT / 'image/ime_signer.py'))
+        resume = runpy.run_path(str(ROOT / 'image/resume-check.py'))['verify']
+        self.old = self.source / 'vendor/taku'
+        self.old.mkdir(parents=True)
+        shutil.copytree(self.new, self.old, dirs_exist_ok=True)
+        rel = 'system/assistant/res/values/ime_replies.xml'
+        for tree in (self.old, self.new):
+            self.record(tree, rel, (ROOT / rel).read_bytes())
+        ime['apply_to_source'](self.source, 'a' * 64, self.results)
+        resume(self.old, self.new, self.source, self.results)
+        self.verify()
+        (self.old / rel).write_text('unexpected edit')
+        with self.assertRaisesRegex(SystemExit, 'Integrated input changed'):
+            resume(self.old, self.new, self.source, self.results)
+        with self.assertRaisesRegex(ValueError, 'Existing integrated input drifted'):
+            self.verify()
 
     def camera_checkpoint(self, previously_enabled=True):
         adapter_path = incremental.CAMERA_ADAPTER

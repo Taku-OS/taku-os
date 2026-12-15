@@ -12,14 +12,18 @@ import org.json.JSONObject
 
 internal object WorkspaceCommands {
     const val INSPECT_UI = "workspaces/inspectUi"
+    /** The apps Live screen sharing must not stream; Taku Audio reads it (trusted callers only). */
+    const val LIVE_POLICY = "workspaces/livePolicy"
     private val leaseFields = setOf("threadId", "screenKey", "generation")
     private val fields = mapOf(
         "workspaces/list" to setOf("threadId"),
         "workspaces/apps" to emptySet(),
+        LIVE_POLICY to emptySet(),
         "workspaces/launch" to setOf("appId"),
         "workspaces/configure" to setOf("patch"),
         "workspaces/release" to leaseFields + setOf("returnToThread", "allocationId", "controlRevision"),
         "workspaces/preview" to leaseFields + "allocationId",
+        "workspaces/frame" to leaseFields + "allocationId",
         INSPECT_UI to leaseFields + "allocationId",
         "workspaces/open" to leaseFields,
         "workspaces/pause" to leaseFields + setOf("allocationId", "controlRevision"),
@@ -102,6 +106,7 @@ internal object WorkspaceCommands {
         return when (method) {
             "workspaces/list" -> catalog(context, input.optString("threadId"))
             "workspaces/apps" -> apps(context)
+            LIVE_POLICY -> livePolicy(context)
             "workspaces/launch" -> NativeClient.exchange(JSONObject().put("op", "workspaceLaunch").put("appId", input.getString("appId")))
             "workspaces/preview" -> {
                 val lease = exactLease(context, input)
@@ -197,6 +202,18 @@ internal object WorkspaceCommands {
             if (WorkspaceUi.sameAllocation(input, input.optString("allocationId"), screen)) return screen
         }
         throw IOException("SCREEN_LEASE_CHANGED")
+    }
+
+    /**
+     * `{blockedPackages}`: the built-in sensitive packages and the apps blocked for workspaces, the same
+     * two policies a Live still of the screen follows (SensitiveAppPolicy.allowsLiveScreenshot). Taku
+     * Audio masks the shared screen while one of them is in front.
+     */
+    private fun livePolicy(context: Context): JSONObject {
+        val blocked = LinkedHashSet(org.agentos.lab.SensitiveAppPolicy.defaultBlockedPackages())
+        val saved = catalog(context).getJSONObject("policy").getJSONArray("blockedPackages")
+        for (i in 0 until saved.length()) blocked.add(saved.getString(i))
+        return JSONObject().put("blockedPackages", JSONArray(blocked.toList()))
     }
 
     private fun apps(context: Context): JSONObject {

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Host-only: the Live Talk island capsule against SystemUI's IslandPayload validator.
+set -euo pipefail
+MODULE=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$MODULE/../../../.." && pwd)
+source "$ROOT/scripts/android-env.sh"
+source "$ROOT/scripts/compile-jvm.sh"
+OUT=$(mktemp -d)
+trap 'rm -rf "$OUT"' EXIT
+
+rm -rf "$OUT/classes"; mkdir -p "$OUT/classes"
+JSON_JAR=$(python3 "$ROOT/scripts/pinned_json_jar.py")
+ISLAND="$ROOT/system/island"
+"$JDK/bin/javac" --release 17 -cp "$JSON_JAR" -d "$OUT/classes" "$ISLAND"/tests/host-shims/android/util/*.java \
+  "$ISLAND/src/com/android/systemui/taku/island/IslandStore.java" \
+  "$ISLAND/src/com/android/systemui/taku/island/IslandLockScreenPolicy.java" \
+  "$ISLAND/src/com/android/systemui/taku/island/IslandPayload.java"
+compile_jvm "$OUT/classes" "$OUT/classes:$JSON_JAR" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/island/LiveIslandCard.kt" \
+  "$MODULE/tests/live-island/LiveIslandCardTest.kt"
+"$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.LiveIslandCardTestKt

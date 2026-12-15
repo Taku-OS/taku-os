@@ -125,6 +125,13 @@ public final class CodexAppServer implements AutoCloseable {
                             || !turn.isEmpty() && current != null && turn.equals(current.optString("phoneStoppedTurnId")));
             if (!turn.isEmpty()) result.put("turnId", turn);
             if (current != null && current.has("goal")) result.put("goalActive", goalActive(current));
+            if (!terminal && !turn.isEmpty()) {
+                // Polled while NativeBridge's state lock is held: read only this turn's progress fields
+                // from the live view, never a copy of the whole thread.
+                LiveTaskProgress.Turn progress;
+                synchronized (AgentViews.class) { progress = LiveTaskProgress.capture(AgentViews.threads.get(thread), turn); }
+                LiveTaskProgress.append(result, thread, turn, progress, current, NativeBridge.requests.values(), needsUser);
+            }
             File reply = new File(directory, "result.txt");
             if (terminal && state.equals("completed") && reply.isFile()) {
                 char[] text = new char[4001];
@@ -385,7 +392,7 @@ public final class CodexAppServer implements AutoCloseable {
         NativeBridge.admissions.requireCurrent(call.admission);
         prepareExecution(call.method, call.params);
         if (call.workspaceGuard != null) call.workspaceGuard.check();
-        TakuChatMemory.request(call.method, call.params, call.fromClient, call.result);
+        TakuChatMemory.request(call.method, call.params, call.userWords, call.result);
         int id = nextId.incrementAndGet();
         NativeBridge.admissions.beforeSend(id, call.admission);
         NativeBridge.calls.put(id, call);
@@ -422,6 +429,12 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     private void prepareExecution(String method, JSONObject params) throws Exception {
+        if (method.equals("mcpServer/tool/call") && params != null) {
+            try (CleanupWork.Held held = NativeBridge.lock()) {
+                BuiltinMcpConfig.requireDirectCallPermission(params.optString("server"),
+                        NativeBridge.phonePermissions.get(params.optString("threadId")));
+            }
+        }
         if (WorkspaceAdmissions.execution(method) && params != null
                 && SessionRemovalRuntime.pending(params.optString("threadId"))) throw new IOException("SCREEN_SESSION_REMOVING");
         if (method.equals("turn/start") || method.equals("turn/steer") || method.equals("thread/realtime/start")) {
@@ -558,6 +571,9 @@ public final class CodexAppServer implements AutoCloseable {
                                         .put("version", "0.1.0"))
                         .put("capabilities", new JSONObject().put("experimentalApi", true)));
         send(new JSONObject().put("method", "initialized"));
+        // Complete the migration before any native session can load MCP tools. A conflicting
+        // user edit causes a fresh attempt on the next app-server start.
+        BuiltinMcpConfig.retireLegacyOffer(new File("/data/local/agentos/home/.codex"), this::call);
     }
 
     boolean signedIn() throws Exception {
@@ -654,6 +670,7 @@ public final class CodexAppServer implements AutoCloseable {
     static volatile JSONObject currentRequest;
     static volatile String activeThread = "", activeTurn = "";
     static String finalText = "", completion = "";
+    private static TurnFailure turnFailure;
 
     static CodexAppServer shared() throws Exception {
         if (shared == null) {
@@ -687,8 +704,10 @@ public final class CodexAppServer implements AutoCloseable {
                                 }
                                 if ("turn/completed".equals(method)) {
                                     JSONObject ended = params.getJSONObject("turn");
-                                    if (activeTurn.equals(ended.getString("id")))
+                                    if (activeTurn.equals(ended.getString("id"))) {
                                         completion = ended.getString("status");
+                                        turnFailure = "failed".equals(completion) ? TurnFailure.from(ended.optJSONObject("error")) : null;
+                                    }
                                 }
                             });
             try {
@@ -893,6 +912,7 @@ public final class CodexAppServer implements AutoCloseable {
         currentRequest = request;
         finalText = "";
         completion = "";
+        turnFailure = null;
         activeThread = "";
         activeTurn = "";
         HarnessContext.auditIncomplete = false;
@@ -999,7 +1019,7 @@ public final class CodexAppServer implements AutoCloseable {
                 server.pump(100);
                 TaskBroker.controls();
             }
-            String status = "failed", message = "This turn failed. Please retry.";
+            String status = "failed", message = turnFailure == null ? "This turn failed. Please retry." : turnFailure.message;
             if ("interrupted".equals(completion)) {
                 status = timedOut ? "failed" : "cancelled";
                 message = timedOut ? "Execution timed out. Check the results of any actions." : "Stopped. Completed actions will not be automatically undone.";

@@ -62,6 +62,7 @@ internal class MainReplySession(private val threadId: String, private var contra
             if (modes[turnId] == false) turn.remove("mainReplies")
             else if (contract != null) projectTurn(turn, oldTurn, canonical)
             else hideItems(turn)
+            MailArgumentPrivacy.scrubTurn(turn)
             indexTurn(raw.getJSONArray("turns").getJSONObject(index), turn, index)
         }
         dirty.clear()
@@ -135,6 +136,7 @@ internal class MainReplySession(private val threadId: String, private var contra
         if (modes[turnId] == false) turn.remove("mainReplies")
         else if (contract != null) projectTurn(turn, previous, false)
         else hideItems(turn)
+        MailArgumentPrivacy.scrubTurn(turn)
         view.getJSONArray("turns").put(indexed.position, turn)
         val updated = indexTurn(indexed.raw, turn, indexed.position)
         val changes = ArrayList<JSONObject>()
@@ -370,6 +372,7 @@ internal class MainReplySession(private val threadId: String, private var contra
         }
         internal fun restored(thread: JSONObject): JSONObject {
             val view = MainReplyStream.copy(thread)
+            MailArgumentPrivacy.scrubThread(view)
             val turns = view.optJSONArray("turns") ?: return view
             for (i in 0 until turns.length()) {
                 val replies = turns.getJSONObject(i).optJSONObject("mainReplies") ?: continue

@@ -40,6 +40,7 @@ public final class SensitiveAppPolicy {
             "io.metamask",
             "com.wallet.crypto.trustapp",
             // Password Managers & 2FA Authenticators
+            "org.taku.vault",
             "com.google.android.apps.authenticator2",
             "com.azure.authenticator",
             "com.authy.authy",
@@ -76,5 +77,10 @@ public final class SensitiveAppPolicy {
     /** Returns true when {@code foreground} identifies a built-in sensitive package. */
     public static boolean isSensitiveForeground(String foreground) {
         return isSensitivePackage(packageFromForeground(foreground));
+    }
+    /** Allows a Live still only when the display owner is known and both policies permit it. */
+    public static boolean allowsLiveScreenshot(String foreground, java.util.function.Predicate<String> workspaceBlocked) {
+        String packageName = packageFromForeground(foreground);
+        return !packageName.isEmpty() && !isSensitivePackage(packageName) && !workspaceBlocked.test(packageName);
     }
 }

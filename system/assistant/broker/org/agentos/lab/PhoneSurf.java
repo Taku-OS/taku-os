@@ -48,7 +48,8 @@ final class PhoneSurf {
         script_remove("Page.removeScriptToEvaluateOnNewDocument", true, true, "targetId", "identifier"),
         webapps_list("webapps/list", false, false),
         webapps_layout("layout/get", false, false),
-        webapp_inspect("webapps/inspect", false, true, "sessionId", "documentId"),
+        // The browser may fetch the page's manifest and icons while preparing an install preview.
+        webapp_inspect("webapps/inspect", true, true, "sessionId", "documentId"),
         webapp_install("webapps/install", true, true, "candidateId"),
         webapp_open("webapps/open", true, true, "webAppId"),
         webapp_remove("webapps/remove", true, false, "webAppId"),

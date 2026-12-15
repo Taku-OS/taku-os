@@ -1,0 +1,31 @@
+# Isolated domain for TakuVault (org.taku.vault), owning encrypted credential storage
+# (taku_vault_file) and Android Keystore envelope keys for blind execution.
+type taku_vault_app, domain, coredomain;
+app_domain(taku_vault_app)
+
+allow taku_vault_app taku_vault_file:dir create_dir_perms;
+allow taku_vault_app taku_vault_file:{ file lnk_file } create_file_perms;
+
+allow taku_vault_app app_api_service:service_manager find;
+allow taku_vault_app keystore_service:service_manager find;
+allow taku_vault_app biometric_service:service_manager find;
+allow taku_vault_app autofill_service:service_manager find;
+
+binder_call(taku_vault_app, { taku_broker taku_system_app platform_app_all })
+binder_call({ taku_broker taku_system_app platform_app_all }, taku_vault_app)
+# ADB shell (UID 2000) calls content://org.taku.vault.open-access directly; the provider gives
+# it the trusted, user-confirmed surface and refuses internal/* by UID.
+binder_call(shell, taku_vault_app)
+
+# The Agent's tool processes run as UID 0, and the provider trusts UID 0 with internal/*, the
+# broker's grant and plaintext-resolve methods. So the Agent never reaches the Vault process
+# itself: it reaches the same provider methods through the Assistant's open-access provider
+# (`vault/<method>`), which forwards everything except internal/*. Only the broker's own
+# app_process child, running as taku_broker, calls internal/*.
+neverallow taku_agent_worker taku_vault_app:binder call;
+
+# Compile-time guarantees: agent worker, ADB shell, and third-party apps must never read,
+# write, create or remove TakuVault's on-disk storage. getattr and search are left out because
+# the base policy grants some of them on app_data_file_type for path lookups.
+neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:dir ~{ getattr search };
+neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:{ file lnk_file sock_file fifo_file } ~getattr;

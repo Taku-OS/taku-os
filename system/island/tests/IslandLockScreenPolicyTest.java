@@ -75,6 +75,32 @@ public final class IslandLockScreenPolicyTest {
         check(!IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_ALARM, false, null, true), "alarm button requiring authentication waits");
         check(IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_CALL, false, null, false), "an ordinary call button still runs");
 
+        // Narrow exception: platform-signed Taku Agent Live Talk End (broadcast, non-auth-required) stops Live while locked.
+        check(IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "trusted Live End qualifies");
+        check(IslandLockScreenPolicy.actionWhileLocked(activity, false, null, false, true),
+                "trusted Live End runs while locked without bouncer");
+        check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, null, true, true),
+                "auth-required button still waits even if trustedLiveStop passed");
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(false, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "untrusted package cannot bypass lock with live tag");
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "live-update", IslandLockScreenPolicy.LIVE_TAG,
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "non-custom source cannot bypass lock");
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", "taku-island:thread-1",
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "other Taku card tag cannot bypass lock");
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", "",
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "untagged Taku notification cannot bypass lock");
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", null,
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "null tag cannot bypass lock");
+        for (String otherAction : new String[] {"live_open", "live_mute", "open", "confirm", "stop", ""}) {
+            check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                    otherAction, false, false), "non-stop action " + otherAction + " still requires authentication");
+        }
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, true, false), "activity-launching intent never bypasses lock");
+        check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                IslandLockScreenPolicy.LIVE_STOP_ACTION, false, true), "auth-required live_stop still waits");
+
         // Taku AI work carries no notification content: full while locked, whatever the privacy inputs.
         int ai = IslandStore.TIER_TAKU_AI;
         for (boolean authenticated : new boolean[] {false, true}) {
