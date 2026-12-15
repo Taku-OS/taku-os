@@ -46,6 +46,36 @@
       "bytes": 26002031
     },
     {
+      "path": "adapters/multi-runtime/downloads/claude-bin",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.345/linux-arm64-musl/claude",
+      "sha256": "3040a189f7deb9aa8b3b7736479083e78614e676e8031d62d61c62fcf77948a8",
+      "bytes": 321679656
+    },
+    {
+      "path": "adapters/multi-runtime/downloads/node-v24.22.3-linux-arm64-musl.tar.xz",
+      "url": "https://unofficial-builds.nodejs.org/download/release/v24.22.3/node-v24.22.3-linux-arm64-musl.tar.xz",
+      "sha256": "8f4a3003252ea38c48465ebffd61432f7e4f34e4574c4edd6d07fe4293ae00b0",
+      "bytes": 32870180
+    },
+    {
+      "path": "adapters/multi-runtime/downloads/musl-1.2.6-r7.apk",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/musl-1.2.6-r7.apk",
+      "sha256": "1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec",
+      "bytes": 417720
+    },
+    {
+      "path": "adapters/multi-runtime/downloads/libgcc-15.2.0-r9.apk",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libgcc-15.2.0-r9.apk",
+      "sha256": "d6f0e4e381dc6b91d80d5d9b4754737d31b91397e708a02709eb4bec4fc0c30d",
+      "bytes": 66314
+    },
+    {
+      "path": "adapters/multi-runtime/downloads/libstdc++-15.2.0-r9.apk",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libstdc++-15.2.0-r9.apk",
+      "sha256": "c43039a3fcb19da9d81497b1a6143e77815ad84ec473ca3b63e11de5d8704775",
+      "bytes": 908698
+    },
+    {
       "path": "image/runtime/cacert.pem",
       "url": "https://curl.se/ca/cacert-2026-09-25.pem",
       "sha256": "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505",
