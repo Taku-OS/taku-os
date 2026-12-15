@@ -30,6 +30,28 @@ const MESSAGES: Record<string, [string, string]> = {
     '本地任务记录已损坏，已保留原记录并停止本轮。重新提交前请检查结果。'],
 };
 
+const TURN_FAILURE_MESSAGES: Record<string, [string, string]> = {
+  TURN_USAGE_LIMIT: ['The model usage limit has been reached.', '已达到模型使用额度上限。'],
+  TURN_SESSION_BUDGET: ['The current session budget has been reached.', '已达到当前会话的预算上限。'],
+  TURN_RATE_LIMIT: ['The model service is limiting requests.', '模型服务正在限制请求频率。'],
+  TURN_OVERLOADED: ['The model service is overloaded.', '模型服务负载过高。'],
+  TURN_SERVER_ERROR: ['The model service returned a server error.', '模型服务返回了服务器错误。'],
+  TURN_UNAUTHORIZED: ['The model service rejected authentication.', '模型服务未通过身份验证。'],
+  TURN_FORBIDDEN: ['The model service denied access.', '模型服务拒绝访问。'],
+  TURN_BAD_REQUEST: ['The model service rejected the request.', '模型服务拒绝了本次请求。'],
+  TURN_CONTEXT_LIMIT: ['The conversation exceeds the model context window.', '会话超出模型上下文长度。'],
+  TURN_HTTP_FAILED: ['The model HTTP request failed.', '模型的 HTTP 请求失败。'],
+  TURN_STREAM_FAILED: ['The model response stream could not connect.', '无法连接模型响应流。'],
+  TURN_DISCONNECTED: ['The model response stream disconnected before completion.', '模型响应流在完成前断开。'],
+  TURN_ATTEMPTS_EXHAUSTED: ['The model request exhausted its attempts.', '模型请求已达到尝试次数上限。'],
+};
+
+export function runtimeFailureMessage(language: Language, code: string | undefined): string | undefined {
+  return code && Object.hasOwn(TURN_FAILURE_MESSAGES, code)
+    ? TURN_FAILURE_MESSAGES[code][language === 'zh' ? 1 : 0]
+    : undefined;
+}
+
 /** Notes the broker appends after a message (`messageNotes`), in the order written. */
 const NOTES: Record<string, [string, string]> = {
   HISTORY_UNSYNCED: ['History has not fully synchronized. Reopen the conversation to refresh.', '会话记录尚未完全同步，请重新打开会话以刷新。'],
@@ -37,9 +59,9 @@ const NOTES: Record<string, [string, string]> = {
 };
 
 export function taskMessage(language: Language, code: string | undefined, message: string, notes: readonly string[] = []): string {
-  const known = code ? MESSAGES[code] : undefined;
+  const index = language === 'zh' ? 1 : 0;
+  const known = runtimeFailureMessage(language, code) ?? (code && Object.hasOwn(MESSAGES, code) ? MESSAGES[code][index] : undefined);
   // An unknown code or note (a newer broker) shows the broker's own text rather than part of it.
   if (!known || notes.some(note => !NOTES[note])) return message;
-  const index = language === 'zh' ? 1 : 0;
-  return [known[index], ...notes.map(note => NOTES[note][index])].join(index ? '' : ' ');
+  return [known, ...notes.map(note => NOTES[note][index])].join(index ? '' : ' ');
 }
