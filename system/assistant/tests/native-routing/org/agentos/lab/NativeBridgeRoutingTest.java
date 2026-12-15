@@ -346,13 +346,54 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, id);
             check(server.replies.get(id).getBoolean("success"), tool + " can read without approval");
         }
-        for (String tool : new String[]{"notebook_open", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
+        for (String tool : new String[]{"notebook_open", "notebook_save_note", "notebook_create_list", "notebook_edit_list", "notebook_edit", "notebook_batch"}) {
             int id = request++;
             NativeBridge.request(server, call(id, thread, turn, "taku_phone." + tool, new JSONObject()));
             check(!server.replies.get(id).getBoolean("success"), tool + " is blocked in read-only conversations");
         }
         awaitCleanup();
         check(PhoneNativeTools.executions.get() == before + 4, "Only Notebook reads reached the runtime");
+        for (String permission : new String[]{"ask", "full"}) {
+            NativeBridge.setPhonePermission(thread, permission);
+            for (JSONObject invalid : new JSONObject[]{new JSONObject().put("title", "  "),
+                    new JSONObject().put("title", "Note").put("sourceUrl", "file:///note"),
+                    new JSONObject().put("title", "Note").put("approved", true)}) {
+                int denied = request++;
+                NativeBridge.request(server, call(denied, thread, turn, "notebook_save_note", invalid));
+                check("INVALID_NOTE_ARGUMENT".equals(server.replies.get(denied).getString("text"))
+                                && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
+                        "invalid note is rejected without requesting approval in " + permission);
+            }
+            int save = request++;
+            String url = "https://example.org/video?q=source#segment";
+            JSONObject note = new JSONObject().put("title", "  Note title  ").put("summary", "  Exact note text.  ")
+                    .put("sourceUrl", url);
+            JSONObject event = call(save, thread, turn, "notebook_save_note", note);
+            event.getJSONObject("params").put("approvalDetails", new JSONArray().put("Unrelated label"));
+            NativeBridge.request(server, event);
+            JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+            check(!server.replies.containsKey(save) && pending.getString("method").equals("phone/action/requestApproval"),
+                    "text save needs native confirmation in " + permission);
+            check(pending.getJSONObject("params").getJSONArray("approvalDetails").similar(new JSONArray()
+                            .put("Title: Note title").put("Summary: Exact note text.")
+                            .put("Source host: example.org").put("Source URL: " + url)),
+                    "approval shows the validated note and exact URL before execution");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+            check(!server.replies.get(save).getBoolean("success"), "declined text save never executes");
+        }
+        int save = request++;
+        JSONObject note = new JSONObject().put("title", "  Confirmed title  ").put("summary", "Confirmed summary")
+                .put("sourceUrl", "https://example.org/approved");
+        JSONObject event = call(save, thread, turn, "notebook_save_note", note);
+        NativeBridge.request(server, event);
+        event.getJSONObject("params").getJSONObject("arguments").put("sourceUrl", "https://example.net/changed");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        awaitReply(server, save);
+        check(new JSONObject(server.replies.get(save).getString("text")).similar(new JSONObject()
+                        .put("title", "Confirmed title").put("summary", "Confirmed summary")
+                        .put("sourceUrl", "https://example.org/approved")),
+                "the confirmed save dispatches the validated note snapshot shown to the user");
+        awaitCleanup();
         NativeBridge.setPhonePermission(thread, "ask");
         int open = request++;
         JSONObject source = new JSONObject().put("id", "a".repeat(64)).put("destination", "source");
@@ -362,7 +403,7 @@ public final class NativeBridgeRoutingTest {
                 && pending.getJSONObject("params").getString("reason").contains("original post"),
                 "The approval describes the actual Notebook launch");
         NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
-        check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
+        check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 5,
                 "Declining opening a Notebook source never launches it");
         complete(thread, turn);
         PhoneNativeTools.executions.set(before);

@@ -12,6 +12,7 @@ import org.json.JSONObject
  */
 object AssistantRequestsTest {
     private const val THREAD = "11111111-1111-4111-8111-111111111111"
+    private const val NOTE_URL = "https://example.org/approved"
     private val keys = mapOf(
         "phone/confirmAction" to "22222222-2222-4222-8222-222222222201",
         "phone/action/requestApproval" to "22222222-2222-4222-8222-222222222202",
@@ -41,7 +42,10 @@ object AssistantRequestsTest {
             val params = JSONObject().put("threadId", THREAD).put("turnId", "turn")
             when (method) {
                 "phone/confirmAction" -> params.put("arguments", JSONObject().put("title", "Send the message"))
-                "phone/action/requestApproval" -> params.put("tool", "taku_phone.tap").put("reason", "Allow this phone operation?")
+                "phone/action/requestApproval" -> params.put("tool", "taku_phone.notebook_save_note")
+                    .put("reason", "Allow saving this text/link note to Notebook?")
+                    .put("approvalDetails", JSONArray().put("Title: Lesson").put("Summary: Verified notes")
+                        .put("Source host: example.org").put("Source URL: $NOTE_URL"))
                 "item/commandExecution/requestApproval" -> params.put("command", "rm -rf /sdcard/DCIM")
                 "item/tool/requestUserInput" -> params.put("questions", JSONArray()
                     .put(JSONObject().put("id", "q").put("question", "Which one?")))
@@ -99,8 +103,9 @@ object AssistantRequestsTest {
 
     private fun trusted() {
         pending()
-        check(call("requests/read", "phone/action/requestApproval", trusted = true).getString("kind") == "action",
-            "A trusted caller reads the phone approval")
+        val note = call("requests/read", "phone/action/requestApproval", trusted = true)
+        check(note.getString("kind") == "action" && note.getJSONArray("details").getString(4) == "Source URL: $NOTE_URL",
+            "A trusted caller sees the full Notebook source URL")
         refused("INVALID_ARGUMENT", "Implicit phone approval") {
             call("requests/submit", "phone/action/requestApproval", JSONObject().put("values", JSONObject()), trusted = true)
         }

@@ -664,6 +664,7 @@ final class NativeBridge {
    boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
+   boolean notebookApproval=matchesTool(tool,"notebook_save_note");
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
    if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
@@ -688,7 +689,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval)){
+   if(!observation&&(mode.equals("ask")||calendarApproval||notebookApproval)){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -701,6 +702,10 @@ final class NativeBridge {
     if(calendarApproval) {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
+    if(notebookApproval) {
+     try{visible.put("approvalDetails",NotebookNoteTool.prepareApproval(visible.optJSONObject("arguments")));}
+     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
     // The user approves exactly what leaves the device: every argument, in full, or nothing is sent.
     if(!publicDiscussion&&(outbound||OffDevicePolicy.sendsArguments(tool))) {
@@ -794,6 +799,7 @@ final class NativeBridge {
        : "Allow preparing the displayed "+app+" search link without opening the app?";
   }
   if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
+  if(matchesTool(tool,"notebook_save_note"))return "Allow saving this text/link note to Notebook?";
   if(matchesTool(tool,"shopping_compare"))return "Allow sending this product query through Taku to Google Shopping? This search may use Taku credits.";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
@@ -1072,7 +1078,7 @@ final class NativeBridge {
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
   boolean turnBound = outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
-      || matchesTool(tool,"payment_split") || PhoneNativeTools.observedAction(params);
+      || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{

@@ -41,7 +41,8 @@ final class PhoneNativeTools {
             try { new CountDownLatch(1).await(); }
             catch(InterruptedException stopped) { interrupted.countDown();throw stopped; }
         }
-        return text("executed");
+        return text(NativeBridge.matchesTool(params.optString("tool"), "notebook_save_note")
+                ? args.toString() : "executed");
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
