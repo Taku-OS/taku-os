@@ -216,7 +216,8 @@ class AssistantSession private constructor(private val context: Context, private
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
     endRequested = { endLiveTalk() },
-    allowLockedRead = { org.agentos.audio.LivePrivacy.allows(context, org.agentos.audio.LivePrivacy.ALLOW_LOCKED_READ) })
+    allowLockedRead = { org.agentos.audio.LivePrivacy.allows(context, org.agentos.audio.LivePrivacy.ALLOW_LOCKED_READ) },
+    assistScreenshotsEnabled = ::assistScreenshotsEnabled)
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -683,9 +684,9 @@ class AssistantSession private constructor(private val context: Context, private
     val current = requireLiveSession(null, sessionId) ?: return
     if (!current.open || current.muted == muted) return
     if (!muted) {
-      if (liveDetached()) {
-        if (voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before resuming Live Talk")
-      } else requireLiveHost(current.threadId)
+      // Spec B 2.1 & 2.5: muting and unmuting an established Live call works directly from
+      // the lock-screen card or Dynamic Island without unlocking or returning to chat.
+      if (!liveDetached()) requireLiveHost(current.threadId)
     }
     live.setMuted(muted)
     if (muted && live.handingOff) {
@@ -698,11 +699,15 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
+  private fun assistScreenshotsEnabled(): Boolean =
+    android.provider.Settings.Secure.getInt(context.contentResolver, "assist_screenshot_enabled", 1) != 0
+
   /** Shares `screen` frames in the open Live Talk session, or stops with `none`. Unlocked devices only. */
   fun setLiveVideo(sessionId: String, source: String) {
     if (source !in LiveTalk.VIDEO_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be none or screen")
     val current = requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
     if (source != "none" && voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Unlock the device before sharing the screen")
+    if (source != "none" && !assistScreenshotsEnabled()) throw AssistantException("ASSIST_SCREENSHOT_DISABLED", "System screenshots are disabled in Settings")
     if (source != "none" && current.video.source == source && current.video.active) return
     live.setVideo(source)
   }
@@ -755,10 +760,16 @@ class AssistantSession private constructor(private val context: Context, private
       org.agentos.agent.home.island.LiveIslandCard.SHARE -> {
         if (!current.capabilities.screenShare || voiceDeviceUnavailable()) return
         val active = current.video.source == "screen" && (current.video.active || current.video.phase == "switching")
-        setLiveVideo(current.sessionId, if (active) "none" else "screen")
+        try {
+          setLiveVideo(current.sessionId, if (active) "none" else "screen")
+        } catch (e: AssistantException) {
+          if (e.code == "ASSIST_SCREENSHOT_DISABLED") {
+            Toast.makeText(context, org.agentos.agent.home.R.string.live_screen_share_disabled, Toast.LENGTH_SHORT).show()
+          }
+        }
       }
-      org.agentos.agent.home.island.LiveIslandCard.MUTE -> setLiveMic(current.sessionId, !current.muted)
-      org.agentos.agent.home.island.LiveIslandCard.STOP -> stopLiveTalk(sessionId = current.sessionId)
+      org.agentos.agent.home.island.LiveIslandCard.MUTE -> runCatching { setLiveMic(current.sessionId, !current.muted) }
+      org.agentos.agent.home.island.LiveIslandCard.STOP -> runCatching { stopLiveTalk(sessionId = current.sessionId) }
     }
   }
 

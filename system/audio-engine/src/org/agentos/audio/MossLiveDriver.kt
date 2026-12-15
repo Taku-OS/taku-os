@@ -33,7 +33,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** Dialing pulse and connected haptic while connecting (see [LiveConnectCuePolicy]); none in host tests by default. */
     private val cueSink: LiveConnectCuePolicy.Sink? = null,
     private val shareScreenByDefault: () -> Boolean = { false },
-    private val allowLockedRead: () -> Boolean = { false }) : AudioDriver {
+    private val allowLockedRead: () -> Boolean = { false },
+    private val allowAssistScreenshots: () -> Boolean = { true }) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
@@ -173,7 +174,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var sentUntrustedContext = false
     /** Worker only. */
     private val cuePolicy = LiveConnectCuePolicy()
-    private val privacy by lazy { LiveDevicePrivacy(context, allowLockedRead) }
+    private val privacy by lazy { LiveDevicePrivacy(context, allowLockedRead, allowAssistScreenshots) }
 
     private val listener = object : LiveAudioIo.Listener {
         override fun emit(event: LiveAudioEvent) = this@MossLiveDriver.emit(event)
@@ -1090,6 +1091,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(videoWanted != "none") stopVideo("")
         if(source == "none") return
         val codec = videoCodec ?: run { emit(LiveAudioEvent.Video(source, false, reason = "VIDEO_UNSUPPORTED", phase = "error")); return }
+        if(!privacy.assistScreenshotsAllowed()) { emit(LiveAudioEvent.Video("none", false, masked = false, reason = "ASSIST_SCREENSHOT_DISABLED", phase = "error")); return }
         if(deviceLocked()) { emit(LiveAudioEvent.Video(source, false, masked = true, reason = "DEVICE_LOCKED", phase = "masked")); return }
         videoWanted = source
         startVideo(source, codec)
@@ -1136,13 +1138,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** Locked or dark screen: withhold frames immediately and resume the wanted source once unlocked. */
     private fun checkPrivacy() {
         if(videoWanted == "none") return
+        if(!privacy.assistScreenshotsAllowed()) { stopVideo("ASSIST_SCREENSHOT_DISABLED", masked = false); return }
         val locked = deviceLocked()
         if(locked && !videoMasked) stopVideo("DEVICE_LOCKED", masked = true)
         else if(!locked && videoMasked && !videoReconnecting) videoCodec?.let { startVideo(videoWanted, it) }
     }
 
     private fun sendVideo(frame: Work.Video) {
-        if(videoOff() || deviceLocked() || !videoSending || frame.source != videoWanted || videoMasked || videoProtectedMasked) return
+        if(videoOff() || deviceLocked() || !privacy.assistScreenshotsAllowed() || !videoSending || frame.source != videoWanted || videoMasked || videoProtectedMasked) return
         if(awaitingKey && !frame.keyFrame) return
         val ws = socket ?: return
         when(backpressure.video(ws.queueSize(), frame.keyFrame, SystemClock.elapsedRealtime())) {

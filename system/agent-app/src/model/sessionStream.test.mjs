@@ -216,15 +216,21 @@ test('out-of-band session/liveCall upserts call record and updates title in plac
   state = reduceSessionEvent(state, event(1, 'session/liveCall', {call}));
   assert.equal(state.seq, 1);
   assert.equal(state.needsResync, false);
-  const block1 = view(state).blocks.find(b => b.liveCall?.callId === 'c-1');
+  const view1 = view(state);
+  const block1 = view1.blocks.find(b => b.liveCall?.callId === 'c-1');
   assert.equal(block1?.liveCall?.title, '语音通话');
   assert.equal(block1?.liveCall?.durationSec, 178);
   assert.equal(block1?.liveCall?.transcript.length, 2);
-  // Title update arrives asynchronously and replaces title in place.
+  // Replaying the identical call on stream reconnect (session/ready) does not bump revision.
+  const revBeforeReplay = state.revision;
+  state = reduceSessionEvent(state, event(1, 'session/liveCall', {call}));
+  assert.equal(state.revision, revBeforeReplay);
+  // Title update arrives asynchronously and replaces title in place (even across retainSessionBlocks).
   state = reduceSessionEvent(state, event(1, 'session/liveCall', {call: {...call, title: '天气查询'}}));
-  const block2 = view(state).blocks.find(b => b.liveCall?.callId === 'c-1');
+  const view2 = retainSessionBlocks(view(state), view1);
+  const block2 = view2.blocks.find(b => b.liveCall?.callId === 'c-1');
   assert.equal(block2?.liveCall?.title, '天气查询');
-  assert.equal(view(state).blocks.filter(b => b.liveCall?.callId === 'c-1').length, 1);
+  assert.equal(view2.blocks.filter(b => b.liveCall?.callId === 'c-1').length, 1);
 });
 
 test('a reasoning summary streams by part into its own record and never into the answer', () => {

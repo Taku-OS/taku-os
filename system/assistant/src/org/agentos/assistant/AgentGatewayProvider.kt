@@ -779,6 +779,22 @@ class AgentGatewayProvider : ContentProvider() {
                                 writeEvent(stream, bytes)
                                 stream.lastEpoch = event.optString("brokerEpoch")
                                 stream.lastSeq = event.optLong("seq", -1L)
+                                if ("session/ready" == event.optString("method") && stream.lastSeq >= 0 && stream.lastEpoch.isNotEmpty()) {
+                                    // Replay persisted Live Talk call records on reconnect: calls saved while
+                                    // the chat was backgrounded (e.g. lockscreen/Island hangup) are out-of-band
+                                    // and do not advance the broker's sequence number (Spec B 2.8).
+                                    val threadId = stream.request.getString("threadId")
+                                    val calls = runCatching { LiveCallStore.list(context!!, threadId).optJSONArray("liveCalls") }.getOrNull()
+                                    if (calls != null) {
+                                        for (i in 0 until calls.length()) {
+                                            val call = calls.optJSONObject(i) ?: continue
+                                            val liveEvent = JSONObject().put("schema", "taku.session-events/1").put("threadId", threadId)
+                                                .put("brokerEpoch", stream.lastEpoch).put("seq", stream.lastSeq).put("method", "session/liveCall")
+                                                .put("params", JSONObject().put("call", JSONObject(call.toString())))
+                                            writeEvent(stream, (liveEvent.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

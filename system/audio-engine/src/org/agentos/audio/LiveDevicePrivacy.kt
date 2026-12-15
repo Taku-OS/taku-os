@@ -13,6 +13,7 @@ import android.os.PowerManager
 internal class LiveDevicePrivacy(
     context: Context,
     private val allowLockedRead: () -> Boolean = { true },
+    private val allowAssistScreenshots: () -> Boolean = { true },
 ) {
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
@@ -22,4 +23,7 @@ internal class LiveDevicePrivacy(
 
     /** True when the device is locked/off and the user has disabled locked reads. */
     fun privateReadsBlocked(): Boolean = deviceLocked() && !allowLockedRead()
+
+    /** True unless Android's `assist_screenshot_enabled` secure setting is explicitly turned off (0). */
+    fun assistScreenshotsAllowed(): Boolean = allowAssistScreenshots()
 }

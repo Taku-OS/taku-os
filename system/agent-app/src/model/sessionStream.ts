@@ -92,7 +92,9 @@ export function reduceSessionEvent(state: SessionStream, value: unknown): Sessio
     if (!callId) return state;
     const turnId = `live-call:${callId}`;
     const existing = state.turns[turnId] || normalizeTurn({id: turnId, status: 'completed'}, turnId);
-    const updated = upsertItem(existing, {...call, type: 'liveCall', id: turnId});
+    const nextItem = {...call, type: 'liveCall', id: turnId};
+    if (state.turns[turnId] && JSON.stringify(existing.items[turnId]) === JSON.stringify(nextItem)) return state;
+    const updated = upsertItem(existing, nextItem);
     const turnIds = state.turns[turnId] ? state.turnIds : [...state.turnIds, turnId];
     return {...state, turnIds, turns: {...state.turns, [turnId]: updated}, revision: state.revision + 1};
   }
@@ -247,7 +249,11 @@ export function retainSessionBlocks(next: SessionView, prior: SessionView | null
       && was.startedAtMs === now.startedAtMs && was.durationMs === now.durationMs;
     // The same thinking keeps its object, so a reply whose only change is its text never re-renders it.
     if (sameThinking && was) block.thinking = was;
-    return sameThinking && previous.text === block.text && previous.active === block.active && previous.status === block.status
+    const sameLiveCall = previous.liveCall === block.liveCall || (!!previous.liveCall && !!block.liveCall
+      && previous.liveCall.callId === block.liveCall.callId && previous.liveCall.title === block.liveCall.title
+      && previous.liveCall.durationSec === block.liveCall.durationSec && previous.liveCall.endReason === block.liveCall.endReason
+      && previous.liveCall.transcript.length === block.liveCall.transcript.length);
+    return sameThinking && sameLiveCall && previous.text === block.text && previous.active === block.active && previous.status === block.status
       && previous.parts.length === block.parts.length && block.parts.every((part, i) => part === previous.parts[i])
       && sameActivity && previous.attachments.length === block.attachments.length
       && block.attachments.every((attachment, i) => attachment === previous.attachments[i]) ? previous : block;

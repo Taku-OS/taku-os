@@ -29,7 +29,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
                 AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, liveHttp, LiveConnectCue(this),
                     shareScreenByDefault = { false },
-                    allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
+                    allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) },
+                    allowAssistScreenshots = { android.provider.Settings.Secure.getInt(contentResolver, "assist_screenshot_enabled", 1) != 0 })
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -229,7 +230,13 @@ class AudioEngineService : Service(), LiveVideoHost {
                 "audio.live.text" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Text(params.getString("text")));JSONObject()}
                 "audio.live.result" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Result(params.getString("offerId"),params.getString("afterInput"),params.getString("text")));JSONObject()}
                 "audio.live.tool" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ToolResult(params.getString("callId"),params.getString("result")));JSONObject()}
-                "audio.live.video" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetVideo(params.getString("source")));JSONObject()}
+                "audio.live.video" -> {
+                    val source = params.getString("source")
+                    if (source != "none" && android.provider.Settings.Secure.getInt(contentResolver, "assist_screenshot_enabled", 1) == 0)
+                        throw AudioFailure("ASSIST_SCREENSHOT_DISABLED", "Assistant screenshots are turned off")
+                    runtime.live(owner, params.getString("sessionId"), LiveAudioCommand.SetVideo(source))
+                    JSONObject()
+                }
                 "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
                 "audio.live.context" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ContextNote(params.getString("text")));JSONObject()}
                 "audio.live.snapshot" -> { snapshot(reply,requestId,owner,params.getString("sessionId"));return }

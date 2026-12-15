@@ -154,6 +154,7 @@ internal class LiveTalk(
   /** Idle auto-hangup timeout (Spec B 2.1: 10 minutes; overridable in host tests). */
   private val idleTimeoutMs: Long = IDLE_HANGUP_MS,
   private val wallClock: () -> Long = System::currentTimeMillis,
+  private val assistScreenshotsEnabled: () -> Boolean = { true },
 ) {
   private class Permit {
     @Volatile var valid = true
@@ -1346,6 +1347,9 @@ internal class LiveTalk(
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
     if (source != "none" && !s.connected) throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect before sharing video")
     if (!s.view.capabilities.screenShare) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
+    if (source != "none" && !assistScreenshotsEnabled()) {
+      throw AssistantException("ASSIST_SCREENSHOT_DISABLED", "System screenshots are disabled in Settings")
+    }
     s.videoIntent = source
     if (source != "none") s.client?.promoteForeground()
     // Reflect switching immediately so GUI and Agent see feedback without waiting for MediaCodec setup.
