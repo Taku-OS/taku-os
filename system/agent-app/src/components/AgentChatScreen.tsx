@@ -1220,6 +1220,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             liveVideoInfo.tone === 'error' ? {color: colors.error} : styles.secondary]}>
             {ct(liveVideoInfo.key)}
           </Label>}
+        {liveVideoInfo?.action === 'screenshotSettings' &&
+          <Pressable testID="live-talk-open-screenshot-settings" accessibilityRole="button" onPress={() => router.push('/system-ai')} style={styles.liveActionPill}>
+            <Label role="label">{ct('liveOpenScreenshotSettings')}</Label>
+          </Pressable>}
         {liveDisconnected &&
           <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk} style={styles.liveActionPill}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
       </View>

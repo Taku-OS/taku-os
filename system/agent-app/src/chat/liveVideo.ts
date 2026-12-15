@@ -19,8 +19,10 @@ export function liveVideoLabel(current: LiveVideoSource, supported: boolean) {
   return current === 'none' ? 'liveVideoShareScreen' as const : 'liveVideoStop' as const;
 }
 
+export type LiveVideoInfo = {key: ChatTextKey; tone: 'normal' | 'warn' | 'error'; action?: 'screenshotSettings'};
+
 /** Human-visible status for the current Live video state, including switching, throttle, privacy mask and errors. */
-export function liveVideoStatus(video: LiveVideoState | null | undefined): {key: ChatTextKey; tone: 'normal' | 'warn' | 'error'} | null {
+export function liveVideoStatus(video: LiveVideoState | null | undefined): LiveVideoInfo | null {
   if (!video) return null;
   const phase = video.phase ?? (video.active ? 'active' : video.masked ? 'masked' : video.reason === 'NETWORK_THROTTLED' ? 'paused' : video.reason ? 'error' : 'off');
   if (phase === 'switching') {
@@ -35,6 +37,8 @@ export function liveVideoStatus(video: LiveVideoState | null | undefined): {key:
   }
   if (phase === 'error' || (video.source === 'none' && !!video.reason)) {
     if (video.reason === 'PERMISSION_DENIED') return {key: 'liveVideoPermissionDenied', tone: 'error'};
+    // Android's "Allow assistant screenshots" is off: name the switch and open the page that holds it.
+    if (video.reason === 'SCREENSHOTS_OFF') return {key: 'liveVideoScreenshotsOff', tone: 'warn', action: 'screenshotSettings'};
     return {key: 'liveVideoFailed', tone: 'error'};
   }
   if (phase === 'active' && video.source !== 'none') {

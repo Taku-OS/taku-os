@@ -54,7 +54,7 @@
     "system/audio-engine/res/values/strings_wake.xml": "abb8a86ca9d9ee439ce326200591ed9adc6f0c420c96052e98c59ab028105fde",
     "system/audio-engine/src/org/agentos/audio/AudioBridgeReceiver.kt": "9d0284d8543d05e43b990a7ce41531789d0093b28cb960a04b58c8cc4f6d7975",
     "system/audio-engine/src/org/agentos/audio/AudioCapabilities.kt": "ab3f7093dbc8a7cd108223e2639d6c7ea6cface45299885900b84cf1483880c7",
-    "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "961224a7b0077f2d2d30f6852f880307384c31099e24275782d107962627e6c8",
+    "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "9f5e4738c5a8f70035ea801a5a074903b39f0b9a864c7054cdac39a45150d86d",
     "system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt": "0eea3314dc02f1ba6039fdd0c913aa67716ce0812ddf4d31a7a60324ebd6fde4",
     "system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt": "feaf9a4a8f3237fb5dad4c253e0668e8baa970e57fb59dfd8ab4a08417479cdf",
     "system/audio-engine/src/org/agentos/audio/AudioHostActivity.kt": "66a0055b78c0186f739e290473b2032d281fdee0ba6cccb1df0f045fe33b2c93",

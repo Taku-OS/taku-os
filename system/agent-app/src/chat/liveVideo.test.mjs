@@ -35,6 +35,10 @@ test('video status reflects switching, active, throttle, FLAG_SECURE mask and pe
     {key: 'liveVideoMaskedSecure', tone: 'warn'});
   assert.deepEqual(liveVideoStatus({source: 'none', active: false, masked: false, reason: 'PERMISSION_DENIED', phase: 'error'}),
     {key: 'liveVideoPermissionDenied', tone: 'error'});
+  assert.deepEqual(liveVideoStatus({source: 'none', active: false, masked: false, reason: 'SCREENSHOTS_OFF', phase: 'error'}),
+    {key: 'liveVideoScreenshotsOff', tone: 'warn', action: 'screenshotSettings'});
+  assert.deepEqual(liveVideoStatus({source: 'none', active: false, masked: false, reason: 'SCREENSHOT_UNAVAILABLE', phase: 'error'}),
+    {key: 'liveVideoFailed', tone: 'error'});
 });
 
 test('connection banner maps connecting, reconnecting, signal quality and distinct error codes', () => {
