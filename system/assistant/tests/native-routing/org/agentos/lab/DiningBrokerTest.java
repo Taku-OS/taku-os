@@ -461,7 +461,17 @@ public final class DiningBrokerTest {
                         0, 77));
     }
 
+    private static void taskMessageCodeKeepsTheSafeFailureCategory() {
+        for (TurnFailure failure : TurnFailure.values()) {
+            check(failure.name().equals(TaskBroker.messageCode(failure.message)), "The task keeps the broker's precise code");
+            check(TaskBroker.messageCode(failure.message + " provider text") == null, "A diagnostic with added text is not trusted");
+        }
+        check("TURN_FAILED".equals(TaskBroker.messageCode("This turn failed. Please retry.")),
+                "The existing generic error still has its own code");
+    }
+
     public static void main(String[] args) throws Exception {
+        taskMessageCodeKeepsTheSafeFailureCategory();
         pollRequestUsesConfirmedTaskOnly();
         acceptsOnlyExactVisibleWhatsAppTask();
         yelpUriEncodesExactUntrustedFields();

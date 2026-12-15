@@ -158,7 +158,9 @@ public final class TaskBroker {
 
     /** The code of one of Taku's own task messages, or null for any other text (a model's own result). */
     static String messageCode(String message) {
-        return message == null ? null : MESSAGE_CODES.get(message);
+        if (message == null) return null;
+        TurnFailure failure = message.startsWith("[TURN_") ? TurnFailure.fromMessage(message) : null;
+        return failure != null ? failure.name() : MESSAGE_CODES.get(message);
     }
 
     private interface Binding { void bind() throws IOException; }
