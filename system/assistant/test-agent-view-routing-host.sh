@@ -16,6 +16,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
+ system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  system/assistant/broker/org/agentos/lab/PhoneVault.kt \
  system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
  system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \

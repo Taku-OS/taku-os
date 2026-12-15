@@ -319,6 +319,8 @@ Omit `queryAliases` in pose mode. The combination returns `INVALID_ARGUMENT`.
 
 For a knowledge note without an image, `taku_phone.notebook_save_note` takes
 a required title and optional summary, sourceUrl and kind (`knowledge`).
+Text notes have an empty `sourceResolution`. Read `sourceUrl` for a supplied
+link, normalized by the same rules as the Notebook link editor.
 It is blocked in read-only conversations and requires native confirmation
 in both ask and full modes. Use `notebook_query` to search by title and
 match the returned ID, or pass the ID directly to provider `get`. See the [input limits and examples](../taku-tiktok/SKILL.md#save-a-knowledge-note).

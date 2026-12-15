@@ -146,6 +146,10 @@ function sourceDetails(entry) {
   let action = '';
   if (entry.sourceUrl) {
     action = circle('copy-source', entry.id, 'copy', 'Copy source link');
+  } else if (entry.hasImage === false) {
+    title = 'No source link';
+    hint = 'Add a link to the source for this note.';
+    action = circle('attach-source', entry.id, 'link', 'Add source link');
   } else if (entry.automaticSource) {
     hint = sourceResolutionHint(entry);
     if (entry.sourceResolution === 'not_found' || entry.sourceResolution === 'unavailable') {

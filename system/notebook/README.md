@@ -30,7 +30,7 @@ Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏�
 
 Notebook 界面和 Agent 读写同一份本机收藏。先用 `taku_phone.notebook_recall` 或 `taku_phone.notebook_query` 取得条目的 `id`、`sourceUrl` 和 `sourceResolution`。来源状态分别为 `pending`（查找中）、`linked`（已有核实链接）、`not_found`（未核实到匹配）和 `unavailable`（查询服务暂不可用）。用户要求打开时，把原条目 ID 交给 `taku_phone.notebook_open`，`destination=source` 打开原帖，`destination=detail` 打开收藏。
 
-用 `taku_phone.notebook_save_note` 保存文字知识笔记。标题必填，可附摘要及来源链接，类型为 `knowledge`。只读会话禁止写入，其他会话都需要用户确认。新笔记保存在 `inbox`，可按返回的条目 ID 查询。文字笔记的 `hasImage` 为 `false`，没有图片或姿势参考。此时 `linked` 表示保存了提供的链接，内容真实性仍需核对。
+用 `taku_phone.notebook_save_note` 保存文字知识笔记。标题必填，可附摘要及来源链接，类型为 `knowledge`。只读会话禁止写入，其他会话都需要用户确认。新笔记保存在 `inbox`，可按返回的条目 ID 查询。文字笔记的 `hasImage` 为 `false`，没有图片或姿势参考。文字笔记的 `sourceResolution` 为空字符串。若提供了链接，请读取 `sourceUrl`。
 
 列表管理用 `notebook_lists`、`notebook_create_list` 和 `notebook_edit_list`。用 `notebook_edit` 修改标题、列表或追加用户备注，用 `notebook_batch` 批量移动或删除明确指定的条目。用户备注字段为 `description`，自动摘要为 `summary`。
 

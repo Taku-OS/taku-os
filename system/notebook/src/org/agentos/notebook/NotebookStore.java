@@ -180,7 +180,8 @@ public final class NotebookStore {
             this.sourcePackage = sourcePackage;
             this.sourceLabel = sourceLabel;
             this.sourceUrl = sourceUrl;
-            this.sourceResolution = sourceResolution;
+            // Older text notes recorded a screenshot lookup outcome without running a lookup.
+            this.sourceResolution = "knowledge".equals(kind) ? "" : sourceResolution;
             this.capturedAt = capturedAt;
             this.sha256 = sha256;
             this.mimeType = mimeType;
@@ -236,7 +237,7 @@ public final class NotebookStore {
             Entry entry = new Entry(id, note.title(), list.name, "", "Note",
                     note.sourceUrl().isEmpty() ? null : note.sourceUrl(), now, "", "text/plain", 0,
                     note.summary(), list.id, note.description(), now, true, true,
-                    note.sourceUrl().isEmpty() ? SOURCE_NOT_FOUND : SOURCE_LINKED, 0,
+                    "", 0,
                     ZoneId.systemDefault().getId(), false, "", note.kind());
             catalog.insertEntry(entry);
             notifyEntryChanges(List.of(id), true);
@@ -800,19 +801,7 @@ public final class NotebookStore {
     }
 
     static String verifiedWebUrl(String value) {
-        if (value == null || value.length() > 2048) return null;
-        try {
-            URI uri = new URI(value);
-            String scheme = uri.getScheme();
-            if (scheme != null && (scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))
-                    && uri.getHost() != null && uri.getRawUserInfo() == null) {
-                String ascii = uri.toASCIIString();
-                return ascii.length() <= 2048
-                        ? scheme.toLowerCase(Locale.ROOT) + ascii.substring(scheme.length()) : null;
-            }
-        } catch (URISyntaxException ignored) {
-        }
-        return null;
+        return NotebookSocialSource.verifiedWebUrl(value);
     }
 
     private static String label(String value, int limit, String fallback) {

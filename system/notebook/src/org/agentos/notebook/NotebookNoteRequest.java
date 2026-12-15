@@ -1,7 +1,7 @@
 package org.agentos.notebook;
 
-import java.net.URI;
 import java.util.Set;
+import org.agentos.ai.NotebookSocialSource;
 import org.json.JSONObject;
 
 /** Shared provider/store validation for image-free entries. No source text is executable. */
@@ -14,11 +14,8 @@ record NotebookNoteRequest(String title, String summary, String description, Str
         String kind = input.has("kind") ? text(input, "kind", 40, true) : "knowledge";
         if (!"knowledge".equals(kind)) throw invalid();
         if (!url.isEmpty()) {
-            try {
-                URI uri = new URI(url);
-                if (!Set.of("https", "http").contains(uri.getScheme()) || uri.getHost() == null
-                        || uri.getRawUserInfo() != null) throw invalid();
-            } catch (java.net.URISyntaxException e) { throw invalid(); }
+            url = NotebookSocialSource.verifiedWebUrl(url);
+            if (url == null) throw invalid();
         }
         return new NotebookNoteRequest(title, summary, "", url, "inbox", kind);
     }

@@ -16,9 +16,15 @@ assert(!html.includes('<img'), 'Text note must not request a fake image');
 assert(!html.includes('data-action="frame"'), 'Text note must not offer a captured frame');
 assert(html.includes('A source claim') && html.includes('Details'), 'Text remains visible');
 assert(html.includes('&lt;script&gt;') && !html.includes('<script>'), 'Source text is escaped');
+assert(html.includes('No source link') && html.includes('data-action="attach-source"'),
+  'Text note without a URL offers an accurate Add source link action');
+assert(!html.includes('Screen capture only') && !html.includes('No link was available from the source app.'),
+  'Text note does not use screenshot lookup wording');
 render(`entriesById.get('note').sourceUrl='https://example.com/source';`);
 assert(render('detail()').includes('data-action="open-source"'), 'Link notes retain source action');
 render(`entriesById.get('note').hasImage=true;`);
+render(`entriesById.get('note').sourceUrl='';`);
 html = render('detail()');
 assert(html.includes('<img') && html.includes('data-action="frame"'), 'Screenshot behavior retained');
-console.log('Notebook note UI: 6 assertions passed');
+assert(html.includes('Screen capture only'), 'Unlinked screenshot retains its source wording');
+console.log('Notebook note UI: 9 assertions passed');

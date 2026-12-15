@@ -3,6 +3,7 @@ package org.agentos.lab;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
+import org.agentos.ai.NotebookSocialSource;
 import org.json.*;
 
 /** Broker admission; NotebookStore remains the authoritative write and list validator. */
@@ -14,30 +15,30 @@ final class NotebookNoteTool {
                 .put("kind", new JSONObject().put("type", "string").put("enum",
                         new JSONArray(new String[]{"knowledge"})));
     }
-    static void validate(JSONObject args) throws Exception {
+    private static String validate(JSONObject args) throws IOException {
         try {
             UiCardRequest.validateSchema(args, UiCardRequest.object(schema(), new JSONArray().put("title")));
             if (args.getString("title").isBlank()) throw new IllegalArgumentException();
             for (var keys = args.keys(); keys.hasNext();) if (args.getString(keys.next()).indexOf(0) >= 0) throw new IllegalArgumentException();
-            if (!args.optString("sourceUrl").isEmpty()) {
-                URI uri = new URI(args.getString("sourceUrl"));
-                if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                        || uri.getHost() == null || uri.getRawUserInfo() != null) throw new IllegalArgumentException();
-            }
+            String input = args.optString("sourceUrl").strip();
+            if (input.isEmpty()) return input;
+            String url = NotebookSocialSource.verifiedWebUrl(input);
+            if (url == null) throw new IllegalArgumentException();
+            return url;
         } catch (Exception invalid) { throw new IOException("INVALID_NOTE_ARGUMENT"); }
     }
 
     /** Prepares the broker's private call snapshot and returns the fields the user will save. */
     static JSONArray prepareApproval(JSONObject note) throws Exception {
-        validate(note);
+        String url = validate(note);
         // NotebookNoteRequest strips surrounding whitespace before persisting each value.
-        for (String field : List.of("title", "summary", "sourceUrl")) {
+        for (String field : List.of("title", "summary")) {
             if (note.has(field)) note.put(field, note.getString(field).strip());
         }
+        if (note.has("sourceUrl")) note.put("sourceUrl", url);
         JSONArray details = new JSONArray().put("Title: " + note.getString("title"));
         String summary = note.optString("summary");
         if (!summary.isEmpty()) append(details, "Summary", summary);
-        String url = note.optString("sourceUrl");
         if (url.isEmpty()) {
             details.put("Source URL: No link");
         } else {

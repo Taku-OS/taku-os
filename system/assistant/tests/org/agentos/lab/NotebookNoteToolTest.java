@@ -27,6 +27,8 @@ public final class NotebookNoteToolTest {
         rejects(new JSONObject(note.toString()).put("kind", "place"), "full", true, "INVALID_NOTE_ARGUMENT");
         rejects(new JSONObject(note.toString()).put("sourceUrl", "file:///secret"), "full", true, "INVALID_NOTE_ARGUMENT");
         rejects(new JSONObject(note.toString()).put("sourceUrl", "https://user@example.org/"), "full", true, "INVALID_NOTE_ARGUMENT");
+        rejects(new JSONObject(note.toString()).put("sourceUrl", "https://example.org/" + "例".repeat(700)),
+                "full", true, "INVALID_NOTE_ARGUMENT");
         rejects(new JSONObject(note.toString()).put("title", " "), "full", true, "INVALID_NOTE_ARGUMENT");
         rejects(new JSONObject(note.toString()).put("summary", 12), "full", true, "INVALID_NOTE_ARGUMENT");
         String summary = "x".repeat(1899) + "📌" + "y".repeat(2099);
@@ -43,6 +45,12 @@ public final class NotebookNoteToolTest {
         }
         if (!"Source URL: No link".equals(NotebookNoteTool.prepareApproval(new JSONObject().put("title", "Lesson"))
                 .getString(1))) throw new AssertionError("The card distinguishes a missing link");
+        JSONObject normalized = new JSONObject().put("title", "Lesson").put("sourceUrl", "HTTPS://example.com/例");
+        JSONArray normalizedPreview = NotebookNoteTool.prepareApproval(normalized);
+        if (!"https://example.com/%E4%BE%8B".equals(normalized.getString("sourceUrl"))
+                || !normalized.getString("sourceUrl").equals(value(normalizedPreview, 2))) {
+            throw new AssertionError("The card and save use the same normalized link");
+        }
         System.out.println("NotebookNoteToolTest: approval gates, exact previews and URL checks passed");
     }
 

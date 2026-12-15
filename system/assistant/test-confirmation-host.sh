@@ -20,6 +20,7 @@ compile_jvm "$task_out/classes" "$task_json" \
  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
+ system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
  system/assistant/tests/org/agentos/lab/UiCardRequestTest.java \
  system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \

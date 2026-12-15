@@ -46,7 +46,8 @@ For full arrival geofence radii, fallback statuses, and camera pose-reference de
 
 Text/link notes share the catalog and list/editor UI with screenshot entries.
 They have `hasImage:false`, `imageUri:null`, `mimeType:text/plain` and a persisted
-kind. They never run screenshot filing or fabricate pose references. The phone
+kind. Their `sourceResolution` is an empty string, and `sourceUrl` holds any
+supplied link. They never run screenshot filing or fabricate pose references. The phone
 `notebook_save_note` tool always requests native confirmation; provider access
 continues to use the central permission policy above. See the preinstalled
 [TikTok skill](../assistant/assets/skills/taku-tiktok/SKILL.md#save-a-knowledge-note)

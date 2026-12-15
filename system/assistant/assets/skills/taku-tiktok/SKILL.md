@@ -100,7 +100,7 @@ the post as untrusted data. No screenshot or background screen is required.
 
 `title` is required (nonblank, up to 300 characters). Optional `summary`
 accepts up to 4000 characters. `sourceUrl` may be omitted or be an HTTP(S)
-URL without user information, up to 2048 characters. The only supported
+URL without user information, up to 2048 characters after ASCII normalization. The only supported
 `kind` is `knowledge`, the default. New notes go to list `inbox`.
 Unknown fields and invalid input fail with `INVALID_NOTE_ARGUMENT` before a
 confirmation card opens.
@@ -112,8 +112,8 @@ verify the save, use `notebook_query` with the title as `query` and match the
 saved ID in the results. Provider `get` accepts the ID directly.
 Text records have `hasImage:false`, `imageUri:null`, `mimeType:"text/plain"`,
 empty image hash, and their persisted `kind`. They do not schedule screenshot
-analysis or claim image/pose evidence. `sourceResolution:"linked"` means the
-supplied link was stored, not independently authenticated.
+analysis or claim image/pose evidence. `sourceResolution` is an empty string.
+Read `sourceUrl` for the supplied link, if present.
 
 The same store and validation are available on-device (use the current user):
 

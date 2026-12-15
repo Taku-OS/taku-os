@@ -14,10 +14,15 @@ public final class NotebookNoteRequestTest {
         NotebookNoteRequest plain = NotebookNoteRequest.parse(new JSONObject().put("title", "Only text"));
         if (!plain.sourceUrl().isEmpty() || !plain.kind().equals("knowledge") || !plain.listId().equals("inbox"))
             throw new AssertionError("default knowledge note");
-        int count = 2;
+        NotebookNoteRequest normalized = NotebookNoteRequest.parse(new JSONObject(source.toString())
+                .put("sourceUrl", "HTTPS://example.com/例"));
+        if (!normalized.sourceUrl().equals("https://example.com/%E4%BE%8B"))
+            throw new AssertionError("normalize the scheme and Unicode path for opening");
+        int count = 3;
         for (JSONObject invalid : new JSONObject[]{new JSONObject(), new JSONObject().put("title", " "),
                 new JSONObject().put("title", "x").put("sourceUrl", "file:///secret"),
                 new JSONObject().put("title", "x").put("sourceUrl", "https://user@example.com/"),
+                new JSONObject().put("title", "x").put("sourceUrl", "https://example.com/" + "例".repeat(700)),
                 new JSONObject().put("title", "x").put("summary", 5), new JSONObject().put("title", "x").put("image", "anything"),
                 new JSONObject().put("title", "x").put("kind", "place"), new JSONObject().put("title", "x").put("listId", "inbox"),
                 new JSONObject().put("title", "x").put("approved", true), new JSONObject().put("title", "x").put("description", "extra"),
