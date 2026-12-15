@@ -2266,6 +2266,7 @@ GUI state. Ordinary third-party apps receive `PERMISSION_DENIED` even with
 The denial occurs before parsing the request or clearing Binder identity.
 
 Home Assistant (`org.agentos.agent.home-assistant`) methods require UID 0/1000/2000 or platform-signature trust. Ordinary app scope grants do not authorize shared Home session reads or actions. Character confirmation requires the visible user action; its API returns `USER_CONFIRMATION_REQUIRED`.
+`assistant/live-wake` is the Hey Taku hand-off: only the platform-signed Taku Audio (`org.agentos.audio`) may call it, so every other caller, root and shell included, gets `PERMISSION_DENIED`. To start Live Talk yourself, use the Live Talk methods; to turn wake listening on or off, use Taku Audio's `configureWake` and `wakeControl` (taku-system-ai-settings skill).
 
 ## Taku Agent Vault (Zero-Disclosure Secret Use)
 
