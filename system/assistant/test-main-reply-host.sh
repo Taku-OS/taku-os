@@ -49,6 +49,14 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  org.agentos.lab.MainReplyHostTest "$task_contract"
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiCardRequestTest
 
+# Exercise the recorder with an isolated provider double and the production reply parser built above.
+chat_cp="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar"
+"$JDK/bin/javac" --release 17 -cp "$chat_cp" -d "$task_out/chat" \
+ system/assistant/broker/org/agentos/lab/ComposerInput.java \
+ system/assistant/broker/org/agentos/lab/TakuChatMemory.java \
+ system/assistant/tests/chat-memory/org/agentos/lab/TakuChatMemorySwitchTest.java
+"$JDK/bin/java" -cp "$task_out/chat:$chat_cp" org.agentos.lab.TakuChatMemorySwitchTest
+
 # Read the real generated contract through the production bounded APK asset reader.
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/catalog" \
  system/assistant/broker/org/agentos/lab/HarnessCatalog.java \

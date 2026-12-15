@@ -55,6 +55,7 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/VaultOpenAccess.java \
  system/assistant/src/org/agentos/assistant/AgentActionPolicy.java \
  system/assistant/tests/org/agentos/lab/AppPermissionPolicyTest.java \
  system/assistant/tests/org/agentos/lab/AgentInvokeScopeTest.java \
