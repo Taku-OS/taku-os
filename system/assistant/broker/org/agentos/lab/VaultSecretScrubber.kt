@@ -234,15 +234,25 @@ object VaultSecretScrubber {
         return reply
     }
 
-    /** Applies bounding-box redaction directly onto PNG/JPEG screenshot bytes for a BScreen display. */
+    /**
+     * Applies bounding-box redaction directly onto PNG/JPEG screenshot bytes for a BScreen display.
+     * A screen with masks never yields its frame unmasked: if the image cannot be decoded, drawn on or
+     * encoded again, this throws `VAULT_REDACTION_FAILED` and the caller sends no picture at all.
+     */
     @JvmStatic
+    @Throws(java.io.IOException::class)
     fun redactImage(displayId: Int, mime: String, imageBytes: ByteArray): ByteArray {
         val mask = displayMasks[displayId] ?: return imageBytes
         if (mask.rects.isEmpty() || imageBytes.isEmpty()) return imageBytes
-        return try {
-            val opts = BitmapFactory.Options().apply { inMutable = true }
-            val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts) ?: return imageBytes
-            val bmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true)
+        val failed = java.io.IOException("VAULT_REDACTION_FAILED")
+        val decoded = try {
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, BitmapFactory.Options().apply { inMutable = true })
+        } catch (error: Exception) {
+            throw failed.apply { initCause(error) }
+        } ?: throw failed
+        var bmp: Bitmap? = null
+        try {
+            bmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true) ?: throw failed
             val canvas = Canvas(bmp)
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#1B1B1B")
@@ -271,12 +281,15 @@ object VaultSecretScrubber {
             } else {
                 Bitmap.CompressFormat.PNG
             }
-            bmp.compress(format, 92, out)
-            bmp.recycle()
+            if (!bmp.compress(format, 92, out) || out.size() == 0) throw failed
+            return out.toByteArray()
+        } catch (error: java.io.IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw failed.apply { initCause(error) }
+        } finally {
+            bmp?.recycle()
             if (decoded !== bmp) decoded.recycle()
-            out.toByteArray()
-        } catch (_: Exception) {
-            imageBytes
         }
     }
 
