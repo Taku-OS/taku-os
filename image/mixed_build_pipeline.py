@@ -253,7 +253,8 @@ def pipeline(args):
             return {"boardContracts": board, "mergeCommand": mixed.merge_command(args, args.output / "merged.zip", pack),
                     "executed": False, "remainingGates": ["merge/sepolicy", "VINTF", "signing", "AVB", "OTA/fastboot"]}
         mixed.require(sys.platform.startswith("linux"), "merge requires Linux otatools")
-        for name in TOOLS:
+        tools = TOOLS + (("aapt2",) if args.signing_variant == "release" else ())
+        for name in tools:
             mixed.require(os.access(args.otatools / "bin" / name, os.X_OK), "missing matching otatool: " + name)
         # A sibling staging directory retains failed evidence. Output appears only after all gates pass.
         root = Path(tempfile.mkdtemp(prefix=".mixed-build-", dir=args.output.parent))
@@ -262,7 +263,7 @@ def pipeline(args):
                   "physicalDeviceVerified": False, "boardContracts": board,
                   "frameworkSha256": fcap["targetFilesSha256"], "vendorSha256": vcap["targetFilesSha256"],
                   "signingPlanSha256": contract.sha256(args.signing_plan), "commands": run.records,
-                  "toolSha256": {name: contract.sha256(args.otatools / "bin" / name) for name in TOOLS}}
+                  "toolSha256": {name: contract.sha256(args.otatools / "bin" / name) for name in tools}}
         try:
             merged_path, signed_path = root / "merged.zip", root / "target-files.zip"
             run.command(mixed.merge_command(args, merged_path, pack))

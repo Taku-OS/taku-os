@@ -40,7 +40,7 @@ public final class OutboundApprovalRequestsTest {
 
     public static void main(String[] arguments) throws Exception {
         JSONObject card = new JSONObject().put("key", REQUEST_ID).put("method", "phone/action/requestApproval")
-                .put("params", new JSONObject().put("threadId", THREAD).put("outboundPhoneApproval", true)
+                .put("params", new JSONObject().put("threadId", THREAD)
                         .put("reason", "Allow opening this web page to get a picture for the card? The address leaves the device.")
                         .put("approvalDetails", new JSONArray().put(PAGE).put(IMAGE)));
         List<String> decisions = new ArrayList<>();

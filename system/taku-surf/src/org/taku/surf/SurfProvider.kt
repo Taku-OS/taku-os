@@ -27,7 +27,7 @@ class SurfProvider : ContentProvider() {
         val context = requireNotNull(context)
         val uid = Binder.getCallingUid()
         return try {
-            authorize(context, uid, method)
+            val caller = authorize(context, uid, method)
             if (!context.getSystemService(UserManager::class.java).isUserUnlocked) {
                 surfFail("USER_LOCKED", "Unlock this Android user to access Surf")
             }
@@ -63,7 +63,7 @@ class SurfProvider : ContentProvider() {
                                     ?.natural("controlRevision"), args.takeIf { it.has("turnId") }?.string("turnId"), displayId)
                                 reply.ok(JSONObject().put("status", "revoked"))
                             }
-                            else -> browser.call(method, args, live = live, reply = reply)
+                            else -> browser.call(method, args, appUid = caller.appUid, live = live, reply = reply)
                         }
                     }
                 }
@@ -87,12 +87,11 @@ class SurfProvider : ContentProvider() {
         }
     }
 
-    private fun authorize(context: Context, uid: Int, method: String) {
-        if (method == "agent/execute" || method == "agent/revoke") {
-            if (uid != Process.ROOT_UID) surfFail("PERMISSION_DENIED", "Broker identity required")
-            return
-        }
-        if (uid == Process.ROOT_UID || uid == Process.SHELL_UID || uid == Process.SYSTEM_UID || uid == Process.myUid()) return
+    private fun authorize(context: Context, uid: Int, method: String): SurfCaller =
+        authorizeSurfCall(method, uid, { trusted(context, uid, method) }, { permissionCenterAllows(context, uid, it) })
+
+    private fun trusted(context: Context, uid: Int, method: String): Boolean {
+        if (uid == Process.ROOT_UID || uid == Process.SHELL_UID || uid == Process.SYSTEM_UID || uid == Process.myUid()) return true
         if (UserHandle.getUserHandleForUid(uid) != Process.myUserHandle()) surfFail("PERMISSION_DENIED", "Android user mismatch")
         val pm = context.packageManager
         val pkg = callingPackage
@@ -102,17 +101,10 @@ class SurfProvider : ContentProvider() {
             } catch (_: PackageManager.NameNotFoundException) {
                 -1
             }
-            if (homeUid == uid && pm.checkSignatures(uid, Process.myUid()) == PackageManager.SIGNATURE_MATCH) return
+            if (homeUid == uid && pm.checkSignatures(uid, Process.myUid()) == PackageManager.SIGNATURE_MATCH) return true
         }
-        if (pkg == ASSISTANT_PACKAGE && pm.checkSignatures(uid, Process.SYSTEM_UID) == PackageManager.SIGNATURE_MATCH) return
-        // Any other app is governed by the App Permission Center (default deny), like every Taku
-        // surface: reading what Surf offers needs taku.control; sessions, pages, scripts, settings
-        // changes and web app changes act on the user's browsing and need taku.root.
-        if (uid >= Process.FIRST_APPLICATION_UID && permissionCenterAllows(context, uid, scopeFor(method))) return
-        surfFail("PERMISSION_DENIED", "Caller is not authorized for Surf")
+        return pkg == ASSISTANT_PACKAGE && pm.checkSignatures(uid, Process.SYSTEM_UID) == PackageManager.SIGNATURE_MATCH
     }
-
-    private fun scopeFor(method: String): String = if (method in CONTROL_METHODS) "taku.control" else "taku.root"
 
     private fun permissionCenterAllows(context: Context, uid: Int, scope: String): Boolean = try {
         val raw = context.contentResolver.call(PERMISSION_CENTER, "check",
@@ -143,8 +135,5 @@ class SurfProvider : ContentProvider() {
         private const val HOME_PACKAGE = "org.agentos.agent"
         private const val ASSISTANT_PACKAGE = "org.agentos.assistant"
         private val PERMISSION_CENTER = Uri.parse("content://org.agentos.assistant.permissions")
-        /** Read-only methods that expose no browsing content. */
-        private val CONTROL_METHODS = setOf("capabilities", "settings/read", "webapps/list")
-        internal const val MAX_WIRE_CHARS = 384 * 1024
     }
 }
