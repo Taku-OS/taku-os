@@ -173,6 +173,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var sentUntrustedContext = false
     /** Worker only. */
     private val cuePolicy = LiveConnectCuePolicy()
+    /** A "Hey Taku" call's first words, or the one-time greeting (claimed at open, used at the first ready). */
+    private val opening = LiveOpening.of(request, SystemClock.elapsedRealtime())
     private val keyguard by lazy { context.getSystemService(android.app.KeyguardManager::class.java) }
     private val power by lazy { context.getSystemService(android.os.PowerManager::class.java) }
     /**
@@ -189,6 +191,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private val listener = object : LiveAudioIo.Listener {
         override fun emit(event: LiveAudioEvent) = this@MossLiveDriver.emit(event)
         override fun level(level: Float, frames: Int) = sink.level(level, frames)
+        override fun uploadBacklog() = socket?.queueSize() ?: 0L
         override fun upload(bytes: ByteArray, count: Int): Boolean {
             if(!connected) return false
             val sent = sendBinary(MossWireProtocol.encodeAudio(bytes, count))
@@ -319,6 +322,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             generation.incrementAndGet()
             credential?.close()
             socket?.close(1000, null); socket?.cancel(); socket = null
+            opening.discard()
             io?.let { restored = it.release() && restored; it.clear() }
             if(videoCreated) video.release()
             unwatchPrivacy()
@@ -735,7 +739,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     /** What runs while the provider is not ready, also while the worker waits for the credential: the dialing rhythm. */
     private fun connectingTurn() {
-        cue(cuePolicy.tick(SystemClock.elapsedRealtime()) { cueSink?.audible() == true })
+        // No dialing pulse while the wake microphone may still be recording the user's first words.
+        cue(cuePolicy.tick(SystemClock.elapsedRealtime()) { !opening.waitingForWake && cueSink?.audible() == true })
     }
 
     /**
@@ -759,6 +764,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // The track was prepared at 48 kHz while the network connected; only a 24 kHz answer rebuilds it.
         audio.reconfigureOutputRate(outputRate)
         val captureStart = SystemClock.elapsedRealtime()
+        // The first ready ends the wake capture right before this call's own microphone starts.
+        val first = opening.take()
         // A reconnect keeps the recorder running; what it buffered while the pulse played is dropped.
         if(audio.capturing) { if(cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
         else audio.startCapture()
@@ -810,6 +817,11 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         emitConnection("connected", tracker?.snapshot())
         cue(cuePolicy.connected())
+        when(first) {
+            is LiveOpening.Action.Preroll -> audio.preroll(first.pcm)
+            LiveOpening.Action.Greet -> send(LiveGreeting.moss())
+            LiveOpening.Action.None -> Unit
+        }
         Log.i("AudioLive", "provider=moss-live ready monotonicMs=${SystemClock.elapsedRealtime()} outputRate=$outputRate")
     }
 

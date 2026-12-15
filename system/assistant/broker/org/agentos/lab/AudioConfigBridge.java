@@ -162,6 +162,32 @@ final class AudioConfigBridge {
   current.put("liveTalk",liveTalk.put("allowLockedReads",allowLockedReads)).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
+ /**
+  * "Hey Taku": `wake: {enabled, allowWhenLocked}` in audio-settings.json, defaults off and allowed when
+  * locked. A saved value that is not a boolean reads as the restrictive one (off, not when locked): it can
+  * only come from a damaged file, and listening is a microphone switch. Pause and Stop are the audio
+  * engine's runtime state and never stored here.
+  */
+ static JSONObject wakeSettings(JSONObject audio)throws JSONException {
+  Object stored=audio.opt("wake");
+  JSONObject wake=stored instanceof JSONObject?(JSONObject)stored:null;
+  boolean damaged=stored!=null&&wake==null;
+  return new JSONObject()
+   .put("enabled",wake!=null&&Boolean.TRUE.equals(wake.opt("enabled")))
+   .put("allowWhenLocked",!damaged&&(wake==null||!wake.has("allowWhenLocked")||Boolean.TRUE.equals(wake.opt("allowWhenLocked"))));
+ }
+ /** Same root monitor as the other audio-settings.json writes; only a real change is saved and bumps the revision. */
+ private static synchronized void configureWake(JSONObject request)throws Exception {
+  JSONObject current;
+  try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
+  catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  JSONObject before=wakeSettings(current),after=new JSONObject(before.toString());
+  for(String field:WAKE_FIELDS)if(request.has(field))after.put(field,request.getBoolean(field));
+  if(after.getBoolean("enabled")==before.getBoolean("enabled")&&after.getBoolean("allowWhenLocked")==before.getBoolean("allowWhenLocked"))return;
+  current.put("wake",after).put("revision",current.getLong("revision")+1);
+  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
+ }
+ private static final Set<String> WAKE_FIELDS=Set.of("enabled","allowWhenLocked");
  private static synchronized void selectLiveProvider(String profileId)throws Exception {
   if(!LIVE_PROFILES.contains(profileId))
    throw new AudioConfigFailure("INVALID_ARGUMENT","Select an available Live Talk provider");
@@ -178,7 +204,7 @@ final class AudioConfigBridge {
   JSONObject fal=NativeBridge.byok.falSettings();
   return new JSONObject().put("enabled",c.optBoolean("enabled")).put("audioEnabled",c.optBoolean("audioEnabled",true))
    .put("textTranslationConfigured",!MagpieSettings.binding("org.agentos.audio","text").isBlank()).put("systemRevision",c.optLong("revision")).put("audioRevision",reading.getLong("revision")).put("reading",reading.getJSONObject("profiles")).put("dictation",dictation(reading)).put("apps",consumers(c.getJSONObject("apps")))
-   .put("fal",fal).put("live",liveSettings(reading,fal));
+   .put("fal",fal).put("live",liveSettings(reading,fal)).put("wake",wakeSettings(reading));
  }
  private static JSONObject settingsSnapshot(JSONObject fal)throws Exception {
   JSONObject config=SystemAi.config(),audio=audioSettings();
@@ -186,7 +212,7 @@ final class AudioConfigBridge {
   return new JSONObject().put("enabled",config.getBoolean("enabled")).put("audioEnabled",config.optBoolean("audioEnabled",true))
    .put("systemRevision",config.getLong("revision")).put("audioRevision",audio.getLong("revision"))
    .put("reading",audio.getJSONObject("profiles")).put("dictation",dictation(audio))
-   .put("fal",fal).put("live",liveSettings(audio,fal));
+   .put("fal",fal).put("live",liveSettings(audio,fal)).put("wake",wakeSettings(audio));
  }
  static JSONObject settings(JSONObject request)throws Exception {
   String action=settingsAction(request);
@@ -199,6 +225,7 @@ final class AudioConfigBridge {
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
     case "configureLiveTalk":configureLiveTalk(request.getBoolean("allowLockedReads"));break;
+    case "configureWake":configureWake(request);break;
     case "setAudioEnabled":SystemAi.control(new JSONObject().put("action","configure").put("patch",new JSONObject().put("audioEnabled",request.getBoolean("enabled"))));break;
     case "configureReading","resetReading":{
      JSONObject profile;
@@ -222,6 +249,8 @@ final class AudioConfigBridge {
    case "selectFalModel"->Set.of("op","action","model");
    case "selectLiveProvider"->Set.of("op","action","profileId");
    case "configureLiveTalk"->Set.of("op","action","allowLockedReads");
+   // At least one of the two fields; the exact list is enforced below.
+   case "configureWake"->wakeFields(request);
    case "setAudioEnabled"->Set.of("op","action","enabled");
    case "configureReading"->Set.of("op","action","language","voiceId","speed");
    case "resetReading"->Set.of("op","action","language");
@@ -233,13 +262,19 @@ final class AudioConfigBridge {
   for(Iterator<String> keys=request.keys();keys.hasNext();)if(!fields.contains(keys.next()))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(String field:fields){
    Object value=request.opt(field);
-   boolean valid=field.equals("enabled")||field.equals("allowLockedReads")?value instanceof Boolean
+   boolean valid=field.equals("enabled")||field.equals("allowLockedReads")||field.equals("allowWhenLocked")?value instanceof Boolean
     :field.equals("speed")?value instanceof Number&&Double.isFinite(((Number)value).doubleValue())
     :field.equals("fallbackProfileId")?value instanceof String||JSONObject.NULL.equals(value)
     :value instanceof String;
    if(!valid)throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameter type");
   }
   return action;
+ }
+ private static Set<String> wakeFields(JSONObject request)throws AudioConfigFailure {
+  Set<String> fields=new HashSet<>(Set.of("op","action"));
+  for(String field:WAKE_FIELDS)if(request.has(field))fields.add(field);
+  if(fields.size()==2)throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+  return fields;
  }
  /**
   * The engine authorizes callers by package. First-party app keys are not packages, so the

@@ -59,6 +59,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
         override fun level(level: Float, frames: Int) = sink.level(level, frames)
         override fun upload(bytes: ByteArray, count: Int) = send(JSONObject().put("type", "input_audio_buffer.append")
             .put("audio", Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP)))
+        override fun uploadBacklog() = socket?.queueSize() ?: 0L
         override fun localSpeechStarted() = beginSpeech(null)
         override fun localSpeechMayEnd() = !providerSpeech
         override fun speechChanged(active: Boolean) { if(!active) deliverTools() }
@@ -92,6 +93,8 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
     /** Silent context for this connection, added between responses so it never splits a turn from its reply. */
     private val pendingContext = ArrayDeque<String>()
     private val speaking get() = io.speaking
+    /** A "Hey Taku" call's first words, or the one-time greeting (claimed at open, used at the first ready). */
+    private val opening = LiveOpening.of(request, SystemClock.elapsedRealtime())
 
     override fun start(sink: AudioDriver.Sink) {
         this.sink = sink
@@ -173,6 +176,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
             credential?.close()
             socket?.cancel(); socket = null
             restored = io.release() && restored
+            opening.discard()
             work.clear(); io.clear(); calls.clear(); history.clear(); parkedInputs.clear(); waitingTools.clear(); pendingContext.clear()
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
@@ -379,12 +383,19 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
 
     private fun ready() {
         if(!captureAllowed()) return
+        // Ends the wake capture right before this call's own microphone starts, so the user's words continue across.
+        val first = opening.take()
         io.start()
         if(!captureAllowed()) return
         connected = true; connectDeadline = 0
         if(!announced) { announced = true; sink.ready() }
         sink.live(LiveAudioEvent.Mic(false))
         sink.live(io.duplex.event())
+        when(first) {
+            is LiveOpening.Action.Preroll -> io.preroll(first.pcm)
+            LiveOpening.Action.Greet -> if(send(LiveGreeting.grok())) responseRequested = true
+            LiveOpening.Action.None -> Unit
+        }
     }
 
     private fun providerId(value: JSONObject, key: String): String = value.optString(key).also {

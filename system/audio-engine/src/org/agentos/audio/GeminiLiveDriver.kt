@@ -57,6 +57,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         override fun upload(bytes: ByteArray, count: Int) = send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject()
             .put("mimeType", "audio/pcm;rate=16000")
             .put("data", Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP)))))
+        override fun uploadBacklog() = socket?.queueSize() ?: 0L
         override fun localSpeechStarted() {
             if(input?.final != false || input?.captureEnded == true) newInput()
             io.stopPlayback("interrupted", output)
@@ -90,6 +91,8 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     private val history = ArrayDeque<LiveHistoryTurn>(request.history)
     private var historyChars = request.history.sumOf { it.text.length }
     private val speaking get() = io.speaking
+    /** A "Hey Taku" call's first words, or the one-time greeting (claimed at open, used at the first ready). */
+    private val opening = LiveOpening.of(request, SystemClock.elapsedRealtime())
 
     override fun start(sink: AudioDriver.Sink) {
         this.sink = sink
@@ -174,6 +177,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             credential?.close()
             socket?.cancel(); socket = null
             restored = io.release() && restored
+            opening.discard()
             work.clear(); io.clear(); calls.clear(); history.clear()
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
@@ -321,12 +325,19 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                     val text = if(turn.role == CONTEXT_ROLE) MossWireProtocol.untrusted("task_progress", turn.text) else turn.text
                     put(JSONObject().put("role", if(turn.role == "model") "model" else "user").put("parts", JSONArray().put(JSONObject().put("text", text))))
                 } })))
+            // The first setup ends the wake capture right before this call's own microphone starts.
+            val first = opening.take()
             if(!io.active) io.start()
             if(!captureAllowed()) return
             connected = true; connectDeadline = 0
             io.resumeClock()
             if(!announced) { announced = true; sink.ready() }
             if(resuming) resuming = false else { sink.live(LiveAudioEvent.Mic(false)); sink.live(io.duplex.event()) }
+            when(first) {
+                is LiveOpening.Action.Preroll -> io.preroll(first.pcm)
+                LiveOpening.Action.Greet -> send(LiveGreeting.gemini())
+                LiveOpening.Action.None -> Unit
+            }
         }
         if(!connected || muted.get()) return
         val content = message.optJSONObject("serverContent")
