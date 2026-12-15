@@ -89,7 +89,7 @@ def public(request=None, *, method='settings', raw=None, code=None):
     assert result['wake']['state'] in {'off', 'listening', 'paused', 'stopped', 'blocked'}, result
     assert set(result['fal']) == {'configured', 'masked', 'model', 'models', 'realtimeAvailable', 'error'}, result
     assert result['fal']['realtimeAvailable'] is False
-    assert set(result['live']) == {'configured', 'profileId', 'gemini', 'moss'}, result
+    assert set(result['live']) == {'configured', 'profileId', 'gemini', 'moss', 'allowLockedReads'}, result
     assert set(result['live']['gemini']) == {'configured', 'masked', 'error'}, result
     assert set(result['live']['moss']) == {'configured', 'masked', 'error'}, result
     view = result['dictation'].get('assistant-entry')
