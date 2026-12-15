@@ -1,5 +1,12 @@
 TAKU_RELEASE_HARDENED ?= true
 
+# Compile knownSigner into the APK itself. The generated overlay lives outside
+# the sealed vendor/taku snapshot and must never become a runtime RRO.
+ifneq ($(wildcard taku-ime-overlay/vendor/taku/system/assistant/res/values/ime_replies.xml),)
+PRODUCT_PACKAGE_OVERLAYS += taku-ime-overlay
+PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += taku-ime-overlay
+endif
+
 $(call inherit-product, vendor/taku/image/product-branding.mk)
 TAKU_INCLUDE_GOOGLE_APPS ?= true
 ifeq ($(TAKU_INCLUDE_GOOGLE_APPS),true)
