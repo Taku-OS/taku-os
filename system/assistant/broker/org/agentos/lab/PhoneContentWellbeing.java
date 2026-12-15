@@ -20,7 +20,7 @@ final class PhoneContentWellbeing {
     static JSONObject gateway(JSONObject args) throws Exception {
         int user=PhoneAppCatalog.currentUser();
         Process process=new ProcessBuilder("/system/bin/content","call","--user",Integer.toString(user),"--uri",
-            "content://org.agentos.assistant.agent-gateway","--method","nativeContentWellbeing","--arg",args.toString()).redirectErrorStream(true).start();
+            "content://org.agentos.assistant.open-access","--method","nativeContentWellbeing","--arg",args.toString()).redirectErrorStream(true).start();
         FutureTask<String> read=new FutureTask<>(()->{
             byte[] bytes=process.getInputStream().readNBytes(200001);
             if(bytes.length>200000)throw new IOException("CONTENT_BUDGET_RESULT_TOO_LARGE");

@@ -50,22 +50,23 @@ continuously, pause the app or change Instagram settings.
 
 ### Shell access
 
-Trusted on-device Agent and ADB shell callers (Android UIDs 0, 1000 and 2000)
+Trusted on-device callers (Android UIDs 0, 1000 and 2000 or platform-signed components)
 use `nativeContentWellbeing`. The model tool and this command share the
 Assistant's stored limit. Run the command in the current Android user.
+Ordinary apps receive `PERMISSION_DENIED` even with a delegated scope.
 
 ```sh
 android_user="$(am get-current-user)"
 
-content call --user "$android_user" --uri content://org.agentos.assistant.agent-gateway \
+content call --user "$android_user" --uri content://org.agentos.assistant.open-access \
   --method nativeContentWellbeing \
   --arg '{"action":"evaluate","packageName":"com.instagram.android"}'
 
-content call --user "$android_user" --uri content://org.agentos.assistant.agent-gateway \
+content call --user "$android_user" --uri content://org.agentos.assistant.open-access \
   --method nativeContentWellbeing \
   --arg '{"action":"set_budget","packageName":"com.instagram.android","dailyLimitMinutes":30,"warnAtPercent":80,"permissionMode":"full","confirmed":true}'
 
-content call --user "$android_user" --uri content://org.agentos.assistant.agent-gateway \
+content call --user "$android_user" --uri content://org.agentos.assistant.open-access \
   --method nativeContentWellbeing \
   --arg '{"action":"clear_budget","packageName":"com.instagram.android","permissionMode":"full","confirmed":true}'
 ```
