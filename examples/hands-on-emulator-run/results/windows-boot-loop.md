@@ -12,4 +12,4 @@ java.lang.IllegalStateException: Signature|privileged permissions not in privile
 ```
 
 - Same with `-gpu host` and `-gpu swiftshader_indirect`.
-- Likely cause: the x86_64 build omits the audio-engine module, which carries the privapp allowlist (`system/audio-engine/permissions/org.agentos.assistant.audio.xml`).
+- Cause: the assistant's privapp allowlist (`system/assistant/privapp-permissions.xml`) lacked the permission until #200 (merged 2026-12-09, after this image). Not rerun on a build with the fix.

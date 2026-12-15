@@ -15,15 +15,15 @@ These are observations from one environment, not a compatibility statement. Late
 ## Which machine can run it (what I found)
 | Host | Result |
 |---|---|
-| Windows x86_64 emulator preview (`emulator-x86_64-202612030738`) | Boot-loops: `system_server` crashes on `MODIFY_AUDIO_ROUTING not in privileged permission allowlist` (tried `-gpu host` and `swiftshader_indirect`). See `results/windows-boot-loop.md` |
-| Apple Silicon Mac, ARM64 image v1.4.4 | Boot-loops: `SCHEDULE_EXACT_ALARM not in privileged permission allowlist` (upstream PR #158) |
+| Windows x86_64 emulator preview (`emulator-x86_64-202612030738`) | Boot-loops: `system_server` crashes on `MODIFY_AUDIO_ROUTING not in privileged permission allowlist` (tried `-gpu host` and `swiftshader_indirect`). Fixed on `main` by #200; not in a release as of 2026-12-15. See `results/windows-boot-loop.md` |
+| Apple Silicon Mac, ARM64 image v1.4.4 | Boot-loops: `SCHEDULE_EXACT_ALARM not in privileged permission allowlist` (fixed on `main` by #200; not in a release as of 2026-12-15) |
 | Apple Silicon Mac, ARM64 image v1.4.0 | Boots and works; all runs below |
 
 Also: the `start.py` shipped with v1.4.4 rejects that release's image (`VerifiedBootParams.textproto`); the script pins the fixed one from `main`.
 
 ## Reproduce
-1. Apple Silicon Mac (M1+): `bash scripts/mac-setup.sh --check`, then `TAKU_VERSION=1.4.0 bash scripts/mac-setup.sh`. It verifies every checksum, boots the image and runs Taku's own verify commands.
-2. On the device, connect a model (ChatGPT sign-in was used for these runs). Enter keys and logins only on the device.
+1. Apple Silicon Mac (M1+): `bash scripts/mac-setup.sh --check`, then `bash scripts/mac-setup.sh` (installs v1.4.0; `TAKU_VERSION=1.4.4` opts into the newer build). It verifies every checksum, boots the image and runs Taku's own verify commands.
+2. On the device, sign in with ChatGPT (as in the recorded runs) or connect another model. Enter keys and logins only on the device.
 3. Run the prompts in `prompts/` in order. Each file has the exact prompt, where I stepped in, and the result.
 
 ## Results at a glance

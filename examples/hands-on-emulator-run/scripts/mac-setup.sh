@@ -10,11 +10,9 @@
 set -euo pipefail
 
 # ---- pinned versions (checked 2026-12-10) -------------------------------------------
-TAKU_TAG="v1.4.4-20261202140001"
-IMG_URL="https://github.com/Taku-OS/taku-os/releases/download/${TAKU_TAG}/TakuOS-emulator-arm64-images.tar.gz"
-IMG_SHA256="af28a1908e9ea73ece6c32204e733dcf056129d36fd74aae2997b244af29100f"   # 1.92 GB
 # The tag's own start.py rejects the tag's image (VerifiedBootParams.textproto), so pin the fixed one from main.
 START_PY_URL="https://raw.githubusercontent.com/Taku-OS/taku-os/a53742f8b624f72a8a830ed13bbbf2215771a0c3/image/emulator/start.py"
+START_PY_SHA256="74143bbd501d5f8f431e1c3ea29ebb35c9675284b582932d887763cb06a24335"
 EMU_URL="https://dl.google.com/android/repository/emulator-darwin_aarch64-17110731.zip"
 EMU_SHA1="3021ce634bac69d983560e1df57e0dc931d4c275"                               # emulator 37.4.3
 PT_URL="https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.zip"
@@ -23,20 +21,25 @@ PT_SHA1="d3a7b6bec229a1f6d4a820ca5b22eefbafdeb08f"                              
 WORK="$HOME/taku"
 SDK="$HOME/Library/Android/sdk"
 AVD_HOME="$HOME/.taku-avd"
-AVD_NAME="TakuOS_144"
-IMG_FILE="TakuOS-emulator-arm64-images.tar.gz"
-IMG_DIR_NAME="taku-emu"
 
-# v1.4.4 boot-loops (SCHEDULE_EXACT_ALARM missing from the allowlist, upstream PR #158).
-# Run  TAKU_VERSION=1.4.0 bash mac-setup.sh  to use the previous release instead.
-if [ "${TAKU_VERSION:-1.4.4}" = "1.4.0" ]; then
-  TAKU_TAG="v1.4.0-20261118070714"
-  IMG_URL="https://github.com/Taku-OS/taku-os/releases/download/${TAKU_TAG}/TakuOS-emulator-arm64-images.tar.gz"
-  IMG_SHA256="1f086efaa4e658079ae83366af4cecb942a11b735964454b7a637caedbf3323d"
-  IMG_FILE="TakuOS-1.4.0-emulator-arm64-images.tar.gz"
-  IMG_DIR_NAME="taku-emu-140"
-  AVD_NAME="TakuOS_140"
-fi
+# Default is v1.4.0, the build these runs were verified on. v1.4.4 boot-loops
+# (fixed on main by #200, after that release): TAKU_VERSION=1.4.4 opts in.
+case "${TAKU_VERSION:-1.4.0}" in
+  1.4.0)
+    TAKU_TAG="v1.4.0-20261118070714"
+    IMG_SHA256="1f086efaa4e658079ae83366af4cecb942a11b735964454b7a637caedbf3323d"
+    IMG_FILE="TakuOS-1.4.0-emulator-arm64-images.tar.gz"
+    IMG_DIR_NAME="taku-emu-140"
+    AVD_NAME="TakuOS_140" ;;
+  1.4.4)
+    TAKU_TAG="v1.4.4-20261202140001"
+    IMG_SHA256="af28a1908e9ea73ece6c32204e733dcf056129d36fd74aae2997b244af29100f"
+    IMG_FILE="TakuOS-emulator-arm64-images.tar.gz"
+    IMG_DIR_NAME="taku-emu"
+    AVD_NAME="TakuOS_144" ;;
+  *) echo "Unknown TAKU_VERSION=$TAKU_VERSION (known: 1.4.0, 1.4.4)" >&2; exit 1 ;;
+esac
+IMG_URL="https://github.com/Taku-OS/taku-os/releases/download/${TAKU_TAG}/TakuOS-emulator-arm64-images.tar.gz"
 PORT=5580
 SERIAL="emulator-$PORT"
 LOG="$WORK/setup.log"
@@ -122,7 +125,7 @@ fi
 IMAGES_DIR=$(dirname "$(find "$WORK/$IMG_DIR_NAME" -maxdepth 3 -name images.json | head -1)")
 [ -f "$IMAGES_DIR/images.json" ] || die "images.json not found after extracting"
 ok "image unpacked at $IMAGES_DIR"
-curl -fsSL -o "$WORK/start.py" "$START_PY_URL"
+fetch "$START_PY_URL" "$WORK/start.py" 256 "$START_PY_SHA256"
 ok "start.py from main @ a53742f"
 
 [ "$MODE" = "--no-boot" ] && { say "Installed. Boot later with: bash $0"; exit 0; }
@@ -159,7 +162,7 @@ ok "Taku OS booted. Screenshot: $WORK/shots/first-boot.png"
 cat <<EOF
 
 Next:
-  1. On the emulator, open Taku and connect a model (OpenRouter key, typed by you on the device).
+  1. On the emulator, open Taku and sign in with ChatGPT (as in the recorded runs) or connect another model, on the device.
   2. Smoke test in Taku Home:
      Read this device's Android version and SELinux state, and report their actual values. Read only; do not change settings.
   adb:  $ADB -s $SERIAL ...
