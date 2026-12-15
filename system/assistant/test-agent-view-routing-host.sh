@@ -53,6 +53,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
+ system/assistant/broker/org/agentos/lab/SpotifyApproval.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \

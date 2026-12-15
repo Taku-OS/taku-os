@@ -23,7 +23,15 @@ final class PhoneNativeTools {
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
-    static Dispatch bindForDispatch(JSONObject call,boolean approved) { return () -> execute(call); }
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
+        return () -> {
+            JSONObject result = execute(call);
+            if (NativeBridge.matchesTool(call.optString("tool"), "spotify")) {
+                return SpotifyApproval.toolReply(new JSONObject().put("ok", result.getBoolean("success")), spotifyHandoff);
+            }
+            return result;
+        };
+    }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();

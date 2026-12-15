@@ -57,6 +57,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkspaceTextFiles.kt \
  system/assistant/broker/org/agentos/lab/SessionEvents.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
+ system/assistant/broker/org/agentos/lab/SpotifyApproval.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
@@ -132,6 +133,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkspaceTextFiles.kt \
  system/assistant/broker/org/agentos/lab/SessionEvents.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
+ system/assistant/broker/org/agentos/lab/SpotifyApproval.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
@@ -160,3 +162,11 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 
 mkdir -p "$task_out/observed-action"
+
+# Reuse the compiled production broker with an isolated Android playback state double.
+mkdir -p "$task_out/spotify"
+spotify_cp="$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar"
+"$JDK/bin/javac" --release 17 -cp "$spotify_cp" -d "$task_out/spotify" \
+ system/assistant/tests/native-routing/android/media/session/PlaybackState.java \
+ system/assistant/tests/native-routing/org/agentos/lab/SpotifyPlaybackTest.java
+"$JDK/bin/java" -cp "$task_out/spotify:$spotify_cp" org.agentos.lab.SpotifyPlaybackTest | tee "$task_out/spotify-result.txt"
