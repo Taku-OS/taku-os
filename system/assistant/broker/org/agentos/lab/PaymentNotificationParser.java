@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 
 /** Untrusted hints, not an authoritative ledger. Never returns raw text or executable instructions. */
 final class PaymentNotificationParser {
-    private static final Pattern MONEY = Pattern.compile("(?<![\\w.,-])(?:USD\\s*|(?:US\\h*)?\\$)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})(?:\\.([0-9]{2}))?(?![0-9,]|\\.[0-9])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MONEY = Pattern.compile("(?<![\\w.,])(?:USD\\s*|(?:US\\h*)?\\$)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})(?:\\.([0-9]{2}))?(?![0-9,]|\\.[0-9])", Pattern.CASE_INSENSITIVE);
     private static final Pattern FOREIGN_SYMBOL = Pattern.compile("[\\p{Sc}&&[^$]]");
     private static final Pattern PREFIX = Pattern.compile("(?<![\\p{L}\\p{N}_])([A-Za-z]{1,3})\\h*\\z");
     private static final Pattern SUFFIX = Pattern.compile("\\A\\h*([A-Za-z]{3})(?![\\p{L}\\p{N}_])");
@@ -40,7 +40,9 @@ final class PaymentNotificationParser {
         Long amount = null;
         boolean ambiguous = FOREIGN_SYMBOL.matcher(text).find();
         while (matcher.find()) {
-            if (foreignCurrencyAdjacent(text, matcher.start(), matcher.end())) {
+            // A signed amount makes the message ambiguous even if it also contains an unsigned amount.
+            if (negativePrefix(text, matcher.start())
+                    || foreignCurrencyAdjacent(text, matcher.start(), matcher.end())) {
                 ambiguous = true;
                 continue;
             }
@@ -60,6 +62,17 @@ final class PaymentNotificationParser {
             if(incoming!=outgoing)direction=incoming?"inbound":"outbound";
         }
         return new Signal(kind, direction, amount, true, true, false);
+    }
+
+    private static boolean negativePrefix(String text, int start) {
+        while (start > 0) {
+            int prefix = text.codePointBefore(start);
+            if (prefix != '\t' && Character.getType(prefix) != Character.SPACE_SEPARATOR) {
+                return prefix == '(' || prefix == '\u2212' || Character.getType(prefix) == Character.DASH_PUNCTUATION;
+            }
+            start -= Character.charCount(prefix);
+        }
+        return false;
     }
 
     private static boolean foreignCurrencyAdjacent(String text, int start, int end) {

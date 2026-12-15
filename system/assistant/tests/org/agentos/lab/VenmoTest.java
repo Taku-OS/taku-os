@@ -64,6 +64,11 @@ public final class VenmoTest {
                 "Ana paid you $20.00 for the academy")) {
             check(PaymentNotificationParser.parse("chat", "", text).amountCents() == 2000L);
         }
+        for (String text : List.of("Ana paid you -$5.00", "Ana paid you \u2212$5.00",
+                "Ana paid you \u2013$5.00", "Ana paid you \u2014$5.00", "Ana paid you ($5.00)",
+                "Ana paid you \u2212 $5.00", "Ana paid you \u2212$5.00 and $2.00")) {
+            check(PaymentNotificationParser.parse("email", "", text).amountCents() == null);
+        }
         check(PaymentNotificationParser.parse("chat","","split $3.001").amountCents()==null);
         rejects(()->PaymentNotificationParser.parse("notification","evil.app","You paid $3.00"));
         rejects(()->PaymentNotificationParser.parse("chat","","x".repeat(16001)));

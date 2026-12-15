@@ -425,6 +425,32 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    private static void localPaymentDoesNotWaitForUi(CodexAppServer server) throws Exception {
+        String thread = "payment-thread", turn = "payment-turn";
+        int id = 9200, before = PhoneNativeTools.executions.get();
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        JSONObject split = new JSONObject().put("action", "calculate_split").put("subtotalCents", 101)
+                .put("participants", new JSONArray().put("A").put("B")).put("splitMode", "equal");
+        PhoneTextInput.AUTOMATION_LOCK.lock();
+        try {
+            NativeBridge.request(server, call(id, thread, turn, "taku_phone.payment_split", split));
+            awaitReply(server, id);
+            JSONObject reply = server.replies.get(id);
+            check(reply.getBoolean("success"), "Local payment calculation runs while UI automation is busy");
+            JSONObject result = new JSONObject(reply.getString("text"));
+            JSONArray shares = result.getJSONArray("shares");
+            check(result.getLong("totalCents") == 101 && shares.getJSONObject(0).getLong("cents") == 51
+                    && shares.getJSONObject(1).getLong("cents") == 50,
+                    "The result comes from the real local payment tool");
+        } finally {
+            PhoneTextInput.AUTOMATION_LOCK.unlock();
+            complete(thread, turn);
+            awaitCleanup();
+            PhoneNativeTools.executions.set(before);
+        }
+    }
+
     private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
         NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
@@ -1026,6 +1052,7 @@ public final class NativeBridgeRoutingTest {
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
             offDevicePermissions(server);
+            localPaymentDoesNotWaitForUi(server);
             redditPhonePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);

@@ -1036,7 +1036,8 @@ final class NativeBridge {
   boolean shortcutTool=matchesTool(tool,"run_shortcut");
   PhoneVault.PreparedFill preparedVault=vaultCalls.remove(params);
   boolean vaultTool=matchesTool(tool,"vault_fill");
-  boolean turnBound = publicDiscussion || surfTool || inspectTool || shortcutTool || vaultTool || PhoneNativeTools.observedAction(params);
+  boolean turnBound = publicDiscussion || surfTool || inspectTool || shortcutTool || vaultTool
+      || matchesTool(tool,"payment_split") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{

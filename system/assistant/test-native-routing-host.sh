@@ -14,6 +14,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
  system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
  system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
+ system/assistant/broker/org/agentos/lab/PhoneTextInput.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
@@ -78,6 +80,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
  system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
  system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
