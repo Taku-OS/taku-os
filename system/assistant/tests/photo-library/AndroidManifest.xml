@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.photos.tests">
+ <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+ <queries><provider android:authorities="org.agentos.assistant.photos"/></queries>
+ <application android:label="Photo permission test" android:debuggable="true" android:allowBackup="false">
+  <activity android:name=".PhotoLibraryCallerActivity" android:exported="true"/>
+ </application>
+</manifest>

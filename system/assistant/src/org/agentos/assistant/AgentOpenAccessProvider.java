@@ -78,12 +78,21 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
         }
-        String denied = AgentOpenAccessPolicy.denial(method,
-                AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL),
+        // Root, system, shell and platform-signed components; the same rule admits them here and in AssistantRequests.
+        boolean trusted = AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL);
+        String denied = AgentOpenAccessPolicy.denial(method, trusted,
                 scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
         if (denied != null) {
             out.putString("result", error(denied).toString());
             return out;
+        }
+        if (method.startsWith(VaultOpenAccess.PREFIX)) {
+            try {
+                return transport(out, VaultOpenAccess.call(ctx, method, arg), caller);
+            } catch (Exception failed) {
+                out.putString("result", error("VAULT_UNAVAILABLE").toString());
+                return out;
+            }
         }
         if (ShortcutCommands.isShortcutMethod(method)) return callShortcut(out, ctx, caller, method, arg);
         if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
@@ -94,7 +103,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
-                method.startsWith("connectors/") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.startsWith("connectors/") || method.startsWith("events/") ||
+                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -106,10 +116,24 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         // the Permission Center grants: a ChatGPT sign-in hands out its device code, a Jev key
         // replaces the user's own, and a Taku sign-in or sign-out changes whose Credits the device
         // spends, as Taku Audio refuses Fal key changes.
-        if (CREDENTIAL_METHODS.contains(method)
-                && !AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
+        if (CREDENTIAL_METHODS.contains(method) && !trusted) {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
+        }
+        JSONObject management = null;
+        if (method.equals("manageAssistant")) {
+            try {
+                management = AssistantManagement.parse(arg);
+            } catch (Exception invalid) {
+                out.putString("result", error("INVALID_ARGUMENT").toString());
+                return out;
+            }
+            String managementDenied = AgentOpenAccessPolicy.managementDenial(management.optString("operation"),
+                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL));
+            if (managementDenied != null) {
+                out.putString("result", error(managementDenied).toString());
+                return out;
+            }
         }
         long identity = Binder.clearCallingIdentity();
         JSONObject envelope;
@@ -229,8 +253,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 // A granted third-party app sees sign-in progress, not the one-time code or its page.
                 result = AssistantAccounts.command(context, method, input, extras, agent);
             }
-            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, agent);
-            else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, AssistantManagement.parse(arg), extras);
+            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
+            else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
                 String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");
                 result = TaskDetails.read(context.getFilesDir(), taskId);

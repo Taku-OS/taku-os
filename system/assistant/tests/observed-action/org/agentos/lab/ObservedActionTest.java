@@ -319,6 +319,91 @@ public final class ObservedActionTest {
         } finally { phaseHook = null; }
     }
 
+    /** Prepares a native vault_fill of one password field on the held App, as the bridge does. */
+    static PhoneVault.PreparedFill prepareVaultFill() throws Exception {
+        PhoneVaultProvider.calls.clear();
+        PhoneVaultProvider.handler = (method, args) -> {
+            if (method.equals("internal/prepareFill")) {
+                check(args.getString("allocationId").equals(DedicatedScreensOnDevice.shared().describe(thread).getString("allocationId")),
+                        "prepare binds the screen's allocation");
+                return new JSONObject().put("ok", true).put("result", new JSONObject().put("decision", "confirm")
+                        .put("targetOriginOrPkg", args.getString("originOrPkg")).put("label", "Bank").put("maskedHint", "me"));
+            }
+            if (method.equals("internal/authorizeFill"))
+                return new JSONObject().put("ok", true).put("result", new JSONObject().put("grantNonce", "vgrant_test"));
+            throw new AssertionError("unexpected Vault call " + method);
+        };
+        JSONObject args = new JSONObject().put("vaultId", "vlt_test").put("target", "native")
+                .put("mappings", new JSONArray().put(new JSONObject().put("field", "password").put("resourceId", "pw")));
+        return PhoneVault.prepareFill(call("vault_fill", args));
+    }
+
+    static String vaultCode(JSONObject result) {
+        check(!result.getBoolean("success"), "Vault fill refused: " + result);
+        return body(result).getString("code");
+    }
+
+    static void vaultNativeFill() throws Exception {
+        // Allowed: the Vault compares the grant with the lease as it is at fill time.
+        startTurn();
+        PhoneVault.PreparedFill prepared = prepareVaultFill();
+        JSONObject screen = DedicatedScreensOnDevice.shared().describe(thread);
+        List<JSONObject> resolved = new ArrayList<>();
+        PhoneVaultProvider.Handler approve = PhoneVaultProvider.handler;
+        PhoneVaultProvider.handler = (method, args) -> {
+            if (!method.equals("internal/resolveFill")) return approve.call(method, args);
+            resolved.add(args);
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("values", new JSONObject().put("password", "fixture-secret-1"))
+                    .put("secretFields", new JSONArray().put("password")));
+        };
+        int fills = PhoneVaultNativeFill.fills;
+        JSONObject done = PhoneVault.executeFill(prepared, true, false);
+        check(done.getBoolean("success") && PhoneVaultNativeFill.fills == fills + 1, "approved native fill typed once: " + done);
+        check(resolved.size() == 1 && resolved.get(0).getString("allocationId").equals(screen.getString("allocationId"))
+                && resolved.get(0).getLong("controlRevision") == screen.getLong("controlRevision")
+                && resolved.get(0).getString("originOrPkg").equals(DiningBookingInput.PACKAGE),
+                "resolveFill gets the live lease and foreground App");
+
+        // The user takes the screen over while the approval card is up.
+        startTurn();
+        prepared = prepareVaultFill();
+        JSONObject taken = DedicatedScreensOnDevice.shared().describe(thread);
+        DedicatedScreensOnDevice.shared().beginControl(thread, taken.getString("screenKey"), generation,
+                taken.getString("allocationId"), taken.getLong("controlRevision"), false);
+        String code = vaultCode(PhoneVault.executeFill(prepared, true, false));
+        check(code.equals("SCREEN_AGENT_PAUSED") || code.equals("ACTION_CONTROL_CHANGED"), "takeover refuses: " + code);
+        check(PhoneVaultNativeFill.fills == fills + 1, "nothing typed after a takeover");
+        check(!PhoneVaultProvider.calls.contains("internal/resolveFill"), "grant left unused after a takeover");
+
+        // The turn that was approved has ended; a later turn may not use its grant.
+        startTurn();
+        prepared = prepareVaultFill();
+        DedicatedScreensOnDevice.shared().nativeTurnStarted(thread, UUID.randomUUID().toString(), false);
+        code = vaultCode(PhoneVault.executeFill(prepared, true, false));
+        check(code.equals("ACTION_CONTROL_CHANGED") || code.equals("TURN_NOT_ACTIVE"), "ended turn refuses: " + code);
+        check(PhoneVaultNativeFill.fills == fills + 1 && !PhoneVaultProvider.calls.contains("internal/resolveFill"),
+                "nothing resolved or typed for an ended turn");
+
+        // Taken over while the Vault resolved the grant: the secret is never typed.
+        startTurn();
+        prepared = prepareVaultFill();
+        JSONObject racing = DedicatedScreensOnDevice.shared().describe(thread);
+        PhoneVaultProvider.Handler authorize = PhoneVaultProvider.handler;
+        PhoneVaultProvider.handler = (method, args) -> {
+            if (!method.equals("internal/resolveFill")) return authorize.call(method, args);
+            DedicatedScreensOnDevice.shared().beginControl(thread, racing.getString("screenKey"), generation,
+                    racing.getString("allocationId"), racing.getLong("controlRevision"), false);
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("values", new JSONObject().put("password", "fixture-secret-2"))
+                    .put("secretFields", new JSONArray().put("password")));
+        };
+        code = vaultCode(PhoneVault.executeFill(prepared, true, false));
+        check(code.equals("ACTION_CONTROL_CHANGED"), "takeover during resolve refuses: " + code);
+        check(PhoneVaultNativeFill.fills == fills + 1, "nothing typed after a takeover during resolve");
+        PhoneVaultProvider.handler = null;
+    }
+
     static void run() throws Exception {
         TaskBroker.TASKS = new File(TaskBroker.ROOT,"tasks");
         File task = new File(TaskBroker.TASKS,"1234567890123");
@@ -329,6 +414,7 @@ public final class ObservedActionTest {
         checkAction("type_text",new JSONObject().put("text",unicode));
         swipeDuringBridgeContention();
         swipeDuringTakeover();
+        vaultNativeFill();
         startTurn();
         NativeBridge.setPhonePermission(thread,"readOnly");
         inspectImage(PhoneNativeTools.execute(call("observe_background",new JSONObject().put("mode","compact"))),"image/jpeg");
@@ -371,6 +457,9 @@ final class TaskBroker {
             return new JSONObject().put("screenKey",args.get(2)).put("displayId",7)
                     .put("generation",ObservedActionTest.generation).toString();
         }
+        if (args.equals(List.of("/system/bin/dumpsys","activity","activities")))
+            return "Display #7 (activities from top to bottom):\n"
+                    + "  topResumedActivity=ActivityRecord{1 u0 " + DiningBookingInput.PACKAGE + "/.Main t42}\n";
         if (args.equals(List.of("/system/bin/input","-d","7","tap","100","200"))) {
             ObservedActionTest.injected();
             return "";
@@ -378,6 +467,30 @@ final class TaskBroker {
         throw new AssertionError("unexpected fixture command " + args);
     }
     static String read(File file) throws IOException { return Files.readString(file.toPath()); }
+}
+
+/** The Vault's provider transport: scripted per step, and every call is recorded. */
+final class PhoneVaultProvider {
+    interface Guard { void check() throws Exception; }
+    interface Handler { JSONObject call(String method, JSONObject args) throws Exception; }
+    static Handler handler;
+    static final List<String> calls = new ArrayList<>();
+    static JSONObject call(int user, String method, JSONObject args, Guard guard) throws Exception {
+        calls.add(method);
+        if (handler == null) throw new AssertionError("unexpected Vault call " + method);
+        return handler.call(method, args);
+    }
+}
+
+/** Counts native credential fills instead of typing with UiAutomation. */
+final class PhoneVaultNativeFill {
+    static int fills;
+    static JSONObject fill(int displayId, String expectedPackage, JSONArray entries) {
+        ObservedActionTest.check(displayId == 7 && expectedPackage.equals(DiningBookingInput.PACKAGE),
+                "native fill on the held App's screen");
+        fills++;
+        return new JSONObject().put("ok", true).put("filledFields", new JSONArray().put("password"));
+    }
 }
 
 /** Replaces only the Android gesture/socket endpoint; packets use the production host and broker codec. */

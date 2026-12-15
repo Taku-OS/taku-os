@@ -10,6 +10,13 @@ useDefault = true
 id = "generic-api-key"
 
 [[rules.allowlists]]
+description = "Vault emulator fixture: synthetic document ID after navigation, not a credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/vault/tests/verify-emulator\.py$''']
+regexes = ['''^doc3_navigated$''']
+
+[[rules.allowlists]]
 description = "Generated lock file entry: a repository source path mapped to its SHA-256 content digest"
 # The generic detector reads a source file named like a credential (BridgeAuth.kt,
 # AudioOpenAccessProvider.kt) as a key name and its content digest as the key, so each
