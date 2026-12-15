@@ -137,10 +137,9 @@ class IslandPublisherService : Service() {
       return
     }
     val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
-      live.input?.text, live.output?.text, live.task?.state, live.standby, live.video.source, live.video.active,
+      live.input?.text, live.output?.text, live.task?.state, live.video.source, live.video.active,
       live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode,
-      canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh",
-      wakeMode = live.wakeMode, wakeWord = live.wakeWord)
+      canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh")
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
     val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId

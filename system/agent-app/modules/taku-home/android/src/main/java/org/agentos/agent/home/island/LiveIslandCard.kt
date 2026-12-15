@@ -32,7 +32,6 @@ internal object LiveIslandCard {
     val input: String?,
     val output: String?,
     val task: String?,
-    val standby: String = "active",
     /** Shared video: `none` or `screen`; [videoMasked] means frames are withheld. */
     val videoSource: String = "none",
     val videoActive: Boolean = false,
@@ -49,9 +48,6 @@ internal object LiveIslandCard {
     val canOpen: Boolean,
     /** The system language is Chinese: the capsule, card and buttons are shown in Simplified Chinese. */
     val zh: Boolean = false,
-    /** In cold standby, what reconnects: `speech`, or (`keyword`, the default) saying [wakeWord]. */
-    val wakeMode: String? = null,
-    val wakeWord: String? = null,
   ) {
     /** The screen is being sent right now; the capsule must always say so (D1). */
     val sharing get() = !locked && videoActive && !videoMasked && videoSource != "none"
@@ -59,11 +55,11 @@ internal object LiveIslandCard {
      * The conversation is reconnecting: Live Talk's own retry (`connecting`, phase `reconnecting`) or a
      * reconnect inside the Audio Engine, which keeps the conversation `active` and reports it only as
      * [connectionPhase] — back-off, then the new connection's socket and handshake, until `connected`.
-     * The first connection of a session stays `connecting`; cold standby keeps its wake hint.
+     * The first connection of a session stays `connecting`.
      */
     val reconnecting get() = when (lifecycle) {
       "connecting" -> connectionPhase == "reconnecting"
-      "active" -> connectionPhase in ENGINE_RECONNECT_PHASES && standby != "cold_standby"
+      "active" -> connectionPhase in ENGINE_RECONNECT_PHASES
       else -> false
     }
   }
@@ -75,7 +71,6 @@ internal object LiveIslandCard {
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Disconnected" to "已断开"
     view.sharing -> "Sharing" to "共享中"
     view.muted -> "Muted" to "已静音"
-    view.standby != "active" -> "Standby" to "待机"
     view.playback == "speaking" -> "Speaking" to "说话中"
     view.speech -> "Listening" to "聆听中"
     else -> "Live" to "实时"
@@ -103,7 +98,7 @@ internal object LiveIslandCard {
       "PROVIDER_NOT_CONFIGURED" -> "Add a key for the selected Live provider in Taku Audio." to "请在 Taku Audio 中为所选的实时语音服务添加密钥。"
       "POLICY_DISABLED", "POLICY_REVOKED" -> "Voice AI is paused. Enable it in Taku Audio." to "语音 AI 已暂停。请在 Taku Audio 中开启。"
       "FOREGROUND_REQUIRED" -> "Android could not start the microphone. Open Taku Audio and retry." to "Android 无法启动麦克风。请打开 Taku Audio 后重试。"
-      "DEVICE_LOCKED" -> "Unlock the phone or enable Keep listening when locked in Taku Audio." to "请解锁手机，或在 Taku Audio 中开启锁屏时继续聆听。"
+      "DEVICE_LOCKED" -> "Unlock the phone, then open the conversation to reconnect." to "请解锁手机，然后打开对话重新连接。"
       else -> "Open the conversation to reconnect." to "打开对话以重新连接。"
     })
     view.videoMasked && view.videoReason == "FLAG_SECURE" -> view.text("Screen sharing is paused for protected content." to "当前内容受保护，屏幕共享已暂停。")
@@ -115,9 +110,6 @@ internal object LiveIslandCard {
     !view.output.isNullOrBlank() -> view.output
     view.task != null -> view.text("Task ${view.task}" to "任务 ${view.task}")
     view.muted -> view.text("Resume the microphone to keep talking." to "恢复麦克风即可继续对话。")
-    view.standby == "cold_standby" -> if (view.wakeMode == "speech") view.text("Standing by. Speak to reconnect." to "待机中。开口即可重新连接。")
-      else (view.wakeWord?.takeIf(String::isNotBlank) ?: "Hey Taku").let { word ->
-        view.text("Standing by. Say \"$word\" to reconnect." to "待机中。说「$word」即可重新连接。") }
     else -> view.text("Keep talking while you use other apps." to "使用其他应用时也能继续对话。")
   }
 

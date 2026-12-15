@@ -31,7 +31,6 @@ export function liveVideoStatus(video: LiveVideoState | null | undefined): {key:
   }
   if (phase === 'masked' || video.masked) {
     if (video.reason === 'FLAG_SECURE') return {key: 'liveVideoMaskedSecure', tone: 'warn'};
-    if (video.reason === 'STANDBY') return {key: 'liveVideoMaskedStandby', tone: 'normal'};
     return {key: 'liveVideoMasked', tone: 'normal'};
   }
   if (phase === 'error' || (video.source === 'none' && !!video.reason)) {
@@ -83,13 +82,10 @@ export function liveConnectionBanner(state: LiveTalkState | null | undefined): L
       case 'PERMISSION_DENIED': return {key: 'liveErrPermission', tone: 'error', action: 'audioSettings'};
       case 'AEC_UNAVAILABLE': return {key: 'liveErrAec', tone: 'error', action: null};
       case 'DEVICE_LOCKED': return {key: 'liveErrLocked', tone: 'warn', action: 'reconnect'};
-      case 'BATTERY_LOW': return {key: 'liveErrBattery', tone: 'warn', action: 'reconnect'};
-      case 'STANDBY_LIMIT': return {key: 'liveErrStandbyLimit', tone: 'warn', action: 'reconnect'};
       default: return {key: state.lifecycle === 'disconnected' ? 'liveDisconnected' : 'liveFailed', tone: 'error', action: 'reconnect'};
     }
   }
-  // Cold standby has closed the connection; the standby hint says how to reconnect, never "Connected".
-  if (state.lifecycle === 'active' && !state.muted && state.standbyState !== 'cold_standby') {
+  if (state.lifecycle === 'active' && !state.muted) {
     const conn = state.connection;
     // MOSS-Live reconnects inside the Audio Engine; the session stays active meanwhile, through the
     // new connection's handshake, and the last RTT is stale until it is connected again.
@@ -106,18 +102,6 @@ export function liveConnectionBanner(state: LiveTalkState | null | undefined): L
     }
   }
   return null;
-}
-
-/**
- * The standby hint under the waveform. Cold standby follows the Audio Engine's wake mode: with
- * `keyword` (the default) only the wake word reconnects, so the hint names it.
- */
-export function liveStandbyHint(state: LiveTalkState | null | undefined): {key: ChatTextKey; params?: Record<string, string>} | null {
-  if (!state || state.lifecycle === 'closed' || !state.standbyState || state.standbyState === 'active') return null;
-  if (state.standbyState === 'hot_standby') return {key: 'liveStandbyHot'};
-  return state.wakeMode === 'speech'
-    ? {key: 'liveStandbyColdSpeech'}
-    : {key: 'liveStandbyColdKeyword', params: {word: state.wakeWord || 'Hey Taku'}};
 }
 
 export function formatLiveTemplate(template: string, params?: Record<string, string | number>): string {

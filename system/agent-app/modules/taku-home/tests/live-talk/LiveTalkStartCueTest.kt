@@ -34,16 +34,12 @@ fun main() {
     talk.close()
     println("PASS start cue: a start is cued at once, before any engine IPC; open says startCue=false and passes the engine field check")
 
-    // A wake-word session was cued by the engine when the word was heard.
-    talk.begin(null, entry = "always_on_wake")
-    check(cues.size == 1) { "wake entry not cued twice: $cues" }
-    talk.close()
     // In-app entries are cued as well.
     talk.begin("thread-1")
     talk.close()
     talk.begin("thread-2", handoff = true, entry = "keep_talking")
     check(cues == listOf("chat", "chat", "keep_talking")) { "$cues" }
     talk.close()
-    println("PASS start cue: chat and keep-talking entries cued; a wake-word attach is not cued again")
+    println("PASS start cue: chat and keep-talking entries cued")
   } finally { scope.cancel() }
 }

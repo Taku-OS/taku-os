@@ -31,25 +31,12 @@ private fun open(talk: LiveTalk, provider: String = "moss-live"): AudioClient.Ca
 }
 
 /**
- * Host regression for LiveTalk's reconnect budget, video intent across reconnects, model standby
- * receipts and live-text replies (CON-373 review R1). Audio Engine IPC and Android are fakes.
+ * Host regression for LiveTalk's reconnect budget, video intent across reconnects and live-text
+ * replies (CON-373 review R1). Audio Engine IPC and Android are fakes.
  */
 fun main() {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val talk = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {})
-
-  // Always-on wake attaches a new conversation (no history, no video) to the engine's session, even locked.
-  org.agentos.agent.home.ScreenState.isUsable=false
-  talk.begin(null)
-  talk.refreshLock()
-  talk.connect(talk.snapshot!!.sessionId,attachTo="audio-3")
-  AudioClient.latest.listener.connected()
-  val wake=AudioClient.latest.calls.last { it.method=="audio.session.attach" }
-  check(wake.params.getString("sessionId")=="audio-3" && AudioClient.latest.calls.none { it.method=="audio.session.open" })
-  check(talk.snapshot!!.lockScreenMode && talk.snapshot!!.video.source=="none")
-  talk.close()
-  org.agentos.agent.home.ScreenState.isUsable=true
-  println("PASS keyword wake: fresh headless session attaches without history or video in locked mode")
 
   // CON-477: MOSS-Live reconnects inside the Audio Engine. Live Talk shows its `reconnecting` phase
   // while staying active, and an engine close (its retries used up) is final: no second retry layer.
@@ -110,90 +97,7 @@ fun main() {
   check(open(talk).params.optString("video") == "screen")
   println("PASS M3: none and screen choices are sent with the replacement audio.session.open")
 
-  // M1: the model's standby request carries its call; the engine answers it. A refusal is answered here.
-  live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "i1").put("text", "go to standby").put("final", true))
-  live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "sb-1").put("itemId", "i1").put("action", "standby")
-    .put("text", "").put("args", JSONObject().put("standbyMode", "hot").toString()))
-  val standby = AudioClient.latest.calls.last()
-  check(standby.method == "audio.live.standby" && standby.params.getString("callId") == "sb-1" && standby.params.getString("mode") == "hot")
-  check(AudioClient.latest.calls.none { it.method == "audio.live.tool" && it.params.optString("callId") == "sb-1" }) { "LiveTalk must not send a second receipt" }
-  respond(AudioClient.latest, standby.id, false, "REQUEST_CONFLICT")
-  val refusal = AudioClient.latest.calls.last()
-  check(refusal.method == "audio.live.tool" && refusal.params.getString("callId") == "sb-1" && refusal.params.getString("result").contains("failed"))
-  println("PASS M1: standby tool request carries callId, no LiveTalk receipt; an engine refusal is answered as failed")
-
-  // An Agent's live-standby has no tool call: an applied transition, an engine refusal and a refused cold
-  // standby (COLD_UNAVAILABLE) are each readable from the snapshot, and no tool receipt is sent.
-  val engineClient = AudioClient.latest
-  val toolsBefore = engineClient.calls.count { it.method == "audio.live.tool" }
-  talk.setStandby("hot")
-  val agentHot = engineClient.calls.last()
-  check(agentHot.method == "audio.live.standby" && !agentHot.params.has("callId") && talk.snapshot!!.standbyReason == null)
-  respond(engineClient, agentHot.id, true)
-  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == null) { "an accepted request is only queued" }
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "manual"))
-  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "manual")
-  check(talk.snapshot!!.json().getString("standbyReason") == "manual")
-  talk.setStandby("cold")
-  check(talk.snapshot!!.standbyReason == null) { "a new request clears the previous outcome" }
-  respond(engineClient, engineClient.calls.last().id, false, "REQUEST_CONFLICT")
-  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "REQUEST_CONFLICT") { talk.snapshot.toString() }
-  talk.setStandby("cold")
-  respond(engineClient, engineClient.calls.last().id, true)
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "COLD_UNAVAILABLE"))
-  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "COLD_UNAVAILABLE")
-  check(engineClient.calls.count { it.method == "audio.live.tool" } == toolsBefore) { "an Agent request is never answered as a tool call" }
-  println("PASS Agent standby: Agent live-standby applied / refused / COLD_UNAVAILABLE are readable as standbyState + standbyReason")
-
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "activity"))
-  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "activity")
-
-  // R5: requests that cannot apply fail at once; standbyReason is the latest observed outcome and
-  // survives the Mic(false) that follows a cold-standby wake.
-  fun agentStandby(mode: String): String? = runCatching { talk.setStandby(mode) }.exceptionOrNull()?.let { (it as AssistantException).code }
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet").put("wakeMode", "keyword").put("wakeWord", "Hey Taku"))
-  val sentBefore = engineClient.calls.count { it.method == "audio.live.standby" }
-  check(agentStandby("hot") == "WAKE_REQUIRED") { "cold->hot must ask for wake first" }
-  check(talk.snapshot!!.standby == "cold_standby" && talk.snapshot!!.standbyReason == "quiet")
-  check(engineClient.calls.count { it.method == "audio.live.standby" } == sentBefore) { "a refused request is not sent" }
-  check(agentStandby("cold") == null && talk.snapshot!!.standbyReason == null) { "cold->cold is queued; unchanged leaves no reason" }
-  respond(engineClient, engineClient.calls.last().id, true)
-  check(agentStandby("wake") == null)
-  respond(engineClient, engineClient.calls.last().id, true)
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "manual"))
-  live(engineClient, JSONObject().put("kind", "Mic").put("muted", false))
-  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "manual") { "cold wake reason lost on Mic(false): ${talk.snapshot}" }
-  // Hot standby across an engine reconnect: Mic(false) returns to active, the driver restates hot.
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "quiet"))
-  live(engineClient, JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
-  check(agentStandby("cold") == "LIVE_CONNECTING") { "cold while reconnecting must wait for the connection" }
-  check(agentStandby("hot") == null) { "hot while hot is the reached state, even reconnecting" }
-  respond(engineClient, engineClient.calls.last().id, true)
-  live(engineClient, JSONObject().put("kind", "Mic").put("muted", false))
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "reconnected"))
-  check(talk.snapshot!!.standby == "hot_standby" && talk.snapshot!!.standbyReason == "reconnected")
-  // Interleaving: an Agent request's refusal and a later automatic transition each replace the field.
-  check(agentStandby("cold") == null)
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "hot_standby").put("reason", "COLD_UNAVAILABLE"))
-  respond(engineClient, engineClient.calls.last().id, true)
-  check(talk.snapshot!!.standbyReason == "COLD_UNAVAILABLE")
-  live(engineClient, JSONObject().put("kind", "Standby").put("state", "active").put("reason", "speech"))
-  check(talk.snapshot!!.standby == "active" && talk.snapshot!!.standbyReason == "speech") { "the latest transition wins" }
-  println("PASS R5 Agent standby: cold->hot WAKE_REQUIRED, reconnecting LIVE_CONNECTING; reason survives cold wake, restated on hot reconnect, latest outcome wins")
-
-  // Providers without standby refuse it at once instead of reporting success for a request the engine drops.
-  val other = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {})
-  other.begin(null)
-  open(other, "gemini-live")
-  val geminiClient = AudioClient.latest
-  val unsupported = runCatching { other.setStandby("cold") }.exceptionOrNull() as? AssistantException
-  check(unsupported?.code == "UNSUPPORTED_PROFILE") { "got $unsupported" }
-  check(geminiClient.calls.none { it.method == "audio.live.standby" })
-  other.close()
-  AudioClient.latest = engineClient
-  println("PASS Agent standby: non-MOSS providers refuse live-standby with UNSUPPORTED_PROFILE and send nothing")
-
-  // m1: 12,000-character bound, the engine's actual reply, and cold standby's LIVE_CONNECTING.
+  // m1: 12,000-character bound, the engine's actual reply, and LIVE_CONNECTING while reconnecting.
   suspend fun attempt(text: String): String = try { talk.sendText(text); "ok" } catch (e: AssistantException) { e.code }
   fun sendAndReply(text: String, ok: Boolean, code: String? = null): String {
     var outcome = "pending"
@@ -215,12 +119,12 @@ fun main() {
   check(pending == "SESSION_CHANGED") { pending }
   println("PASS m1: 12,000 accepted / 12,001 and 16,000 refused; engine INVALID_PARAMS and LIVE_CONNECTING reach the caller; close fails pending text")
 
-  // Real-world delegation, live progress perception, vibrate+standby reporting, steer/confirm version sync, and empty-reply fallback.
+  // Real-world delegation, live progress perception, vibrate-mode reporting, steer/confirm version sync, and empty-reply fallback.
   val del = LiveTalkDelivery()
   val dScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val liveTalk = LiveTalk(Context(), dScope, del, {}, {})
   try {
-    // 1. Live AI owns delegated text (not overwritten by raw ASR) + live progress reaches context & status + vibrate+hot_standby announces completion.
+    // 1. Live AI owns delegated text (not overwritten by raw ASR) + live progress reaches context & status + vibrate mode announces completion.
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
     android.app.NotificationManager.currentFilter = android.app.NotificationManager.INTERRUPTION_FILTER_ALL
     org.agentos.agent.home.ScreenState.isUsable = true
@@ -260,19 +164,18 @@ fun main() {
       .put("text", "在小红书里搜索附近高评价精品咖啡店").put("args", "{}"))
     check(del.steered.last().third == "在小红书里搜索附近高评价精品咖啡店") { "steer text=${del.steered.last()}" }
 
-    // Enter hot_standby while phone is in VIBRATE mode, then complete with blank reply -> must STILL announce fallback completion!
-    live(AudioClient.latest, JSONObject().put("kind", "Standby").put("state", "hot_standby"))
+    // The phone is in VIBRATE mode; a blank reply must STILL announce the fallback completion.
     taskStatus = JSONObject().put("taskId", "t-1").put("turnId", "turn-1").put("state", "completed")
       .put("terminal", true).put("needsUser", false).put("reply", "")
     runBlocking { delay(1050) }
     val resultCall = AudioClient.latest.calls.lastOrNull { it.method == "audio.live.result" }
     check(resultCall != null && resultCall.params.getString("text").contains("completed", ignoreCase = true)) {
-      "vibrate+hot_standby+steer+empty-reply failed to announce: $resultCall"
+      "vibrate+steer+empty-reply failed to announce: $resultCall"
     }
     live(AudioClient.latest, JSONObject().put("kind", "TaskResult").put("offerId", resultCall.params.getString("offerId")).put("sent", true))
-    println("PASS LiveTalk delegation/progress/report: synthesized submit+steer text, live progress context+status, steer version sync, vibrate+hot_standby empty-reply announcement")
+    println("PASS LiveTalk delegation/progress/report: synthesized submit+steer text, live progress context+status, steer version sync, vibrate-mode empty-reply announcement")
 
-    // 2. Locked + cold_standby + DND suppresses unsolicited announcement until unlocked.
+    // 2. Locked (even in Do Not Disturb) the call goes on: only a notice without the result is spoken until unlocked.
     liveTalk.close()
     del.submitted.clear()
     del.onSubmit = { LiveReceipt("accepted", "t-2") }
@@ -287,15 +190,16 @@ fun main() {
     check(del.submitted.last().text == "打开小红书") { "blank tool text fallback failed: ${del.submitted.last().text}" }
     org.agentos.agent.home.ScreenState.isUsable = false
     android.app.NotificationManager.currentFilter = android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY
-    live(AudioClient.latest, JSONObject().put("kind", "Standby").put("state", "cold_standby"))
     runBlocking { delay(1050) }
-    check(AudioClient.latest.calls.none { it.method == "audio.live.result" }) { "locked cold_standby + DND must stay quiet" }
+    val notice = AudioClient.latest.calls.lastOrNull { it.method == "audio.live.result" }
+    check(notice != null && !notice.params.getString("text").contains("已打开小红书")) { "locked: a notice without the result: $notice" }
+    live(AudioClient.latest, JSONObject().put("kind", "TaskResult").put("offerId", notice.params.getString("offerId")).put("sent", true))
     // Unlocking announces the held result.
     org.agentos.agent.home.ScreenState.isUsable = true
     liveTalk.refreshLock()
     val afterUnlock = AudioClient.latest.calls.lastOrNull { it.method == "audio.live.result" }
     check(afterUnlock != null && afterUnlock.params.getString("text") == "已打开小红书") { "unlock did not announce held result: $afterUnlock" }
-    println("PASS LiveTalk quiet gate: locked cold_standby+DND stays quiet; unlock announces held result; blank tool text falls back to ASR")
+    println("PASS LiveTalk locked gate: locked+DND speaks only a notice; unlock announces held result; blank tool text falls back to ASR")
 
     // 3. Direct status query returns full terminal result (>200 chars) and prevents duplicate commentary announcement.
     liveTalk.close()
@@ -328,5 +232,5 @@ fun main() {
   }
 
   scope.cancel()
-  println("PASS LiveTalkTest: retry budget, video intent on reconnect, standby receipts, live-text replies, delegation, live progress, completion announcements")
+  println("PASS LiveTalkTest: retry budget, video intent on reconnect, live-text replies, delegation, live progress, completion announcements")
 }

@@ -85,7 +85,7 @@ fun main() = runBlocking {
   }
 
   // 2. A slow preload never holds the connection back; it reaches the model as silent context once
-  //    read, and again after a cold standby wake (a fresh provider session), locked or not.
+  //    read, and again after an engine reconnect (a fresh provider session), locked or not.
   HistoryFixture(preload = false).run {
     try {
       check(open.getJSONArray("history").length() == 0 && talk.snapshot!!.lifecycle == "active") { "open waited for the preload: $open" }
@@ -97,10 +97,10 @@ fun main() = runBlocking {
       allowLockedRead = true
       org.agentos.agent.home.ScreenState.isUsable = false
       talk.refreshLock()
-      historyEvent(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet"))
+      historyEvent(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
       ready()
-      check(contexts().count { it.startsWith("Earlier conversation") } == 2) { "cold wake did not restore the conversation: ${contexts()}" }
-      println("PASS cold standby wake while locked: the earlier conversation is restored again")
+      check(contexts().count { it.startsWith("Earlier conversation") } == 2) { "the reconnect did not restore the conversation: ${contexts()}" }
+      println("PASS engine reconnect while locked: the earlier conversation is restored again")
     } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
   }
 
@@ -139,9 +139,9 @@ fun main() = runBlocking {
       check(reply("st").getString("message").contains("Three quiet coffee shops")) { "${reply("st")}" }
       tool("st-all", "u3", "status")
       check(reply("st-all").getString("message").contains("Earlier reported tasks") && reply("st-all").getString("message").contains("t-1")) { "${reply("st-all")}" }
-      historyEvent(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet")); ready()
+      historyEvent(JSONObject().put("kind", "Connection").put("phase", "reconnecting")); ready()
       check(contexts().last().contains("t-1: completed") && contexts().last().contains("t-2: running")) { "${contexts()}" }
-      println("PASS completed tasks: status finds a reported task by id; a woken connection learns the task ids")
+      println("PASS completed tasks: status finds a reported task by id; a reconnected connection learns the task ids")
     } finally { close() }
   }
 

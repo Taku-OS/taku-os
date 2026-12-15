@@ -36,7 +36,7 @@ internal object LiveVoiceAnswer {
   fun lockedGate(locked: Boolean, action: String, videoSource: String? = null): String? = when {
     !locked -> null
     // The caller checks the separate privacy setting for status and history.
-    action in setOf("status", "history", "stop", "mute", "standby") -> null
+    action in setOf("status", "history", "stop", "mute") -> null
     action == "video" && videoSource == "none" -> null
     else -> "UNLOCK_REQUIRED"
   }

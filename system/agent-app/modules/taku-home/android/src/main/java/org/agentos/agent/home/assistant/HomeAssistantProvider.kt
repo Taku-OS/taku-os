@@ -31,12 +31,7 @@ class HomeAssistantProvider : ContentProvider() {
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
     // The Home session, drafts and character reference are global, not caller-owned.
-    // Fail closed when the provider is not attached; the wake attach is accepted only
-    // from the platform-signed Audio Engine, never via a grant.
-    val allowed = appCtx != null && if (method == "assistant/live-attach") callingPackage == "org.agentos.audio" &&
-      appCtx.packageManager.getPackagesForUid(callerUid)?.contains("org.agentos.audio") == true &&
-      appCtx.packageManager.checkSignatures("android", "org.agentos.audio") == android.content.pm.PackageManager.SIGNATURE_MATCH
-    else allowsHomeAssistantCall(method,
+    val allowed = appCtx != null && allowsHomeAssistantCall(method,
       systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
       permitted = { TakuCallerAccess.isTrusted(appCtx, callerUid) },
     )
@@ -124,13 +119,11 @@ class HomeAssistantProvider : ContentProvider() {
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
           "assistant/voice-continue" -> session.keepTalking()
-          "assistant/live-attach" -> session.attachLiveTalk(p.requiredString("sessionId"))
           "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty())
           "assistant/live-stop" -> session.stopLiveTalk(p.optionalString("threadId"), p.optionalString("sessionId"))
           "assistant/live-toggle-mic" -> session.toggleLiveMic(p.optionalString("threadId"))
           "assistant/live-set-video" -> session.setLiveVideo(p.requiredString("sessionId"), p.requiredString("source"))
           "assistant/live-get" -> Unit
-          "assistant/live-standby" -> session.setLiveStandby(p.requiredString("sessionId"), p.requiredString("mode"))
           "assistant/live-set-mic" -> session.setLiveMic(p.requiredString("sessionId"), p.opt("muted") as? Boolean
             ?: throw AssistantException("INVALID_ARGUMENT", "muted must be a boolean"))
           "assistant/open" -> {

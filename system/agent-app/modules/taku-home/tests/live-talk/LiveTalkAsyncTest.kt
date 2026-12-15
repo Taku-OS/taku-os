@@ -245,18 +245,6 @@ fun main() = runBlocking {
     println("PASS CON518-M2: a revision of a finished task is refused; a different task_id is a separate task")
   } finally { finished.close() }
 
-  // Cold standby closed the connection: the call is gone; the outcome is announced the ordinary way.
-  val cold = AsyncFixture()
-  try {
-    cold.asyncSubmit("a")
-    event(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet"))
-    event(JSONObject().put("kind", "Standby").put("state", "active").put("reason", "task_event"))
-    cold.states["t-1"] = status("t-1", "completed")
-    cold.talk.step("observe")
-    check(replies("async-a").isEmpty() && results().size == 1) { "a call closed by cold standby was answered" }
-    println("PASS CON-518: cold standby ends the async call; the outcome is announced")
-  } finally { cold.close() }
-
   // R9-m2: provider calls belong to the connection they arrived on. When the engine retires it (its own
   // reconnect) while the Agent is still taking a request, the Agent work goes on, but nothing is sent to
   // the dead call and it is never bound as an async call again; the outcome is announced the ordinary way.
@@ -379,31 +367,8 @@ fun main() = runBlocking {
     println("PASS R9-m2: a video call still settling when the engine reconnects is not answered on the new connection (control answered)")
   } finally { video.close() }
 
-  // Standby: a refusal arriving after the call's connection was retired answers nothing.
-  val standby = AsyncFixture()
-  try {
-    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
-    fun standbyCall(call: String, item: String): String {
-      input(item, "Go to standby")
-      tool(call, item, "standby", "", JSONObject().put("standbyMode", "hot"))
-      return AudioClient.latest.calls.last { it.method == "audio.live.standby" }.also { check(it.params.getString("callId") == call) }.id
-    }
-    respond(standbyCall("sb-1", "s1"), ok = false, code = "LIVE_CONNECTING")
-    check(JSONObject(replies("sb-1").single().params.getString("result")).getString("code") == "LIVE_CONNECTING") { "control: refusal not answered" }
-    val id = standbyCall("sb-2", "s2")
-    standby.reconnect()
-    respond(id, ok = false, code = "LIVE_CONNECTING")
-    check(replies("sb-2").isEmpty()) { "a refusal for a retired standby call was answered" }
-    println("PASS R9-m2: a standby refusal for a call of a retired connection answers nothing (control answered)")
-  } finally { standby.close() }
-
   // R10-m1: a mute closes the provider connection and an unmute opens a new one; a full release and
   // reconnect replaces it too. Calls of the old connection end with it, exactly as for an engine reconnect.
-  fun standbyCall(call: String, item: String): String {
-    input(item, "Go to standby")
-    tool(call, item, "standby", "", JSONObject().put("standbyMode", "hot"))
-    return AudioClient.latest.calls.last { it.method == "audio.live.standby" }.also { check(it.params.getString("callId") == call) }.id
-  }
   val pausedVideo = AsyncFixture()
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))
@@ -424,17 +389,6 @@ fun main() = runBlocking {
     check(replies("video-2").size == 1) { "control: a video call after the resume was not answered" }
     println("PASS R10-m1: a video call still settling across a pause/resume is not answered on the new connection (control answered)")
   } finally { pausedVideo.close() }
-  val pausedStandby = AsyncFixture()
-  try {
-    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
-    val id = standbyCall("sb-1", "s1")
-    pausedStandby.pauseResume()
-    respond(id, ok = false, code = "LIVE_CONNECTING")
-    check(replies("sb-1").isEmpty()) { "a standby refusal for the call of a connection closed by the mute was answered" }
-    respond(standbyCall("sb-2", "s2"), ok = false, code = "LIVE_CONNECTING")
-    check(JSONObject(replies("sb-2").single().params.getString("result")).getString("code") == "LIVE_CONNECTING") { "control: refusal not answered" }
-    println("PASS R10-m1: a standby refusal for a call from before a pause/resume answers nothing (control answered)")
-  } finally { pausedStandby.close() }
   val rebuilt = AsyncFixture()
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))

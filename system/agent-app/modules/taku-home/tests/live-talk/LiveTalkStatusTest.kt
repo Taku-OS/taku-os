@@ -315,10 +315,11 @@ fun main() = runBlocking {
     println("PASS R3-M2: results cut by the status reply's overall limit (${ids.size - whole.size} of ${ids.size}) stay unreported and are announced")
   } finally { many.close() }
 
-  // R8-m2: the engine retires the provider connection (its own reconnect, or cold standby) after it accepted
+  // R8-m2: the engine retires the provider connection (its own reconnect) after it accepted
   // a status reply but before the provider confirmed it. The call died with the connection, so the held
   // result is released at once, not after the 10 s confirmation window, and announced exactly once.
-  for (retire in listOf("reconnect", "cold standby")) {
+  run {
+    val retire = "reconnect"
     val retired = StatusFixture()
     try {
       retired.submit("a"); retired.talk.step("observe")
@@ -329,15 +330,9 @@ fun main() = runBlocking {
       AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", reply.id).put("ok", true).put("result", JSONObject()).toString())
       retired.talk.step("observe")
       check(results().isEmpty()) { "$retire: announced while the reply was still unconfirmed" }
-      if (retire == "reconnect") {
-        event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
-        check(results().isEmpty()) { "$retire: announced into a connection being rebuilt" }
-        event(JSONObject().put("kind", "Connection").put("phase", "connected"))
-      } else {
-        event(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet"))
-        event(JSONObject().put("kind", "Standby").put("state", "active").put("reason", "manual"))
-        retired.talk.step("observe")
-      }
+      event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+      check(results().isEmpty()) { "$retire: announced into a connection being rebuilt" }
+      event(JSONObject().put("kind", "Connection").put("phase", "connected"))
       check(results().singleOrNull()?.params?.getString("text") == "Result held by a dead call") {
         "$retire: the released result was not announced right away: ${results().size}" }
       // A late confirmation of the dead call never counts, and nothing is announced twice.

@@ -18,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -411,7 +410,7 @@ class AssistantSession private constructor(private val context: Context, private
     clearCharacterInvocation()
     ChatVoiceSession.interrupt()
     // A connected Live Talk session keeps listening with the screen off or locked; the Audio Engine
-    // masks video, goes to standby and ends it when "Keep listening when locked" is off.
+    // masks shared video until the phone is unlocked.
     val keepLive = liveDetached()
     if (!keepLive) endLiveTalk()
     // voiceContinuous mirrors Live Talk; it only means a hold to cancel when Live Talk is not kept.
@@ -670,48 +669,6 @@ class AssistantSession private constructor(private val context: Context, private
     connectLiveTalk()
   }
 
-  /**
-   * The audio engine heard the wake word and already started Live Talk [engineSession] itself; this
-   * attaches a fresh conversation (no chat, no history) for captions and tool calls. Only the signed
-   * audio engine may call it; a repeated call for the same session is a no-op. The conversation
-   * thread is created while the engine connection attaches, so the capsule can open it once it
-   * exists (and once unlocked; the locked capsule never opens a chat).
-   */
-  private var wakeSession: String? = null
-  fun attachLiveTalk(engineSession: String) {
-    if (!engineSession.matches(Regex("audio-[0-9]{1,18}"))) throw AssistantException("INVALID_ARGUMENT", "Invalid session id")
-    if (live.attachedTo(engineSession)) return
-    if (live.snapshot?.let { it.open && it.lifecycle !in setOf("failed","disconnected") } == true || voice.state.value.listening)
-      throw AssistantException("VOICE_BUSY", "Voice is already active")
-    live.close()
-    revokeVoice(cancelCapture = false)
-    flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
-    live.begin(null, entry = "always_on_wake")
-    val current = live.snapshot ?: throw AssistantException("SESSION_CHANGED", "Wake session unavailable")
-    wakeSession=current.sessionId
-    live.refreshLock()
-    // No activity launch or video capture. The engine's own foreground service owns the microphone.
-    live.connect(current.sessionId, attachTo = engineSession)
-    createLiveThread(current.sessionId)
-    refreshLiveIsland()
-  }
-
-  /**
-   * Creates the fresh conversation of wake Live [sessionId] in the background. Requests made before
-   * it exists wait for it instead of creating a second one; if creating it fails the conversation keeps
-   * talking and the first request creates one.
-   */
-  private fun createLiveThread(sessionId: String) {
-    val started = android.os.SystemClock.elapsedRealtime()
-    val thread = scope.async { liveDelivery.createThread() }
-    live.awaitThread(sessionId, thread)
-    scope.launch {
-      val id = runCatching { thread.await() }.getOrNull() ?: return@launch
-      live.noteConnectStage(sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
-      live.bindThread(sessionId, id)
-    }
-  }
-
   fun stopLiveTalk(threadId: String? = null, sessionId: String? = null) {
     requireLiveSession(threadId, sessionId)
     endLiveTalk()
@@ -741,17 +698,6 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  /**
-   * `hot` or `cold` puts the open Live Talk session into that standby now; `wake` resumes the conversation.
-   * Returns once queued (MOSS-Live only, else `UNSUPPORTED_PROFILE`); the outcome is the snapshot's
-   * `standbyState` and `standbyReason`.
-   */
-  fun setLiveStandby(sessionId: String, mode: String) {
-    if (mode !in setOf("hot", "cold", "wake")) throw AssistantException("INVALID_ARGUMENT", "mode must be hot, cold or wake")
-    requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
-    live.setStandby(mode)
-  }
-
   /** Shares `screen` frames in the open Live Talk session, or stops with `none`. Unlocked devices only. */
   fun setLiveVideo(sessionId: String, source: String) {
     if (source !in LiveTalk.VIDEO_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be none or screen")
@@ -761,7 +707,7 @@ class AssistantSession private constructor(private val context: Context, private
     live.setVideo(source)
   }
 
-  /** Returns once Taku Audio accepted the text; a refusal (e.g. `LIVE_CONNECTING` while waking) is thrown. */
+  /** Returns once Taku Audio accepted the text; a refusal (e.g. `LIVE_CONNECTING` while reconnecting) is thrown. */
   suspend fun sendLiveText(sessionId: String, text: String) {
     requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
     live.sendText(text)
@@ -792,7 +738,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun refreshLiveIsland() {
     val current = live.snapshot
     liveIslandFlow.value = current != null && current.open && !live.handingOff &&
-      (current.generation > 0L || wakeSession == current.sessionId) &&
+      current.generation > 0L &&
       !chatVisible(current.threadId)
     org.agentos.agent.home.ui.assistant.WorkingGlowOverlay.get(context).request(this,
       liveIslandFlow.value && current?.lifecycle in setOf("connecting", "active") && !voiceDeviceUnavailable())
@@ -890,14 +836,14 @@ class AssistantSession private constructor(private val context: Context, private
   /**
    * A Live Talk session that has connected outside a handoff keeps running when its chat leaves
    * the screen or another conversation opens; the island's Live capsule hosts it until it is
-   * stopped. That includes an established conversation that is reconnecting automatically, and a
-   * wake session attaching to the engine. A chat session still making its first connection or
+   * stopped. That includes an established conversation that is reconnecting automatically. A chat
+   * session still making its first connection or
    * handing off needs its chat and ends instead.
    */
   private fun liveDetached(): Boolean {
     val current = live.snapshot ?: return false
     return current.open && !live.handingOff && current.generation > 0L &&
-      (current.lifecycle in DETACHABLE || current.lifecycle == "connecting" && (current.connection.phase == "reconnecting" || wakeSession == current.sessionId))
+      (current.lifecycle in DETACHABLE || current.lifecycle == "connecting" && current.connection.phase == "reconnecting")
   }
 
   private fun releaseLiveHost() { if (!liveDetached()) endLiveTalk() }

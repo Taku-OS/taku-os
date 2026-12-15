@@ -119,11 +119,10 @@ fun main() = runBlocking {
     println("PASS mute: receipt first, then the microphone pauses within the mute grace")
   } finally { paused.close() }
 
-  // A model pause belongs to the connection it arrived on: a pause/resume, cold standby or engine
-  // reconnect within the grace retires that connection, and the late pause must not override it.
+  // A model pause belongs to the connection it arrived on: a pause/resume or engine reconnect
+  // within the grace retires that connection, and the late pause must not override it.
   val overtaken = listOf<Pair<String, (StopFixture) -> Unit>>(
     "user pause and resume" to { f -> f.talk.setMuted(true); f.talk.setMuted(false); event(JSONObject().put("kind", "Mic").put("muted", false)) },
-    "cold standby" to { _ -> event(JSONObject().put("kind", "Standby").put("state", "cold_standby").put("reason", "quiet")) },
     "engine reconnect" to { _ ->
       event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
       event(JSONObject().put("kind", "Connection").put("phase", "connected"))
@@ -140,7 +139,7 @@ fun main() = runBlocking {
       check(!f.talk.snapshot!!.muted && f.talk.snapshot!!.open) { "$name: a late model pause overrode the newer state: ${f.talk.snapshot}" }
     } finally { f.close() }
   }
-  println("PASS mute: a pause/resume, cold standby or engine reconnect within the grace drops the old model pause")
+  println("PASS mute: a pause/resume or engine reconnect within the grace drops the old model pause")
 
   // Without an owner, the model's stop is LiveTalk's own close.
   val ownerless = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

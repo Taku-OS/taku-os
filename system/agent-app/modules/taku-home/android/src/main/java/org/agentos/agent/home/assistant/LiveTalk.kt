@@ -82,24 +82,6 @@ internal data class LiveTalkSnapshot(
   val connection: LiveConnectionView = LiveConnectionView(),
   /** Every task this session tracks: the most recent ([task]) and older ones still running or unannounced. */
   val tasks: List<LiveTaskView> = emptyList(),
-  /** `active`, `hot_standby` or `cold_standby`, as reported by the Audio Engine. */
-  val standby: String = "active",
-  /**
-   * In cold standby, what reconnects it as the Audio Engine reports: `keyword` (say [wakeWord]) or
-   * `speech` (any speech); null outside cold standby.
-   */
-  val wakeMode: String? = null,
-  val wakeWord: String? = null,
-  /**
-   * The latest standby outcome observed in this session, not a receipt for one request: why [standby]
-   * last changed, as the Audio Engine reports it (lowercase, e.g. `manual`, `quiet`, `locked`, `speech`,
-   * `reconnected`), or the code of the latest refused standby request (uppercase, e.g. `COLD_UNAVAILABLE`,
-   * `WAKE_REQUIRED`, `LIVE_CONNECTING`), in which case [standby] did not change. A later automatic
-   * transition replaces it. It stays after a cold-standby wake reconnects; it is null at the start of a
-   * session or explicit reconnect, after a new Agent request until the engine reports its outcome, and
-   * after a request for the state already reached.
-   */
-  val standbyReason: String? = null,
   /** The phone is locked: phone actions and private details wait until it is unlocked. */
   val lockScreenMode: Boolean = false,
   /** `full-duplex`, or `turn-taking` when the device has no working echo cancellation. */
@@ -124,9 +106,7 @@ internal data class LiveTalkSnapshot(
     .put("levels", JSONArray(levels)).put("task", task?.json() ?: JSONObject.NULL).put("error", error ?: JSONObject.NULL)
     .put("lastError", lastError ?: JSONObject.NULL)
     .put("setup", setup ?: JSONObject.NULL).put("video", video.json()).put("connection", connection.json())
-    .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("standbyState", standby).put("lockScreenMode", lockScreenMode)
-    .put("wakeMode", wakeMode ?: JSONObject.NULL).put("wakeWord", wakeWord ?: JSONObject.NULL)
-    .put("standbyReason", standbyReason ?: JSONObject.NULL)
+    .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("lockScreenMode", lockScreenMode)
     .put("duplex", duplex).put("degradedReason", degradedReason ?: JSONObject.NULL)
 }
 
@@ -232,21 +212,17 @@ internal class LiveTalk(
   private class Session(threadId: String?, var handoff: Boolean) {
     var view = LiveTalkSnapshot(UUID.randomUUID().toString(), threadId)
     var timing = ConnectTiming("chat")
-    /** A wake conversation still being created; requests wait for it instead of creating another. */
-    var pendingThread: kotlinx.coroutines.Deferred<String>? = null
     var client: AudioClient? = null
     var engineId: String? = null
     var openId: String? = null
-    /** The engine session this conversation attached to after a wake word, instead of opening one. */
-    var attachTo: String? = null
     var openMuted = false
     var muteId: String? = null
     var engineSequence = 0L
     var connected = false
     /**
      * The provider connection that pending provider calls (`status`, `history`, async results) belong
-     * to. It changes whenever that connection is retired: a reconnect inside the Audio Engine or cold
-     * standby, neither of which changes [LiveTalkSnapshot.generation]. Session-level Agent work is not
+     * to. It changes whenever that connection is retired by a reconnect inside the Audio Engine, which
+     * does not change [LiveTalkSnapshot.generation]. Session-level Agent work is not
      * bound to it.
      */
     var link = 0L
@@ -268,10 +244,6 @@ internal class LiveTalk(
      * earlier connections are covered by [link], so this only holds the current connection's (bounded).
      */
     val endedCalls = LinkedHashSet<String>()
-    /** Model standby requests by IPC id, so a refused request still answers its tool call. */
-    val standbyCalls = HashMap<String, Pair<String, Long>>()
-    /** Agent (non-model) standby requests by IPC id, so a refusal is still readable as [LiveTalkSnapshot.standbyReason]. */
-    val standbyRequests = HashSet<String>()
     /** `status` replies awaiting the provider's confirmation, by IPC id and by tool call id (see [StatusOffer]). */
     val statusReplies = HashMap<String, StatusOffer>()
     val statusCalls = HashMap<String, StatusOffer>()
@@ -324,24 +296,24 @@ internal class LiveTalk(
   val handingOff get() = session?.handoff == true
 
   /**
-   * [entry] names what started this conversation for the connect breakdown: `chat`, `keep_talking` or
-   * `always_on_wake` (engine-internal `wake`, `reconnect` and `unmute` are set here).
+   * [entry] names what started this conversation for the connect breakdown: `chat` or `keep_talking`
+   * (`reconnect` and `engine_reconnect` are set here).
    */
   fun begin(threadId: String?, handoff: Boolean = false, entry: String = "chat") {
     val prior = session
     if (!handoff && prior != null && prior.view.open && prior.view.threadId == threadId) {
       if (prior.view.lifecycle !in setOf("disconnected", "failed")) return
       if (prior.handoff) return
-      cueStart(entry)
+      startCue(entry)
       prior.reconnectJob?.cancel(); prior.reconnectJob = null
       prior.reconnectAttempts = 0
       prior.reconnecting = false
       prior.timing = ConnectTiming(entry)
-      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null, standby = "active", wakeMode = null, wakeWord = null, standbyReason = null,
+      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null,
         connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
       return
     }
-    cueStart(entry)
+    startCue(entry)
     close()
     val next = Session(threadId, handoff)
     next.timing = ConnectTiming(entry)
@@ -350,29 +322,11 @@ internal class LiveTalk(
     preload(next)
   }
 
-  /** A wake-word entry was cued by the engine when the word was heard; every other entry is cued here. */
-  private fun cueStart(entry: String) { if (entry != "always_on_wake") startCue(entry) }
-
   fun bindHandoff(threadId: String) {
     val s = session?.takeIf { it.view.lifecycle == "connecting" && it.view.generation == 0L } ?: return
     check(s.view.threadId == null || s.view.threadId == threadId)
     update(s) { it.copy(threadId = threadId) }
     preload(s)
-  }
-
-  /**
-   * Binds the conversation a wake entry creates in parallel with its attached connection. Unlike
-   * [bindHandoff] it is valid after the connection started; it never replaces a conversation the
-   * session already has (a request that could not wait created one).
-   */
-  fun bindThread(sessionId: String, threadId: String) {
-    val s = session?.takeIf { it.view.sessionId == sessionId && it.view.open && it.view.threadId == null } ?: return
-    update(s) { it.copy(threadId = threadId) }
-  }
-
-  /** Requests of [sessionId] wait for [thread] rather than creating a second conversation. */
-  fun awaitThread(sessionId: String, thread: kotlinx.coroutines.Deferred<String>) {
-    session?.takeIf { it.view.sessionId == sessionId && it.view.open }?.pendingThread = thread
   }
 
   /** App-side connect stage (`createThreadMs`) for [sessionId]'s current attempt. */
@@ -386,16 +340,12 @@ internal class LiveTalk(
     s.handoffText = text?.takeIf(String::isNotBlank)
   }
 
-  /**
-   * Connects [sessionId] to the Audio Engine. With [attachTo] the engine already opened that Live
-   * Talk session itself on a wake word; this conversation attaches to it instead of opening one.
-   */
-  fun connect(sessionId: String, attachTo: String? = null) {
+  /** Connects [sessionId] to the Audio Engine. */
+  fun connect(sessionId: String) {
     val s = session?.takeIf { it.view.sessionId == sessionId && it.view.lifecycle == "connecting" && !it.handoff && it.client == null } ?: return
     s.reconnectJob?.cancel(); s.reconnectJob = null
-    s.attachTo = attachTo
     // A fresh locked entry never requests video, including if keyguard appeared before connect.
-    if (attachTo != null || locked() && s.view.generation == 0L) s.videoIntent = "none"
+    if (locked() && s.view.generation == 0L) s.videoIntent = "none"
     refreshLock()
     if (s.timing.finished) s.timing = ConnectTiming(if (s.reconnecting) "reconnect" else s.timing.entry)
     s.timing.connectAt = android.os.SystemClock.elapsedRealtime()
@@ -416,15 +366,13 @@ internal class LiveTalk(
         if (s.client !== client) return
         if (s.timing.boundAt == 0L) s.timing.boundAt = android.os.SystemClock.elapsedRealtime()
         // The conversation's earlier turns (when already read) come first, then what was said in this Live Talk.
-        s.preloadInOpen = attachTo == null && !privateReadsBlocked() && s.preloaded.isNotEmpty()
+        s.preloadInOpen = !privateReadsBlocked() && s.preloaded.isNotEmpty()
         val restored = LiveHistoryContext.bounded((if (s.preloadInOpen) s.preloaded else emptyList()) + s.history)
         val history = JSONArray(restored.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
         s.openMuted = s.view.muted
-        // The engine replies to an attach like an open, then replays what happened before it.
-        s.openId = if (attachTo != null) send(s, "audio.session.attach", JSONObject().put("sessionId", attachTo))
         // A replacement connection restores the conversation's video choice before any capture starts.
         // The start was cued when the entry was accepted (a reconnect is no new start): never again here.
-        else send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
+        s.openId = send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
           .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history).put("startCue", false)
           .apply { s.videoIntent?.let { put("video", it) } })
       }
@@ -455,8 +403,7 @@ internal class LiveTalk(
       // Promote AudioEngineService from our foreground process before binding so Android grants WIU microphone access.
       // Reconnect keeps the engine's existing foreground ownership. A failed best-effort
       // re-promotion must not prevent the normal bind/open path from rechecking admission.
-      // An attached wake session already runs under the engine's own foreground service.
-      if (attachTo == null && !client.promoteForeground() && generation == 1L) {
+      if (!client.promoteForeground() && generation == 1L) {
         disconnect(s, "FOREGROUND_REQUIRED")
         return
       }
@@ -551,11 +498,6 @@ internal class LiveTalk(
     dropSpare()
   }
 
-  /** Whether a live engine connection of the open conversation is (being) attached to [engineSession]. */
-  fun attachedTo(engineSession: String): Boolean = session?.let {
-    it.view.open && it.client != null && it.attachTo == engineSession && it.view.lifecycle !in setOf("failed", "disconnected", "closed")
-  } == true
-
   fun failHandoff(code: String) {
     session?.let { disconnect(it, code) }
   }
@@ -591,8 +533,6 @@ internal class LiveTalk(
     s.snapshots.clear()
     s.textReplies.values.forEach { it.complete("SESSION_CHANGED") }
     s.textReplies.clear()
-    s.standbyCalls.clear()
-    s.standbyRequests.clear()
     // The provider connection is released with the engine session: every call waiting on it ended.
     retireLink(s)
     s.connectedAt = 0L
@@ -605,8 +545,6 @@ internal class LiveTalk(
     runCatching { client?.close() }
     s.engineId = null
     s.openId = null
-    // The engine session id is process-local: after this connection is gone the same id may name a new session.
-    s.attachTo = null
     s.muteId = null
     s.afterInput = ""
     s.announcement = null
@@ -712,7 +650,7 @@ internal class LiveTalk(
         }
         s.muteId -> if (!ok) disconnect(s, code)
         s.handoffTextId -> {
-          // A waking engine answers LIVE_CONNECTING; the text is sent again once it reconnects.
+          // A reconnecting engine answers LIVE_CONNECTING; the text is sent again once it reconnects.
           if (!ok && code == "LIVE_CONNECTING") { s.handoffTextId = null; return }
           if (!ok) return disconnect(s, code)
           s.handoffText = null
@@ -725,13 +663,6 @@ internal class LiveTalk(
         in s.textReplies.keys -> s.textReplies.remove(id)?.complete(if (ok) null else code)
         // The engine only queued an accepted reply; the provider's ToolDelivered confirms it reached the model.
         in s.statusReplies.keys -> s.statusReplies.remove(id)?.let { offer -> if (!ok) releaseStatusOffer(s, offer) }
-        in s.standbyCalls.keys -> s.standbyCalls.remove(id)?.let { (call, link) ->
-          // The engine answers an accepted request's tool call itself; a refused one is answered here,
-          // unless the connection the call came from has been retired meanwhile.
-          if (!ok) toolReply(s, call, "failed", "Could not change standby ($code).", code, link = link)
-        }
-        // An Agent request has no tool call to answer; its refusal is kept where live-get reads it.
-        in s.standbyRequests -> { s.standbyRequests.remove(id); if (!ok) update(s) { it.copy(standbyReason = code) } }
         s.videoId -> {
           s.videoId = null
           // A refused video request leaves the voice session running; it only reports why.
@@ -765,7 +696,7 @@ internal class LiveTalk(
   /**
    * Merges the engine's breakdown into the current attempt. `connected` finishes it as a success; a
    * `failed` breakdown waits for the session's close, which finishes it with the failure code. An
-   * engine-internal reconnect (cold standby wake) arrives with no app attempt and is recorded as `wake`.
+   * engine-internal reconnect arrives with no app attempt and is recorded as `engine_reconnect`.
    */
   private fun engineTiming(s: Session, phase: String, engine: JSONObject) {
     if (engine.optString("update") == "video") {
@@ -775,7 +706,7 @@ internal class LiveTalk(
       update(s) { it.copy(connection = it.connection.copy(timings = merged)) }
       return
     }
-    if (s.timing.finished) s.timing = ConnectTiming("wake", startedAt = null)
+    if (s.timing.finished) s.timing = ConnectTiming("engine_reconnect", startedAt = null)
     s.timing.stages.put("engine", engine)
     if (phase == "connected") finishTiming(s, engine, null)
   }
@@ -840,18 +771,6 @@ internal class LiveTalk(
       while (s.endedCalls.size > MAX_ENDED_CALLS) s.endedCalls.remove(s.endedCalls.first())
       (listOfNotNull(s.task) + s.background).forEach { if (it.asyncCall == call) it.asyncCall = null }
       s.statusCalls[call]?.let { releaseStatusOffer(s, it) } ?: maybeAnnounce(s)
-      return
-    }
-    if (kind == "Standby") {
-      val state = value.getString("state")
-      val cold = state == "cold_standby"
-      val mode = value.optString("wakeMode").takeIf { cold && it in setOf("keyword", "speech") }
-      val word = value.optString("wakeWord").takeIf { mode == "keyword" && it.isNotBlank() && it.length <= 64 }
-      // Cold standby closed the provider connection and every call waiting on it.
-      if (cold && s.view.standby != "cold_standby") retireLink(s)
-      // A refusal (COLD_UNAVAILABLE) repeats the unchanged state with its code as the reason.
-      val reason = value.optString("reason").takeIf { it.isNotBlank() && it.length <= 64 }
-      update(s) { it.copy(standby = state, wakeMode = mode, wakeWord = word, standbyReason = reason) }
       return
     }
     if (kind == "Connection") {
@@ -927,9 +846,7 @@ internal class LiveTalk(
           s.reconnectJob?.cancel(); s.reconnectJob = null
         }
         s.connecting?.cancel()
-        // A cold-standby wake already reported `active` with its reason; only a return from standby clears it.
-        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null, standby = "active", wakeMode = null, wakeWord = null,
-          standbyReason = if (it.standby == "active") it.standbyReason else null,
+        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null,
           connection = if (!muted) it.connection.copy(phase = "connected", attempt = 0, maxAttempts = 0)
             else it.connection.copy(phase = "idle", attempt = 0, maxAttempts = 0)) }
         if (!muted) {
@@ -1042,7 +959,6 @@ internal class LiveTalk(
     val action = if (revised != null && value.getString("action") == "submit" && !revised.terminal && revision > revised.revision) "steer" else value.getString("action")
     val requested = (args.opt("taskId") as? String)?.takeIf(String::isNotBlank)
     val videoSource = (args.opt("videoSource") as? String)?.takeIf(String::isNotBlank)
-    val standbyMode = (args.opt("standbyMode") as? String)?.takeIf(String::isNotBlank)
     val owned = if (action == "steer" && revised != null) revised else target(s, requested)
     val prior = s.command
     val textChecked = action in setOf("submit", "correct", "steer")
@@ -1071,10 +987,9 @@ internal class LiveTalk(
         else handleLiveStatusTool(s, call, found)
       }
       action == "video" -> handleLiveVideoTool(s, call, videoSource)
-      action == "standby" -> handleLiveStandbyTool(s, call, standbyMode)
       action == "mute" -> {
-        // The pause belongs to the connection the call arrived on: a pause/resume, reconnect or cold
-        // standby within the grace retires that link, so a late model pause never overrides a newer state.
+        // The pause belongs to the connection the call arrived on: a pause/resume or reconnect within
+        // the grace retires that link, so a late model pause never overrides a newer state.
         val link = s.link
         toolReply(s, call, "applied", "Microphone paused.")
         scope.launch { delay(MUTE_GRACE_MS); if (session === s && s.view.open && s.link == link) setMuted(true) }
@@ -1219,12 +1134,7 @@ internal class LiveTalk(
     // finished in its own conversation while an older one still runs in the session's.
     val parallel = command.action == "submit" && s.view.threadId != null &&
       (listOfNotNull(s.task) + s.background).any { !it.terminal && it.request.threadId == s.view.threadId }
-    // A wake entry creates its conversation in parallel with the connection: wait for it instead
-    // of creating a duplicate; if it failed, this request creates one.
-    val pending = if (thread == null && !parallel && s.view.threadId == null) s.pendingThread else null
-    val awaited = pending?.let { runCatching { it.await() }.getOrNull() }
-    if (pending != null && !current(s, command)) return
-    val id = thread ?: if (parallel) delivery.createThread() else s.view.threadId ?: awaited ?: delivery.createThread()
+    val id = thread ?: if (parallel) delivery.createThread() else s.view.threadId ?: delivery.createThread()
     if (!current(s, command)) return
     if (thread == null && !parallel && s.view.threadId == null) update(s) { it.copy(threadId = id) }
     if (s.view.speech || s.awaitingResponse) return
@@ -1386,9 +1296,8 @@ internal class LiveTalk(
 
   /**
    * Sends typed text to the active Live Talk provider (e.g. from Taku Agent or automated verification)
-   * and returns once the Audio Engine accepted it; a refusal is thrown with the engine's code. In cold
-   * standby the engine starts waking and refuses with `LIVE_CONNECTING`; the caller sends again once
-   * `standbyState` is `active`.
+   * and returns once the Audio Engine accepted it; a refusal is thrown with the engine's code. While
+   * the engine reconnects it refuses with `LIVE_CONNECTING`; the caller sends again once connected.
    */
   suspend fun sendText(text: String) {
     val trimmed = text.trim()
@@ -1405,7 +1314,7 @@ internal class LiveTalk(
     s.textReplies.remove(id)
     if (!waiter.isCompleted) throw AssistantException("TIMEOUT", "Taku Audio did not confirm the text; check liveTalk before sending it again")
     if (outcome != null) throw AssistantException(outcome, when (outcome) {
-      "LIVE_CONNECTING" -> "Live Talk is waking up or reconnecting; send the text again once standbyState is active"
+      "LIVE_CONNECTING" -> "Live Talk is reconnecting; send the text again once connection.phase is connected"
       "SESSION_CHANGED" -> "Live Talk ended before the text was delivered"
       else -> "Taku Audio refused the text ($outcome)"
     })
@@ -1452,27 +1361,11 @@ internal class LiveTalk(
     }
   }
 
-  /** Handles AI self-control `taku_agent(action="standby")` through the same authoritative `setStandby` path. */
-  private fun handleLiveStandbyTool(s: Session, callId: String, standbyMode: String?) {
-    if (standbyMode == null || standbyMode !in setOf("hot", "cold", "wake")) {
-      toolReply(s, callId, "notSent", "Specify standbyMode as hot, cold, or wake.")
-      return
-    }
-    // The engine answers this call itself, before the transition and with the state actually reached
-    // (or COLD_UNAVAILABLE), so the receipt can neither wake the standby it confirms nor arrive after
-    // cold standby closed the connection.
-    try {
-      setStandby(standbyMode, callId)
-    } catch (e: AssistantException) {
-      toolReply(s, callId, "failed", e.message ?: "Could not change standby mode.", e.code)
-    }
-  }
-
   /** Keeps MOSS-Live silently informed about actual screen visibility without prompting speech. */
   private fun noteVideo(s: Session, video: LiveVideoView) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby != "active") return
-    if (video.phase == "switching" || video.reason == "STANDBY" || video.reason == "RECONNECTING") return
+    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
+    if (video.phase == "switching" || video.reason == "RECONNECTING") return
     val key = "${video.source}:${video.active}:${video.masked}:${video.phase}:${video.reason.orEmpty()}"
     if (s.lastNotedVideo == key) return
     s.lastNotedVideo = key
@@ -1495,8 +1388,6 @@ internal class LiveTalk(
   private fun noteProgress(s: Session, task: Task) {
     val engine = s.engineId ?: return
     if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
-    // Cold standby is disconnected on purpose; progress is shared again after it wakes.
-    if (s.view.standby == "cold_standby") return
     // The engine is reconnecting by itself: nothing reaches the model now. The next poll after it is
     // connected again sends what changed meanwhile.
     if (s.view.connection.phase in ENGINE_RECONNECT_PHASES) return
@@ -1583,7 +1474,7 @@ internal class LiveTalk(
 
   private fun noteLock(s: Session) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS || s.view.standby == "cold_standby") return
+    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
     send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", if (s.view.lockScreenMode)
       "The phone is now locked. Conversation can continue. " +
         "Task status and history require the user's locked-read setting. " +
@@ -1617,14 +1508,14 @@ internal class LiveTalk(
   }
 
   /**
-   * On every ready connection (first connect, engine reconnect, cold standby wake): the preloaded
+   * On every ready connection (first connect, engine reconnect): the preloaded
    * turns this connection did not open with, and the tasks of this session, as silent context.
    * Every provider keeps what it was told in its own session; a fresh provider session gets it again
    * here. Only MOSS-Live has `status`/`history`, so only it hears the task list.
    */
   private fun restoreContext(s: Session) {
     val engine = s.engineId ?: return
-    if (session !== s || !s.view.open || !s.connected || s.view.muted || s.view.standby == "cold_standby") return
+    if (session !== s || !s.view.open || !s.connected || s.view.muted) return
     s.restoreDeferred = privateReadsBlocked()
     if (s.restoreDeferred) return
     val notes = ArrayList<String>()
@@ -1777,13 +1668,13 @@ internal class LiveTalk(
    * Answers [task]'s async call with its outcome [result] (the lock-screen notice while locked). MOSS-Live
    * speaks a tool result in full, unlike a commentary announcement, which it cuts at 2 s. The outcome
    * counts as reported only once the provider confirms the result; a refusal, no confirmation, or a call
-   * too old, from another connection or closed by cold standby falls back to the ordinary announcement.
+   * too old or from another connection falls back to the ordinary announcement.
    */
   private fun asyncReply(s: Session, task: Task, result: String, private: Boolean): Boolean {
     val call = task.asyncCall ?: return false
     // One answer per call: whatever happens next, this call is not tried again.
     task.asyncCall = null
-    if (s.view.generation != task.asyncGeneration || s.link != task.asyncLink || call in s.endedCalls || s.view.standby == "cold_standby" ||
+    if (s.view.generation != task.asyncGeneration || s.link != task.asyncLink || call in s.endedCalls ||
       android.os.SystemClock.elapsedRealtime() - task.asyncAt >= ASYNC_REPLY_MS) return false
     val key = task.outcomeKey
     val id = toolReply(s, call, task.state, result, link = task.asyncLink) ?: return false
@@ -1809,7 +1700,7 @@ internal class LiveTalk(
   }
 
   /**
-   * The provider connection is gone (an engine reconnect or cold standby): every call waiting on it
+   * The provider connection is gone (an engine reconnect): every call waiting on it
    * ended, so held `status`/async results are released at once instead of after [STATUS_CONFIRM_MS],
    * and replies still being prepared for it are not sent. Tasks and confirmed results are kept.
    */
@@ -2008,10 +1899,6 @@ internal class LiveTalk(
     // The session's own task first; then a background task's outcome, each announced once.
     val locked = locked()
     if (s.view.lockScreenMode != locked) update(s) { it.copy(lockScreenMode = locked) }
-    // Do Not Disturb or full silent mode only suppresses unsolicited wake-ups while locked in cold
-    // standby. An unlocked Live Talk conversation (including vibrate mode and hot standby) always
-    // speaks completion reports for tasks the user delegated.
-    if (s.view.standby == "cold_standby" && locked && quietMode()) return
     fun due(task: Task) = task.unreported && task.statusOfferKey != task.outcomeKey && (!locked || task.lockedNoticeKey != task.outcomeKey)
     // A background task is announced when it finishes or asks the user something; its ordinary steps stay silent context.
     val task = s.task?.takeIf { due(it) }
@@ -2025,13 +1912,6 @@ internal class LiveTalk(
     s.announcement = Announcement(offerId, ipcId, task, task.outcomeKey, private = !locked)
   }
 
-  private fun quietMode(): Boolean {
-    val notifications = context.getSystemService(android.app.NotificationManager::class.java)
-    val audio = context.getSystemService(android.media.AudioManager::class.java)
-    return notifications?.currentInterruptionFilter.let { it != null && it != android.app.NotificationManager.INTERRUPTION_FILTER_ALL } ||
-      audio?.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT
-  }
-
   /** Locked or screen off, as the system reports it; the delegation gate and announcements follow it. */
   private fun locked(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)
 
@@ -2039,31 +1919,6 @@ internal class LiveTalk(
 
   private fun blockedReadReply(s: Session, callId: String) =
     toolReply(s, callId, "blocked", "Unlock the phone to read task status or conversation history.", "UNLOCK_REQUIRED")
-
-  /**
-   * `hot` or `cold` enters that standby now; `wake` returns to the conversation. [callId] is the model's
-   * tool call it answers. Returning only means the request was queued for the engine: the state actually
-   * reached is [LiveTalkSnapshot.standby], and a refusal arrives as [LiveTalkSnapshot.standbyReason].
-   * An Agent request that cannot apply as things stand fails at once: `hot` from cold standby needs
-   * `wake` first (`WAKE_REQUIRED`), and `hot`/`cold` wait for the connection (`LIVE_CONNECTING`).
-   */
-  fun setStandby(mode: String, callId: String? = null) {
-    require(mode in setOf("hot", "cold", "wake"))
-    val s = session ?: return
-    val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
-    if (s.view.provider !in STANDBY_PROVIDERS) throw AssistantException("UNSUPPORTED_PROFILE", "The selected Live Talk provider does not support standby")
-    if (s.view.muted) throw AssistantException("MIC_MUTED", "Resume the microphone first")
-    if (callId == null && mode != "wake") {
-      val reached = s.view.standby == if (mode == "hot") "hot_standby" else "cold_standby"
-      if (mode == "hot" && s.view.standby == "cold_standby") throw AssistantException("WAKE_REQUIRED", "Live Talk is in cold standby; wake it first")
-      if (!reached && s.view.standby != "cold_standby" && (!s.connected || s.view.connection.phase != "connected"))
-        throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
-    }
-    if (callId == null) update(s) { it.copy(standbyReason = null) }
-    val id = send(s, "audio.live.standby", JSONObject().put("sessionId", engine).put("mode", mode).apply { callId?.let { put("callId", it) } })
-      ?: throw AssistantException("ENGINE_UNAVAILABLE", "Taku Audio is unavailable")
-    if (callId != null) s.standbyCalls[id] = callId to s.link else s.standbyRequests.add(id)
-  }
 
   /** Answers [command]'s provider call, on the connection it came from only. */
   private fun commandReply(s: Session, command: Command, state: String, message: String, code: String? = null): String? =
@@ -2087,8 +1942,6 @@ internal class LiveTalk(
     val VIDEO_SOURCES = setOf("none", "screen")
     /** Providers whose engine driver accepts video and silent context. */
     private val VIDEO_PROVIDERS = setOf("moss-live")
-    /** Providers whose engine driver implements hot and cold standby. */
-    private val STANDBY_PROVIDERS = setOf("moss-live")
     /** Connection phases during which an engine-side reconnect is still in progress. */
     private val ENGINE_RECONNECT_PHASES = setOf("connecting", "handshaking", "reconnecting")
     /** Providers whose Audio Engine driver reconnects by itself; Live Talk only shows its state. */
