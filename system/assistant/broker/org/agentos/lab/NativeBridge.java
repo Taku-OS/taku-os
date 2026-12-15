@@ -675,6 +675,12 @@ final class NativeBridge {
    if(surf!=null)observation=!surf.request().action().write;
    if(matchesTool(tool,"payment_split"))observation=params.optJSONObject("arguments")!=null && PaymentSplitTool.observation(params.getJSONObject("arguments").optString("action"));
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(matchesTool(tool,"mail")){
+    if(!mailReadOnly(params.optJSONObject("arguments"))){
+     server.nativeReply(event.get("id"),PhoneNativeTools.failure("MAIL_ACTION_INVALID"));return;
+    }
+    observation=true;
+   }
    if(matchesTool(tool,"food_delivery")) {
     try { FoodDeliveryTool.validate(params.optJSONObject("arguments")); }
     catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(publicError(invalid)));return; }
@@ -731,6 +737,9 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ static boolean mailReadOnly(JSONObject args){
+  return args!=null&&"extract_signals".equals(args.optString("action"));
+ }
  /**
   * Prepares a vault_fill on its own thread, then re-checks the turn, permissions and pending
   * cards under the lock before asking the user or filling, since they may have changed meanwhile.

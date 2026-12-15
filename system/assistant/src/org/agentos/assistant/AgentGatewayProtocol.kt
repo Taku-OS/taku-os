@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.regex.Pattern
 import org.json.JSONArray
 import org.json.JSONObject
+import org.agentos.lab.MailArgumentPrivacy
 
 /** The public UI capability list. No arbitrary RPC, file path, command, or model credentials. */
 internal class AgentGatewayProtocol private constructor() {
@@ -653,9 +654,11 @@ internal class AgentGatewayProtocol private constructor() {
             if (depth > 40) throw IOException("RESPONSE_TOO_DEEP")
             if (value is JSONObject) {
                 val result = JSONObject()
+                val privateArguments = MailArgumentPrivacy.hidesArguments(value)
                 val keys = value.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (privateArguments && key == "arguments") continue
                     if (!SECRET_KEYS.contains(key.lowercase(Locale.ROOT).replace("_", "").replace("-", ""))) result.put(key, clean(value.get(key), depth + 1))
                 }
                 if (result.optString("type") == "userMessage") {
