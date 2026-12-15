@@ -461,7 +461,36 @@ public final class DiningBrokerTest {
                         0, 77));
     }
 
+    private static void slackDispatchUsesTheLocalExtractor() throws Exception {
+        JSONObject call = new JSONObject().put("tool", "taku_phone__slack").put("arguments", new JSONObject()
+                .put("action", "extract_signals").put("messages",
+                        new JSONArray().put(new JSONObject().put("text", "Please review by Friday"))));
+        JSONObject reply = PhoneNativeTools.bindForDispatch(call, false).run();
+        JSONObject result = new JSONObject(reply.getJSONArray("contentItems").getJSONObject(0).getString("text"));
+        check(reply.getBoolean("success") && result.getJSONObject("summary").getInt("todos") == 1
+                && "supplied_messages_only".equals(result.getString("coverage")) && !result.getBoolean("dispatched"),
+                "The production Slack dispatch runs only the local extractor");
+        call.getJSONObject("arguments").put("action", "unsupported");
+        rejects("SLACK_UNSUPPORTED_ACTION", () -> PhoneNativeTools.bindForDispatch(call, true).run());
+    }
+
+    private static void taskMessageCodeKeepsTheSafeFailureCategory() {
+        for (TurnFailure failure : TurnFailure.values()) {
+            check(failure.name().equals(TaskBroker.messageCode(failure.message)), "The task keeps the broker's precise code");
+            check(TaskBroker.messageCode(failure.message + " provider text") == null, "A diagnostic with added text is not trusted");
+        }
+        check("TURN_FAILED".equals(TaskBroker.messageCode("This turn failed. Please retry.")),
+                "The existing generic error still has its own code");
+    }
+
     public static void main(String[] args) throws Exception {
+        check(PhoneSurf.Action.webapp_inspect.write, "Surf manifest/icon preview requires write permission");
+        for(PhoneSurf.Action local : List.of(PhoneSurf.Action.settings_read, PhoneSurf.Action.sessions_list,
+                PhoneSurf.Action.navigation_history, PhoneSurf.Action.webapps_list, PhoneSurf.Action.webapps_layout)){
+            check(!local.write,"Local Surf observation remains a read: "+local);
+        }
+        taskMessageCodeKeepsTheSafeFailureCategory();
+        slackDispatchUsesTheLocalExtractor();
         pollRequestUsesConfirmedTaskOnly();
         acceptsOnlyExactVisibleWhatsAppTask();
         yelpUriEncodesExactUntrustedFields();

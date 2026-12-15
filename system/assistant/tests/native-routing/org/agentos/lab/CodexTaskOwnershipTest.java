@@ -73,6 +73,21 @@ public final class CodexTaskOwnershipTest {
                 JSONObject params=request.optJSONObject("params");
                 if(method.equals("turn/start")) {
                     String text=params.getJSONArray("input").getJSONObject(0).getString("text");
+                    if (text.startsWith("owned:failure-")) {
+                        String id = text.substring("owned:".length());
+                        emit(result(request, new JSONObject().put("turn", turn(id, "inProgress"))));
+                        event("turn/started", THREAD, id, null);
+                        failed(OTHER, id, "serverOverloaded");
+                        failed(THREAD, "foreign-turn", "unauthorized");
+                        failed(THREAD, id, switch (id) {
+                            case "failure-usage" -> "usageLimitExceeded";
+                            case "failure-http" -> new JSONObject().put("httpConnectionFailed",
+                                    new JSONObject().put("httpStatusCode", 429));
+                            case "failure-unknown" -> "newProviderTag";
+                            default -> null;
+                        });
+                        continue;
+                    }
                     if (text.equals("owned:live")) {
                         emit(result(request, new JSONObject().put("turn", turn("live-turn", "inProgress"))));
                         event("turn/started", THREAD, "live-turn", null);
@@ -140,6 +155,76 @@ public final class CodexTaskOwnershipTest {
             }
         }
     }
+    private static void failed(String thread, String id, Object info) {
+        JSONObject ended = turn(id, "failed");
+        if (info != null) ended.put("error", new JSONObject().put("codexErrorInfo", info)
+                .put("message", "private fixture text 401").put("additionalDetails", "private fixture identifier"));
+        emit(new JSONObject().put("method", "turn/completed").put("params",
+                new JSONObject().put("threadId", thread).put("turn", ended)));
+    }
+
+    private static void failureDiagnostics() throws Exception {
+        for (String[] pair : new String[][] {
+                {"usageLimitExceeded", "TURN_USAGE_LIMIT"}, {"sessionBudgetExceeded", "TURN_SESSION_BUDGET"},
+                {"serverOverloaded", "TURN_OVERLOADED"}, {"internalServerError", "TURN_SERVER_ERROR"},
+                {"rateLimitExceeded", "TURN_RATE_LIMIT"}, {"badRequest", "TURN_BAD_REQUEST"},
+                {"unauthorized", "TURN_UNAUTHORIZED"}, {"contextWindowExceeded", "TURN_CONTEXT_LIMIT"}}) {
+            TurnFailure classified = TurnFailure.from(new JSONObject().put("codexErrorInfo", pair[0]));
+            check(classified.name().equals(pair[1]), "Known provider category " + pair[0]);
+            check(TurnFailure.fromMessage(classified.message) == classified
+                    && TurnFailure.fromMessage(classified.message + " private") == null,
+                    "The task's localized message code must match an exact safe diagnostic");
+        }
+        for (String[] pair : new String[][] {
+                {"httpConnectionFailed", "TURN_HTTP_FAILED"}, {"responseStreamDisconnected", "TURN_DISCONNECTED"},
+                {"responseStreamConnectionFailed", "TURN_STREAM_FAILED"},
+                {"responseTooManyFailedAttempts", "TURN_ATTEMPTS_EXHAUSTED"}}) {
+            JSONObject detail = new JSONObject().put("httpStatusCode", JSONObject.NULL);
+            JSONObject error = new JSONObject().put("codexErrorInfo", new JSONObject().put(pair[0], detail));
+            check(TurnFailure.from(error).name().equals(pair[1]), "Known transport category " + pair[0]);
+            detail.put("httpStatusCode", 401);
+            check(TurnFailure.from(error) == TurnFailure.TURN_UNAUTHORIZED, "Known upstream authentication error");
+            detail.put("httpStatusCode", 403);
+            check(TurnFailure.from(error) == TurnFailure.TURN_FORBIDDEN, "Known upstream access error");
+            detail.put("httpStatusCode", 503);
+            check(TurnFailure.from(error) == TurnFailure.TURN_SERVER_ERROR, "Known upstream server error");
+        }
+        for (Object unknown : List.of(JSONObject.NULL, "other", "usageLimitExceeded: private", 429,
+                new JSONObject().put("newVariant", new JSONObject().put("httpStatusCode", 401)),
+                new JSONObject().put("httpConnectionFailed", "private"),
+                new JSONObject().put("httpConnectionFailed", new JSONObject()).put("responseStreamDisconnected", new JSONObject()))) {
+            check(TurnFailure.from(new JSONObject().put("codexErrorInfo", unknown)
+                    .put("message", "usageLimitExceeded")) == null, "Unknown and ambiguous causes must stay generic");
+        }
+
+        TaskBroker.ROOT = Files.createTempDirectory("codex-task-failures-").toFile();
+        try {
+            int n = 400;
+            // Sequential turns share one real pump. A foreign event or the previous failure must not leak.
+            for (String[] pair : new String[][] {
+                    {"usage", "[TURN_USAGE_LIMIT] The model usage limit has been reached."},
+                    {"missing", "This turn failed. Please retry."},
+                    {"http", "[TURN_RATE_LIMIT] The model service is limiting requests."},
+                    {"unknown", "This turn failed. Please retry."}}) {
+                String id = String.valueOf(++n);
+                File directory = new File(TaskBroker.ROOT, id);
+                directory.mkdirs();
+                CodexAppServer.run(directory, new JSONObject().put("id", id).put("conversationId", THREAD)
+                        .put("prompt", "owned:failure-" + pair[0]));
+                JSONObject state = new JSONObject(TaskBroker.read(new File(directory, "state.json")));
+                check("failed".equals(state.getString("state")) && "failed".equals(TaskBroker.read(new File(directory, "done"))),
+                        "Diagnostics must not alter task state");
+                check(pair[1].equals(state.getString("message")), "Wrong or unsafe diagnostic for " + pair[0]);
+            }
+        } finally {
+            if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
     private static void ownership(String mode) throws Exception {
         File root=Files.createTempDirectory("codex-task-ownership-").toFile();TaskBroker.ROOT=root;
         File directory=new File(root,"101");directory.mkdirs();File info=new File(directory,"runtime-info.json");
@@ -490,6 +575,7 @@ public final class CodexTaskOwnershipTest {
 
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
+        failureDiagnostics();
         ownership("success");ownership("conflict");ownership("reject");
         liveTaskControl("replace");
         liveTaskControl("cancel");
