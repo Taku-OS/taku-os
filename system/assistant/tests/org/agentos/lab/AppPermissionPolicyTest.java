@@ -14,9 +14,7 @@ public final class AppPermissionPolicyTest {
                 "config/value/write", "config/mcpServer/reload", "skills/set-enabled",
                 "skills/community/install", "skills/community/add", "skills/community/uninstall",
                 "skills/community/upgrade", "skills/community/rollback", "skills/credentials/set",
-                "skills/credentials/remove", "requests/respond", "requests/submit", "requests/cancel",
-                "composer/submit", "composer/write", "composer/options/write", "composer/restoreTask",
-                "composer/removeAttachment", "composer/plugin/add", "composer/plugin/remove",
+                "skills/credentials/remove",
                 "accounts/saveKey", "accounts/removeKey", "accounts/login", "accounts/openMagpie",
                 "accounts/cancel", "accounts/refresh", "accounts/agySignIn", "accounts/agyCode",
                 "accounts/agyCancel", "accounts/agyUse", "accounts/agyRefresh", "manageSystemAi", "setSystemAi", "bindSystemAi",
@@ -29,7 +27,7 @@ public final class AppPermissionPolicyTest {
                 "capture/openConversation", "capture/futureOperation",
                 "sessions/removals",
                 "interrupt", "cancelQueued", "readTaskDetail",
-                "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
+                "accounts/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }
@@ -54,6 +52,24 @@ public final class AppPermissionPolicyTest {
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);
+        }
+        // An answer to a card or approval is the user's, a composer write is the user's message or a
+        // conversation's options (its permission mode among them), and the event bus acts as the user
+        // (confirming a proposal starts its turn): no grant extends to them. Their reads stay on taku.control.
+        for (String method : new String[]{"composer/submit", "composer/write", "composer/options/write",
+                "composer/restoreTask", "composer/restore", "composer/removeAttachment", "composer/attach",
+                "composer/plugin/add", "composer/plugin/remove", "composer/quote/set", "composer/quote/clear",
+                "composer/move", "composer/createThread", "composer/preserveDraft", "composer/handoff",
+                "composer/settle", "composer/release", "composer/import", "composer/futureMutation",
+                "requests/respond", "requests/submit", "requests/cancel",
+                "requests/futureMutation", "events/list", "events/proposals", "events/confirm", "events/decline",
+                "events/snooze", "events/authorize", "events/set", "events/delete", "events/purge", "events/buffer",
+                "events/clearBuffer", "events/log", "events/status", "events/publish", "events/future"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "a root grant must not answer for the user: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted answers must not depend on a scope grant");
+            }) == null, "trusted callers still answer: " + method);
         }
         // vault/* forwards Taku Vault's provider with the Assistant's own trust; apps call the
         // Vault directly, where results are limited to their own packages.
@@ -148,7 +164,7 @@ public final class AppPermissionPolicyTest {
         store.setScope("com.user.habit", "taku.control", true, "ui", catalog);
         controlCannotEscalate(store, catalog.getJSONObject(0));
         store.setScope("com.user.habit", "taku.root", true, "ui", catalog);
-        check(AgentOpenAccessPolicy.denial("composer/submit", scope -> {
+        check(AgentOpenAccessPolicy.denial("skills/set-enabled", scope -> {
             try { return store.check(catalog.getJSONObject(0), scope).getBoolean("allowed"); }
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");

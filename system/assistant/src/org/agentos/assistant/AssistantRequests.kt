@@ -17,7 +17,7 @@ internal object AssistantRequests {
             else -> false
         }
         val isPhoneCard: Boolean get() = method in phoneCards
-        val trustedOnly: Boolean get() = isPhoneCard || secret
+        val trustedOnly: Boolean get() = isPhoneCard || secret || method in AgentGatewayProtocol.QUESTIONS || method in approvals
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -30,6 +30,8 @@ internal object AssistantRequests {
         "applyPatchApproval", "execCommandApproval", "item/commandExecution/requestApproval",
         "item/fileChange/requestApproval", "item/permissions/requestApproval")
     private val legacyApproval = setOf("applyPatchApproval", "execCommandApproval")
+    private val approvals = legacyApproval + setOf("item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval", "item/permissions/requestApproval")
     private val phoneCards = setOf("phone/askUser", "phone/confirmAction", "phone/action/requestApproval")
 
     /**
@@ -52,6 +54,7 @@ internal object AssistantRequests {
         if (method == "requests/list") {
             return JSONObject().put("requests", JSONArray(visible(thread).map(::description)))
         }
+        if (method != "requests/read" && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
         val request = find(thread, key)
         if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
         return when (method) {
@@ -167,7 +170,7 @@ internal object AssistantRequests {
             }
             else -> {
                 details.add(params.optString("reason"))
-                if (request.method == "phone/action/requestApproval" && params.opt("publicDiscussionApproval") == true) {
+                if (request.method == "phone/action/requestApproval" && params.has("approvalDetails")) {
                     val preview = params.getJSONArray("approvalDetails")
                     for (index in 0 until preview.length()) details.add(preview.getString(index))
                 }

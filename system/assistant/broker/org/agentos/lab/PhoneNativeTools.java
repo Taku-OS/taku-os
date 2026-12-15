@@ -132,7 +132,8 @@ final class PhoneNativeTools {
   tools.put(tool("fetch_card_image",
     "Get a photo for a public entity in a card (a hotel, landmark, restaurant or product) from that entity's own public page:"
       + " pageUrl is the https page your facts came from; imageUrl is optional and used only when that page shows it, otherwise the page's cover image is taken."
-      + " Returns {image:'taku-media://cache/<hash>',source} for a preset's image field. Never use it for private content, people or search-result pages.",
+      + " Returns {image:'taku-media://cache/<hash>',source} for a preset's image field. Never use it for private content, people or search-result pages."
+      + " The address leaves the device, so read-only conversations cannot fetch and ask conversations show it to the user first.",
     new JSONObject().put("pageUrl",string(2048)).put("imageUrl",string(2048)).put("entity",string(120)),"pageUrl","entity"));
   tools.put(tool("card_layout_guide",
     "Read-only. The rules for laying out a composed reply card yourself with element records: bindings, buttons, editable controls and every component's props."

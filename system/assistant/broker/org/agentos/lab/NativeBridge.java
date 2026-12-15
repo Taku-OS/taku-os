@@ -462,7 +462,10 @@ final class NativeBridge {
    return new JSONObject().put("requests", pending);
   }
  }
- static void threadAvailability(String thread,String state){AgentViews.threadAvailability(thread,state);}
+ static void threadAvailability(String thread,String state){
+  AgentViews.threadAvailability(thread,state);
+  if("deleted".equals(state))Connectors.shared().forgetDeletedThread(thread);
+ }
  static void cancellation(String thread,JSONObject result)throws Exception { try (CleanupWork.Held held10 = lock()) {
   JSONObject current=state.computeIfAbsent(thread,k->new JSONObject());current.put("cancellationCleanup",result);
   if(!result.optBoolean("complete"))current.put("error","The conversation was interrupted, but the underlying process has not confirmed stopping. Check the results of any actions.");
@@ -628,20 +631,17 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||matchesTool(tool,"vault_list")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   // Only a tool declared to send nothing the model chose off the device is an observation (OffDevicePolicy).
+   if(!OffDevicePolicy.contained(tool))observation=false;
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
-   }
-   // A read-only conversation that has read from a connected app may hold the user's mail or files:
-   // it does not then contact a web address of the model's choosing, which could carry them away.
-   if(mode.equals("readOnly")&&matchesTool(tool,"fetch_card_image")&&Connectors.shared().usedIn(params.optString("threadId"))){
-    server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This read-only conversation has read from a connected app, so it cannot fetch a web address"));return;
    }
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
@@ -664,6 +664,11 @@ final class NativeBridge {
     if(calendarApproval) {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
+    // The user approves exactly what leaves the device: every argument, in full, or nothing is sent.
+    if(!publicDiscussion&&OffDevicePolicy.sendsArguments(tool)) {
+     try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.optJSONObject("arguments")));}
+     catch(IOException tooLarge){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"TOO_LARGE_TO_CONFIRM: the approval card cannot show these arguments in full (at most "+OffDevicePolicy.DETAILS+" parts of "+OffDevicePolicy.DETAIL_CHARS+" characters); nothing was sent. Shorten them"));return;}
     }
     if(surf!=null)surfCalls.put(visible,surf);
     if(preparedShortcut!=null){
@@ -728,7 +733,8 @@ final class NativeBridge {
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
-  if(matchesTool(tool,"understand_video"))return "Allow sending this public video link to the configured cloud video analysis service to answer your question?";
+  if(matchesTool(tool,"understand_video"))return "Allow sending this video link and question to the configured cloud video analysis service?";
+  if(matchesTool(tool,"fetch_card_image"))return "Allow opening this web page to get a picture for the card? The address leaves the device.";
   if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
@@ -738,6 +744,7 @@ final class NativeBridge {
   if(matchesTool(tool,"notebook_edit"))return "Allow updating this Notebook item?";
   if(matchesTool(tool,"notebook_batch"))return args!=null&&args.optString("operation").equals("delete")
       ? "Allow deleting the selected Notebook items?" : "Allow moving the selected Notebook items?";
+  if(OffDevicePolicy.sendsArguments(tool))return "Allow sending this text to an online service? It leaves the device and may use account credits.";
   return "Allow this phone operation on the independent background screen: "+tool+"?";
  }
  private static void queuePhoneCard(Object id, String method, JSONObject params) throws JSONException {
@@ -762,7 +769,7 @@ final class NativeBridge {
     // The thread's permission mode holds for outside accounts as it does for the phone.
     String refusal=ConnectorTools.refusal(mode,risk,app);
     if(refusal!=null)return PhoneNativeTools.failure(refusal);
-    // What comes back may be the user's mail or files; the conversation is remembered as holding them (see fetch_card_image).
+    // The separate Reddit search policy blocks queries after any connected-app use.
     Connectors.shared().recordUse(params.optString("threadId"));
     // The user's permission for this kind of tool: ask shows the card, allow runs at once (a blocked kind failed above).
     // A conversation that asks before every change asks before this one too, whatever the app's permission.
