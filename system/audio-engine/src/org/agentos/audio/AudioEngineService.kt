@@ -233,8 +233,9 @@ class AudioEngineService : Service(), LiveVideoHost {
                 "audio.live.video" -> {
                     val source=params.getString("source")
                     // Android's assistant screenshot switch also turns off Live screen sharing; turning sharing off is always allowed.
+                    // Its own code, apart from a capture that failed, so Live Talk can point the user to that switch.
                     if(source=="screen" && android.provider.Settings.Secure.getInt(contentResolver,"assist_screenshot_enabled",1)==0)
-                        throw AudioFailure("SCREENSHOT_UNAVAILABLE","Assistant screenshots are turned off")
+                        throw AudioFailure("SCREENSHOTS_OFF","Assistant screenshots are turned off")
                     runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetVideo(source));JSONObject()}
                 "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
                 "audio.live.context" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ContextNote(params.getString("text")));JSONObject()}

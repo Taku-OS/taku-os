@@ -249,7 +249,8 @@ locked phone answers Live Talk's `status`/`history` reads only with
 `LivePrivacy` helper, its `Settings.Secure` key `taku_live_privacy` and the
 "share screen by default" option are gone: every Live Talk call starts without
 screen sharing, only the user turns it on (`audio.live.video {source:"screen"}`,
-refused with `SCREENSHOT_UNAVAILABLE` while `assist_screenshot_enabled` is `0`),
+refused with `SCREENSHOTS_OFF` while `assist_screenshot_enabled` is `0`; turn it
+on with `setAssistScreenshots` `true`),
 and the voice model can only turn it off.
 The Audio Engine checks provider authorization and applies voice policy at session open.
 `audio.capabilities` reports `CAPTURE_VIDEO_OUTPUT` alongside
