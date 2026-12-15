@@ -12,6 +12,7 @@ render(`entriesById.set('note', {id:'note',title:'<script>bad()</script>',summar
   source:'Note',sourceUrl:'',listId:'inbox',category:'Temporary',savedAt:1234,kind:'knowledge',hasImage:false});
   page={name:'detail',value:'note'};`);
 let html = render('detail()');
+assert(!html.includes('Note · Note'), 'The note type is shown once');
 assert(!html.includes('<img'), 'Text note must not request a fake image');
 assert(!html.includes('data-action="frame"'), 'Text note must not offer a captured frame');
 assert(html.includes('A source claim') && html.includes('Details'), 'Text remains visible');
@@ -27,4 +28,4 @@ render(`entriesById.get('note').sourceUrl='';`);
 html = render('detail()');
 assert(html.includes('<img') && html.includes('data-action="frame"'), 'Screenshot behavior retained');
 assert(html.includes('Screen capture only'), 'Unlinked screenshot retains its source wording');
-console.log('Notebook note UI: 9 assertions passed');
+console.log('Notebook note UI: 10 assertions passed');

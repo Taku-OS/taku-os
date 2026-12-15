@@ -51,6 +51,11 @@ const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 const date = time => new Date(time).toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
 const kind = 'Screenshot';
 const sourceByline = entry => entry.sourceHandle ? `${entry.source} · @${entry.sourceHandle}` : entry.source;
+const sourceLine = entry => {
+  const type = entry.hasImage === false ? 'Note' : kind;
+  const source = sourceByline(entry);
+  return !source || source === type ? type : `${source} · ${type}`;
+};
 const flow = (title, markup, action = '', footer = '') => {
   const bar = selected
     ? `<header class="bar"><span></span><span id="selection-count" role="status">${selected.size} selected</span>
@@ -104,7 +109,7 @@ const limit = () => page.limit || pageSize;
 function row(entry, withOptions = false) {
   const filing = entry.filingPending ? ' · Organizing…' : '';
   const text = `<span class="thumb">${image(entry, 'thumb')}</span><span class="itemtext">
-    <b>${esc(entry.title)}</b><small>${esc(sourceByline(entry))} · ${entry.hasImage === false ? 'Note' : kind} · ${date(entry.savedAt)}${filing}</small></span>`;
+    <b>${esc(entry.title)}</b><small>${esc(sourceLine(entry))} · ${date(entry.savedAt)}${filing}</small></span>`;
   if (selected) return `<label class="item selectable">${text}<input type="checkbox" name="selected-entry"
     value="${esc(entry.id)}" aria-label="${esc('Select ' + entry.title)}" ${selected.has(entry.id) ? 'checked' : ''}></label>`;
   if (!withOptions) return button(text + icon('chevron-right', 16), 'detail', entry.id, 'item');
@@ -175,7 +180,7 @@ function detail() {
   const summary = entry.summary ? `<div class="detailblock"><h3>Summary</h3><div class="summary">${esc(entry.summary)}</div></div>` : '';
   const description = entry.description ? `<section class="detailblock"><h3>Your description</h3><div class="summary">${esc(entry.description)}</div></section>` : '';
   return flow('Saved item', `<div class="detailpad">${list}<h1>${esc(entry.title)}</h1>
-    <div class="sourceby">${esc(sourceByline(entry))} · ${entry.hasImage === false ? 'Note' : kind}</div>
+    <div class="sourceby">${esc(sourceLine(entry))}</div>
     <div class="keys single">${tile}</div>${summary}${description}${sourceDetails(entry)}
     <p class="fine">Saved ${date(entry.savedAt)}</p></div>`, button('Manage', 'entry-options', entry.id, 'bar-action'), footer);
 }
