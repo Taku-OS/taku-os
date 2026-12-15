@@ -74,14 +74,25 @@ final class CardMediaPolicy {
     }
 
     static boolean publicAddress(InetAddress address) {
-        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
         byte[] b = address.getAddress();
+        int first = b[0] & 255, second = b[1] & 255, third = b[2] & 255;
         if (b.length == 4) {
-            int first = b[0] & 255, second = b[1] & 255;
-            if (first == 100 && second >= 64 && second <= 127) return false; // carrier-grade NAT
-            if (first == 0 || first >= 224) return false;
-        } else if (b.length == 16 && (b[0] & 0xfe) == 0xfc) return false; // unique local
-        return true;
+            // Reject remaining special-use ranges alongside InetAddress's local-address checks.
+            return first != 0 && first < 224
+                    && !(first == 100 && (second & 0xc0) == 64)
+                    && !(first == 192 && ((second == 0 && (third == 0 || third == 2))
+                            || (second == 88 && third == 99)))
+                    && !(first == 198 && (second == 18 || second == 19 || (second == 51 && third == 100)))
+                    && !(first == 203 && second == 0 && third == 113);
+        }
+        // Global unicast, excluding dedicated protocol, tunnel and documentation prefixes.
+        // This also excludes embedded IPv4, NAT64, and unique-local addresses.
+        return b.length == 16 && (first & 0xe0) == 0x20
+                && !(first == 0x20 && second == 1 && (third < 2 || (third == 0x0d && b[3] == (byte) 0xb8)))
+                && !(first == 0x20 && second == 2)
+                && !(first == 0x3f && second == 0xff && (third & 0xf0) == 0);
     }
 
     private static final Pattern META = Pattern.compile("<meta\\b[^>]*>", Pattern.CASE_INSENSITIVE);

@@ -612,8 +612,8 @@ final class Connectors {
         return sha256(account + "\n" + connection);
     }
 
-    /** At most this many conversations are remembered as having used a connected app; the oldest is forgotten first. */
-    private static final int MAX_USED_THREADS = 512;
+    // Reddit search must stay blocked for every conversation that used a connector.
+    // Archive keeps the history resumable, so only a confirmed deletion retires the marker.
     /** Guarded by {@code stateLock}; null until first read from {@code threads.json}. */
     private java.util.LinkedHashSet<String> used;
 
@@ -626,11 +626,23 @@ final class Connectors {
         synchronized (stateLock) {
             java.util.LinkedHashSet<String> threads = usedLocked();
             if (!threads.add(thread)) return;
-            while (threads.size() > MAX_USED_THREADS) threads.remove(threads.iterator().next());
             try {
                 write("threads.json", new JSONArray(threads).toString());
             } catch (IOException unwritable) {
                 // Still remembered until the broker restarts.
+            }
+        }
+    }
+
+    void forgetDeletedThread(String thread) {
+        synchronized (stateLock) {
+            java.util.LinkedHashSet<String> threads = usedLocked();
+            if (!threads.remove(thread)) return;
+            try {
+                write("threads.json", new JSONArray(threads).toString());
+            } catch (IOException unwritable) {
+                // Keep the restriction if the updated record could not be committed.
+                threads.add(thread);
             }
         }
     }

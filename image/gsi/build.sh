@@ -52,6 +52,8 @@ PY
 python3 /taku/image/release_variant.py scan /taku
 mkdir -p vendor/taku
 rsync -a --checksum --no-times --delete /taku/ vendor/taku/
+python3 /taku/image/ime_signer.py apply --source-root /src --results-dir /results
+python3 /taku/image/ime_signer.py verify-source --source-root /src --results-dir /results
 python3 /taku/image/core/integrate.py --source-root /src --results-dir /results
 python3 /taku/image/core/integrate.py --source-root /src --results-dir /results --verify-only
 # dev block (debuggable) after the last inherit-product of the top node.
@@ -90,6 +92,8 @@ rm -rf out/taku-gsi
 m -j"${TAKU_GSI_JOBS:-24}" droid checkvintf simg2img debugfs
 product=out/target/product/generic_arm64
 tools=out/host/linux-x86/bin
+python3 /taku/image/ime_signer.py verify-apk --results-dir /results --aapt2 "$tools/aapt2" \
+    --apk "$product/system/system_ext/priv-app/TakuAssistant/TakuAssistant.apk"
 # System-side VINTF consistency; vendor compatibility is checked on Cuttlefish.
 "$tools/checkvintf" --check-one --dirmap "/system:$product/system" > /results/checkvintf-system.log 2>&1
 python3 /taku/image/verify-island-artifacts.py --product "$product" \

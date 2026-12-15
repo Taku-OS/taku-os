@@ -8,9 +8,9 @@ key, and none may use a public test key. Components declared with
 certificate "platform" (core-artifacts.json platformSignedModules) and
 platform-presigned components (platformPresignedModules, i.e. TakuAgent,
 matching image/sign-release.py) are re-signed with that directory's platform
-key by sign_target_files_apks; third-party presigned components
-(TakuInputMethod, TakuPersonalProxy) keep their own signature and are never
-re-signed.
+key by sign_target_files_apks. TakuInputMethod is imported presigned for
+development and re-signed with the independent ime key for release.
+TakuPersonalProxy keeps its original signature.
 
     signing_keys.py check
     signing_keys.py resolve --product-line tokay --variant release
@@ -63,7 +63,8 @@ def check_config(config):
               if line['releasePlatformCertificateSha256']]
     require(len(pinned) == len(set(pinned)), 'Product lines must not share a release platform certificate')
     require(not set(pinned) & public, 'A release platform certificate is a public test certificate')
-    require('platform' in config['releaseKeyNames'], 'Release key set must include platform')
+    require({'platform', 'releasekey', 'ime'} <= set(config['releaseKeyNames']),
+            'Release key set must include platform, releasekey and ime')
     return True
 
 
@@ -92,6 +93,9 @@ def resolve(product_line, variant, config=None, environ=None):
         require(certificate_sha256(key_dir / (name + '.x509.pem')) not in config['publicTestCertificateSha256'],
                 product_line + ' release ' + name + ' key is a public AOSP test key')
     fingerprint = certificate_sha256(key_dir / 'platform.x509.pem')
+    ime = certificate_sha256(key_dir / 'ime.x509.pem')
+    require(ime not in (fingerprint, certificate_sha256(key_dir / 'releasekey.x509.pem')),
+            'Release ime key must be distinct from platform and releasekey')
     pinned = line['releasePlatformCertificateSha256']
     require(pinned is None or pinned == fingerprint,
             product_line + ' release platform key differs from its pinned certificate')
@@ -105,16 +109,15 @@ def resolve(product_line, variant, config=None, environ=None):
         require(certificate_sha256(pathlib.Path(other_dir) / 'platform.x509.pem') != fingerprint,
                 product_line + ' and ' + name + ' release images share one platform key')
     boundary = module_boundary()
-    extra_platform = []
+    overrides = []
     for module in boundary['platformPresignedModules']:
-        extra_platform += ['-e', f'{module}.apk={key_dir / "platform"}']
+        overrides += ['-e', f'{module}.apk={key_dir / "platform"}']
+    for module, key in boundary['independentPresignedModules'].items():
+        overrides += ['-e', f'{module}.apk={key_dir / key}']
     return {'productLine': product_line, 'variant': 'release', 'keyDir': str(key_dir),
             'platformCertificateSha256': fingerprint, 'releaseKey': True,
-            # sign_target_files_apks maps every test key directory onto this one,
-            # re-signs platformPresignedModules (TakuAgent.apk) with the release
-            # platform key (matching image/sign-release.py), and leaves true
-            # presignedModules (TakuInputMethod, TakuPersonalProxy) untouched.
-            'signTargetFilesArgs': ['-d', str(key_dir), *extra_platform]}
+            'imeCertificateSha256': ime,
+            'signTargetFilesArgs': ['-d', str(key_dir), *overrides]}
 
 
 def module_boundary(core_config=None):
@@ -122,11 +125,15 @@ def module_boundary(core_config=None):
     platform = set(core_config['platformSignedModules'])
     platform_presigned = set(core_config.get('platformPresignedModules', ()))
     presigned = set(core_config['presignedModules'])
+    independent = core_config['independentPresignedModules']
+    require(independent == {'TakuInputMethod': 'ime'}, 'Missing independent IME release signing boundary')
     require(not (platform & presigned) and not (platform & platform_presigned)
-            and not (platform_presigned & presigned),
+            and not (platform_presigned & presigned)
+            and not (set(independent) & (platform | platform_presigned | presigned)),
             'A module cannot belong to more than one signing class')
     return {'platformSignedModules': sorted(platform),
             'platformPresignedModules': sorted(platform_presigned),
+            'independentPresignedModules': independent,
             'presignedModules': sorted(presigned)}
 
 
