@@ -326,6 +326,8 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, request);
             check(server.replies.get(request++).getBoolean("success") == allowed, "Read-only gate: " + step[1]);
         }
+        NativeBridge.request(server, call(request, thread, turn, "taku_phone.fetch_card_image", cardImage()));
+        check(!server.replies.get(request).getBoolean("success"), "A location observation cannot be followed by a read-only fetch");
         awaitCleanup();
         check(PhoneNativeTools.executions.get() == before + 2, "Only current location and plan reach the runtime");
         complete(thread, turn);
@@ -363,6 +365,65 @@ public final class NativeBridgeRoutingTest {
         check(!server.replies.get(open).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
                 "Declining opening a Notebook source never launches it");
         complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
+    private static final String CARD_PAGE = "https://fixture.invalid/places/park";
+
+    private static JSONObject cardImage() throws Exception {
+        return new JSONObject().put("pageUrl", CARD_PAGE).put("entity", "Park")
+                .put("imageUrl", CARD_PAGE + "/cover.png");
+    }
+
+    private static void outboundPhonePermissions(CodexAppServer server) throws Exception {
+        String thread = "outbound-thread", turn = "outbound-turn";
+        start(thread, turn);
+        int before = PhoneNativeTools.executions.get();
+        JSONObject page = cardImage();
+        JSONObject inspect = new JSONObject().put("action", "webapp_inspect")
+                .put("sessionId", "fixture-session").put("documentId", "fixture-document");
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.request(server, call(19200, thread, turn, "taku_phone__fetch_card_image", page));
+        NativeBridge.request(server, call(19201, thread, turn, "surf", inspect));
+        check(!server.replies.get(19200).getBoolean("success") && !server.replies.get(19201).getBoolean("success")
+                && PhoneNativeTools.executions.get() == before, "Read-only blocks model-chosen fetches and Surf manifest requests");
+        NativeBridge.request(server, call(19202, thread, turn, "surf", new JSONObject().put("action", "settings_read")));
+        awaitReply(server, 19202);
+        check(server.replies.get(19202).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Local Surf observations remain available");
+        NativeBridge.setPhonePermission(thread, "ask");
+        NativeBridge.request(server, call(19203, thread, turn, "taku_phone.fetch_card_image", page));
+        JSONObject queued = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(queued.getBoolean("outboundPhoneApproval") && queued.getString("reason").contains("address leaves")
+                && queued.getJSONArray("approvalDetails").getString(0).equals("pageUrl: " + CARD_PAGE)
+                && queued.getJSONArray("approvalDetails").getString(1).equals("imageUrl: " + CARD_PAGE + "/cover.png")
+                && PhoneNativeTools.executions.get() == before + 1, "Ask exposes the exact URL arguments before dispatch");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(19203).getBoolean("success"), "Declining does not fetch");
+
+        NativeBridge.request(server, call(19204, thread, turn, "taku_phone.fetch_card_image", page));
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        awaitReply(server, 19204);
+        check(!server.replies.get(19204).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Permission is rechecked when the approved fetch dispatches");
+        NativeBridge.setPhonePermission(thread, "ask");
+        NativeBridge.request(server, call(19205, thread, turn, "surf", inspect));
+        queued = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(queued.getString("reason").contains("manifest and icons")
+                && queued.getJSONArray("approvalDetails").getString(2).equals("documentId: fixture-document"),
+                "Ask explains and binds Surf manifest inspection to the document");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        awaitReply(server, 19205);
+        check(server.replies.get(19205).getBoolean("success") && PhoneNativeTools.executions.get() == before + 2,
+                "Authorized Surf preview dispatches");
+        NativeBridge.setPhonePermission(thread, "full");
+        NativeBridge.request(server, call(19206, thread, turn, "taku_phone.fetch_card_image", page));
+        awaitReply(server, 19206);
+        check(server.replies.get(19206).getBoolean("success") && PhoneNativeTools.executions.get() == before + 3,
+                "Full mode may fetch a card image");
+        complete(thread, turn);
+        awaitCleanup();
         PhoneNativeTools.executions.set(before);
     }
 
@@ -444,6 +505,7 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
+            outboundPhonePermissions(server);
             travelPhonePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);

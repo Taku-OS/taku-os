@@ -298,6 +298,7 @@ final class NativeBridge {
   String thread = input.optString("threadId");
   switch (input.getString("action")) {
    case "tool": {
+    if(outboundAction(input))throw new IOException("OUTBOUND_ACTION_REQUIRES_CONVERSATION");
     String turn = UUID.randomUUID().toString();
     PhoneGestures.startTurn(thread, turn);
     JSONObject arguments = input.optJSONObject("arguments");
@@ -540,7 +541,11 @@ final class NativeBridge {
   if(phoneTool){
    if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),inactivePhoneTool(params,"This execution turn has stopped; the late phone operation was not performed"));return;}
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params,false,inspectionDeadline);return;}
-   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   boolean outbound=outboundAction(params);
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),outbound?"readOnly":"full");
+   if(outbound&&"readOnly".equals(mode)){
+    server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This read-only conversation cannot request web resources"));return;
+   }
    PhoneSurf.Prepared surf=null;
    if(matchesTool(tool,"surf")){
     try{params=new JSONObject(params.toString());surf=PhoneSurf.prepare(params);surfCalls.put(params,surf);}
@@ -571,7 +576,7 @@ final class NativeBridge {
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
    }
-   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"fetch_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
+   boolean observation=inspectTool||matchesTool(tool,"list_shortcuts")||tool.endsWith("device_info")||matchesTool(tool,"crop_card_image")||matchesTool(tool,"card_layout_guide")||matchesTool(tool,"screen_status")||matchesTool(tool,"inspect_uber_upcoming")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"notebook_recall")||matchesTool(tool,"notebook_read_video")||matchesTool(tool,"video_provider_status")||matchesTool(tool,"notebook_lists")||matchesTool(tool,"notebook_query")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"events")&&ProactiveEvents.observation(params.optJSONObject("arguments")))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
@@ -579,14 +584,10 @@ final class NativeBridge {
    if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(outbound)observation=false;
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
-   }
-   // A read-only conversation that has read from a connected app may hold the user's mail or files:
-   // it does not then contact a web address of the model's choosing, which could carry them away.
-   if(mode.equals("readOnly")&&matchesTool(tool,"fetch_card_image")&&Connectors.shared().usedIn(params.optString("threadId"))){
-    server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"This read-only conversation has read from a connected app, so it cannot fetch a web address"));return;
    }
    if(!observation&&hasPhoneQuestion(params.optString("threadId"))){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
@@ -600,6 +601,12 @@ final class NativeBridge {
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
+    visible.remove("outboundPhoneApproval");
+    if(outbound) {
+     try{visible.put("approvalDetails",outboundApprovalDetails(visible.optJSONObject("arguments"),surf!=null))
+             .put("outboundPhoneApproval",true);}
+     catch(IOException tooLarge){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(tooLarge)));return;}
+    }
     if(calendarApproval) {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
@@ -616,11 +623,42 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ private static boolean outboundAction(JSONObject params){
+  String tool=params.optString("tool");
+  JSONObject args=params.optJSONObject("arguments");
+  return matchesTool(tool,"fetch_card_image")||matchesTool(tool,"surf")&&args!=null
+      &&"webapp_inspect".equals(args.optString("action"));
+ }
+ private static boolean outboundDispatchAllowed(String thread,boolean approved){
+  String mode=phonePermissions.get(thread);
+  return "full".equals(mode)||"ask".equals(mode)&&approved;
+ }
+ private static JSONArray outboundApprovalDetails(JSONObject args,boolean surf)throws IOException{
+  JSONArray details=new JSONArray();
+  if(args==null)throw new IOException("INVALID_ARGUMENT");
+  for(String key:surf?List.of("action","sessionId","documentId"):List.of("pageUrl","imageUrl","entity")){
+   if(!args.has(key))continue;
+   if(!(args.opt(key) instanceof String text))throw new IOException("INVALID_ARGUMENT");
+   if(text.length()>2048)throw new IOException("TOO_LARGE_TO_CONFIRM");
+   if(!text.isEmpty()){
+    int end=Math.min(1900,text.length());
+    if(end<text.length()&&Character.isHighSurrogate(text.charAt(end-1)))end--;
+    details.put(key+": "+text.substring(0,end));
+    if(end<text.length())details.put(key+" (2): "+text.substring(end));
+   }
+  }
+  return details;
+ }
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
-  if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
+  if(matchesTool(tool,"fetch_card_image"))return "Allow opening this web page to get a picture for the card? The address leaves the device.";
+  if(matchesTool(tool,"surf")){
+   if(args!=null&&"webapp_inspect".equals(args.optString("action")))
+    return "Allow Surf to request the manifest and icons for this open page?";
+   return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
+  }
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this public video link to the configured cloud video analysis service to answer your question?";
@@ -740,17 +778,26 @@ final class NativeBridge {
   }
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(tool,"surf");
+  boolean outbound=outboundAction(params);
   ShortcutEngine.PreparedModelRun preparedShortcut=shortcutCalls.remove(params);
   boolean shortcutTool=matchesTool(tool,"run_shortcut");
-  boolean turnBound = surfTool || inspectTool || shortcutTool || PhoneNativeTools.observedAction(params);
+  boolean turnBound = outbound || surfTool || inspectTool || shortcutTool || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
     if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
+    boolean outboundAllowed=true;
+    if(outbound&&changes.isEmpty()){
+     try(CleanupWork.Held held=lock()){
+      if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
+      outboundAllowed=outboundDispatchAllowed(params.optString("threadId"),approved);
+     }
+    }
     if(changes.isEmpty()){
-     if(surf!=null)result=PhoneSurf.execute(surf,approved);
+     if(!outboundAllowed)result=PhoneNativeTools.rejected(params,"This conversation does not authorize requesting web resources");
+     else if(surf!=null)result=PhoneSurf.execute(surf,approved);
      else if(preparedShortcut!=null){
       if(approved){
        String expectedAlloc=params.optString("shortcutAllocationId");
