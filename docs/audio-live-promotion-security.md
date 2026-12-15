@@ -114,3 +114,16 @@ even on the test-key ROM; `adb shell am ...` is not an ordinary-app negative tes
 
 No credentials, microphone data or screenshots are needed in test logs. No OTA
 installation, PR readiness, merge or release is authorized by this review.
+
+## Per-promotion ownership (review #25)
+
+A refused `audio.session.open` from one client used to release whatever promotion was pending, so it could
+drop another client's Live foreground before that client's session opened. Each promotion now carries a
+token: `AudioClient.promoteForeground()` puts a fresh UUID in the `ACTION_PROMOTE_LIVE` Intent
+(`AudioClient.EXTRA_PROMOTION`, `"promotion"`) and adds it to that client's next Live Talk open as the
+`promotion` parameter (`[A-Za-z0-9-]{1,64}`, Live Talk only, otherwise `INVALID_PARAMS`). `LivePromotions`
+tracks pending tokens (at most 16), each with its own 30-second timeout. A refused open releases only the
+token its own request names; a successful open claims it. The foreground ends only when no session runs and
+no promotion is pending. A promotion without a valid token is released only by its timeout. The token is a
+lifecycle key, not authorization: the signature permission still gates every start, and a token cannot
+claim or release another caller's session.
