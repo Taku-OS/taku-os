@@ -18,7 +18,7 @@ import {list, projectWorkspaces, record, sentImageId, string, type Json, type Me
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
-import {taskMessage} from '../model/taskMessage';
+import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
@@ -591,6 +591,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // refresh reads it again; dismissing hides that error for that turn only. A later failure,
   // even with the same text, is a new turn and shows again (BUG-0056).
   const [dismissedError, setDismissedError] = useState('');
+  const taskFailure = props.session?.taskFailure;
+  const latestTurnId = props.session?.turnIds.at(-1);
+  const failureSummary = latestTurnId && latestTurnId === props.session?.taskTurnId
+    ? runtimeFailureMessage(language, taskFailure?.messageCode) : undefined;
   const sessionError = props.session?.error || '';
   const errorKey = props.error ? '' : turnErrorKey(props.session?.id, props.session?.turnIds, sessionError);
   const error = props.error || (errorKey && errorKey === dismissedError ? '' : sessionError);
@@ -598,9 +602,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // instead of looking tappable and ignoring the tap.
   const refreshing = props.busy || props.loading;
   const draftReady = props.draftReady ?? true;
-  // A runtime turn error is summarized and capped, its full text behind Show details; app errors
-  // (props.error) are already localized and shown in full (BUG-0055).
-  const banner = !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh');
+  // The latest turn's task card and banner share the broker's safe diagnostic when available.
+  // Older task records still use the existing, bounded runtime error display.
+  const summary = props.error || failureSummary;
+  const banner = !error ? null : summary ? {summary, detail: ''} : turnError(error, language === 'zh');
   const [errorExpanded, setErrorExpanded] = useState(false);
   const [errorHeight, setErrorHeight] = useState(0);
   const [previousError, setPreviousError] = useState(error);
@@ -609,7 +614,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setPreviousError(error);
     setErrorExpanded(false);
   }
-  const taskFailure = props.session?.taskFailure;
   // No thread is open: a fresh device, or TAKU started afresh. Its first message creates the thread.
   const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
   // The 2-1 greeting opens the conversation, unless it is still loading or its history is unknown.

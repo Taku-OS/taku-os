@@ -218,7 +218,7 @@ When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. 
 | `webapp_open`, `webapp_remove` | `webAppId` |
 | `webapp_move` | `webAppId`, `page`, optional `index` |
 
-For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. Sessions the agent creates belong to that allocation: they are listed again after Surf restarts or is reopened on the screen, and they are closed when the allocation ends, except one the user is viewing on the main display, which becomes an ordinary tab. `readOnly` permits read actions, including `webapp_inspect`. Evaluation is a write. In `ask` mode, approve the exact action and target before it runs. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
+For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. Sessions the agent creates belong to that allocation: they are listed again after Surf restarts or is reopened on the screen, and they are closed when the allocation ends, except one the user is viewing on the main display, which becomes an ordinary tab. `readOnly` permits local reads such as session lists and navigation history. `webapp_inspect` may request the open page’s manifest and icons. Both inspection and evaluation require a writable conversation. In `ask` mode, review the action and its target on the approval card. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
 
 `sessions_close_all` is a write and obeys the same lease and approval rules as `session_close`. It closes only the sessions returned by `sessions_list` for that allocation.
 
@@ -317,6 +317,14 @@ Use `taku_phone.notebook_recall` or `taku_phone.notebook_query` to retrieve a sa
 For a saved pose, pass `purpose="pose_reference"` with a direct `query` or `category` match.
 Omit `queryAliases` in pose mode. The combination returns `INVALID_ARGUMENT`.
 
+For a knowledge note without an image, `taku_phone.notebook_save_note` takes
+a required title and optional summary, sourceUrl and kind (`knowledge`).
+Text notes have an empty `sourceResolution`. Read `sourceUrl` for a supplied
+link, normalized by the same rules as the Notebook link editor.
+It is blocked in read-only conversations and requires native confirmation
+in both ask and full modes. Use `notebook_query` to search by title and
+match the returned ID, or pass the ID directly to provider `get`. See the [input limits and examples](../taku-tiktok/SKILL.md#save-a-knowledge-note).
+
 The phone tools call the same provider the Notebook GUI uses. Use the current Android user in shell calls.
 
 ```sh
@@ -335,6 +343,7 @@ Use the same `content call` form with the following methods and JSON arguments. 
 | Method | Arguments | Result and method-specific errors |
 | --- | --- | --- |
 | `status`, `setEnabled` | `{}` to read or `{"enabled":true}` / `{"enabled":false}` to change screenshot actions | Reports `enabled`, `accessibilityConnected`, `imageAccess`, `observing`, `state` and available capture/actions. Observation requires the accessibility service and photo permission. Read `status` again after changing the switch to confirm observation. |
+| `saveNote` | `{"title":"Lesson","summary":"An attributed claim","kind":"knowledge"}` | Saves an image-free note in the default list (`inbox`). Returns the saved entry, including its ID. Invalid fields return `INVALID_NOTE_ARGUMENT`. |
 | `save` | `{}` | Saves the pending screenshot and returns the entry. `NO_PENDING_SCREENSHOT` or `NOTEBOOK_SCREENSHOT_SERVICE_UNAVAILABLE` if there is no actionable capture or service. |
 | `runAction` | `{"action":"save"}`, `send`, `edit`, `preview` or `go_to_notebook` in the same field | Returns `action`. Send opens the share UI. `go_to_notebook` requires a saved capture. Errors include `NO_PENDING_SCREENSHOT`, `NO_SAVED_SCREENSHOT`, `NOTEBOOK_ACTION_UNAVAILABLE` and `NOTEBOOK_SCREENSHOT_SERVICE_UNAVAILABLE`. |
 | `attachSource`, `retrySource` | `{"id":"ENTRY_ID","url":"https://..."}` to attach or `{"id":"ENTRY_ID"}` to retry | Returns the entry. Errors include `SOURCE_ALREADY_SET`, `SOURCE_AUTOMATIC_ONLY` for platforms with automatic lookup, `INVALID_SOURCE_URL` and `SOURCE_RETRY_UNAVAILABLE`. |
@@ -508,6 +517,8 @@ For `phone/action/requestApproval`, check the requested operation and all outbou
 `requests/submit.values` maps IDs to strings (including booleans and numbers in text form). Generic approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps receive `SECURE_INPUT_REQUIRED` on secret reads and `PERMISSION_DENIED` on writes. Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
 `readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
+
+For a failed runtime turn, `readTaskDetail.message` can start with a fixed diagnostic in square brackets. Usage and service limits use `[TURN_USAGE_LIMIT]`, `[TURN_SESSION_BUDGET]`, `[TURN_RATE_LIMIT]`, `[TURN_OVERLOADED]` or `[TURN_SERVER_ERROR]`. Access and request errors use `[TURN_UNAUTHORIZED]`, `[TURN_FORBIDDEN]`, `[TURN_BAD_REQUEST]` or `[TURN_CONTEXT_LIMIT]`. Transport failures use `[TURN_HTTP_FAILED]`, `[TURN_STREAM_FAILED]`, `[TURN_DISCONNECTED]` or `[TURN_ATTEMPTS_EXHAUSTED]`. An unknown cause retains the generic failure message. The diagnostic never includes the provider's free text. Check action receipts before retrying a failed task.
 
 ## Connectors
 

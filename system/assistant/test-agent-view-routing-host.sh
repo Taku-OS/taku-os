@@ -14,7 +14,13 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
+ system/assistant/broker/org/agentos/lab/LocationBridge.java \
+ system/assistant/broker/org/agentos/lab/TravelPlan.java \
+ system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
+ system/ai/client/org/agentos/ai/NotebookSocialSource.java \
+ system/assistant/broker/org/agentos/lab/FoodDeliveryTool.java \
  system/assistant/broker/org/agentos/lab/PhoneVault.kt \
  system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
  system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
@@ -29,6 +35,10 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
  system/assistant/broker/org/agentos/lab/AiPolicy.java \
  system/assistant/broker/org/agentos/lab/WorkspaceTextFiles.kt \
+ system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
+ system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
+ system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
@@ -43,6 +53,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/SessionRemovals.java \
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
+ system/assistant/broker/org/agentos/lab/SpotifyApproval.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
