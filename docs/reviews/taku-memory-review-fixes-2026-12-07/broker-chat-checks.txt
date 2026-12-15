@@ -1,0 +1,25 @@
+ok  a chat task (a composer or Live Talk message) sends the user's message and Taku's reply
+ok  the user's message is the task's prompt, trimmed
+ok  the reply is the turn's last message, kept as written when plain
+ok  the reply is parsed on the recorder's thread, not the runtime's event thread
+ok  structured tasks, dining steps the app composes, organizer threads and native turn starts are not sent
+ok  memory's own tasks (an accepted suggestion, a handed-off reminder however short) and background screen suggestions are not the user's words
+ok  a chat task the Taku app did not mark (an open-access composer message from an agent, ADB or an app) is not the user's words
+ok  a composer message with its screenshot is
+ok  a task on a thread started with its own instructions is not sent
+ok  an interrupted turn keeps the user's message but not the partial reply
+ok  replies of turns whose message was not sent are not sent
+ok  a steered message waits until the runtime accepts it
+ok  a message the user sent while Taku was replying is kept in that turn, and so is the turn's reply
+ok  a steer into a turn left out (a dining step) or never seen is not kept, and neither is that turn's reply
+ok  only steers the Taku app marks as the user's words count: not the Broker's notes or other bridge callers, nor a refused steer or one with no typed text
+ok  a message whose task never started a turn is not attached to a later turn
+ok  turns that never complete are forgotten after 64 open turns, newest kept
+ok  while memory keeps saying off (its maintenance repeats it), nothing more is sent, however long the chat goes on: no process per minute
+ok  when memory says nothing for half an hour (an older memory), one message asks again and its answer holds
+ok  turned on in Taku Memory, the very next message is sent: no blind minute
+ok  turned off, nothing is sent and memory is not asked
+ok  when memory cannot be reached, sending pauses for a minute
+ok  a framed reply that does not parse is not kept as protocol text
+ok  text the protocol shows as plain is kept as written
+TakuChatMemoryCheck: 24 checks passed
