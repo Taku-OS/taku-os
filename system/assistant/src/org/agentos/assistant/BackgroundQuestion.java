@@ -23,6 +23,10 @@ final class BackgroundQuestion {
         boolean chinese=locale!=null && locale.getLanguage().equals("zh");
         JSONObject args;
         if(method.equals("phone/action/requestApproval")) {
+            JSONObject vault=params.optJSONObject("vaultApproval");
+            if(vault!=null) {
+                return new BackgroundQuestion(vault,chinese);
+            }
             String reason=params.optString("reason");
             if(reason.isBlank())reason=chinese?"允许这次后台操作吗？":"Allow this background action?";
             if(reason.length()>160)reason=reason.substring(0,159)+"…";
@@ -32,6 +36,36 @@ final class BackgroundQuestion {
             if(details!=null)args.put("details",details);
         } else args=params.getJSONObject("arguments");
         return new BackgroundQuestion(method,args,chinese);
+    }
+
+    private BackgroundQuestion(JSONObject vault,boolean chinese) {
+        this.method="phone/action/requestApproval";
+        String label=vault.optString("label","Vault item");
+        String hint=vault.optString("maskedHint","");
+        String dest=vault.optString("destination","");
+        boolean canAlways=vault.optBoolean("canAlwaysAllow",false);
+        boolean mismatch=vault.optBoolean("originMismatchWarning",false);
+        JSONArray fieldsArr=vault.optJSONArray("fields");
+        List<String> fields=new ArrayList<>();
+        if(fieldsArr!=null)for(int i=0;i<fieldsArr.length();i++){String f=fieldsArr.optString(i,"");if(!f.isEmpty())fields.add(f);}
+        this.title=chinese?"批准 Taku Vault 盲填":"Approve Taku Vault Fill";
+        this.summary=chinese?"明文将由系统直接注入，Agent 全程不可见":"Injected directly by Taku OS — never visible to the agent";
+        List<SurfaceSpec.Block> nextBlocks=new ArrayList<>();
+        nextBlocks.add(new SurfaceSpec.Block("field",chinese?"目标站点 / 应用":"Destination",dest));
+        nextBlocks.add(new SurfaceSpec.Block("fact",chinese?"凭据":"Credential",hint.isEmpty()?label:(label+" · "+hint)));
+        nextBlocks.add(new SurfaceSpec.Block("fact",chinese?"填充字段":"Fields",String.join(", ",fields)));
+        if(mismatch) {
+            nextBlocks.add(new SurfaceSpec.Block("notice",chinese?"域名不匹配警告":"Origin Mismatch Warning",
+                chinese?"当前页面与该凭据绑定的站点不一致，请仔细核对目标地址。":"Destination does not match this item's saved site/app. Verify carefully before approving."));
+        }
+        List<SurfaceSpec.Action> nextActions=new ArrayList<>();
+        nextActions.add(new SurfaceSpec.Action("answer-0",chinese?"批准并填充":"Verify & Fill",true));
+        if(canAlways) {
+            nextActions.add(new SurfaceSpec.Action("answer-2",chinese?"始终允许此站点":"Always allow site",false));
+        }
+        nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"拒绝":"Deny",false));
+        this.actions=List.copyOf(nextActions);
+        this.blocks=List.copyOf(nextBlocks);
     }
 
     private BackgroundQuestion(String method,JSONObject args,boolean chinese) throws Exception {
@@ -85,6 +119,7 @@ final class BackgroundQuestion {
         if(index>=actions.size())return null;
         if(method.equals("phone/askUser"))return new JSONObject().put("optionIndex",index);
         if(method.equals("phone/confirmAction"))return new JSONObject().put("decision",List.of("confirm","modify","cancel").get(index));
+        if(index==2)return new JSONObject().put("decision","accept_always");
         return new JSONObject().put("decision",index==0?"accept":"decline");
     }
 
