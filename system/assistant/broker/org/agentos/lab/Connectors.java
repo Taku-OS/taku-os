@@ -239,9 +239,14 @@ final class Connectors {
     /** Only an explicit items array can establish that the gateway has no connections. */
     private JSONObject readProjection(boolean refresh) throws Exception {
         String path = refresh ? "/v1/projection?refresh=manual" : "/v1/projection";
-        JSONObject projection = request("GET", path, null, READ_TIMEOUT_MS).optJSONObject("projection");
-        if (projection == null || projection.optJSONArray("items") == null)
-            throw new Failure("GATEWAY_INVALID_RESPONSE", "The connector service answered without a connection list");
+        GatewayResponse response = requestWithMetadata("GET", path, null, READ_TIMEOUT_MS, false);
+        JSONObject projection = response.body().optJSONObject("projection");
+        if (projection == null || projection.optJSONArray("items") == null) {
+            Failure failure = new Failure("GATEWAY_INVALID_RESPONSE", "The connector service answered without a connection list");
+            failure.status = response.status();
+            failure.ray = response.ray();
+            throw failure;
+        }
         return projection;
     }
 
@@ -772,6 +777,8 @@ final class Connectors {
         }
     }
 
+    private record GatewayResponse(JSONObject body, int status, String ray) {}
+
     private JSONObject request(String method, String path, JSONObject body, int readTimeout) throws IOException {
         return request(method, path, body, readTimeout, false);
     }
@@ -782,6 +789,10 @@ final class Connectors {
      * ({@code OUTCOME_UNKNOWN}) instead of inviting a second run.
      */
     private JSONObject request(String method, String path, JSONObject body, int readTimeout, boolean changes) throws IOException {
+        return requestWithMetadata(method, path, body, readTimeout, changes).body();
+    }
+
+    private GatewayResponse requestWithMetadata(String method, String path, JSONObject body, int readTimeout, boolean changes) throws IOException {
         TakuProxyRelay.TokenResult token = tokens.getAccessToken(false);
         for (int attempt = 0; ; attempt++) {
             if (token.accessToken == null) throw signedOut(token);
@@ -825,7 +836,7 @@ final class Connectors {
             } catch (Exception invalid) {
                 json = new JSONObject();
             }
-            if (status >= 200 && status < 300) return json;
+            if (status >= 200 && status < 300) return new GatewayResponse(json, status, bounded(ray == null ? "" : ray));
             // A 401 of the gateway's own is the account's token; one with a kind is the outside app's sign-in.
             if (status == 401 && json.optString("kind").isEmpty() && attempt == 0) {
                 token = tokens.getAccessToken(true);

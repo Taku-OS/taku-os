@@ -527,6 +527,9 @@ public final class ConnectorsTest {
             check("GATEWAY_INVALID_RESPONSE".equals(recovered.optString("code")) && recovered.optBoolean("stale")
                     && "connected".equals(app(recovered, "notion").getString("state")),
                     "a missing projection falls back to stored connections");
+            check(recovered.getJSONObject("gateway").getInt("status") == 200
+                    && recovered.getJSONObject("gateway").getString("ray").equals("ray-test"),
+                    "stored fallback keeps the failed refresh response metadata");
             gateway.storedOverride = new JSONObject().put("projection", new JSONObject());
             gateway.failRefresh = true;
             JSONObject doubleFailure = call(connectors, "list", null);
@@ -543,6 +546,9 @@ public final class ConnectorsTest {
                 check("GATEWAY_INVALID_RESPONSE".equals(unknown.getString("code"))
                         && !unknown.getBoolean("statesKnown") && !unknown.has("stale"),
                         "two malformed projections leave connection states unknown");
+                check(unknown.getJSONObject("gateway").getInt("status") == 200
+                        && unknown.getJSONObject("gateway").getString("ray").equals("ray-test"),
+                        "invalid projection retains the gateway HTTP status and request id");
                 check(code(() -> connectors.target("notion")).equals("GATEWAY_INVALID_RESPONSE"),
                         "invalid projections cannot establish a disconnection");
                 check(code(() -> call(connectors, "disconnect", "notion")).equals("GATEWAY_INVALID_RESPONSE"),
