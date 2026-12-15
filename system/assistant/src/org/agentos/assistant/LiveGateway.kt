@@ -20,18 +20,38 @@ internal object LiveGateway {
     const val AUDIO_SETTINGS = "content://org.agentos.audio.open-access"
 
     /**
-     * Whether Live Talk may read task results, progress and chat history now. Unlocked: always.
-     * Locked: only while Taku Audio's `live.allowLockedReads` is true. [settings] runs only when
-     * locked and returns null when the read failed. A failed read counts as allowed because the
-     * setting defaults to allowed: a phone whose user never turned locked reads off gets the same
-     * answer whether or not the read succeeds, and the read can only fail while Taku Audio (which
-     * runs Live Talk itself) is unavailable. A value that is present but not a boolean is not allowed.
+     * Locked, as Live Talk and Taku Audio define it: the keyguard is locked or the screen is off. An
+     * unknown state (a missing system service) counts as locked.
      */
-    fun lockedReadsAllowed(locked: Boolean, settings: () -> JSONObject?): Boolean {
-        if (!locked) return true
-        val snapshot = settings() ?: return true
-        val value = snapshot.optJSONObject("live")?.opt("allowLockedReads") ?: return true
-        return value == true
+    fun locked(keyguardLocked: Boolean?, interactive: Boolean?): Boolean = keyguardLocked != false || interactive != true
+
+    /**
+     * The published `live.allowLockedReads` of a Taku Audio settings snapshot: allowed only when it is
+     * `true`. Taku Audio always publishes a boolean (on unless the user turned it off), so a missing
+     * snapshot, key or boolean means the read failed or the data is damaged, and the privacy switch
+     * then refuses. Taku Agent reads the same field with the same rule.
+     */
+    fun lockedReadsAllowed(snapshot: JSONObject?): Boolean = snapshot?.optJSONObject("live")?.opt("allowLockedReads") == true
+
+    /**
+     * Whether Live Talk may read task results, progress and chat history now. Unlocked: always, with no
+     * settings read. Locked: per [lockedReadsAllowed], read through [settings] (a cross-process call)
+     * at most once per [ttlMs] while the phone stays locked; unlocking forgets it, so the next lock reads
+     * it again. A failed read is not kept, and refuses.
+     */
+    class LockedReads(private val clock: () -> Long, private val ttlMs: Long = 10_000L, private val settings: () -> JSONObject?) {
+        private class Known(val at: Long, val allowed: Boolean)
+        @Volatile private var known: Known? = null
+
+        fun allowed(locked: Boolean): Boolean {
+            if (!locked) { known = null; return true }
+            val now = clock()
+            known?.let { if (now - it.at in 0 until ttlMs) return it.allowed }
+            val snapshot = settings()
+            val allowed = lockedReadsAllowed(snapshot)
+            known = if (snapshot == null) null else Known(now, allowed)
+            return allowed
+        }
     }
 
     /** A live task snapshot without its content: state, ownership and step count only. */
@@ -66,15 +86,19 @@ internal object LiveGateway {
         @Throws(Exception::class)
         fun store(image: I)
         fun discard()
+        /** The reserved request goes on as text: its screenshot could not be written. */
+        fun withoutScreen()
         fun settle(receipt: JSONObject)
     }
 
     /**
      * Checks, decodes, then reserves the request and only then writes its screenshot. A refusal
      * before the reservation is an error with no receipt, so the caller may send the same request
-     * as text. Only the call that reserved the request writes `screen-<id>.png`: a concurrent or
-     * later replay of the ID gets the existing receipt and never rewrites the file the first call is
-     * publishing, nor deletes it. A screenshot this call wrote is removed if the submission fails.
+     * as text. After the reservation the request ID is spent, so a screenshot that cannot be written
+     * there never fails it: the request goes on as text under the same ID ([ScreenSend.withoutScreen]).
+     * Only the call that reserved the request writes `screen-<id>.png`: a concurrent or later replay
+     * of the ID gets the existing receipt and never rewrites the file the first call is publishing,
+     * nor deletes it. A screenshot this call wrote is removed if the submission fails.
      */
     @Throws(Exception::class)
     fun <I> sendScreen(hasScreenshot: Boolean, send: ScreenSend<I>): JSONObject {
@@ -86,8 +110,14 @@ internal object LiveGateway {
         val receipt = try {
             if (!send.allowed()) throw IOException(SCREENSHOT_UNAVAILABLE)
             send.submit {
-                try { send.store(image) } finally { recycle() }
-                stored = true
+                try {
+                    send.store(image)
+                    stored = true
+                } catch (unsaved: Exception) {
+                    // A partly written file is removed; the user's words still go.
+                    send.discard()
+                    send.withoutScreen()
+                } finally { recycle() }
             }
         } catch (failure: Exception) {
             if (stored) send.discard()

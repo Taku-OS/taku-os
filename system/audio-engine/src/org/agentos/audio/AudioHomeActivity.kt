@@ -291,7 +291,7 @@ class AudioHomeActivity : Activity() {
         saveMossKey.isEnabled = editable
         removeMossKey.isEnabled = editable && mossHasKey
         // On by default: an unset choice reads as allowed in the snapshot.
-        lockedRead.isChecked = live?.allowLockedReads ?: true
+        lockedRead.isChecked = live?.allowLockedReads == true
         lockedRead.isEnabled = editable
         val wake = current?.wake
         // A Stop (notification or Agent) reads as off here; switching on again is what ends it.

@@ -35,14 +35,32 @@ public final class LiveGatewayTest {
     }
 
     private static void lockedReads() throws Exception {
+        check(!LiveGateway.INSTANCE.locked(false, true), "unlocked and screen on");
+        check(LiveGateway.INSTANCE.locked(true, true) && LiveGateway.INSTANCE.locked(false, false), "keyguard or screen off is locked");
+        check(LiveGateway.INSTANCE.locked(null, true) && LiveGateway.INSTANCE.locked(false, null), "an unknown state counts as locked");
+        check(LiveGateway.INSTANCE.lockedReadsAllowed(audio(true)), "published true: allowed");
+        check(!LiveGateway.INSTANCE.lockedReadsAllowed(audio(false)), "turned off: refused");
+        check(!LiveGateway.INSTANCE.lockedReadsAllowed(audio(null)), "missing from the snapshot: refused");
+        check(!LiveGateway.INSTANCE.lockedReadsAllowed(audio("true")), "a non-boolean value: refused");
+        check(!LiveGateway.INSTANCE.lockedReadsAllowed(null), "a failed read: refused");
+
+        long[] now = {1_000};
         int[] reads = {0};
-        check(LiveGateway.INSTANCE.lockedReadsAllowed(false, () -> { reads[0]++; return audio(false); }) && reads[0] == 0,
-                "unlocked: allowed without reading the setting");
-        check(!LiveGateway.INSTANCE.lockedReadsAllowed(true, () -> audio(false)), "locked and turned off: refused");
-        check(LiveGateway.INSTANCE.lockedReadsAllowed(true, () -> audio(true)), "locked and allowed");
-        check(LiveGateway.INSTANCE.lockedReadsAllowed(true, () -> audio(null)), "unset reads as the default, allowed");
-        check(LiveGateway.INSTANCE.lockedReadsAllowed(true, () -> null), "a failed read reads as the default, allowed");
-        check(!LiveGateway.INSTANCE.lockedReadsAllowed(true, () -> audio("false")), "a non-boolean value is not allowed");
+        JSONObject[] published = {audio(true)};
+        LiveGateway.LockedReads cache = new LiveGateway.LockedReads(() -> now[0], 10_000, () -> { reads[0]++; return published[0]; });
+        check(cache.allowed(false) && reads[0] == 0, "unlocked: allowed without reading the setting");
+        check(cache.allowed(true) && reads[0] == 1, "locked: read once");
+        now[0] += 9_000;
+        check(cache.allowed(true) && reads[0] == 1, "within the window: no second cross-process read");
+        published[0] = audio(false);
+        now[0] += 1_000;
+        check(!cache.allowed(true) && reads[0] == 2, "after the window: read again, and turned off applies");
+        check(cache.allowed(false), "unlocked again");
+        published[0] = audio(true);
+        check(cache.allowed(true) && reads[0] == 3, "a new lock reads afresh");
+        cache.allowed(false);
+        published[0] = null;
+        check(!cache.allowed(true) && !cache.allowed(true) && reads[0] == 5, "a failed read refuses and is not kept");
         JSONObject snapshot = new JSONObject().put("taskId", "12").put("state", "running").put("terminal", false).put("needsUser", true)
                 .put("cancellationRequested", false).put("turnId", "turn").put("stepCount", 3).put("pendingKey", "q1")
                 .put("progress", "Waiting for user: Which card?").put("reply", "Booked").put("replyTruncated", false);
@@ -81,6 +99,7 @@ public final class LiveGatewayTest {
         public JSONObject submit(AgentGatewaySubmissions.Preflight store) throws Exception { log.add("reserve"); return submit.run(store); }
         public void store(String image) throws Exception { log.add("store"); storeAction.run(); }
         public void discard() { log.add("discard"); }
+        public void withoutScreen() { log.add("withoutScreen"); }
         public void settle(JSONObject receipt) { log.add("settle:" + receipt.optString("state")); }
     }
 
@@ -119,13 +138,10 @@ public final class LiveGatewayTest {
 
         Steps unsaved = new Steps();
         unsaved.storeAction = () -> { throw new IOException("SCREENSHOT_UNAVAILABLE"); };
-        unsaved.submit = store -> {
-            try { store.check(); } catch (IOException notSaved) { return new JSONObject().put("state", "notSent").put("code", notSaved.getMessage()); }
-            throw new AssertionError("store failure ignored");
-        };
-        JSONObject notSent = LiveGateway.INSTANCE.sendScreen(true, unsaved);
-        check(notSent.getString("code").equals("SCREENSHOT_UNAVAILABLE") && !unsaved.log.contains("discard") && unsaved.log.contains("settle:notSent"),
-                "an unsaved screenshot ends the reserved request as notSent: " + unsaved.log);
+        JSONObject asText = LiveGateway.INSTANCE.sendScreen(true, unsaved);
+        check(asText.getString("state").equals("queued") && unsaved.log.equals(List.of("allowed", "decode", "allowed", "reserve", "store",
+                "discard", "withoutScreen", "recycle", "settle:queued")),
+                "an unsaved screenshot after the reservation sends the request as text under the same ID: " + unsaved.log);
     }
 
     /** With the real receipt store: a concurrent replay never touches the file the first call is publishing. */
@@ -151,6 +167,7 @@ public final class LiveGatewayTest {
             }
             public void store(String image) throws Exception { writes[0]++; Files.writeString(screen.toPath(), image); }
             public void discard() { discards[0]++; screen.delete(); }
+            public void withoutScreen() {}
             public void settle(JSONObject receipt) { if (receipt.optString("state").equals("notSent")) discard(); }
         }
         FutureTask<JSONObject> first = new FutureTask<>(() -> LiveGateway.INSTANCE.sendScreen(true, new Send("first", true)));

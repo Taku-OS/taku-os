@@ -36,6 +36,7 @@ private class StatusFixture(profile: String = "moss-live", allowLockedRead: Bool
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
   val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { allowLockedRead })
+  init { delivery.lockedReads = { allowLockedRead } }
   init {
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
     org.agentos.agent.home.ScreenState.isUsable = true

@@ -85,14 +85,9 @@ internal class LiveHistoryContext {
           val out = JSONObject()
           for (key in listOf("taskId", "state", "prompt", "message", "threadId", "turnId", "resultAvailable", "resultCode", "reply"))
             if (detail.has(key)) out.put(key, detail.get(key))
-          // The steps the task took live in its own turn of its own conversation, never the newest one.
-          val turnId = detail.optString("turnId")
-          val turn = if (turnId.isBlank()) null else runCatching {
-            val turns = request("readSession", JSONObject().put("threadId", owner).put("refresh", true))
-              .optJSONObject("thread")?.optJSONArray("turns")
-            (0 until (turns?.length() ?: 0)).mapNotNull { turns?.optJSONObject(it) }.firstOrNull { it.optString("id") == turnId }
-          }.getOrNull()
-          out.put("steps", turn?.let(::steps) ?: JSONObject.NULL)
+          // The gateway projects the steps of the task's own turn for Live (`readTaskDetail live:true`):
+          // tool and command names only, without arguments, one-time codes or credentials.
+          out.put("steps", detail.optJSONArray("steps") ?: JSONObject.NULL)
           out.toString()
         }
         else -> throw IllegalArgumentException("Unknown history scope")
@@ -153,26 +148,6 @@ internal class LiveHistoryContext {
             if (text.isNotBlank() && !text.startsWith("@taku.reply/")) out.add("model" to text)
           }
         }
-      }
-      return out
-    }
-
-    /** What a task's turn did, in order: its messages and the titles of the tools it used. */
-    private fun steps(turn: JSONObject): JSONArray {
-      val out = JSONArray()
-      val items = turn.optJSONArray("items") ?: return out
-      for (j in 0 until items.length()) {
-        val item = items.optJSONObject(j) ?: continue
-        val type = item.optString("type")
-        val text = when (type) {
-          "userMessage" -> item.optJSONArray("content")?.let { c ->
-            (0 until c.length()).mapNotNull { c.optJSONObject(it) }.filter { it.optString("type") == "text" }.joinToString("\n") { it.optString("text") }
-          }
-          "agentMessage" -> item.optString("text").takeUnless { it.startsWith("@taku.reply/") }
-          "reasoning" -> item.optJSONArray("summary")?.let { s -> (0 until s.length()).joinToString(" ") { s.optString(it) } }?.take(300)
-          else -> listOf("title", "tool", "command", "server").mapNotNull { k -> item.optString(k).takeIf(String::isNotBlank) }.joinToString(" ").take(300)
-        }?.trim()
-        if (!text.isNullOrBlank()) out.put(JSONObject().put("type", type).put("text", text))
       }
       return out
     }

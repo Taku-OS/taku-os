@@ -211,8 +211,9 @@ class AgentGatewayProvider : ContentProvider() {
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
             "dispatchMatter" -> return matters.dispatch(input)
             "readTaskDetail" -> {
-                if (input.optBoolean("live")) requireLiveRead()
-                return TaskDetails.read(context!!.filesDir, input.getString("taskId"))
+                if (!input.optBoolean("live")) return TaskDetails.read(context!!.filesDir, input.getString("taskId"))
+                requireLiveRead()
+                return liveTaskSteps(TaskDetails.read(context!!.filesDir, input.getString("taskId")))
             }
             "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation" ->
                 return AssistantCaptureBackend.execute(context!!, action, input)
@@ -503,12 +504,32 @@ class AgentGatewayProvider : ContentProvider() {
 
     /**
      * Live Talk's reads (`live/task-*`, and `readSession`/`readTaskDetail` marked `live:true`) follow
-     * Taku Audio's locked-reads switch: while the keyguard is locked and the user turned it off, task
-     * snapshots carry state only and the session and task detail reads fail with UNLOCK_REQUIRED.
-     * An unknown keyguard state counts as locked.
+     * Taku Audio's locked-reads switch: while locked (keyguard or screen off) and the user turned it
+     * off, or it cannot be read, task snapshots carry state only and the session and task detail reads
+     * fail with UNLOCK_REQUIRED. The switch is read at most every 10 s while the phone stays locked.
      */
-    private fun liveReadsAllowed(): Boolean = LiveGateway.lockedReadsAllowed(
-        context!!.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != false) { audioSettings() }
+    private val lockedReads = LiveGateway.LockedReads({ SystemClock.elapsedRealtime() }) { audioSettings() }
+
+    private fun liveReadsAllowed(): Boolean = lockedReads.allowed(LiveGateway.locked(
+        context!!.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked,
+        context!!.getSystemService(android.os.PowerManager::class.java)?.isInteractive))
+
+    /**
+     * Live Talk's task detail also carries `steps`: what the task's own turn did, projected by
+     * [org.agentos.lab.LiveTaskProgress.historySteps] (tool and command names only, no arguments, and
+     * no one-time codes or credentials), so no raw command or tool argument reaches the voice provider.
+     * Null when the task has no turn or that turn cannot be read.
+     */
+    private fun liveTaskSteps(detail: JSONObject): JSONObject {
+        val turnId = detail.optString("turnId")
+        val owner = detail.optString("threadId")
+        val steps = if (turnId.isBlank() || owner.isBlank()) null else runCatching {
+            val turns = snapshot(owner, true).optJSONObject("thread")?.optJSONArray("turns")
+            val turn = (0 until (turns?.length() ?: 0)).mapNotNull { turns?.optJSONObject(it) }.firstOrNull { it.optString("id") == turnId }
+            turn?.let { org.agentos.lab.LiveTaskProgress.historySteps(it) }
+        }.getOrNull()
+        return detail.put("steps", steps ?: JSONObject.NULL)
+    }
 
     private fun requireLiveRead() { if (!liveReadsAllowed()) throw IOException(LiveGateway.UNLOCK_REQUIRED) }
 
@@ -539,6 +560,7 @@ class AgentGatewayProvider : ContentProvider() {
                 override fun submit(store: AgentGatewaySubmissions.Preflight) = matters.services.submit(request, userWords = true, prepare = store)
                 override fun store(image: android.graphics.Bitmap) = AssistantInvocationCapture.storeLive(context, requestId, image)
                 override fun discard() = AssistantInvocationCapture.discard(context, requestId)
+                override fun withoutScreen() { request.remove("liveScreenshot") }
                 override fun settle(receipt: JSONObject) =
                     AssistantInvocationCapture.settle(context, matters.services.liveScreenshotRequest(request), receipt)
             })

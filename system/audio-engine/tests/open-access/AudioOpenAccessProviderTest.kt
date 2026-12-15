@@ -102,8 +102,9 @@ fun main() {
     permissions.allowed = true
     answer = call(thirdParty, liveTalk(false))
     check(answer.getBoolean("ok") && EngineConfig.allowLockedReads == false) { "granted app may change locked reads: $answer" }
-    // The engine reads the subscribed snapshot: unset is allowed, a missing snapshot or a non-boolean is not.
-    check(AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject())))
+    // The engine reads the subscribed snapshot: only a published true allows; a missing value, a missing
+    // snapshot or a non-boolean does not (the Broker always publishes a boolean).
+    check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject())))
     check(AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", true))))
     check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", false))))
     check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", "true"))))

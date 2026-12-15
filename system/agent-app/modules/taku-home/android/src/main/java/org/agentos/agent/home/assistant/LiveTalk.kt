@@ -124,8 +124,8 @@ internal class LiveTalk(
    * and releases voice); without an owner it is [close].
    */
   private val endRequested: (() -> Unit)? = null,
-  /** Taku Audio's `live.allowLockedReads` setting, as last read (default true). */
-  private val allowLockedRead: () -> Boolean = { true },
+  /** Taku Audio's `live.allowLockedReads` setting, as last read; refused until it is known. */
+  private val allowLockedRead: () -> Boolean = { false },
   /** Reads that setting again, off the main thread: when a session opens and whenever the phone locks. */
   private val refreshLockedRead: () -> Unit = {},
 ) {
@@ -1325,7 +1325,8 @@ internal class LiveTalk(
     if (!task.terminal || task.withheld && !locked()) {
       val status = delivery.task("live/task-read", task.request, id)
       if (!s.view.open || session !== s || s.command != null || s.task !== task) return false
-      val withheld = locked()
+      // The gateway says whether it left the content out; the lock state after the read cannot.
+      val withheld = withheld(status)
       // A read while locked may leave out more than the content; it never changes the known turn.
       val turn = (status.opt("turnId") as? String)?.takeIf(String::isNotBlank) ?: task.turnId?.takeIf { withheld }
       if (task.turnId != null && turn != task.turnId) throw GatewayException("LIVE_TASK_MISMATCH", "The task turn changed")
@@ -1814,11 +1815,12 @@ internal class LiveTalk(
 
   private fun applyTaskRead(task: Task, status: JSONObject, background: Boolean) {
     val turn = (status.opt("turnId") as? String)?.takeIf(String::isNotBlank)
+    val withheld = withheld(status)
     // A read while locked may leave out the turn; it never changes the known one.
-    if (!background && task.turnId != null && turn != task.turnId && !(turn == null && locked())) return
+    if (!background && task.turnId != null && turn != task.turnId && !(turn == null && (withheld || locked()))) return
     val state = if (status.optBoolean("needsUser")) "needs_user" else status.optString("state")
     val progress = (status.opt("progress") as? String)?.trim()?.take(400)?.takeIf(String::isNotBlank)
-    task.withheld = locked()
+    task.withheld = withheld
     task.turnId = turn ?: task.turnId
     task.terminal = status.optBoolean("terminal")
     task.state = state
@@ -1996,20 +1998,27 @@ internal class LiveTalk(
     // The session's own task first; then a background task's outcome, each announced once.
     val locked = locked()
     if (s.view.lockScreenMode != locked) update(s) { it.copy(lockScreenMode = locked) }
-    // A result read while locked may lack its content: unlocked, it waits for the next read.
+    // While locked, a result is spoken in full only when locked reads are allowed and the gateway gave its
+    // content; otherwise a notice without it, once, and the result follows after unlock. Unlocked, a result
+    // read without its content waits for the next read.
+    val quiet = locked && privateReadsBlocked()
+    fun full(task: Task) = !task.withheld && !quiet
     fun due(task: Task) = task.unreported && task.statusOfferKey != task.outcomeKey &&
-      (if (locked) task.lockedNoticeKey != task.outcomeKey else !task.withheld)
+      (if (full(task)) true else locked && task.lockedNoticeKey != task.outcomeKey)
     // A background task is announced when it finishes or asks the user something; its ordinary steps stay silent context.
     val task = s.task?.takeIf { due(it) }
       ?: s.background.firstOrNull { (it.terminal || it.state == "needs_user") && due(it) } ?: return
-    // While locked only a notice without the task's content is spoken; the result follows after unlock.
-    val result = if (locked) (if (task.state == "needs_user") LOCKED_QUESTION_NOTICE else LOCKED_NOTICE) else task.result ?: return
-    if (asyncReply(s, task, result, private = !locked)) return
+    val private = full(task)
+    val result = if (private) task.result ?: return else if (task.state == "needs_user") LOCKED_QUESTION_NOTICE else LOCKED_NOTICE
+    if (asyncReply(s, task, result, private = private)) return
     val offerId = UUID.randomUUID().toString()
     val ipcId = send(s, "audio.live.result", JSONObject().put("sessionId", engine).put("offerId", offerId)
       .put("afterInput", s.afterInput).put("text", result)) ?: return
-    s.announcement = Announcement(offerId, ipcId, task, task.outcomeKey, private = !locked)
+    s.announcement = Announcement(offerId, ipcId, task, task.outcomeKey, private = private)
   }
+
+  /** The gateway left the task's content out (`unlockRequired`): the phone was locked and locked reads are off. */
+  private fun withheld(status: JSONObject) = status.optBoolean("unlockRequired")
 
   /** Locked or screen off, as the system reports it; the delegation gate and announcements follow it. */
   private fun locked(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)

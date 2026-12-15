@@ -26,10 +26,11 @@ internal enum class AudioGeminiError { KEY_UNREADABLE }
 internal data class AudioGeminiSettings(val configured: Boolean, val masked: String?, val error: AudioGeminiError?)
 /**
  * [allowLockedReads]: while the phone is locked, Live Talk may still read task status, history and results
- * aloud (`liveTalk.allowLockedReads` in `audio-settings.json`; true when unset).
+ * aloud. The Broker stores it (`liveTalk.allowLockedReads` in `audio-settings.json`, on when unset) and always
+ * publishes a boolean; a snapshot without one reads as not allowed (see [AudioSettings.allowLockedReads]).
  */
 internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings,
-    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val allowLockedReads: Boolean = true)
+    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val allowLockedReads: Boolean)
 /**
  * "Hey Taku": the saved setting (`wake` in `audio-settings.json`) and the engine's live runtime [state]
  * (`off`, `listening`, `paused`, `stopped`, `blocked`) with [blockedReason] when blocked.
@@ -276,8 +277,9 @@ internal object AudioSettings {
         val mossSettings = if (moss == null) AudioGeminiSettings(false, null, null) else AudioGeminiSettings(boolean(moss, "configured"),
             if (moss.isNull("masked")) null else text(moss, "masked"),
             if (moss.isNull("error")) null else AudioGeminiError.valueOf(text(moss, "error")))
-        // Unset means allowed; any other value than a boolean is an unreadable state.
-        val allowLockedReads = if (live.has("allowLockedReads")) boolean(live, "allowLockedReads") else true
+        // The Broker always publishes a boolean; one that is missing reads as not allowed, and any other
+        // value than a boolean is an unreadable state.
+        val allowLockedReads = if (live.has("allowLockedReads")) boolean(live, "allowLockedReads") else false
         val wake = value.getJSONObject("wake")
         val setting = WakeSetting(boolean(wake, "enabled"), boolean(wake, "allowWhenLocked"),
             boolean(value, "enabled") && boolean(value, "audioEnabled"))
@@ -293,13 +295,12 @@ internal object AudioSettings {
 
     /**
      * Whether Live Talk may read task status, history and results while the phone is locked, from the engine's
-     * subscribed settings [snapshot]: unset means allowed; no snapshot, or a value that is not a boolean, means not.
+     * subscribed settings [snapshot]: only a published `live.allowLockedReads` of `true` allows it. The Broker
+     * always publishes a boolean (on unless the user turned it off), so no snapshot, no value or a value that
+     * is not a boolean means the snapshot is unusable, and the privacy switch refuses. The Agent gateway and
+     * Taku Agent read the published field with this same rule.
      */
-    fun allowLockedReads(snapshot: JSONObject?): Boolean {
-        val live = snapshot?.optJSONObject("live") ?: return false
-        if (!live.has("allowLockedReads")) return true
-        return live.opt("allowLockedReads") as? Boolean ?: false
-    }
+    fun allowLockedReads(snapshot: JSONObject?): Boolean = snapshot?.optJSONObject("live")?.opt("allowLockedReads") == true
 
     private val WAKE_FIELDS = setOf("enabled", "allowWhenLocked")
     private val WAKE_MODES = setOf("pause", "resume", "stop")

@@ -89,13 +89,17 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   const sessionId = state?.sessionId;
   const sessionThread = state?.threadId;
   useEffect(() => {
-    if (!threadId && open && sessionId && !sessionThread) hosted.current = sessionId;
+    // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
+    if (threadId) hosted.current = null;
+    else if (open && sessionId && !sessionThread) hosted.current = sessionId;
   }, [open, sessionId, sessionThread, threadId]);
   useEffect(() => {
     if (!loading && !threadId && open && sessionThread && hosted.current === sessionId) selectThread(sessionThread);
   }, [loading, open, sessionId, sessionThread, threadId, selectThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
-  const active = open && (!threadId || state?.threadId === threadId);
+  // An empty chat owns only a session that has no conversation yet or that it started itself, never a
+  // detached session running for another conversation.
+  const active = open && (threadId ? state?.threadId === threadId : !sessionThread || hosted.current === sessionId);
   return {
     state, active,
     start: () => action('assistant/live-start', {threadId}),
