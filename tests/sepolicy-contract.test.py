@@ -129,6 +129,13 @@ class SepolicyContractTests(unittest.TestCase):
                 if re.search(worker, target):
                     self.assertNotRegex(source, media_provider, path.name)
 
+    def test_bundled_photo_skills_use_the_scoped_provider(self):
+        skills = ROOT / 'system/assistant/assets/skills'
+        for name in ('taku-libtv', 'taku-higgsfield'):
+            text = (skills / name / 'SKILL.md').read_text(encoding='utf-8')
+            self.assertIn('content://org.agentos.assistant.photos/images', text, name)
+            self.assertNotIn('content://media/external/images/media', text, name)
+
     def test_accessibility_callback_and_photo_boundary(self):
         broker = self.read_te('taku_broker.te')
         self.assertIn('neverallow untrusted_app_all taku_broker:binder call;', broker)
