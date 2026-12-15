@@ -1,12 +1,22 @@
 package org.agentos.lab;
 
+import java.util.Currency;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Untrusted hints, not an authoritative ledger. Never returns raw text or executable instructions. */
 final class PaymentNotificationParser {
-    private static final Pattern MONEY = Pattern.compile("(?<![\\w.,-])(?:USD\\s*|\\$)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})(?:\\.([0-9]{2}))?(?![0-9,]|\\.[0-9])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MONEY = Pattern.compile("(?<![\\w.,-])(?:USD\\s*|(?:US\\h*)?\\$)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})(?:\\.([0-9]{2}))?(?![0-9,]|\\.[0-9])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FOREIGN_SYMBOL = Pattern.compile("[\\p{Sc}&&[^$]]");
+    private static final Pattern PREFIX = Pattern.compile("(?<![\\p{L}\\p{N}_])([A-Za-z]{1,3})\\h*\\z");
+    private static final Pattern SUFFIX = Pattern.compile("\\A\\h*([A-Za-z]{3})(?![\\p{L}\\p{N}_])");
+    private static final Set<String> FOREIGN_DOLLAR_PREFIXES = Set.of("A", "AU", "C", "CA", "CN", "HK", "MX",
+            "NZ", "NT", "R", "S", "SG", "TT", "Z", "ZW");
+    private static final Set<String> COMMON_CURRENCIES = Set.of("AUD", "BRL", "CAD", "CNY", "EUR", "GBP",
+            "HKD", "INR", "JPY", "KRW", "MXN", "NZD", "RMB", "SGD", "TWD");
+
     record Signal(String kind, String direction, Long amountCents, boolean untrustedSource, boolean needsReview, boolean autoExecute) {}
     static Signal parse(String source, String packageName, String text) {
         if (!"notification".equals(source) && !"email".equals(source) && !"chat".equals(source))
@@ -28,15 +38,19 @@ final class PaymentNotificationParser {
         }
         Matcher matcher = MONEY.matcher(text);
         Long amount = null;
-        boolean ambiguous=false;
+        boolean ambiguous = FOREIGN_SYMBOL.matcher(text).find();
         while (matcher.find()) {
+            if (foreignCurrencyAdjacent(text, matcher.start(), matcher.end())) {
+                ambiguous = true;
+                continue;
+            }
             String dollars=matcher.group(1).replace(",", "");
             if(dollars.length()>10) { ambiguous=true; continue; }
             long parsed = Math.addExact(Math.multiplyExact(Long.parseLong(dollars), 100), matcher.group(2) == null ? 0 : Long.parseLong(matcher.group(2)));
             if(parsed>BillSplitCalculator.MAX_CENTS || (amount!=null && amount!=parsed)) ambiguous=true;
             amount=parsed;
         }
-        if(ambiguous || suspicious || value.contains("€") || value.contains("£") || value.contains("cad") || value.contains("aud")) amount=null;
+        if (ambiguous || suspicious) amount = null;
         String direction = "unknown";
         if (kind.equals("pending_receivable") || kind.equals("receivable_reminder")) direction="receivable";
         else if (kind.equals("pending_payable")) direction="payable";
@@ -46,5 +60,28 @@ final class PaymentNotificationParser {
             if(incoming!=outgoing)direction=incoming?"inbound":"outbound";
         }
         return new Signal(kind, direction, amount, true, true, false);
+    }
+
+    private static boolean foreignCurrencyAdjacent(String text, int start, int end) {
+        Matcher prefix = PREFIX.matcher(text).region(0, start);
+        if (prefix.find()) {
+            String token = prefix.group(1);
+            if (currencyCode(token) || FOREIGN_DOLLAR_PREFIXES.contains(token)) return true;
+        }
+        Matcher suffix = SUFFIX.matcher(text).region(end, text.length());
+        return suffix.find() && currencyCode(suffix.group(1));
+    }
+
+    private static boolean currencyCode(String token) {
+        String code = token.toUpperCase(Locale.ROOT);
+        if (code.equals("USD")) return false;
+        if (COMMON_CURRENCIES.contains(code)) return true;
+        if (!token.equals(code) || code.length() != 3) return false;
+        try {
+            Currency.getInstance(code);
+            return true;
+        } catch (IllegalArgumentException unknown) {
+            return false;
+        }
     }
 }
