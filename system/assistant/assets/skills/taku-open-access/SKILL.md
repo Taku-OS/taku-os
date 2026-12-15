@@ -451,7 +451,11 @@ Inside a conversation the Agent uses the `taku_phone.events` tool on its own con
 
 ## Assistant settings and authorization
 
+Taku AI settings live in the standalone homescreen app `org.taku.ai` (`TakuAiActivity`, handling `org.agentos.action.AI_SETTINGS`, with `-p org.agentos.agent` forwarding seamlessly):
+
 ```sh
+am start -a org.agentos.action.AI_SETTINGS -p org.taku.ai
+am start -a org.agentos.action.AI_SETTINGS -p org.taku.ai --es section account
 am start -a org.agentos.action.AI_SETTINGS -p org.agentos.agent
 am start -a org.agentos.action.AI_SETTINGS -p org.agentos.agent --es section account
 taku_call "$D" readTaskDetail '{"taskId":"TASK_ID"}'

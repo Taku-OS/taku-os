@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taku_ai_app_name">Taku AI</string>
+    <string name="taku_ai_subtitle">Models, routing, accounts &amp; permissions</string>
+    <string name="taku_ai_tab_overview">Overview</string>
+    <string name="taku_ai_tab_routing">Routing</string>
+    <string name="taku_ai_tab_accounts">Accounts</string>
+    <string name="taku_ai_tab_access">Access</string>
+    <string name="taku_ai_refresh">Refresh</string>
+    <string name="taku_ai_connected">Connected</string>
+    <string name="taku_ai_disconnected">Disconnected</string>
+    <string name="taku_ai_system_ai_title">System AI</string>
+    <string name="taku_ai_system_ai_sub">Shared on-device AI routing for Taku apps and services</string>
+    <string name="taku_ai_screenshots_title">Assist screenshots</string>
+    <string name="taku_ai_screenshots_sub">Attach current screen context when invoking the assistant</string>
+    <string name="taku_ai_jev_title">Jev decision model</string>
+    <string name="taku_ai_jev_sub">Fast routing and screen-assist decisions on explicit requests</string>
+    <string name="taku_ai_test_jev">Test Jev</string>
+    <string name="taku_ai_connection_section">Main assistant connection</string>
+    <string name="taku_ai_chatgpt_sub">ChatGPT subscription</string>
+    <string name="taku_ai_chatgpt_sub_desc">Use the connected ChatGPT / Codex account</string>
+    <string name="taku_ai_magpie_console">Open Magpie console</string>
+    <string name="taku_ai_magpie_console_sub">Manage upstream provider credentials and model services</string>
+    <string name="taku_ai_scenes_section">Feature model bindings</string>
+    <string name="taku_ai_groups_section">Model groups</string>
+    <string name="taku_ai_new_group">+ New group</string>
+    <string name="taku_ai_undo">Undo</string>
+    <string name="taku_ai_save">Save</string>
+    <string name="taku_ai_cancel">Cancel</string>
+    <string name="taku_ai_delete">Delete</string>
+    <string name="taku_ai_loading">Syncing with Taku AI runtime…</string>
+    <string name="taku_ai_unavailable">Taku AI runtime is temporarily unavailable. Tap Refresh to retry.</string>
+
+    <style name="Theme.TakuAi" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">#F1F1F3</item>
+        <item name="android:statusBarColor">#F1F1F3</item>
+        <item name="android:navigationBarColor">#F1F1F3</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

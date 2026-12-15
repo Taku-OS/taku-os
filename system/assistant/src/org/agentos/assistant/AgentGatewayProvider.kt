@@ -79,7 +79,7 @@ class AgentGatewayProvider : ContentProvider() {
     private lateinit var matters: MatterRuntime
     private lateinit var matterStreams: MatterStreams
 
-    private class Payload(val bytes: ByteArray) {
+    private class Payload(val uid: Int, val bytes: ByteArray) {
         val created = SystemClock.elapsedRealtime()
     }
 
@@ -112,15 +112,24 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (_: Exception) { }
     }
 
-    private fun enforceCaller() {
+    private fun enforceCaller(method: String? = null, openFilePath: List<String>? = null) {
         context!!.enforceCallingPermission(AgentGatewayProtocol.PERMISSION, "Signed Agent UI required")
         val manager = context!!.packageManager
         val uid = Binder.getCallingUid()
         val names = manager.getPackagesForUid(uid)
         if (uid == android.os.Process.SYSTEM_UID || names == null || names.size != 1 ||
-            AgentGatewayProtocol.CLIENT_PACKAGE != names[0] ||
             manager.checkSignatures(context!!.packageName, names[0]) != PackageManager.SIGNATURE_MATCH)
             throw SecurityException("Agent client identity mismatch")
+        when (names[0]) {
+            AgentGatewayProtocol.CLIENT_PACKAGE -> return
+            AgentGatewayProtocol.TAKU_AI_PACKAGE -> {
+                if (method != null && method in AgentGatewayProtocol.TAKU_AI_ACTIONS) return
+                if (openFilePath != null && openFilePath.size == 2 &&
+                    (openFilePath[0] == "result" || openFilePath[0] == "app-icon")) return
+                throw SecurityException("Taku AI gateway action not allowed")
+            }
+            else -> throw SecurityException("Agent client identity mismatch")
+        }
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -136,7 +145,7 @@ class AgentGatewayProvider : ContentProvider() {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
-        } else enforceCaller()
+        } else enforceCaller(method = method)
         val output = Bundle()
         if (!calls.tryAcquire()) return error(output, "BUSY")
         val callerPid = Binder.getCallingPid()
@@ -168,14 +177,16 @@ class AgentGatewayProvider : ContentProvider() {
             if (bytes.size > MAX_RESULT_BYTES) return error(output, "RESPONSE_TOO_LARGE")
             if (bytes.size <= INLINE_BYTES) output.putString("result", envelope.toString())
             else {
-                val token = retain(bytes)
+                val token = retain(callerUid, bytes)
                 output.putString("result", JSONObject().put("ok", true).put("resultUri", uri("result", token).toString()).toString())
             }
         } catch (conflict: ComposerState.RevisionConflict) {
             error(output, "DRAFT_REVISION_CONFLICT", conflict.revision)
         } catch (failure: Exception) {
             val code = failure.message
-            error(output, if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE")
+            val normalized = if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE"
+            android.util.Log.w("AgentGateway", "call $method failed: $normalized", failure)
+            error(output, normalized)
         } finally {
             Binder.restoreCallingIdentity(identity)
             calls.release()
@@ -280,7 +291,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return AppPermissionUiBridge.execute(context!!, action, input)
             "readAccount" -> return AccountStatus.readWithDeviceCode()
             "openAssistantConnection" -> {
-                if (!AgentFrontendLauncher.openRoute(context!!, "/system-ai?section=connection")) throw IOException("AGENT_UI_UNAVAILABLE")
+                if (!AgentFrontendLauncher.openSystemAi(context!!, "connection")) throw IOException("AGENT_UI_UNAVAILABLE")
                 return JSONObject().put("opened", true)
             }
             "connectChatGpt" -> return AiConnections.startChatGpt(context!!, "chatgptDeviceCode", false, true, true)
@@ -469,14 +480,24 @@ class AgentGatewayProvider : ContentProvider() {
 
     private fun snapshot(threadId: String, refresh: Boolean, statusOnly: Boolean): JSONObject {
         val projection = File(TaskRuntime.ROOT, "agent-view/" + threadId + ".json")
-        val nativeState = try { NativeClient.state(threadId) } catch (_: Exception) { JSONObject().put("ready", false) }
+        val nativeState = try { NativeClient.state(threadId) } catch (failure: Exception) {
+            android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${failure.message}")
+            JSONObject().put("ready", false)
+        }
         val result: JSONObject
         if (statusOnly) result = JSONObject().put("thread", JSONObject().put("id", threadId))
             .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId)).put("statusOnly", true)
         else {
-            var thread = if (projection.isFile) readObject(projection) else null
+            var thread = if (projection.isFile) {
+                try {
+                    readObject(projection)
+                } catch (failure: Exception) {
+                    android.util.Log.w("AgentGateway", "disk projection unreadable for $threadId, falling back to native rpc: ${failure.message}")
+                    null
+                }
+            } else null
             var historyError = ""
-            if (refresh && nativeState.optString("activeTurnId").isEmpty()) {
+            if (thread == null || (refresh && nativeState.optString("activeTurnId").isEmpty())) {
                 try {
                     val refreshed = NativeClient.rpcSync("thread/read", JSONObject().put("threadId", threadId).put("includeTurns", true))
                     thread = refreshed.getJSONObject("thread")
@@ -492,10 +513,24 @@ class AgentGatewayProvider : ContentProvider() {
             if (projectionInfo != null) complete = projectionInfo.optBoolean("historyComplete", complete)
             if (complete) completeHistory[threadId] = historyIds(thread)
             val turns = thread.optJSONArray("turns")
-            matters.observeThread(thread)
-            MessageReactions.observe(context!!, thread)
+            try {
+                matters.observeThread(thread)
+            } catch (failure: Exception) {
+                // Match openSession(): a stale card contract hash on an older reply must not break
+                // readSession() or resumeThread() for the whole conversation.
+                android.util.Log.w("TakuMatters", "card projection unavailable for snapshot: ${failure.message}")
+            }
+            try {
+                MessageReactions.observe(context!!, thread)
+            } catch (failure: Exception) {
+                android.util.Log.w("TakuReactions", "reaction projection skipped: ${failure.message}")
+            }
             val view = AgentGatewayProtocol.threadView(thread)
-            MessageReactions.decorate(context!!, view)
+            try {
+                MessageReactions.decorate(context!!, view)
+            } catch (failure: Exception) {
+                android.util.Log.w("TakuReactions", "reaction decoration skipped: ${failure.message}")
+            }
             result = JSONObject().put("thread", view)
                 .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId))
                 .put("historyComplete", complete).put("historyStatus", if (complete) "complete" else "unknown")
@@ -616,7 +651,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     @Throws(FileNotFoundException::class)
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        enforceCaller()
+        enforceCaller(openFilePath = uri.pathSegments)
         if ("r" != mode || AgentGatewayProtocol.AUTHORITY != uri.authority) throw FileNotFoundException("Read only")
         if (!calls.tryAcquire()) throw FileNotFoundException("BUSY")
         val callerUid = Binder.getCallingUid()
@@ -633,7 +668,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return AudioSessionBridge.get(context!!).openRecording(parts[1], uri.getQueryParameter("recordingId"), thread!!)
             }
             val bytes: ByteArray
-            if (parts.size == 2 && parts[0] == "result") bytes = take(parts[1])
+            if (parts.size == 2 && parts[0] == "result") bytes = take(parts[1], callerUid)
             else if (parts.firstOrNull() == "preview") {
                 val home = parts.getOrNull(1) == "home"
                 val offset = if (home) 2 else 1
@@ -792,20 +827,22 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     @Synchronized
-    private fun retain(bytes: ByteArray): String {
+    private fun retain(uid: Int, bytes: ByteArray): String {
         prune()
         var total = bytes.size
         for (payload in payloads.values) total += payload.bytes.size
         if (payloads.size >= 8 || total > MAX_BUFFERED_BYTES) throw IOException("BUSY")
         val token = UUID.randomUUID().toString()
-        payloads[token] = Payload(bytes)
+        payloads[token] = Payload(uid, bytes)
         return token
     }
 
     @Synchronized
-    private fun take(token: String): ByteArray {
+    private fun take(token: String, uid: Int): ByteArray {
         prune()
-        val payload = payloads.remove(token) ?: throw IOException("RESULT_EXPIRED")
+        val payload = payloads[token] ?: throw IOException("RESULT_EXPIRED")
+        if (payload.uid != uid) throw IOException("RESULT_EXPIRED")
+        payloads.remove(token)
         return payload.bytes
     }
 
