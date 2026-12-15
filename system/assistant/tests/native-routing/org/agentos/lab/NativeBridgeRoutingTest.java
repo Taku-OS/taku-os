@@ -450,9 +450,41 @@ public final class NativeBridgeRoutingTest {
             check(!server.replies.get(request).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
                     tool + " is not declared contained, so a read-only conversation refuses it");
         }
+        JSONObject food = new JSONObject().put("platform", "doordash").put("action", "open_search")
+                .put("query", "noodle soup fixture");
+        int foodReadOnly = id++;
+        NativeBridge.request(server, call(foodReadOnly, thread, turn, "taku_phone__food_delivery", food));
+        check(!server.replies.get(foodReadOnly).getBoolean("success")
+                && NativeBridge.state(thread).getJSONArray("requests").isEmpty(),
+                "Read-only conversations cannot send a food search to an app");
         check(PhoneNativeTools.executions.get() == before + 1, "Nothing that leaves the device ran");
 
         NativeBridge.setPhonePermission(thread, "ask");
+        int foodAsked = id++;
+        NativeBridge.request(server, call(foodAsked, thread, turn, "taku_phone.food_delivery", food));
+        JSONObject foodCard = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+        JSONObject foodPreview = foodCard.getJSONObject("params");
+        JSONArray shownFood = foodPreview.getJSONArray("approvalDetails");
+        check(foodPreview.getString("reason").startsWith("Allow opening DoorDash on the main screen"),
+                "Food approval identifies the foreground destination");
+        check(!server.replies.containsKey(foodAsked) && foodCard.getString("method").equals("phone/action/requestApproval")
+                && shownFood.toList().containsAll(java.util.List.of("platform: doordash", "action: open_search",
+                        "query: noodle soup fixture")),
+                "Food search approval shows the exact destination, action and query");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(foodAsked).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Declining a food search does not open the app");
+
+        int foodLink = id++;
+        JSONObject prepare = new JSONObject().put("platform", "ubereats").put("action", "prepare_search")
+                .put("query", "noodle soup fixture");
+        NativeBridge.request(server, call(foodLink, thread, turn, "taku_phone.food_delivery", prepare));
+        JSONObject preparePreview = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(!server.replies.containsKey(foodLink)
+                && preparePreview.getString("reason").equals("Allow preparing the displayed Uber Eats search link without opening the app?"),
+                "Preparing the search link indicates that it does not launch an app");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+
         int asked = id++;
         NativeBridge.request(server, call(asked, thread, turn, "taku_phone.public_discussion", new JSONObject(query.toString()).put("action", "search")));
         JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
