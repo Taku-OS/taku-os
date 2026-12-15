@@ -661,7 +661,12 @@ final class NativeBridge {
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
    if(surf!=null)observation=!surf.request().action().write;
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
-   if(matchesTool(tool,"mail"))observation=mailReadOnly(params.optJSONObject("arguments"));
+   if(matchesTool(tool,"mail")){
+    if(!mailReadOnly(params.optJSONObject("arguments"))){
+     server.nativeReply(event.get("id"),PhoneNativeTools.failure("MAIL_ACTION_INVALID"));return;
+    }
+    observation=true;
+   }
    // Only a tool declared to send nothing the model chose off the device is an observation (OffDevicePolicy).
    if(!OffDevicePolicy.contained(tool))observation=false;
    if(!observation&&mode.equals("readOnly")){

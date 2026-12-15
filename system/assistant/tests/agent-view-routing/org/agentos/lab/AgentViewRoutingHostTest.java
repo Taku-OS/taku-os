@@ -260,6 +260,40 @@ public final class AgentViewRoutingHostTest {
                     "mail arguments stay out of the projection without changing native history");
         }
         check(shown.getJSONObject(items.length() - 1).has("arguments"), "ordinary tool arguments stay visible");
+
+        String threadId = nativeThread.getString("id");
+        JSONObject full = read(nativeThread, true).getJSONObject("thread");
+        JSONArray fullItems = full.getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        for (int i = 0; i < items.length() - 1; i++)
+            check(!fullItems.getJSONObject(i).has("arguments"), "real GUI read omits each mail alias");
+        check(fullItems.getJSONObject(items.length() - 1).has("arguments"), "GUI read preserves other tool arguments");
+        File checkpoint = new File(AgentViews.ROOT, threadId + ".json");
+        JSONObject stored = new JSONObject(Files.readString(checkpoint.toPath()));
+        check(!stored.getJSONArray("turns").getJSONObject(0).getJSONArray("items").getJSONObject(0).has("arguments"),
+                "broker checkpoint omits the mail body");
+
+        String liveBody = "synthetic streaming mail body";
+        JSONObject live = new JSONObject().put("id", "live-mail").put("type", "dynamicToolCall")
+                .put("tool", "mail").put("arguments", new JSONObject().put("text", liveBody));
+        try (SessionEvents.Subscription stream = AgentViews.subscribe(new JSONObject().put("threadId", threadId))) {
+            JSONObject baseline = new JSONObject(stream.next(1000));
+            check("session/snapshot".equals(baseline.getString("method"))
+                    && !baseline.getJSONObject("params").getJSONObject("thread").getJSONArray("turns").getJSONObject(0)
+                            .getJSONArray("items").getJSONObject(0).has("arguments"),
+                    "session snapshot sends the sanitized readback");
+            for (String method : new String[]{"item/started", "item/completed", "turn/completed"}) {
+                JSONObject params = new JSONObject().put("threadId", threadId).put("turnId", "mail-turn");
+                if (method.equals("turn/completed")) params.put("turn", new JSONObject().put("id", "mail-turn")
+                        .put("status", "completed").put("items", new JSONArray().put(live)));
+                else params.put("item", live);
+                AgentViews.event(new JSONObject().put("method", method).put("params", params));
+                String line = stream.next(1000);
+                check(line != null && method.equals(new JSONObject(line).getString("method")) && !line.contains(liveBody),
+                        "published " + method + " omits mail arguments");
+            }
+        }
+        check(!Files.readString(checkpoint.toPath()).contains(liveBody) && live.getJSONObject("arguments").getString("text").equals(liveBody),
+                "live checkpoint is private without modifying the app-server event");
     }
 
     public static void main(String[] args) throws Exception {

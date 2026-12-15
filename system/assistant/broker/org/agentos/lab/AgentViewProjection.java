@@ -246,6 +246,7 @@ final class AgentViewProjection {
         JSONObject item = new JSONObject();
         budget.nodes--;
         String phoneTool = "dynamicToolCall".equals(source.optString("type")) ? phoneToolName(source) : "";
+        boolean privateArguments = MailArgumentPrivacy.hidesArguments(source);
         boolean notebookTool = source.optBoolean("success")
                 && ("notebook_recall".equals(phoneTool) || "notebook_read_video".equals(phoneTool));
         String[] fields = {
@@ -256,7 +257,7 @@ final class AgentViewProjection {
         for (String key : fields) {
             if (!source.has(key) || budget.nodes <= 0) continue;
             // Mail bodies can contain codes before the result is available, even on failed calls.
-            if ("mail".equals(phoneTool) && "arguments".equals(key)) continue;
+            if (privateArguments && "arguments".equals(key)) continue;
             Object value = source.opt(key);
             if (notebookTool && value instanceof String text && isNotebookRoutingField(key, text)) {
                 // Keep native identifiers usable for history merging even when display text is exhausted.
