@@ -443,7 +443,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
-  const [wrapped, setWrapped] = useState(false);
+  const [inputHeight, setInputHeight] = useState(0);
   const [composerBox, setComposerBox] = useState(64);
   // Where the composer sits over the list (its stack, then the composer inside it), for its glass backdrop.
   const [stackFrame, setStackFrame] = useState<{x: number; y: number} | null>(null);
@@ -457,6 +457,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // ignore the host's padding, so the composer and the list add that overlap themselves.
   const hostHeight = space.available + space.bottom;
   const oneLineHeight = Math.max(40, 24 * dimensions.fontScale + 16) + 2;
+  const wrapped = inputHeight > oneLineHeight;
   const multilineComposer = props.draft.includes('\n') || wrapped;
   // Figma 2-1: the title row sits under the status bar; the composer floats 40 dp above the screen
   // bottom (16 dp above the gesture bar). Figma 1-3: 16 dp above the keyboard.
@@ -959,9 +960,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const panelTarget = props.panelTarget ?? null;
   const panelTitle = usePanelTitle(panelTarget?.panelId);
   const composerExpanded = !dictating && (!!mention || props.plugins.length > 0 || !!panelTarget || !!props.quote);
+  const stackedActive = stackedAt !== null && Boolean(props.draft.trim()) && (multilineComposer || props.draft.length >= stackedAt * 0.7);
   // A message that wraps stacks the composer too (Figma 1-5 1754:2606): its text full width on top,
   // the actions below, one 32 dp rounded rectangle growing upward over the conversation.
-  const composerStacked = composerExpanded || (stackedAt !== null && !dictating && props.draft.trim() !== '');
+  const composerStacked = composerExpanded || (!dictating && stackedActive);
   // The composer is glass as well: the messages it covers show only blurred under it (1-5), as under
   // the "+" menu, which takes the backdrop while it is open.
   const composerGlass = stackFrame && composerFrame ? {x: stackFrame.x + composerFrame.x, y: stackFrame.y + composerFrame.y,
@@ -998,12 +1000,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
     onLayout={event => {
-      const wraps = props.draft.includes('\n') || event.nativeEvent.layout.height > oneLineHeight;
-      setWrapped(wraps);
-      // Stack when the pill's line wraps; go back once the text is gone or would fit the pill again
-      // (the stacked line is about 1.4 times the pill's, so the text must lose more than that).
-      setStackedAt(at => at === null ? (wraps && !composerExpanded ? props.draft.length : null)
-        : !props.draft.trim() || !wraps && props.draft.length < at * 0.7 ? null : at);
+      const height = event.nativeEvent.layout.height;
+      setInputHeight(height);
+      const nextWraps = props.draft.includes('\n') || height > oneLineHeight;
+      setStackedAt(at => {
+        const active = at !== null && Boolean(props.draft.trim()) && (nextWraps || props.draft.length >= at * 0.7);
+        if (active) return at;
+        return nextWraps && !composerExpanded ? props.draft.length : null;
+      });
     }}
     style={chatType.bodyLg(language === 'zh' || containsChinese(props.draft))} maxLength={16000}/>;
   const trailingActions = <>
@@ -1304,8 +1308,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
+          openThread: id => { if (props.creatingTask) return; selectTaskThread(id); closeSidebar(); },
+          openMainChat: () => { if (props.creatingTask) return; setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
           newChat: () => props.onCreateTaskThread(closeSidebar),
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },

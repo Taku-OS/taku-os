@@ -42,6 +42,7 @@ await replaceModules(import.meta.url, [
     export const closeAgent = async () => {};
     export class AgentGatewayError extends Error {constructor(message, code = 'GATEWAY_UNAVAILABLE') {super(message); this.code = code;}};`)],
 ]);
+const {AgentGatewayError} = await import('../native/agent');
 const {useAgentController} = await import('./useAgentController.ts');
 
 const target = {panelId: 'panel-a', sourceVersion: 3, originThreadId: 'thread-a', launchId: 'launch-a'};
@@ -335,6 +336,26 @@ test('New task during a send opens once the send ends instead of being dropped',
   assert.equal(host.result.creatingTask, false);
   assert.equal(host.result.draftSessionId, 'thread-new');
   assert.equal(runtime.threadId, 'thread-new');
+});
+
+test('an outside panel failure during New task is preserved and keeps blocking ordinary sends', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const gate = deferred(), gateway = runtime.callAgent;
+  runtime.callAgent = (action, params) => action === 'createThread' ? gate.promise : gateway(action, params);
+  const host = mount(); await flush(host);
+  let closes = 0;
+  host.result.onCreateTaskThread(() => { closes++; });
+  await flush(host);
+  const panelProblem = new AgentGatewayError('Panel unavailable', 'PANEL_UNAVAILABLE');
+  for (const listener of runtime.openListeners) listener('', null, panelProblem);
+  await flush(host);
+  gate.resolve({thread: {id: 'thread-stale'}}); await flush(host);
+  assert.equal(closes, 0, 'superseded creation does not close the drawer');
+  assert.equal(host.result.draftSessionId, 'thread-a', 'superseded creation does not switch away from the failed panel');
+  assert.equal(host.result.onDraftChange('Should stay blocked'), true); await flush(host);
+  host.result.onSend(); await flush(host);
+  assert.equal(runtime.calls.length, 0, 'failed panel error still blocks ordinary sends');
 });
 
 test('every outside open is counted, reopening the selected conversation included', async t => {

@@ -91,7 +91,7 @@ export function useAgentController() {
   const [externalOpens, setExternalOpens] = useState(0);
   const locale = useLocales()[0]?.languageCode;
   const zh = locale === 'zh';
-  const mounted = useRef(true), generation = useRef(0), actionRunning = useRef<Action | null>(null);
+  const mounted = useRef(true), generation = useRef(0), navigationRevision = useRef(0), actionRunning = useRef<Action | null>(null);
   const selectedRef = useRef(''), primaryThreadRef = useRef(''), draftRef = useRef(''), sessionRef = useRef<SessionView | null>(null), taskRef = useRef<Json>({});
   const streamRef = useRef({state: emptySessionStream(''), healthy: false, failed: false});
   const sidebandRef = useRef<Json>({});
@@ -428,8 +428,10 @@ export function useAgentController() {
     const listener = AppState.addEventListener('change', state => { appActive = state === 'active'; updateVisibility(); });
     const visibility = watchConversationVisible(started => { conversationStarted = started; updateVisibility(); });
     const openListener = onOpenThread((id, target, problem) => {
+      ++navigationRevision.current;
       setExternalOpens(count => count + 1);
       if (problem) {
+        pendingTaskCreation.current = null;
         launchFailure.current = problem;
         setError(messageRef.current(problem));
         return;
@@ -736,12 +738,20 @@ export function useAgentController() {
   const clearQuote = useCallback(() => changePlugins(async ({threadId, revision, quote}) => quote
     ? parseComposerSnapshot(await callAgent('composer/quote/clear', {threadId, expectedRevision: revision}), threadId) : null), [changePlugins]);
 
-  const create = useCallback(async (move?: {revision: string; requestId: string}, asIndependentTask = false) => {
+  const create = useCallback(async (
+    move?: {revision: string; requestId: string},
+    asIndependentTask = false,
+    expectedNavigation?: number,
+  ) => {
     const result = await callAgent('createThread');
     const id = string(record(result.thread).id);
     if (!id) throw new AgentGatewayError('Missing session ID');
     if (shouldClaimPrimaryThread(primaryThreadRef.current, asIndependentTask)) {
       persistPrimaryThread(id);
+    }
+    if (expectedNavigation !== undefined && (!mounted.current || navigationRevision.current !== expectedNavigation)) {
+      void loadThreads().catch(() => {});
+      return {id, draft: null, superseded: true};
     }
     const draft = move ? await composer('').move(move.revision, id) : null;
     if (move) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
@@ -749,7 +759,7 @@ export function useAgentController() {
     // Native follows the created conversation (intent, launch route, island reclaim), as for any selection.
     if (selectedRef.current === id) selectConversation(id);
     void loadThreads().catch(() => {});
-    return {id, draft};
+    return {id, draft, superseded: false};
   }, [composer, loadThreads, persistPrimaryThread, select, updateOptimistic]);
 
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
@@ -995,11 +1005,14 @@ export function useAgentController() {
     // A tap during a send waits for it. Further taps belong to that same request, even before React renders.
     if (actionRunning.current === 'creatingTask' || pendingTaskCreation.current) return;
     setTaskCreationFailed(false);
+    const nav = ++navigationRevision.current;
     const openTask = () => {
+      if (!mounted.current || navigationRevision.current !== nav) return;
       void run(async () => {
-        await create(undefined, true);
+        const created = await create(undefined, true, nav);
+        if (created.superseded || !mounted.current || navigationRevision.current !== nav) return;
         launchFailure.current = null;
-        if (mounted.current && pendingOpen.current === null) onCreated?.();
+        if (pendingOpen.current === null) onCreated?.();
       }, 'creatingTask');
     };
     if (actionRunning.current) {
@@ -1010,6 +1023,7 @@ export function useAgentController() {
 
   const selectMainChat = useCallback(() => {
     if (actionRunning.current) return;
+    ++navigationRevision.current;
     // TAKU's own thread, or the empty conversation while it has none. A Task is never promoted.
     const target = primaryThreadRef.current;
     selectConversation(target || null);
@@ -1088,6 +1102,7 @@ export function useAgentController() {
     onSend: () => { void send(); }, onStop: () => { void stop(); },
     onSelectThread: (id: string) => {
       if (actionRunning.current) return;
+      ++navigationRevision.current;
       selectConversation(id);
       assignPanelTarget(null);
       launchFailure.current = null;

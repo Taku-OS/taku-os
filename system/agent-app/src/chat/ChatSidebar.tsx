@@ -71,7 +71,8 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const header = <View style={styles.listHeader}>
     {!searching && <>
       {actions.openMainChat && <Pressable testID="sidebar-main" accessibilityRole="button" accessibilityLabel={botLabel}
-        accessibilityState={{selected: isMainChat}} onPress={actions.openMainChat} style={({pressed}) => [styles.bot, pressed && styles.pressedOpacity]}>
+        disabled={creatingTask} accessibilityState={{selected: isMainChat, disabled: creatingTask}}
+        onPress={actions.openMainChat} style={({pressed}) => [styles.bot, creatingTask && styles.disabledRow, pressed && styles.pressedOpacity]}>
         <TakuBotAvatar state={mainState}/>
         <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('takuBot')}</Text>
       </Pressable>}
@@ -108,7 +109,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
         renderItem={({item}) => <TaskRow thread={item} language={language} current={item.id === threadId} now={now}
-          status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
+          disabled={creatingTask} status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
     </EdgeBlur>
     {!searching && <View style={[styles.header, {paddingTop: insets.top, height: headerBottom}]} pointerEvents="box-none">
       <RoundButton icon="sidebarSettings" iconSize={18} label={t('settings')} testID="sidebar-settings" onPress={actions.openSettings}/>
@@ -142,7 +143,7 @@ function NavRow({icon, label, onPress, testID}: {icon: ChromeIconName; label: st
  * user's latest message, with an orange dot while a reply is unread. A Task that needs the user
  * or is at work shows that status in place of the time.
  */
-function TaskRow({thread, language, current, now, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onPress: () => void}) {
+function TaskRow({thread, language, current, now, disabled, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; disabled: boolean; status?: TaskStatus; onPress: () => void}) {
   const t = chatText(language);
   const title = thread.title || thread.preview || t('newTask');
   const request = latestRequest(thread);
@@ -150,8 +151,8 @@ function TaskRow({thread, language, current, now, status, onPress}: {thread: Tak
   const time = badge ? '' : listTime(thread.activityAt || thread.updatedAt, now, language);
   const unread = !!thread.unread && !current;
   const label = [title, badge?.text ?? time, request !== title ? request : '', unread ? t('unread') : ''].filter(Boolean).join(', ');
-  return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
-    style={({pressed}) => [styles.task, current && styles.current, pressed && styles.pressed]}>
+  return <Pressable accessibilityRole="button" disabled={disabled} accessibilityState={{selected: current, disabled}} accessibilityLabel={label} onPress={onPress}
+    style={({pressed}) => [styles.task, current && styles.current, disabled && styles.disabledRow, pressed && styles.pressed]}>
     <View style={styles.taskLine}>
       <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.grow]}>{title}</Text>
       {badge ? <Text numberOfLines={1} style={[chatType.bodySm(language === 'zh'), {color: badge.color}]}>{badge.text}</Text>
@@ -188,6 +189,7 @@ const styles = themedStyles(() => StyleSheet.create({
   searchInput: {flex: 1, paddingVertical: 0},
   pressed: {backgroundColor: chatColors.fillControl},
   pressedOpacity: {opacity: 0.7},
+  disabledRow: {opacity: 0.5},
   primary: {color: chatColors.textPrimary},
   tertiary: {color: chatColors.textTertiary},
   grow: {flex: 1},
