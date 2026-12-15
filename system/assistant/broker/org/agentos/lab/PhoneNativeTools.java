@@ -6,6 +6,7 @@ import java.util.Base64;
 final class PhoneNativeTools {
  static JSONArray definitions()throws Exception {
   JSONArray tools=new JSONArray();
+  tools.put(MailBridge.definition());
   tools.put(tool("payment_split","Exact USD-cent splits and untrusted payment signal summaries from supplied text. No app access, payment, request or transfer. See taku-venmo skill for fields.",PaymentSplitTool.schema(),"action"));
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
@@ -289,6 +290,11 @@ final class PhoneNativeTools {
    return () -> text(PhoneFoodDelivery.execute(frozen,NativeBridge.phonePermission(frozen.optString("threadId")),approved).toString());
   }
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
+  if(toolName(call).equals("mail")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   String permission=NativeBridge.phonePermission(call.optString("threadId"));
+   return () -> MailBridge.execute(new JSONObject(snapshot),permission,approved);
+  }
   if(toolName(call).equals("spotify")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    String thread=call.optString("threadId");

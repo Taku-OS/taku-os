@@ -23,7 +23,7 @@ public final class NativeTurnSkillsTest {
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
-            "taku-tiktok", HYPER3D, "taku-venmo", SPOTIFY, "taku-instagram");
+            "taku-tiktok", HYPER3D, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
     private static int checks;
 
     private static void check(boolean value, String message) {

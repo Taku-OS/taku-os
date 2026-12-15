@@ -678,6 +678,12 @@ final class NativeBridge {
    if(outbound)observation=false;
    if(matchesTool(tool,"app_usage")||matchesTool(tool,"content_assess"))observation=true;
    if(matchesTool(tool,"content_wellbeing"))observation=params.optJSONObject("arguments")!=null && "evaluate".equals(params.getJSONObject("arguments").optString("action"));
+   if(matchesTool(tool,"mail")){
+    if(!mailReadOnly(params.optJSONObject("arguments"))){
+     server.nativeReply(event.get("id"),PhoneNativeTools.failure("MAIL_ACTION_INVALID"));return;
+    }
+    observation=true;
+   }
    if(matchesTool(tool,"food_delivery")) {
     try { FoodDeliveryTool.validate(params.optJSONObject("arguments")); }
     catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(publicError(invalid)));return; }
@@ -737,6 +743,9 @@ final class NativeBridge {
  private static boolean outboundDispatchAllowed(String thread,boolean approved){
   String mode=phonePermissions.get(thread);
   return "full".equals(mode)||"ask".equals(mode)&&approved;
+ }
+ static boolean mailReadOnly(JSONObject args){
+  return args!=null&&"extract_signals".equals(args.optString("action"));
  }
  /**
   * Prepares a vault_fill on its own thread, then re-checks the turn, permissions and pending
