@@ -1,5 +1,8 @@
 package org.agentos.lab;
 
+import java.io.IOException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import org.json.*;
 
 /** Calculation and bridge boundaries. Android location reads use a fixture. */
@@ -86,6 +89,31 @@ public final class TravelPlanTest {
         rejects("LOCATION_DISABLED", () -> LocationBridge.control("travel", read));
         MemoryBridge.locationOutput = "unavailable";
         rejects("LOCATION_UNAVAILABLE", () -> LocationBridge.control("travel", read));
+        MemoryBridge.locationOutput = "TAKU_LOCATION:{invalid JSON";
+        rejects("LOCATION_UNAVAILABLE", () -> LocationBridge.control("travel", read));
+        try {
+            for (Exception failure : new Exception[]{
+                    new IOException("Memory service timed out"),
+                    new IOException("Memory service denied access"),
+                    new ExecutionException(new IOException("Memory result is too large")),
+                    new TimeoutException("reader stalled")}) {
+                MemoryBridge.locationFailure = failure;
+                rejects("LOCATION_UNAVAILABLE", () -> LocationBridge.control("travel", read));
+                JSONObject rejected = LocationBridge.tool("travel", read);
+                check(!rejected.getBoolean("success") && rejected.getString("text").equals("LOCATION_UNAVAILABLE"),
+                        "location reply preserves its public code");
+            }
+            InterruptedException stopped = new InterruptedException("cancelled");
+            MemoryBridge.locationFailure = stopped;
+            try {
+                LocationBridge.tool("travel", read);
+                throw new AssertionError("Location ignored cancellation");
+            } catch (InterruptedException actualStop) {
+                check(actualStop == stopped, "cancellation propagates unchanged");
+            }
+        } finally {
+            MemoryBridge.locationFailure = null;
+        }
         JSONObject fix = new JSONObject().put("latitude", 0).put("longitude", 0).put("provider", "fixture")
                 .put("ageMs", 23).put("accuracyMeters", 12).put("mock", true).put("cached", false);
         MemoryBridge.locationOutput = "TAKU_LOCATION:" + fix;

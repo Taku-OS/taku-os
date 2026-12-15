@@ -16,6 +16,7 @@ mock fix, the map center or an IP estimate as evidence of a real device location
 
 Report `LOCATION_DISABLED`, `LOCATION_PERMISSION_REQUIRED`, `LOCATION_FIX_UNAVAILABLE`,
 `LOCATION_FIX_STALE`, `LOCATION_USER_UNSUPPORTED` or `LOCATION_UNAVAILABLE` honestly.
+`LOCATION_UNAVAILABLE` also covers a timed-out or unreadable Android probe.
 Do not change settings or permissions or share coordinates without consent.
 
 ## Departure time for an observed route

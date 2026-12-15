@@ -319,7 +319,7 @@ final class PhoneNativeTools {
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
-  if(name.equals("location"))return text(LocationBridge.control(p.optString("threadId"),args).toString());
+  if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("vault_list")){

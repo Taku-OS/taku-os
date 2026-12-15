@@ -147,8 +147,12 @@ final class ModelConnection {
 final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
     static String locationOutput;
+    static Exception locationFailure;
     static String command(String... args) throws Exception {
-        if (locationOutput != null && args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) return locationOutput;
+        if (args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) {
+            if (locationFailure != null) throw locationFailure;
+            if (locationOutput != null) return locationOutput;
+        }
         if (args.length == 10 && args[7].equals("approval_event")) {
             if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
             return new JSONObject().put("ok", true).put("result", new JSONObject()
