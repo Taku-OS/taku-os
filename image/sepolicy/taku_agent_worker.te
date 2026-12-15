@@ -8,11 +8,8 @@ domain_auto_trans(taku_broker, taku_codex_exec, taku_agent_worker)
 net_domain(taku_agent_worker)
 binder_use(taku_agent_worker)
 userfaultfd_use(taku_agent_worker)
-binder_call(taku_agent_worker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app mediaprovider_app })
-binder_call({ system_server platform_app_all taku_system_app priv_app mediaprovider_app }, taku_agent_worker)
-allow taku_agent_worker mediaprovider_app:fd use;
-allow taku_agent_worker media_rw_data_file:file { getattr read map };
-r_dir_file(taku_agent_worker, { fuse mnt_user_file storage_file })
+binder_call(taku_agent_worker, { system_server surfaceflinger servicemanager platform_app_all taku_system_app priv_app })
+binder_call({ system_server platform_app_all taku_system_app priv_app }, taku_agent_worker)
 allow system_server taku_agent_worker:fifo_file { getattr read write };
 allow surfaceflinger taku_agent_worker:fifo_file { getattr read write };
 

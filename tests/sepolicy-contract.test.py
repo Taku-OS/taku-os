@@ -106,6 +106,26 @@ class SepolicyContractTests(unittest.TestCase):
                     f'{path.name}:{index} must not grant direct broker/data rules to untrusted_app',
                 )
 
+    def test_worker_shared_storage_access_stays_behind_photo_provider(self):
+        worker = r'\btaku_agent_worker\b'
+        shared_storage = r'\b(?:fuse|mnt_user_file|storage_file|media_rw_data_file)\b'
+        media_provider = r'\bmediaprovider_app\b'
+        selector = r'(?:\{[^}]*\}|\w+)'
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            rules = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
+            for source, target in re.findall(rf'\ballow\s+({selector})\s+({selector})\s*:', rules):
+                if re.search(worker, source):
+                    self.assertNotRegex(target, shared_storage, path.name)
+                    self.assertNotRegex(target, media_provider, path.name)
+            for source, target in re.findall(r'\br_dir_file\(([^,]+),([^)]+)\)', rules):
+                if re.search(worker, source):
+                    self.assertNotRegex(target, shared_storage, path.name)
+            for source, target in re.findall(r'\bbinder_call\(([^,]+),([^)]+)\)', rules):
+                if re.search(worker, source):
+                    self.assertNotRegex(target, media_provider, path.name)
+                if re.search(worker, target):
+                    self.assertNotRegex(source, media_provider, path.name)
+
     def test_runtime_secret_isolation_and_agent_worker_domain(self):
         """C1 (P1-5a): isolate plaintext secrets in taku_secret_file and Codex in taku_agent_worker."""
         file_te = self.read_te('file.te')
