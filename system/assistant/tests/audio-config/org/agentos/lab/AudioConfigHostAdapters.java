@@ -20,13 +20,22 @@ final class SystemAi {
 }
 final class TaskBroker { static String read(File file) throws Exception { return Files.readString(file.toPath()); } }
 final class NativeBridge { static final ByokProviders byok = new ByokProviders(); }
+/** Voice keys present on the host double; key writes belong to the real ByokProviders, not this bridge. */
 final class ByokProviders {
-  JSONObject falSettings() { return new JSONObject().put("configured", false); }
-  JSONObject geminiSettings() { return falSettings(); }
+  static final String GEMINI_FILE = "gemini-live.json";
+  static final String MOSS_FILE = "moss.json";
+  final java.util.Set<String> keys = new java.util.HashSet<>();
+  boolean hasKeyFile(String name) { return keys.contains(name); }
+  JSONObject falSettings() { return configured("fal.json"); }
+  JSONObject geminiSettings() { return configured(GEMINI_FILE); }
+  JSONObject mossSettings() { return configured(MOSS_FILE); }
+  private JSONObject configured(String name) { return new JSONObject().put("configured", keys.contains(name)); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
+  void mossControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   JSONObject falCredential() { throw new AssertionError("credential read"); }
   JSONObject liveCredential() { throw new AssertionError("credential read"); }
+  JSONObject mossCredential() { throw new AssertionError("credential read"); }
 }
 final class MagpieSettings {
   static String binding(String app, String type) { return ""; }
