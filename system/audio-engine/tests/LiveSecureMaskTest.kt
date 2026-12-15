@@ -161,4 +161,13 @@ fun main() {
     }
     StagedResources().use { held -> held.own("ok") { } }
     println("PASS staged resources: partial initialisation releases everything acquired, in reverse, despite release errors")
+    run {
+        val failures = mutableListOf<String>()
+        guardedCallback({ failures += it.message.orEmpty() }) { throw IllegalStateException("image plane missing") }
+        guardedCallback({ throw IllegalStateException("handler failed too") }) { throw IndexOutOfBoundsException("buffer") }
+        var ran = false
+        guardedCallback({ failures += "unexpected" }) { ran = true }
+        check(failures == listOf("image plane missing") && ran) { "guarded listener: $failures" }
+        println("PASS guarded image listener: a throwing snapshot or probe callback (or its failure handler) never escapes its thread")
+    }
 }

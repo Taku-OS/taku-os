@@ -24,8 +24,12 @@ internal enum class AudioLiveProvider(val profileId: String) {
 }
 internal enum class AudioGeminiError { KEY_UNREADABLE }
 internal data class AudioGeminiSettings(val configured: Boolean, val masked: String?, val error: AudioGeminiError?)
+/**
+ * [allowLockedReads]: while the phone is locked, Live Talk may still read task status, history and results
+ * aloud (`liveTalk.allowLockedReads` in `audio-settings.json`; true when unset).
+ */
 internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings,
-    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null))
+    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val allowLockedReads: Boolean = true)
 internal data class AudioSettingsSnapshot(
     val enabled: Boolean,
     val audioEnabled: Boolean,
@@ -49,6 +53,7 @@ internal data class AudioSettingsSnapshot(
                 .put("model", fal.model).put("models", models).put("realtimeAvailable", false)
                 .put("error", fal.error?.name ?: JSONObject.NULL))
             .put("live", JSONObject().put("configured", live.configured).put("profileId", live.provider.profileId)
+                .put("allowLockedReads", live.allowLockedReads)
                 .put("gemini", JSONObject().put("configured", live.gemini.configured)
                     .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL))
                 .put("moss", JSONObject().put("configured", live.moss.configured)
@@ -81,6 +86,7 @@ internal sealed class AudioSettingsCommand {
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
     data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
+    data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand()
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
     data class ConfigureDictation(
@@ -108,6 +114,7 @@ internal object AudioSettings {
                 "selectFalModel" -> setOf("action", "model")
                 "selectLiveProvider" -> setOf("action", "profileId")
                 "setAudioEnabled" -> setOf("action", "enabled")
+                "configureLiveTalk" -> setOf("action", "allowLockedReads")
                 "configureReading" -> setOf("action", "language", "voiceId", "speed")
                 "resetReading" -> setOf("action", "language")
                 "configureDictation" -> setOf("action", "scope", "primaryProfileId", "fallbackProfileId", "language")
@@ -126,6 +133,7 @@ internal object AudioSettings {
                 "removeMossKey" -> AudioSettingsCommand.RemoveMossKey
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
+                "configureLiveTalk" -> AudioSettingsCommand.ConfigureLiveTalk(request.opt("allowLockedReads") as? Boolean ?: invalid())
                 "configureReading" -> {
                     val speed = (request.opt("speed") as? Number)?.toDouble() ?: invalid()
                     if (!speed.isFinite()) invalid()
@@ -182,6 +190,7 @@ internal object AudioSettings {
             AudioSettingsCommand.RemoveMossKey -> put("action", "removeMossKey")
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
+            is AudioSettingsCommand.ConfigureLiveTalk -> put("action", "configureLiveTalk").put("allowLockedReads", command.allowLockedReads)
             is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
                 .put("voiceId", command.voiceId).put("speed", command.speed)
             is AudioSettingsCommand.ResetReading -> put("action", "resetReading").put("language", command.language)
@@ -227,11 +236,24 @@ internal object AudioSettings {
         val mossSettings = if (moss == null) AudioGeminiSettings(false, null, null) else AudioGeminiSettings(boolean(moss, "configured"),
             if (moss.isNull("masked")) null else text(moss, "masked"),
             if (moss.isNull("error")) null else AudioGeminiError.valueOf(text(moss, "error")))
+        // Unset means allowed; any other value than a boolean is an unreadable state.
+        val allowLockedReads = if (live.has("allowLockedReads")) boolean(live, "allowLockedReads") else true
         return AudioSettingsSnapshot(boolean(value, "enabled"), boolean(value, "audioEnabled"),
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
-            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings),
+            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings,
+                allowLockedReads),
             DictationResolver(context).inspect(value))
+    }
+
+    /**
+     * Whether Live Talk may read task status, history and results while the phone is locked, from the engine's
+     * subscribed settings [snapshot]: unset means allowed; no snapshot, or a value that is not a boolean, means not.
+     */
+    fun allowLockedReads(snapshot: JSONObject?): Boolean {
+        val live = snapshot?.optJSONObject("live") ?: return false
+        if (!live.has("allowLockedReads")) return true
+        return live.opt("allowLockedReads") as? Boolean ?: false
     }
 
     private fun liveProvider(profileId: String): AudioLiveProvider? = AudioLiveProvider.entries.firstOrNull { it.profileId == profileId }

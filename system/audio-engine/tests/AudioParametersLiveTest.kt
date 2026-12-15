@@ -59,5 +59,10 @@ fun main() {
         .put("requestKey", "0f8fad5b-d9cb-469f-a165-70867728950e").put("muted", false).put("history", history).put("startCue", false)
         .apply { video?.let { put("video", it) } })
     rejects("unknown live profile", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", "moss-live-2"))
-    println("PASS AudioParametersLiveTest: video source, keyframe and silent-context validation; no standby or attach; initial video (typed client too); live text bound; moss-live open; startCue and the full LiveTalk open")
+    // A Live open names the token of its own foreground promotion, so only its failure releases that promotion.
+    accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("promotion", java.util.UUID.randomUUID().toString()))
+    for((label, value) in listOf<Pair<String, Any>>("blank" to "", "long" to "a".repeat(65), "spaces" to "a b", "number" to 1, "null" to JSONObject.NULL))
+        rejects("promotion as $label", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("promotion", value))
+    rejects("promotion outside Live Talk", "audio.session.open", JSONObject().put("purpose", "DICTATION").put("promotion", "abc"))
+    println("PASS AudioParametersLiveTest: video source, keyframe and silent-context validation; no standby or attach; initial video (typed client too); live text bound; moss-live open; startCue and the full LiveTalk open; promotion token")
 }

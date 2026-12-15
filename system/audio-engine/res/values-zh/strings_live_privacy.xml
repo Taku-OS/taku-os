@@ -1,7 +1,4 @@
 <resources>
-    <string name="audio_live_locked_read">允许锁屏读取</string>
-    <string name="audio_live_locked_read_summary">允许 Live Talk 在锁屏时读取任务结果、待回答的问题和聊天记录，并发送给语音服务商。</string>
-    <string name="audio_live_screen_share">默认共享屏幕</string>
-    <string name="audio_live_screen_share_summary">解锁时开始新的 MOSS-Live 对话，会自动共享屏幕。</string>
-    <string name="audio_live_privacy_save_failed">无法保存 Live Talk 隐私设置。</string>
+    <string name="audio_live_locked_read">锁屏时读取结果</string>
+    <string name="audio_live_locked_read_summary">手机锁屏时，Live Talk 仍可读取任务结果、进度和本次对话记录，并发送给语音服务商朗读。执行手机操作和共享屏幕仍需解锁。</string>
 </resources>

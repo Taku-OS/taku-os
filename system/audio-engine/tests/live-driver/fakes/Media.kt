@@ -61,7 +61,9 @@ internal class LiveVideoIo(context: Context, val listener: Listener) {
   val captures = mutableListOf<Long>()
   init { last = this }
   fun start(source: String, codec: String, capture: Long) { captures.add(capture); listener.started(capture, source) }
-  fun requestKeyframe() {}; fun stop() {}; fun release() {}
+  /** Stop requests, counted so tests see capture stop at once (the real one posts to its video thread). */
+  var stops = 0
+  fun requestKeyframe() {}; fun stop() { stops++ }; fun release() {}
   companion object { const val CAPTURE_VIDEO_OUTPUT = "android.permission.CAPTURE_VIDEO_OUTPUT"; var hash: Long? = 0L; fun screenHash(context: Context): Long? = hash
     var last: LiveVideoIo? = null }
 }
@@ -82,4 +84,5 @@ internal object EngineConfig {
   }
 }
 /** The real hooks need the OkHttp jar; LiveConnectHttpTest exercises them. */
-internal object LiveConnectHttp { fun sharedClient() = okhttp3.OkHttpClient.Builder().build() }
+internal object LiveConnectHttp { fun sharedClient() = okhttp3.OkHttpClient.Builder().build()
+  fun failureBody(response: okhttp3.Response?): String? = null }

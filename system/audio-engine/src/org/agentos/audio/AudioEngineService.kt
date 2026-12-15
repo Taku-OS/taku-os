@@ -25,9 +25,9 @@ class AudioEngineService : Service(), LiveVideoHost {
             "LIVE_TALK" -> when (request.profileId) {
                 AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
+                // Read from the subscribed audio settings on every check: no I/O, and a change applies at once.
                 AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, liveHttp, LiveConnectCue(this),
-                    shareScreenByDefault = { LivePrivacy.allows(this, LivePrivacy.SHARE_SCREEN_BY_DEFAULT) },
-                    allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
+                    allowLockedRead = { AudioSettings.allowLockedReads(config) })
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -40,7 +40,8 @@ class AudioEngineService : Service(), LiveVideoHost {
     private class PendingRead(val operation: EngineConfig.Control,var failure: AudioFailure?=null)
     private val pendingReads=mutableMapOf<IBinder,MutableSet<PendingRead>>()
     @Volatile private var speechSession: String?=null
-    private var config: JSONObject? = null
+    /** Written on the main thread; Live drivers read it from their workers. */
+    @Volatile private var config: JSONObject? = null
     private val hostClosed = object : android.content.BroadcastReceiver() { override fun onReceive(context: android.content.Context, intent: Intent) { if(intent.action=="org.agentos.audio.STOP_PLAYBACK")runtime.revoke("canceled")else closeHostSessions() } }
     private lateinit var cli: AudioSocket
     private lateinit var configuration: EngineConfig
@@ -101,7 +102,7 @@ class AudioEngineService : Service(), LiveVideoHost {
     }
     fun closeHostSessions() { for((_, value) in clients) if(value.first.startsWith("0:") || value.first.startsWith("2000:")) runtime.disconnect(value.first) }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) promoteLiveForeground()
+        if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) promoteLiveForeground(intent.getStringExtra(AudioClient.EXTRA_PROMOTION))
         return START_NOT_STICKY
     }
     override fun onBind(intent: Intent): IBinder = endpoint.binder
@@ -211,6 +212,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     val cue=LiveConnectCuePolicy.startCueOnOpen(purpose,muted=request.muted,
                         clientCued=!params.optBoolean("startCue",true),repeated=requestKey.isNotEmpty() && runtime.findRequest(owner,requestKey)!=null)
                     val id=openSession(owner,request,requestKey,resolved?.metadata,cue) { event -> send(reply,event.json()) }
+                    // The session that opened owns the foreground now; its own promotion is claimed.
+                    claimPromotion(params.opt("promotion") as? String)
                     sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name).apply {
                         if(purpose=="LIVE_TALK")put("connectTiming",JSONObject().put("configCacheHit",refreshed==null).put("configRefreshMs",refreshMs ?: JSONObject.NULL))
                     }
@@ -227,7 +230,12 @@ class AudioEngineService : Service(), LiveVideoHost {
                 "audio.live.text" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Text(params.getString("text")));JSONObject()}
                 "audio.live.result" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Result(params.getString("offerId"),params.getString("afterInput"),params.getString("text")));JSONObject()}
                 "audio.live.tool" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ToolResult(params.getString("callId"),params.getString("result")));JSONObject()}
-                "audio.live.video" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetVideo(params.getString("source")));JSONObject()}
+                "audio.live.video" -> {
+                    val source=params.getString("source")
+                    // Android's assistant screenshot switch also turns off Live screen sharing; turning sharing off is always allowed.
+                    if(source=="screen" && android.provider.Settings.Secure.getInt(contentResolver,"assist_screenshot_enabled",1)==0)
+                        throw AudioFailure("SCREENSHOT_UNAVAILABLE","Assistant screenshots are turned off")
+                    runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetVideo(source));JSONObject()}
                 "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
                 "audio.live.context" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ContextNote(params.getString("text")));JSONObject()}
                 "audio.live.snapshot" -> { snapshot(reply,requestId,owner,params.getString("sessionId"));return }
@@ -238,7 +246,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             }
             respond(reply,requestId,result)
         } catch (e: Exception) {
-            if(message.data.getString("method","")=="audio.session.open")releaseUnclaimedPromotion()
+            releaseIfOpen(message)
             respondFailure(reply,requestId,e)
         }
     }
@@ -253,9 +261,10 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
         val id=try {runtime.open(owner,request,{ event -> main.post {
             deliver(event)
-            if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;endForeground()}
+            // Another client's pending promotion keeps the foreground until it is claimed, refused or times out.
+            if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;if(promotions.isEmpty)endForeground()}
             else if(speechSession==event.sessionId)event.live?.let(::liveNotification)
-        } },requestKey,metadata)}catch(e: Exception){if(speechSession==null)endForeground();throw e}
+        } },requestKey,metadata)}catch(e: Exception){if(speechSession==null && promotions.isEmpty)endForeground();throw e}
         if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
         return id
     }
@@ -332,18 +341,24 @@ class AudioEngineService : Service(), LiveVideoHost {
             .put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
             .putDictation(runtime.dictationMetadata(owner,id),request.profileId,request.language,runtime.drainDeadlineMonotonicMs(owner,id))
     }
-    private fun releaseIfOpen(message: Message) { if(message.data.getString("method","")=="audio.session.open")releaseUnclaimedPromotion() }
-    private val promotionTimeout=Runnable { releaseUnclaimedPromotion() }
-    /**
-     * A promotion no Live Talk session has claimed (open refused before a session existed, the bind
-     * failed, or the client went away) leaves the foreground, so no listening notification or started
-     * service outlives it. A running speech or Live session keeps the foreground it owns.
-     */
-    private fun releaseUnclaimedPromotion() {
-        main.removeCallbacks(promotionTimeout)
-        if(speechSession==null && synchronized(foregroundLock){foreground!=null})endForeground()
+    /** A refused `audio.session.open` releases only the promotion that same client named in its `promotion` parameter. */
+    private fun releaseIfOpen(message: Message) {
+        if(message.data.getString("method","")!="audio.session.open")return
+        releasePromotion(runCatching{JSONObject(message.data.getString("params","{}")).opt("promotion") as? String}.getOrNull())
     }
-    private fun promoteLiveForeground() {
+    private val promotions=LivePromotions({ task,delay -> main.postDelayed(task,delay) },main::removeCallbacks,{ "anonymous-${UUID.randomUUID()}" })
+    /**
+     * Releases promotion [token] (open refused before a session existed, or its timeout ran out). The foreground
+     * ends only when no session runs and no other client's promotion is still pending, so no listening
+     * notification or started service outlives the promotions, and one client's failure never ends another's.
+     */
+    private fun releasePromotion(token: String?) {
+        if(promotions.release(token) && speechSession==null && promotions.isEmpty && synchronized(foregroundLock){foreground!=null})endForeground()
+    }
+    private fun claimPromotion(token: String?) {
+        if(speechSession!=null)promotions.claim(token)
+    }
+    private fun promoteLiveForeground(token: String?) {
         val notifications=getSystemService(android.app.NotificationManager::class.java)
         notifications.createNotificationChannel(android.app.NotificationChannel("audio-reading","Read aloud",android.app.NotificationManager.IMPORTANCE_LOW))
         synchronized(foregroundLock) {
@@ -356,7 +371,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                 runCatching { startForeground(100,active,foregroundTypes()) }
             }
         }
-        if(speechSession==null) { main.removeCallbacks(promotionTimeout); main.postDelayed(promotionTimeout,PROMOTION_GRACE_MS) }
+        // A promotion without a token (an older client) is still released by its timeout.
+        if(speechSession==null)promotions.promoted(token,PROMOTION_GRACE_MS,::releasePromotion)
     }
     private fun showPlaybackNotification(title: String,microphone: Boolean=false) {
         val notifications=getSystemService(android.app.NotificationManager::class.java)
@@ -543,7 +559,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         pendingReads.remove(binder)?.forEach{it.operation.close()}
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
-    override fun onDestroy() { endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect)
+    override fun onDestroy() { promotions.clear();endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect)
         if(liveHttpCreated) { liveHttp.dispatcher.executorService.shutdown(); liveHttp.connectionPool.evictAll() }
         super.onDestroy() }
 }

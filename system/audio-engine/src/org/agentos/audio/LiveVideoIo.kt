@@ -398,7 +398,9 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
             val reader = held.own(android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2)) { it.close() }
             val result = java.util.concurrent.atomic.AtomicBoolean(false)
             val done = java.util.concurrent.CountDownLatch(1)
-            reader.setOnImageAvailableListener({ source ->
+            val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+            // Guarded: an exception here would otherwise escape on the probe thread and crash the engine.
+            reader.setOnImageAvailableListener({ source -> guardedCallback({ failed.set(true); done.countDown() }) {
                 source.acquireLatestImage()?.use { image ->
                     if(done.count == 0L) return@use
                     val plane = image.planes[0]
@@ -420,11 +422,11 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                     result.set(total > 0 && black * 100 >= total * 99)
                     done.countDown()
                 }
-            }, Handler(probeThread.looper))
+            } }, Handler(probeThread.looper))
             held.own(context.getSystemService(DisplayManager::class.java).createVirtualDisplay(
                 "taku-live-secure-probe", w, h, 160, reader.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)
                 ?: throw AudioFailure("CAPTURE_FAILED", "Secure probe mirror is unavailable")) { it.release() }
-            if(!done.await(400, java.util.concurrent.TimeUnit.MILLISECONDS))
+            if(!done.await(400, java.util.concurrent.TimeUnit.MILLISECONDS) || failed.get())
                 throw AudioFailure("CAPTURE_FAILED", "Secure probe produced no frame")
             result.get()
         }
@@ -439,30 +441,33 @@ internal class LiveVideoIo(private val context: Context, private val listener: L
                 throw AudioFailure("SCREENSHOT_UNAVAILABLE", "Screen snapshots need the Taku OS system build")
             val metrics = screenMetrics(context)
             val (width, height) = scaled(metrics.width, metrics.height, SNAPSHOT_LONG_SIDE)
-            val thread = HandlerThread("audio-live-snapshot").apply { start() }
-            val reader = android.media.ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)
-            val captured = java.util.concurrent.atomic.AtomicReference<android.graphics.Bitmap?>()
-            val ready = java.util.concurrent.CountDownLatch(1)
-            reader.setOnImageAvailableListener({ source ->
-                source.acquireLatestImage()?.use { image ->
-                    if(captured.get() != null) return@use
-                    val plane = image.planes[0]
-                    val padded = plane.rowStride / plane.pixelStride
-                    val full = android.graphics.Bitmap.createBitmap(padded, height, android.graphics.Bitmap.Config.ARGB_8888)
-                    full.copyPixelsFromBuffer(plane.buffer)
-                    captured.set(if(padded == width) full else android.graphics.Bitmap.createBitmap(full, 0, 0, width, height).also { full.recycle() })
-                    ready.countDown()
-                }
-            }, Handler(thread.looper))
-            val display = context.getSystemService(DisplayManager::class.java).createVirtualDisplay("taku-live-snapshot", width, height,
-                metrics.dpi, reader.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)
-            val bitmap = try {
-                if(!ready.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) throw AudioFailure("SCREENSHOT_UNAVAILABLE", "The screen could not be captured")
-                captured.get()!!
-            } finally {
-                runCatching { display?.release() }; runCatching { reader.close() }; thread.quitSafely()
+            // Every resource is released on every exit, including a virtual display that could not be created.
+            val bitmap = StagedResources().use { held ->
+                val thread = held.own(HandlerThread("audio-live-snapshot").apply { start() }) { it.quitSafely() }
+                val reader = held.own(android.media.ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)) { it.close() }
+                val captured = java.util.concurrent.atomic.AtomicReference<android.graphics.Bitmap?>()
+                val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+                val ready = java.util.concurrent.CountDownLatch(1)
+                // Guarded: an exception here would otherwise escape on the snapshot thread and crash the engine.
+                reader.setOnImageAvailableListener({ source -> guardedCallback({ failed.set(true); ready.countDown() }) {
+                    source.acquireLatestImage()?.use { image ->
+                        if(captured.get() != null) return@use
+                        val plane = image.planes[0]
+                        val padded = plane.rowStride / plane.pixelStride
+                        val full = android.graphics.Bitmap.createBitmap(padded, height, android.graphics.Bitmap.Config.ARGB_8888)
+                        full.copyPixelsFromBuffer(plane.buffer)
+                        captured.set(if(padded == width) full else android.graphics.Bitmap.createBitmap(full, 0, 0, width, height).also { full.recycle() })
+                        ready.countDown()
+                    }
+                } }, Handler(thread.looper))
+                held.own(context.getSystemService(DisplayManager::class.java).createVirtualDisplay("taku-live-snapshot", width, height,
+                    metrics.dpi, reader.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)
+                    ?: throw AudioFailure("SCREENSHOT_UNAVAILABLE", "The screen could not be captured")) { it.release() }
+                if(!ready.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS) || failed.get())
+                    throw AudioFailure("SCREENSHOT_UNAVAILABLE", "The screen could not be captured")
+                captured.get() ?: throw AudioFailure("SCREENSHOT_UNAVAILABLE", "The screen could not be captured")
             }
-            val (read, write) = android.os.ParcelFileDescriptor.createPipe()
+            val (read, write) = try { android.os.ParcelFileDescriptor.createPipe() } catch(error: Exception) { bitmap.recycle(); throw error }
             Thread({
                 // A reader that gave up closes its end; that EPIPE must not take the audio host down.
                 try { android.os.ParcelFileDescriptor.AutoCloseOutputStream(write).use { output -> bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output) } }

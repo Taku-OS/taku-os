@@ -16,7 +16,9 @@ open class WebSocket {
   var onSend: ((String) -> Boolean)? = null
   fun send(value: String): Boolean { if(!acceptSends) return false; if(onSend?.invoke(value) == false) return false; messages.add(value); return true }
   fun send(value: ByteString): Boolean { if(!acceptSends) return false; binary.add(value.toByteArray()); return true }
-  fun queueSize() = 0L
+  /** Bytes OkHttp would report queued; a test raises it to simulate a stalled uplink. */
+  var queued = 0L
+  fun queueSize() = queued
   fun close(code: Int, message: String?) = true
   fun cancel() {}
 }
@@ -62,6 +64,8 @@ class OkHttpClient(val eventListenerFactory: EventListener.Factory? = null) {
     fun readTimeout(n: Long, unit: TimeUnit) = this
     fun pingInterval(n: Long, unit: TimeUnit) = this
     fun retryOnConnectionFailure(value: Boolean) = this
+    fun followRedirects(value: Boolean) = this
+    fun followSslRedirects(value: Boolean) = this
     fun eventListenerFactory(value: EventListener.Factory) = apply { factory = value }
     fun build() = OkHttpClient(factory)
   }
