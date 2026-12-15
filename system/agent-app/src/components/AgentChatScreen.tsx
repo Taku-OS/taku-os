@@ -62,6 +62,7 @@ import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
 import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
+import {ComposerInput} from '../chat/ComposerInput';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {insertMentionTrigger, mentionAt, removeMention} from '../chat/pluginMention';
 import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery} from '../hooks/composerDraft';
@@ -442,7 +443,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
-  const [composerHeight, setComposerHeight] = useState(40);
+  const [wrapped, setWrapped] = useState(false);
   const [composerBox, setComposerBox] = useState(64);
   // Where the composer sits over the list (its stack, then the composer inside it), for its glass backdrop.
   const [stackFrame, setStackFrame] = useState<{x: number; y: number} | null>(null);
@@ -455,10 +456,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Full host height; the keyboard covers its bottom `space.bottom` dp. Absolutely placed children
   // ignore the host's padding, so the composer and the list add that overlap themselves.
   const hostHeight = space.available + space.bottom;
-  // Input limits follow the space left above the keyboard; shell insets are separate.
-  const composerMaximum = space.available - insets.top < 500 ? 96 : 144;
   const oneLineHeight = Math.max(40, 24 * dimensions.fontScale + 16) + 2;
-  const multilineComposer = props.draft.includes('\n') || composerHeight > oneLineHeight;
+  const multilineComposer = props.draft.includes('\n') || wrapped;
   // Figma 2-1: the title row sits under the status bar; the composer floats 40 dp above the screen
   // bottom (16 dp above the gesture bar). Figma 1-3: 16 dp above the keyboard.
   const headerBottom = insets.top + chatMetrics.header;
@@ -979,9 +978,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}>
     <ChromeIcon name="plus" size={18}/>
   </Pressable>;
-  const messageInput = <TextInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
+  const messageInput = <ComposerInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
+    stacked={composerStacked} availableHeight={space.available - insets.top}
     placeholder={props.plugins.length ? '' : running ? t('addRequirement') : composerHint}
-    placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={props.onDraftChange} multiline textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
+    placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={props.onDraftChange} textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
     selection={caret === null ? undefined : {start: caret, end: caret}}
     onSelectionChange={event => {
       const range = event.nativeEvent.selection;
@@ -997,17 +997,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     }}
     editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
-    onContentSizeChange={event => {
-      const height = Math.max(40, Math.min(144, Math.ceil(event.nativeEvent.contentSize.height)));
-      setComposerHeight(height);
-      const wraps = props.draft.includes('\n') || height > oneLineHeight;
+    onLayout={event => {
+      const wraps = props.draft.includes('\n') || event.nativeEvent.layout.height > oneLineHeight;
+      setWrapped(wraps);
       // Stack when the pill's line wraps; go back once the text is gone or would fit the pill again
       // (the stacked line is about 1.4 times the pill's, so the text must lose more than that).
       setStackedAt(at => at === null ? (wraps && !composerExpanded ? props.draft.length : null)
         : !props.draft.trim() || !wraps && props.draft.length < at * 0.7 ? null : at);
     }}
-    style={[chatType.bodyLg(language === 'zh' || containsChinese(props.draft)), styles.input, composerStacked && styles.inputExpanded,
-      {height: Math.min(composerHeight, composerMaximum)}]} maxLength={16000}/>;
+    style={chatType.bodyLg(language === 'zh' || containsChinese(props.draft))} maxLength={16000}/>;
   const trailingActions = <>
     {(running || props.session?.queued) && <Pressable testID="stop-turn" accessibilityRole="button" accessibilityLabel={t(props.session?.queued ? 'cancelQueued' : 'stop')}
       accessibilityState={{disabled: props.busy}} disabled={props.busy} onPress={props.onStop}
@@ -1394,7 +1392,6 @@ const styles = themedStyles(() => StyleSheet.create({
   attachmentThumb: {width: 36, height: 36, borderRadius: 8, marginLeft: -4, backgroundColor: chatColors.fillControl},
   composer: {minHeight: 64, flexDirection: 'row', backgroundColor: chatColors.composer,
     borderRadius: 32, padding: 12, gap: 0},
-  input: {flex: 1, minWidth: 0, paddingHorizontal: 0, paddingVertical: 8, margin: 0},
   composerAction: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0},
   // Several lines: a rounded rectangle (Rounded/3xl) instead of the one-line pill.
   composerMultiline: {borderRadius: 24},
@@ -1403,8 +1400,6 @@ const styles = themedStyles(() => StyleSheet.create({
   composerEntry: {flexDirection: 'column', alignItems: 'stretch', gap: 8, minHeight: 40},
   chipRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8},
   composerRow: {flex: 1, flexDirection: 'row', alignSelf: 'stretch', minWidth: 0},
-  // 1-5: the stacked text keeps 8 dp from the composer's padding on each side.
-  inputExpanded: {flex: 0, alignSelf: 'stretch', paddingHorizontal: 8},
   composerActions: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 40},
   composerTrailing: {flexDirection: 'row', alignItems: 'center'},
   // Figma 1-3 send: Main/Brand circle with the white arrow.
