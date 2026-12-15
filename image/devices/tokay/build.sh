@@ -96,6 +96,7 @@ integrate_taku() {
     mkdir -p vendor/taku
     # Snapshots may predate cached Ninja outputs. Refresh changed inputs only.
     rsync -a --checksum --no-times --delete /taku/ vendor/taku/
+    python3 /taku/image/ime_signer.py apply --source-root /src --results-dir /results
     integrate_pixel_camera
     python3 - <<'PY'
 from pathlib import Path
@@ -128,6 +129,7 @@ if [[ "${1:-}" = "--incremental" || "${1:-}" = "--updater-only" || "${1:-}" = "-
 elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
     phase resume-check
     python3 /taku/image/resume-check.py
+    python3 /taku/image/ime_signer.py verify-source --source-root /src --results-dir /results
     integrate_pixel_camera --verify-only
     python3 /taku/image/core/integrate.py --source-root /src --results-dir /results --verify-only
     python3 /taku/image/apply-vendor-exclusions.py --source-root /src --results-dir /results --verify-only
@@ -191,6 +193,8 @@ export GODEBUG=asyncpreemptoff=1
 python3 /taku/image/apply-build-workarounds.py --source-root /src --results-dir /results
 
 verify_artifacts() {
+    python3 /taku/image/ime_signer.py verify-apk --product out/target/product/tokay \
+        --aapt2 "$PWD/out/host/linux-x86/bin/aapt2" --results-dir /results
     if [ -f /taku/image/carrier-defaults/manifest.json ]; then
         python3 /taku/image/carrier_defaults.py verify-apk --source-root /src --product out/target/product/tokay --results /results
     fi
