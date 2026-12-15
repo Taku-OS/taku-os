@@ -461,7 +461,21 @@ public final class DiningBrokerTest {
                         0, 77));
     }
 
+    private static void slackDispatchUsesTheLocalExtractor() throws Exception {
+        JSONObject call = new JSONObject().put("tool", "taku_phone__slack").put("arguments", new JSONObject()
+                .put("action", "extract_signals").put("messages",
+                        new JSONArray().put(new JSONObject().put("text", "Please review by Friday"))));
+        JSONObject reply = PhoneNativeTools.bindForDispatch(call, false).run();
+        JSONObject result = new JSONObject(reply.getJSONArray("contentItems").getJSONObject(0).getString("text"));
+        check(reply.getBoolean("success") && result.getJSONObject("summary").getInt("todos") == 1
+                && "supplied_messages_only".equals(result.getString("coverage")) && !result.getBoolean("dispatched"),
+                "The production Slack dispatch runs only the local extractor");
+        call.getJSONObject("arguments").put("action", "unsupported");
+        rejects("SLACK_UNSUPPORTED_ACTION", () -> PhoneNativeTools.bindForDispatch(call, true).run());
+    }
+
     public static void main(String[] args) throws Exception {
+        slackDispatchUsesTheLocalExtractor();
         pollRequestUsesConfirmedTaskOnly();
         acceptsOnlyExactVisibleWhatsAppTask();
         yelpUriEncodesExactUntrustedFields();

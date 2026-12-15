@@ -162,6 +162,8 @@ object WorkspaceInspection {
             .put("generation", lease.generation()).put("allocationId", lease.allocationId())
             .put("displayId", lease.displayId()).put("controlRevision", lease.controlRevision())
         val snapshot = PhoneUiInspector.capture(screen, top.packageName, deadline)
+        val owner = if (target is Target.Turn) VaultSecretScrubber.ownerKey(target.thread, target.turn) else null
+        VaultSecretScrubber.redactUiSnapshot(lease.displayId(), owner, snapshot)
         if (readDevice(lease, deadline) != top) throw IOException("SCREEN_CHANGED")
         requireTurn(target, deadline)
         return Capture(registry, lease, top.packageName, snapshot).also { it.checkLease(deadline) }

@@ -50,7 +50,7 @@ public final class OpenAccessProbe extends Instrumentation {
                 boolean trusted = mode.equals("workspace-trusted");
                 int checks = 0;
                 for (String method : new String[]{"workspaces/list", "workspaces/inspectUi",
-                        "workspaces/configure", "workspaces/release"}) {
+                        "workspaces/frame", "workspaces/configure", "workspaces/release"}) {
                     // No valid lease or mutation input is sent, even if the access guard regresses.
                     JSONObject result = call(open, method, "{");
                     boolean denied = "WORKSPACE_PERMISSION_DENIED".equals(result.optString("code"));
@@ -145,6 +145,13 @@ public final class OpenAccessProbe extends Instrumentation {
                         throw new AssertionError("Wrong card boundary: " + method + " " + result);
                     checks++;
                 }
+                // Omit the thread and tool arguments so a regression cannot make a remote call.
+                JSONObject mcp = call(open, "manageAssistant", new JSONObject().put("operation", "mcpServer/tool/call")
+                        .put("server", "higgsfield").toString());
+                String expectedMcp = trusted ? "INVALID_THREAD_ID" : "PERMISSION_DENIED";
+                if (!expectedMcp.equals(mcp.optString("code")))
+                    throw new AssertionError("Wrong shared MCP boundary: " + mcp);
+                checks++;
                 String feed = "org.agentos.agent.home-feed";
                 for (String method : new String[]{"feed/list", "feed/get", "feed/publish", "feed/retract", "feed/remove",
                         "feed/restore", "feed/pin", "feed/unpin", "feed/reorder-pins", "feed/generate", "feed/action", "feed/reset", "feed/ask-taku"}) {
