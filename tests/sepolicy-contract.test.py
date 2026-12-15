@@ -110,29 +110,36 @@ class SepolicyContractTests(unittest.TestCase):
                 )
 
     def test_worker_shared_storage_access_stays_behind_photo_provider(self):
+        """The worker calls the Assistant and receives its snapshot over Binder."""
         worker = r'\btaku_agent_worker\b'
         shared_storage = r'\b(?:fuse|mnt_user_file|storage_file|media_rw_data_file)\b'
         media_provider = r'\bmediaprovider_app\b'
+        assistant = r'\btaku_system_app\b'
         selector = r'(?:\{[^}]*\}|\w+)'
+        calls_assistant = False
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
             rules = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
-            for source, target in re.findall(rf'\ballow\s+({selector})\s+({selector})\s*:', rules):
+            # Keep the direct permission set empty for all shared storage classes.
+            for source, target in re.findall(rf'\b(?:allow|allowxperm)\s+({selector})\s+({selector})\s*:', rules):
                 if re.search(worker, source):
                     self.assertNotRegex(target, shared_storage, path.name)
                     self.assertNotRegex(target, media_provider, path.name)
-            for source, target in re.findall(r'\br_dir_file\(([^,]+),([^)]+)\)', rules):
+            for source, target in re.findall(r'\b\w+_dir_file\s*\(([^,]+),([^)]+)\)', rules):
                 if re.search(worker, source):
                     self.assertNotRegex(target, shared_storage, path.name)
-            for source, target in re.findall(r'\bbinder_call\(([^,]+),([^)]+)\)', rules):
+                    self.assertNotRegex(target, media_provider, path.name)
+            for source, target in re.findall(r'\bbinder_call\s*\(([^,]+),([^)]+)\)', rules):
                 if re.search(worker, source):
                     self.assertNotRegex(target, media_provider, path.name)
+                    calls_assistant |= bool(re.search(assistant, target))
                 if re.search(worker, target):
                     self.assertNotRegex(source, media_provider, path.name)
+        self.assertTrue(calls_assistant, 'The worker needs the existing Binder path to the scoped photo provider')
 
     def test_bundled_photo_skills_use_the_scoped_provider(self):
         skills = ROOT / 'system/assistant/assets/skills'
-        for name in ('taku-libtv', 'taku-higgsfield'):
-            text = (skills / name / 'SKILL.md').read_text(encoding='utf-8')
+        for name in ('taku-libtv/SKILL.md', 'taku-higgsfield/SKILL.md', 'taku-higgsfield/photo.sh'):
+            text = (skills / name).read_text(encoding='utf-8')
             self.assertIn('content://org.agentos.assistant.photos/images', text, name)
             self.assertNotIn('content://media/external/images/media', text, name)
 
