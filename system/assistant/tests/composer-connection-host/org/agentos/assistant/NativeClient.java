@@ -4,6 +4,11 @@ import org.json.JSONObject;
 
 /** Only the broker transport is replaced; tests execute the production connection coordinator. */
 public final class NativeClient {
+    public static final class Failure extends java.io.IOException {
+        public final String code;
+        public Failure(String code, String message) { super(message); this.code = code; }
+        public String getCode() { return code; }
+    }
     interface Exchange { JSONObject call(JSONObject request) throws Exception; }
     static volatile Exchange transport;
     public static JSONObject exchange(JSONObject request) throws Exception { return transport.call(request); }

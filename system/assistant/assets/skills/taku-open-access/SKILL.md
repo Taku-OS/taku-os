@@ -219,7 +219,7 @@ When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. 
 | `webapp_open`, `webapp_remove` | `webAppId` |
 | `webapp_move` | `webAppId`, `page`, optional `index` |
 
-For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. Sessions the agent creates belong to that allocation: they are listed again after Surf restarts or is reopened on the screen, and they are closed when the allocation ends, except one the user is viewing on the main display, which becomes an ordinary tab. `readOnly` permits read actions, including `webapp_inspect`. Evaluation is a write. In `ask` mode, approve the exact action and target before it runs. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
+For session, target, script, inspect, install and web app open operations, request and open Surf with the current thread's `request_apps` and `open_app` tools. The Broker supplies the BScreen lease and scopes all resulting IDs to that allocation. Sessions the agent creates belong to that allocation: they are listed again after Surf restarts or is reopened on the screen, and they are closed when the allocation ends, except one the user is viewing on the main display, which becomes an ordinary tab. `readOnly` permits local reads such as session lists and navigation history. `webapp_inspect` may request the open page’s manifest and icons. Both inspection and evaluation require a writable conversation. In `ask` mode, review the action and its target on the approval card. A screen under user control or a changed allocation can return `SCREEN_AGENT_PAUSED` or `SCREEN_CHANGED`. After `DISPLAY_REQUIRED`, open Surf on the allocated screen and read its current sessions. For example, use `{"action":"session_create","url":"https://example.org/"}` after opening Surf, then `session_show` with the returned ID and `sessions_list` to read the committed document.
 
 `sessions_close_all` is a write and obeys the same lease and approval rules as `session_close`. It closes only the sessions returned by `sessions_list` for that allocation.
 
@@ -318,6 +318,14 @@ Use `taku_phone.notebook_recall` or `taku_phone.notebook_query` to retrieve a sa
 For a saved pose, pass `purpose="pose_reference"` with a direct `query` or `category` match.
 Omit `queryAliases` in pose mode. The combination returns `INVALID_ARGUMENT`.
 
+For a knowledge note without an image, `taku_phone.notebook_save_note` takes
+a required title and optional summary, sourceUrl and kind (`knowledge`).
+Text notes have an empty `sourceResolution`. Read `sourceUrl` for a supplied
+link, normalized by the same rules as the Notebook link editor.
+It is blocked in read-only conversations and requires native confirmation
+in both ask and full modes. Use `notebook_query` to search by title and
+match the returned ID, or pass the ID directly to provider `get`. See the [input limits and examples](../taku-tiktok/SKILL.md#save-a-knowledge-note).
+
 The phone tools call the same provider the Notebook GUI uses. Use the current Android user in shell calls.
 
 ```sh
@@ -336,6 +344,7 @@ Use the same `content call` form with the following methods and JSON arguments. 
 | Method | Arguments | Result and method-specific errors |
 | --- | --- | --- |
 | `status`, `setEnabled` | `{}` to read or `{"enabled":true}` / `{"enabled":false}` to change screenshot actions | Reports `enabled`, `accessibilityConnected`, `imageAccess`, `observing`, `state` and available capture/actions. Observation requires the accessibility service and photo permission. Read `status` again after changing the switch to confirm observation. |
+| `saveNote` | `{"title":"Lesson","summary":"An attributed claim","kind":"knowledge"}` | Saves an image-free note in the default list (`inbox`). Returns the saved entry, including its ID. Invalid fields return `INVALID_NOTE_ARGUMENT`. |
 | `save` | `{}` | Saves the pending screenshot and returns the entry. `NO_PENDING_SCREENSHOT` or `NOTEBOOK_SCREENSHOT_SERVICE_UNAVAILABLE` if there is no actionable capture or service. |
 | `runAction` | `{"action":"save"}`, `send`, `edit`, `preview` or `go_to_notebook` in the same field | Returns `action`. Send opens the share UI. `go_to_notebook` requires a saved capture. Errors include `NO_PENDING_SCREENSHOT`, `NO_SAVED_SCREENSHOT`, `NOTEBOOK_ACTION_UNAVAILABLE` and `NOTEBOOK_SCREENSHOT_SERVICE_UNAVAILABLE`. |
 | `attachSource`, `retrySource` | `{"id":"ENTRY_ID","url":"https://..."}` to attach or `{"id":"ENTRY_ID"}` to retry | Returns the entry. Errors include `SOURCE_ALREADY_SET`, `SOURCE_AUTOMATIC_ONLY` for platforms with automatic lookup, `INVALID_SOURCE_URL` and `SOURCE_RETRY_UNAVAILABLE`. |
@@ -510,6 +519,8 @@ For `phone/action/requestApproval`, check the requested operation and all outbou
 
 `readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` plus, when recorded, `threadId`, `turnId` and a completed task's `reply`/`resultAvailable`/`resultCode`, or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 
+For a failed runtime turn, `readTaskDetail.message` can start with a fixed diagnostic in square brackets. Usage and service limits use `[TURN_USAGE_LIMIT]`, `[TURN_SESSION_BUDGET]`, `[TURN_RATE_LIMIT]`, `[TURN_OVERLOADED]` or `[TURN_SERVER_ERROR]`. Access and request errors use `[TURN_UNAUTHORIZED]`, `[TURN_FORBIDDEN]`, `[TURN_BAD_REQUEST]` or `[TURN_CONTEXT_LIMIT]`. Transport failures use `[TURN_HTTP_FAILED]`, `[TURN_STREAM_FAILED]`, `[TURN_DISCONNECTED]` or `[TURN_ATTEMPTS_EXHAUSTED]`. An unknown cause retains the generic failure message. The diagnostic never includes the provider's free text. Check action receipts before retrying a failed task.
+
 ## Connectors
 
 Connectors link the signed-in Taku account to outside apps and services (Gmail, Slack, Notion, Google Calendar and others) through Taku's Composio gateway. The Connector page (sidebar > Connector, or `taku-agent://connectors`) and these methods share one source of truth; in a conversation the same operations are the `taku_connectors` tools (`list_apps`, `search_tools`, `execute`). No Composio key or service token is stored on the device.
@@ -556,6 +567,28 @@ App ids: `gmail`, `slack`, `discord`, `zoom`, `google-meet`, `notion`, `google-c
 Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_account/status`), `ACCOUNT_SETUP_REQUIRED` (the account must finish registration or accept terms in the browser), `NOT_CONNECTED`, `UNKNOWN_CONNECTOR`, `TOOL_NOT_FOUND`, `CONFIRMATION_REQUIRED`, `ACTION_BLOCKED`, `RATE_LIMITED`, `CREDITS_EXHAUSTED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`, `GATEWAY_ERROR`, `GATEWAY_INVALID_RESPONSE` (the service answered in a form this device does not understand), `OUTCOME_UNKNOWN`, `TOO_LARGE_TO_CONFIRM` and `CONNECTION_CHANGED` (conversation card only), `RESULT_TOO_LARGE`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `PERMISSION_DENIED`.
 
 Not available: Yelp and Google Maps (not connectors; Taku reaches them through its own services), Higgsfield (no managed sign-in), TikTok, Spotify and Lark (planned; they need Taku's own OAuth apps at the gateway first), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
+
+## Taku Proxy services
+
+Broker-owned gateway client for `https://worker.taku.ai/service/*` (Hyper3D Rodin v2, FAL, and other Taku Proxy services) authenticated with the signed-in Taku account inside `taku_broker`. In a conversation, use the `taku_service` native tools (`list_services`, `read_docs`, `list_receipts`, `call`); see [Hyper3D Rodin v2](../taku-hyper3d/SKILL.md) for the 3D generation workflow.
+
+```sh
+# External root/shell CLI only (UID 0 / 2000). On-device Agent (UID 1000) must use native taku_service tools; third-party apps get PERMISSION_DENIED.
+# Search available services from /service/catalog/v1 (free, no sign-in required).
+taku_call "$D" taku_service/catalog '{"query":"hyper3d","limit":10}'
+# Read one service's markdown docs from /service/docs/<service>.md (empty service for index).
+taku_call "$D" taku_service/docs '{"service":"hyper3d"}'
+# Inspect durable broker-local paid call receipts for the signed-in account (reconcile OUTCOME_UNKNOWN / PAID_SAVE_FAILED).
+taku_call "$D" taku_service/receipts '{"requestId":"REQUEST_ID"}'
+# Call a known-free endpoint (e.g. Hyper3D /status or /download with direct artifact download).
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/status","body":{"subscription_key":"SUB_KEY"}}'
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/download","body":{"task_uuid":"TASK_UUID"},"saveDir":"/data/local/agentos/work/3d/TASK_UUID"}'
+```
+
+- `taku_service/call` supports JSON (`body`, max 32 KiB UTF-8), streaming `multipart/form-data` (`fields` + `files:[{field,path,filename?,contentType?}]`, max 8 files / 24 MiB total, broker-staged into `/data/local/agentos/private/service-uploads` before confirmation), URL `query`, optional `requestId` (`X-Request-Id`), and `saveDir` (downloads returned `list`/`images`/`url` manifests over DNS-pinned HTTPS — stripping all URL query strings — or stages raw binary responses inside broker-private `0700` storage first and publishes into `saveDir` via non-overwriting `CREATE_NEW | NOFOLLOW_LINKS` with zero temp files or unlinks in `saveDir`, max 128 MiB). All local paths must resolve inside `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks (`PATH_NOT_ALLOWED` otherwise). Catalog paths returned by `taku_service/catalog` are normalized relative to the service (e.g. `/status`), and `call` also accepts matching `/service/<service>/...` paths.
+- Free endpoints enforce strict schemas: `hyper3d` `POST /status` accepts only `body:{"subscription_key":"..."}` (no `files`/`fields`/`query`/`saveDir`), and `hyper3d` `POST /download` accepts only `body:{"task_uuid":"..."}` and requires `saveDir`. Billable endpoints (such as `hyper3d` `POST /rodin`, 108 credits / ~$0.30) cannot be confirmed over open access (`CONFIRMATION_REQUIRED`; `confirmed`, `pin`, and `stageId` are rejected as `UNSUPPORTED_PARAMETER`): they run only from a conversation via `taku_service.call`, where the broker displays a native confirmation card showing all executed arguments (preserving raw keys, sources, and empty values) and staged file paths/digests in full (refusing with `TOO_LARGE_TO_CONFIRM` rather than truncating). Confirming a `taku_service` card requires a one-time voucher minted by a trusted first-party UI surface (`requests/read|submit|respond` over OpenAccess return `UI_CONFIRMATION_REQUIRED` to system/shell callers and `SECURE_INPUT_REQUIRED` to third-party apps).
+- `readOnly` conversations refuse all `taku_service.call` and `taku_service.read_docs` requests before staging or fetching tokens (because request bodies/paths send model-chosen text to an external service), and refuse `taku_service.list_services` after reading from a connected app (`taku_service.list_receipts` remains local-only). `ask` conversations require a confirmation card showing full parameters for every `taku_service.call` (including free `/status` and `/download`).
+- Errors (`code`): `SIGN_IN_REQUIRED`, `INSUFFICIENT_CREDITS`, `CONFIRMATION_REQUIRED`, `UI_CONFIRMATION_REQUIRED`, `STALE_CONFIRMATION`, `TOO_LARGE_TO_CONFIRM`, `OUTCOME_UNKNOWN`, `PAID_SAVE_FAILED`, `REQUEST_CONFLICT`, `CONFLICT`, `TIMEOUT`, `TURN_NOT_ACTIVE`, `SERVICE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `BAD_REQUEST`, `RATE_LIMITED`, `UPSTREAM_ERROR`, `OFFLINE`, `PATH_NOT_ALLOWED`, `FILE_NOT_FOUND`, `PAYLOAD_TOO_LARGE`, `FILE_TOO_LARGE`, `DOWNLOAD_BLOCKED`, `DOWNLOAD_FAILED`, `STORAGE_ERROR`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `UNSUPPORTED_SERVICE_ACTION`, `PERMISSION_DENIED`, `SECURE_INPUT_REQUIRED`.
 
 ## Screen suggestions
 

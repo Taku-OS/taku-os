@@ -35,6 +35,12 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/LiveGateway.kt \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/src/org/agentos/assistant/ConnectorsRequest.kt \
+ system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt \
+ system/assistant/src/org/agentos/assistant/TakuAccountStore.java \
+ system/assistant/src/org/agentos/assistant/TakuAccountClient.java \
+ system/assistant/src/org/agentos/assistant/TakuAuthManager.java \
+ system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
+ system/assistant/src/org/agentos/assistant/TakuAccountTokenServer.java \
  system/assistant/src/org/agentos/assistant/DiningPollSendState.java \
  system/assistant/src/org/agentos/assistant/DiningPollSendJournal.java \
  system/assistant/src/org/agentos/assistant/DiningPollSendSource.java \
@@ -74,6 +80,7 @@ mkdir -p "$connection_classes"
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerConnectionTest
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AssistantRequestsTest
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RedditApprovalRequestsTest
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.OutboundApprovalRequestsTest
 
 # Menu delivery needs a files directory in addition to the shared broker transport.
 delivery_classes="$task_out/delivery-classes"
