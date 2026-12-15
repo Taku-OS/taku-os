@@ -33,6 +33,8 @@ test('video status reflects switching, active, throttle, FLAG_SECURE mask and pe
     {key: 'liveVideoThrottled', tone: 'warn'});
   assert.deepEqual(liveVideoStatus({source: 'screen', active: false, masked: true, reason: 'FLAG_SECURE', phase: 'masked'}),
     {key: 'liveVideoMaskedSecure', tone: 'warn'});
+  assert.deepEqual(liveVideoStatus({source: 'screen', active: false, masked: true, reason: 'SENSITIVE_APP', phase: 'masked'}),
+    {key: 'liveVideoMaskedSensitive', tone: 'warn'});
   assert.deepEqual(liveVideoStatus({source: 'none', active: false, masked: false, reason: 'PERMISSION_DENIED', phase: 'error'}),
     {key: 'liveVideoPermissionDenied', tone: 'error'});
   assert.deepEqual(liveVideoStatus({source: 'none', active: false, masked: false, reason: 'SCREENSHOTS_OFF', phase: 'error'}),
@@ -76,4 +78,16 @@ test('connection banner maps connecting, reconnecting, signal quality and distin
   assert.deepEqual(liveConnectionBanner({...base, lifecycle: 'failed', error: 'NETWORK_FAILED'}),
     {key: 'liveErrNetwork', tone: 'error', action: 'reconnect'});
   assert.equal(formatLiveTemplate('Reconnecting ({attempt}/{max})…', {attempt: 1, max: 3}), 'Reconnecting (1/3)…');
+});
+
+test('the Live disclosures name the shared screen and where it goes', async () => {
+  const {chatText} = await import('./chatText.ts');
+  const en = chatText('en'), zh = chatText('zh');
+  assert.match(en('liveDisclosureMoss'), /screen/);
+  assert.match(en('liveDisclosureMoss'), /MOSI/);
+  assert.match(en('liveDisclosure'), /screen/);
+  assert.match(zh('liveDisclosureMoss'), /屏幕/);
+  assert.match(zh('liveDisclosure'), /屏幕/);
+  assert.match(en('liveVideoShareScreen'), /MOSI/);
+  assert.match(zh('liveVideoShareScreen'), /MOSI/);
 });

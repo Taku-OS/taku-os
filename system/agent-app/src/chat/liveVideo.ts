@@ -33,6 +33,7 @@ export function liveVideoStatus(video: LiveVideoState | null | undefined): LiveV
   }
   if (phase === 'masked' || video.masked) {
     if (video.reason === 'FLAG_SECURE') return {key: 'liveVideoMaskedSecure', tone: 'warn'};
+    if (video.reason === 'SENSITIVE_APP') return {key: 'liveVideoMaskedSensitive', tone: 'warn'};
     return {key: 'liveVideoMasked', tone: 'normal'};
   }
   if (phase === 'error' || (video.source === 'none' && !!video.reason)) {

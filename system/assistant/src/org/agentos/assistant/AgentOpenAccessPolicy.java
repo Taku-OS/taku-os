@@ -26,7 +26,7 @@ public final class AgentOpenAccessPolicy {
     private static final Set<String> TRUSTED_TASKS = Set.of("interrupt", "cancelQueued", "readTaskDetail");
     // A frame shows everything inspectUi reads and more, including fields the Vault masks.
     private static final Set<String> TRUSTED_WORKSPACES = Set.of(
-            "workspaces/list", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
+            "workspaces/list", "workspaces/livePolicy", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
 

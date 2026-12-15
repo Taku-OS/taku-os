@@ -59,15 +59,17 @@ class AudioOpenAccessProvider : ContentProvider() {
             if (!isTrustedCaller(appContext, callerUid)) {
                 // A key replaced by an app would route the user's dictation or Live Talk audio
                 // to that app's provider account, so Fal, Gemini and MOSS keys stay with trusted callers.
-                // Listening for "Hey Taku" opens the microphone: an app may switch it off or tighten it, never on.
-                if (command.loosensWake) {
-                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Turning on or resuming Hey Taku requires Taku Audio settings or a trusted caller"))
-                }
                 if (command.isCredential) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice credential changes require Taku Audio settings"))
                 }
                 if (!isControlGranted(appContext, callerUid)) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
+                }
+                // The Live provider decides which cloud hears the user (and whether the screen can be shared),
+                // locked reads are a privacy switch, and listening for "Hey Taku" opens the microphone: an app
+                // may only tighten these, never undo the user's off.
+                if (command.isUserPrivacy) {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Only Taku Audio settings can change this"))
                 }
             }
             val result = AudioSettings.execute(appContext, command)

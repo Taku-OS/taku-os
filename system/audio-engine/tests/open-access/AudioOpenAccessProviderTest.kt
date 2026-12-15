@@ -35,12 +35,15 @@ fun main() {
 
     // With the grant, a setting is forwarded with exactly its fields and the snapshot comes back.
     permissions.allowed = true
-    answer = call(thirdParty, select(AudioProfiles.LIVE_GEMINI))
+    answer = call(thirdParty, JSONObject().put("action", "selectFalModel").put("model", "m").toString())
     check(answer.getBoolean("ok")) { "granted caller accepted: $answer" }
     val forwarded = EngineConfig.requests.last()
-    check(forwarded.keySet() == setOf("op", "action", "profileId") && forwarded.getString("op") == "settings") { "only the setting's fields: $forwarded" }
-    val live = answer.getJSONObject("result").getJSONObject("live")
-    check(live.getString("profileId") == AudioProfiles.LIVE_GEMINI && !live.has("standby")) { "live settings returned, no standby: $live" }
+    check(forwarded.keySet() == setOf("op", "action", "model") && forwarded.getString("op") == "settings") { "only the setting's fields: $forwarded" }
+    check(!answer.getJSONObject("result").getJSONObject("live").has("standby")) { "live settings returned, no standby: $answer" }
+    // The Live provider (which cloud hears the user) stays with trusted callers even with the grant.
+    val beforeSelect = EngineConfig.requests.size
+    answer = call(thirdParty, select(AudioProfiles.LIVE_GEMINI))
+    check(answer.getString("code") == "PERMISSION_DENIED" && EngineConfig.requests.size == beforeSelect) { "granted app switched the provider: $answer" }
     // Credentials stay with trusted callers even with the grant.
     val writes = EngineConfig.requests.size
     for (arg in listOf(JSONObject().put("action", "saveMossKey").put("key", "k").toString(), JSONObject().put("action", "removeMossKey").toString()))
@@ -101,7 +104,11 @@ fun main() {
     check(call(thirdParty, liveTalk(false)).getString("code") == "PERMISSION_DENIED" && EngineConfig.requests.size == writes2) { "ungranted app refused" }
     permissions.allowed = true
     answer = call(thirdParty, liveTalk(false))
-    check(answer.getBoolean("ok") && EngineConfig.allowLockedReads == false) { "granted app may change locked reads: $answer" }
+    check(answer.getBoolean("ok") && EngineConfig.allowLockedReads == false) { "granted app may turn locked reads off: $answer" }
+    val beforeOn = EngineConfig.requests.size
+    answer = call(thirdParty, liveTalk(true))
+    check(answer.getString("code") == "PERMISSION_DENIED" && EngineConfig.requests.size == beforeOn && EngineConfig.allowLockedReads == false) {
+        "a granted app turned locked reads back on: $answer" }
     // The engine reads the subscribed snapshot: only a published true allows; a missing value, a missing
     // snapshot or a non-boolean does not (the Broker always publishes a boolean).
     check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject())))
@@ -109,7 +116,7 @@ fun main() {
     check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", false))))
     check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", "true"))))
     check(!AudioSettings.allowLockedReads(null) && !AudioSettings.allowLockedReads(JSONObject()))
-    println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting, not a credential")
+    println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting an app may only turn off")
 
     // Hey Taku: the snapshot carries the setting and the engine's runtime state.
     fun wake(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("wake")

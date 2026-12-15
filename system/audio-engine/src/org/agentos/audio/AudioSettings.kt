@@ -74,10 +74,12 @@ internal sealed class AudioSettingsCommand {
     /** Saves, replaces or removes a provider key: trusted callers only, never a Permission Center grant. */
     open val isCredential: Boolean get() = false
     /**
-     * Turns "Hey Taku" listening on, allows it while locked, or resumes it: trusted callers and the Taku Audio
-     * page only. An app with a `taku.control` grant may only turn it off, tighten it, pause or stop it.
+     * Loosens a user privacy choice: picking the Live provider (which cloud hears the user's audio and can see
+     * a shared screen), turning locked reads on, or turning "Hey Taku" listening on, allowing it while locked
+     * or resuming it. Trusted callers and the Taku Audio page only; an app with a `taku.control` grant may only
+     * tighten these (turn locked reads or listening off, pause or stop listening).
      */
-    open val loosensWake: Boolean get() = false
+    open val isUserPrivacy: Boolean get() = false
     object Read : AudioSettingsCommand()
     class SaveFalKey(private val key: String) : AudioSettingsCommand() {
         override val isCredential get() = true
@@ -98,16 +100,20 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveMossKey([redacted])"
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
-    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
+    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = true
+    }
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
-    data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand()
+    data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = allowLockedReads
+    }
     /** At least one field is set. Turning listening on also ends a Stop or Pause. */
     data class ConfigureWake(val enabled: Boolean?, val allowWhenLocked: Boolean?) : AudioSettingsCommand() {
-        override val loosensWake get() = enabled == true || allowWhenLocked == true
+        override val isUserPrivacy get() = enabled == true || allowWhenLocked == true
     }
     /** The notification's Pause, Resume and Stop; engine runtime state, not a saved setting. */
     data class WakeControl(val mode: String) : AudioSettingsCommand() {
-        override val loosensWake get() = mode == "resume"
+        override val isUserPrivacy get() = mode == "resume"
     }
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()

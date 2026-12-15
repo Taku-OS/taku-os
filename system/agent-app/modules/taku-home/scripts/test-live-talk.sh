@@ -5,7 +5,9 @@ MODULE=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$MODULE/../../../.." && pwd)
 source "$ROOT/scripts/android-env.sh"
 source "$ROOT/scripts/compile-jvm.sh"
-OUT="$ROOT/out/live-talk-tests"
+OUT=$(mktemp -d)
+trap 'rm -rf "$OUT"' EXIT
+
 rm -rf "$OUT/classes"; mkdir -p "$OUT/classes"
 JSON_JAR=$(python3 "$ROOT/scripts/pinned_json_jar.py")
 COROUTINES="$KOTLIN_LIB/kotlinx-coroutines-core-jvm.jar"

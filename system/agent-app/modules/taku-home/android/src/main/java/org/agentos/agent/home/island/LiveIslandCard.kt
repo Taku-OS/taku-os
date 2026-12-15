@@ -21,6 +21,27 @@ internal object LiveIslandCard {
   const val OPEN = "live_open"
   const val MUTE = "live_mute"
   const val STOP = "live_stop"
+  /** The session a capsule action was posted for, and the microphone state Mute asks for. */
+  const val EXTRA_SESSION = "sessionId"
+  const val EXTRA_MUTED = "muted"
+  private val PROTECTED = setOf("FLAG_SECURE", "SENSITIVE_APP")
+
+  /** A capsule tap, bound to the session it was posted for; Mute names the state it sets. */
+  data class Tap(val action: String, val sessionId: String, val muted: Boolean?)
+
+  /**
+   * What a tap does now: null when the capsule was posted for another session than the one open now (a
+   * stale capsule never stops or unmutes a newer call), or a Mute names no state. Mute sets the state its
+   * label showed, never toggles whatever is current.
+   */
+  fun tap(action: String, postedSession: String?, postedMuted: Boolean?, openSession: String?): Tap? {
+    if (postedSession.isNullOrBlank() || postedSession != openSession) return null
+    return when (action) {
+      MUTE -> postedMuted?.let { Tap(action, postedSession, it) }
+      STOP -> Tap(action, postedSession, null)
+      else -> null
+    }
+  }
   /** Connection phases of a reconnect the Audio Engine runs by itself while the conversation stays active. */
   private val ENGINE_RECONNECT_PHASES = setOf("reconnecting", "connecting", "handshaking")
 
@@ -80,7 +101,7 @@ internal object LiveIslandCard {
     view.reconnecting -> "Taku Live · reconnecting" to "Taku 实时语音 · 重连中"
     view.lifecycle == "disconnected" || view.lifecycle == "failed" -> "Taku Live disconnected" to "Taku 实时语音已断开"
     view.sharing -> "Taku Live · sharing screen" to "Taku 实时语音 · 正在共享屏幕"
-    view.videoMasked && view.videoReason == "FLAG_SECURE" -> "Taku Live · protected screen" to "Taku 实时语音 · 受保护画面"
+    view.videoMasked && view.videoReason in PROTECTED -> "Taku Live · protected screen" to "Taku 实时语音 · 受保护画面"
     view.muted -> "Taku Live · microphone paused" to "Taku 实时语音 · 麦克风已暂停"
     else -> "Taku Live" to "Taku 实时语音"
   })
@@ -102,6 +123,8 @@ internal object LiveIslandCard {
       else -> "Open the conversation to reconnect." to "打开对话以重新连接。"
     })
     view.videoMasked && view.videoReason == "FLAG_SECURE" -> view.text("Screen sharing is paused for protected content." to "当前内容受保护，屏幕共享已暂停。")
+    view.videoMasked && view.videoReason == "SENSITIVE_APP" -> view.text(
+      "Screen sharing is paused while a protected app is open." to "受保护的应用打开期间，屏幕共享已暂停。")
     view.videoReason == "NETWORK_THROTTLED" && !view.videoActive -> view.text("Video paused due to slow network; audio continues." to "网络较慢，视频已暂停，语音继续。")
     view.sharing && view.input.isNullOrBlank() && view.output.isNullOrBlank() -> view.text(
       "Taku sees your screen. Open the conversation to stop." to "Taku 正在看你的屏幕。打开对话可停止。")

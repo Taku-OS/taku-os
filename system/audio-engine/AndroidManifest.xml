@@ -18,6 +18,8 @@
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
  <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT"/>
+ <!-- Live screen sharing masks protected apps: the app in front on the default display. -->
+ <uses-permission android:name="android.permission.REAL_GET_TASKS"/>
  <!-- signature|role: the platform-signed engine holds it without a privapp entry; screen sharing masks the moment the keyguard shows. -->
  <uses-permission android:name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE"/>
  <uses-permission android:name="android.permission.VIBRATE"/>

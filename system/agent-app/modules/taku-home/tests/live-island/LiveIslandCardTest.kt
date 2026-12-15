@@ -162,6 +162,17 @@ fun main() {
     LiveIslandCard.status(engineRetry.copy(connectionPhase = it))
   }
   check(run == listOf("Speaking", "Reconnecting", "Reconnecting", "Reconnecting", "Speaking"), "engine reconnect run: $run")
+  // CR 6352092233 #5: a capsule action acts only on the session it was posted for, and Mute sets the shown state.
+  check(LiveIslandCard.tap(LiveIslandCard.STOP, "s1", null, "s2") == null, "a stale capsule cannot stop a newer call")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", true, "s2") == null, "a stale capsule cannot mute a newer call")
+  check(LiveIslandCard.tap(LiveIslandCard.STOP, null, null, "s1") == null, "an action without a session does nothing")
+  check(LiveIslandCard.tap(LiveIslandCard.STOP, "s1", null, "s1") == LiveIslandCard.Tap(LiveIslandCard.STOP, "s1", null), "stop the posted call")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", true, "s1")?.muted == true, "Pause mic pauses, whatever changed since")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", false, "s1")?.muted == false, "Resume mic resumes")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", null, "s1") == null, "a Mute without its state does nothing")
+  val sensitive = base.copy(videoSource = "screen", videoActive = false, videoMasked = true, videoReason = "SENSITIVE_APP")
+  check(LiveIslandCard.body(sensitive).contains("protected app") && LiveIslandCard.title(sensitive).contains("protected"), "protected app shown")
+  println("PASS CR#5: capsule Mute/Stop are bound to their session and Mute sets the shown state; a protected app is shown as such")
   println("PASS R9-m1: the capsule shows Reconnecting through back-off, socket and handshake; first connection, Live Talk retry, lock and failure unchanged")
   println("PASS R8-m1: engine reconnect shows Reconnecting (en/zh) without the listening animation; lock, failure and reconnected states unchanged")
   println("PASS LiveIslandCardTest zh: Simplified Chinese capsule, card and buttons; short labels fit one row")

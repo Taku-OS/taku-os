@@ -33,7 +33,10 @@ class AudioEngineService : Service(), LiveVideoHost {
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
                 // Read from the subscribed audio settings on every check: no I/O, and a change applies at once.
                 AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, liveHttp, LiveConnectCue(this),
-                    allowLockedRead = { AudioSettings.allowLockedReads(config) })
+                    allowLockedRead = { AudioSettings.allowLockedReads(config) },
+                    screenshotsAllowed = { screenshotsAllowed() },
+                    // Read now, off this thread, so a share's first frame already knows the protected apps.
+                    screenMask = LiveScreenPolicySource.of(this).let { policy -> policy.prefetch(); { policy.reason() } })
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
             "SPEAK" -> KokoroDriver(this, request)
@@ -359,7 +362,7 @@ class AudioEngineService : Service(), LiveVideoHost {
                     val source=params.getString("source")
                     // Android's assistant screenshot switch also turns off Live screen sharing; turning sharing off is always allowed.
                     // Its own code, apart from a capture that failed, so Live Talk can point the user to that switch.
-                    if(source=="screen" && android.provider.Settings.Secure.getInt(contentResolver,"assist_screenshot_enabled",1)==0)
+                    if(source=="screen" && !screenshotsAllowed())
                         throw AudioFailure("SCREENSHOTS_OFF","Assistant screenshots are turned off")
                     runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.SetVideo(source));JSONObject()}
                 "audio.live.keyframe" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.RequestKeyframe(params.getString("reason")));JSONObject()}
@@ -431,6 +434,9 @@ class AudioEngineService : Service(), LiveVideoHost {
      * carries a read-only pipe in `file`; pixels never travel as JSON. Refused unless that session is
      * sharing an unmasked screen, the device is unlocked and assistant screenshots are allowed.
      */
+    /** Android's assistant screenshots switch (default on); off, Live never shares or snapshots the screen. */
+    private fun screenshotsAllowed()=android.provider.Settings.Secure.getInt(contentResolver,"assist_screenshot_enabled",1)!=0
+
     private fun snapshot(reply: Messenger,requestId: String,owner: String,id: String) {
         val request=runtime.request(owner,id)
         if(request.purpose!="LIVE_TALK" || request.profileId!=AudioProfiles.LIVE_MOSS || runtime.status(owner,id).phase!=AudioPhase.Running)
@@ -438,7 +444,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(!MossLiveDriver.screenShared)throw AudioFailure("SCREENSHOT_UNAVAILABLE","Share the screen in Live Talk first")
         if(getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked || !getSystemService(PowerManager::class.java).isInteractive)
             throw AudioFailure("DEVICE_LOCKED","Unlock the device first")
-        if(android.provider.Settings.Secure.getInt(contentResolver,"assist_screenshot_enabled",1)==0)
+        if(!screenshotsAllowed())
             throw AudioFailure("SCREENSHOT_UNAVAILABLE","Assistant screenshots are turned off")
         Thread({
             try {

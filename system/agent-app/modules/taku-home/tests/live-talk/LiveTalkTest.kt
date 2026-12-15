@@ -91,14 +91,29 @@ fun main() {
   talk.begin(null) // MOSS-Live: the user reconnects after the engine gave up
   val again = open(talk)
   check(!again.params.has("video")) { again.params.toString() }
+  fun intent(): Any? = talk.javaClass.getDeclaredField("session").apply { isAccessible = true }.get(talk)!!
+    .let { session -> session.javaClass.getDeclaredField("videoIntent").apply { isAccessible = true }.get(session) }
   talk.setVideo("screen")
+  check(intent() == "screen")
+  // Refused (assistant screenshots off): nothing later in this call opens with it.
+  respond(AudioClient.latest, AudioClient.latest.calls.last { it.method == "audio.live.video" }.id, false, "SCREENSHOTS_OFF")
+  check(intent() == null && talk.snapshot!!.video.reason == "SCREENSHOTS_OFF") { "a refused share is still wanted" }
+  // Ended by the engine (turned off, muted or failed): the same.
+  talk.setVideo("screen")
+  live(AudioClient.latest, JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("reason", "SCREENSHOTS_OFF").put("phase", "error"))
+  check(intent() == null) { "a share the engine ended is still wanted" }
+  // A reconnect or a mask keeps it.
+  talk.setVideo("screen")
+  live(AudioClient.latest, JSONObject().put("kind", "Video").put("source", "screen").put("active", false).put("masked", true).put("reason", "RECONNECTING").put("phase", "masked"))
+  check(intent() == "screen")
+  // The call ends; the user's Reconnect is a new call, which starts without sharing.
   closed(AudioClient.latest, "PROVIDER_DISCONNECTED")
   talk.begin(null)
-  check(open(talk).params.optString("video") == "screen")
+  check(!open(talk).params.has("video")) { "a reconnect after the call ended came back sharing" }
   talk.close()
   talk.begin(null)
   check(!open(talk).params.has("video")) { "a new Live Talk inherited the last one's sharing" }
-  println("PASS M3: sharing starts off; the user's screen choice is resumed by the replacement audio.session.open only")
+  println("PASS M3 / CR#2: sharing starts off; a refused or ended share, and a new call after a failed one, never reopen with it")
 
   // m1: 12,000-character bound, the engine's actual reply, and LIVE_CONNECTING while reconnecting.
   suspend fun attempt(text: String): String = try { talk.sendText(text); "ok" } catch (e: AssistantException) { e.code }
