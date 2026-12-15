@@ -14,7 +14,11 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
+ system/assistant/broker/org/agentos/lab/LocationBridge.java \
+ system/assistant/broker/org/agentos/lab/TravelPlan.java \
+ system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/FoodDeliveryTool.java \
  system/assistant/broker/org/agentos/lab/PhoneVault.kt \
  system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
  system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
