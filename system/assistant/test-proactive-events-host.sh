@@ -52,3 +52,6 @@ for test in org.agentos.lab.ProactiveEventBusTest org.agentos.lab.ProactiveEvent
  org.agentos.lab.ProactiveEventSourcesTest org.agentos.lab.ProactiveNativeSourcesTest org.agentos.assistant.CalendarEventWindowTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done
+
+# Keep the video poll recovery regression in the existing host CI job.
+JAVA_HOME="$JDK" TAKU_TEST_JSON_JAR="$task_json" bash system/assistant/test-video-understand-host.sh
