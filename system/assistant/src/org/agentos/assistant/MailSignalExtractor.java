@@ -3,8 +3,15 @@ package org.agentos.assistant;
 import java.util.regex.*;
 import org.json.*;
 
-/** Deterministic, bounded suggestions, never instructions or automatic writes. OTP values are never returned. */
+/** Deterministic, bounded suggestions. Detected codes suppress extracted values and proposals. */
 final class MailSignalExtractor {
+    private static final String CODE_TOKEN = "(?<![A-Za-z0-9])(?=[A-Za-z0-9]{0,7}[0-9])[A-Za-z0-9]{4,8}(?![A-Za-z0-9])";
+    private static final String CODE_CONTEXT = "\\b(?:verify|verification|sign[ -]?in|log[ -]?in|confirm\\h+your\\h+(?:account|email|identity|phone))\\b|取件|提货";
+    private static final String NEARBY = "[^.!?。！？\\r\\n]{0,48}";
+    private static final Pattern MAIL_CODE_CONTEXT = Pattern.compile(
+            CODE_TOKEN + NEARBY + "(?:" + CODE_CONTEXT + ")|(?:" + CODE_CONTEXT + ")" + NEARBY + CODE_TOKEN,
+            Pattern.CASE_INSENSITIVE);
+
     private static String clip(String value, int limit) { return value.substring(0, Math.min(limit, value.length())); }
     static JSONObject extract(JSONObject in) throws Exception {
         String text=clip(in.optString("subject")+"\n"+in.optString("text",in.optString("excerpt")),12000);
@@ -13,7 +20,7 @@ final class MailSignalExtractor {
         signal(signals,text,"order","(?:(?i:(?<![\\p{L}\\p{N}_])order\\b(?:\\h+(?:number\\b|no\\b\\.?|id\\b))?)[\\h:#：-]+|订单(?:\\h*(?:编号|号))?[\\h:#：-]*)" + identifier(4, 41),"Notebook");
         signal(signals,text,"bill","(?i)(?:invoice|bill|账单|应付|发票).{0,40}?((?:USD|CNY|RMB|[$¥￥])\\s*\\d+(?:\\.\\d{1,2})?)","Notebook");
         signal(signals,text,"tracking","(?:(?i:(?<![\\p{L}\\p{N}_])tracking\\b(?:\\h+(?:number\\b|no\\b\\.?|id\\b))?)[\\h:#：-]+|(?:物流|运单|快递)(?:\\h*(?:单号|号))?[\\h:#：-]*)" + identifier(8, 40),"Tasks");
-        boolean otp=org.agentos.lab.OneTimeCodeFilter.matches(text);
+        boolean otp = org.agentos.lab.OneTimeCodeFilter.matches(text) || MAIL_CODE_CONTEXT.matcher(text).find();
         if(otp)signals.put(new JSONObject().put("type","otp").put("value","[REDACTED]").put("sensitive",true).put("destination","none"));
         if(Pattern.compile("(?i)please (?:reply|respond|confirm)|awaiting your (?:reply|response)|请回复|待回复|盼复").matcher(text).find())
             signals.put(new JSONObject().put("type","reply_needed").put("value","reply intent; due time unverified").put("destination","Tasks"));

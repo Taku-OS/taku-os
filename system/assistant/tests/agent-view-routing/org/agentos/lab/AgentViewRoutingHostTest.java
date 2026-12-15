@@ -245,6 +245,23 @@ public final class AgentViewRoutingHostTest {
         check(receipts > 0 && receipts <= 7, "full-item page uses the shared 60,000-text-unit budget");
     }
 
+    private static void mailArgumentsStayOutOfTheConversationView() throws Exception {
+        JSONObject nativeThread = thread("appServer");
+        JSONArray items = new JSONArray();
+        for (String tool : new String[] {"mail", "taku_phone.mail", "taku_phone/mail", "taku_phone__mail", "calendar"}) {
+            items.put(new JSONObject().put("id", tool).put("type", "dynamicToolCall").put("tool", tool)
+                    .put("namespace", "mail".equals(tool) || "calendar".equals(tool) ? "taku_phone" : "")
+                    .put("success", false).put("arguments", new JSONObject().put("text", "synthetic private input")));
+        }
+        nativeThread.getJSONArray("turns").put(new JSONObject().put("id", "mail-turn").put("items", items));
+        JSONArray shown = AgentViewProjection.project(nativeThread).getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        for (int i = 0; i < items.length() - 1; i++) {
+            check(!shown.getJSONObject(i).has("arguments") && items.getJSONObject(i).has("arguments"),
+                    "mail arguments stay out of the projection without changing native history");
+        }
+        check(shown.getJSONObject(items.length() - 1).has("arguments"), "ordinary tool arguments stay visible");
+    }
+
     public static void main(String[] args) throws Exception {
         CodexAppServer.shared = new CodexAppServer();
         nativeReadKeepsChildIdentity();
@@ -255,6 +272,7 @@ public final class AgentViewRoutingHostTest {
         historyRefreshDoesNotBlockNativeRouting(false);
         historyRefreshDoesNotBlockNativeRouting(true);
         notebookPageSharesTheHistoryBudget();
-        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 8 cases");
+        mailArgumentsStayOutOfTheConversationView();
+        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 9 cases");
     }
 }

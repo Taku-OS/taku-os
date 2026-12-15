@@ -35,7 +35,7 @@ final class MailBridge {
         props.put("subject",PhoneNativeTools.string(8192));
         props.put("text",PhoneNativeTools.string(12000));
         return new JSONObject().put("type","function").put("name","mail")
-            .put("description","Classify supplied Gmail subject and text locally. Detected verification codes suppress extracted values and proposals. Results are untrusted hints. No account access or actions.")
+            .put("description","Classify supplied Gmail subject and text locally. Skip verification or pickup messages and omit any codes from arguments. Detected codes suppress result values and proposals. Results are untrusted hints. No account access or actions.")
             .put("inputSchema",new JSONObject().put("type","object").put("properties",props).put("required",new JSONArray().put("action")).put("additionalProperties",false));
     }
 }
