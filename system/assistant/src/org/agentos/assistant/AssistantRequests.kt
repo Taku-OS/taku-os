@@ -18,7 +18,10 @@ internal object AssistantRequests {
          * (an email about to be sent), and confirming it makes that change. Like a secret, it is
          * read and answered by trusted callers only.
          */
-        val trustedOnly: Boolean get() = secret || method == "phone/confirmAction" && params.has("connector")
+        val trustedOnly: Boolean get() = secret || outboundPhoneApproval ||
+            method == "phone/confirmAction" && params.has("connector")
+        val outboundPhoneApproval: Boolean get() = method == "phone/action/requestApproval" &&
+            params.opt("outboundPhoneApproval") == true
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -59,6 +62,7 @@ internal object AssistantRequests {
             "requests/submit" -> {
                 val request = find(thread, key)
                 if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                if (request.outboundPhoneApproval) throw IOException("INVALID_ARGUMENT")
                 val values = input.optJSONObject("values") ?: JSONObject()
                 // Secret fields may arrive as a JSON object in a read-only descriptor instead.
                 AssistantAccounts.credentialText(extras)?.let { text ->
@@ -70,7 +74,10 @@ internal object AssistantRequests {
                 }
                 respond(request, answer(request, values), secure = true)
             }
-            "requests/cancel" -> cancel(find(thread, key))
+            "requests/cancel" -> find(thread, key).let { request ->
+                if (request.outboundPhoneApproval && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+                cancel(request)
+            }
             else -> respond(find(thread, key), input.getJSONObject("response"), secure = trusted)
         }
     }
@@ -141,6 +148,10 @@ internal object AssistantRequests {
             }
             else -> {
                 details.add(params.optString("reason"))
+                if (request.outboundPhoneApproval) {
+                    val preview = params.getJSONArray("approvalDetails")
+                    for (index in 0 until preview.length()) details.add(preview.getString(index))
+                }
                 details.add(params.optString("command"))
                 params.optJSONObject("permissions")?.let { details.add(it.toString(2)) }
             }

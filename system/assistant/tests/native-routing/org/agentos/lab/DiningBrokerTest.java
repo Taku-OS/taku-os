@@ -462,6 +462,11 @@ public final class DiningBrokerTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check(PhoneSurf.Action.webapp_inspect.write, "Surf manifest/icon preview requires write permission");
+        for(PhoneSurf.Action local : List.of(PhoneSurf.Action.settings_read, PhoneSurf.Action.sessions_list,
+                PhoneSurf.Action.navigation_history, PhoneSurf.Action.webapps_list, PhoneSurf.Action.webapps_layout)){
+            check(!local.write,"Local Surf observation remains a read: "+local);
+        }
         pollRequestUsesConfirmedTaskOnly();
         acceptsOnlyExactVisibleWhatsAppTask();
         yelpUriEncodesExactUntrustedFields();

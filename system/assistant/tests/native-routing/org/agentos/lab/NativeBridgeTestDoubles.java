@@ -41,11 +41,21 @@ final class PhoneNativeTools {
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
 final class PhoneSurf {
-    static final class Action { final boolean write = false; }
+    static final class Action {
+        final boolean write;
+        Action(boolean write) { this.write = write; }
+    }
     record Request(Action action) {}
     record Prepared(Request request) {}
-    static Prepared prepare(JSONObject params) { throw new AssertionError("Surf requires Android"); }
-    static JSONObject execute(Prepared prepared, boolean approved) { throw new AssertionError("Surf requires Android"); }
+    static Prepared prepare(JSONObject params) throws Exception {
+        String action = params.getJSONObject("arguments").getString("action");
+        if (!java.util.Set.of("settings_read", "webapp_inspect").contains(action)) throw new AssertionError("unmocked Surf action");
+        return new Prepared(new Request(new Action(action.equals("webapp_inspect"))));
+    }
+    static JSONObject execute(Prepared prepared, boolean approved) throws Exception {
+        PhoneNativeTools.executions.incrementAndGet();
+        return PhoneNativeTools.text("Surf fixture");
+    }
     static JSONObject failure(Exception error) throws Exception { return PhoneNativeTools.failure(error.getMessage()); }
     static JSONObject toolResult(JSONObject result) throws Exception { return PhoneNativeTools.failure(result.getString("message")); }
     static JSONObject error(String code, String message) { return new JSONObject().put("code", code).put("message", message); }
