@@ -311,6 +311,18 @@ public final class TakuAuthManagerTest {
             check("signed_in".equals(corruptMgr.loginWithPassword(EMAIL, "secret-123").getString("authState")),
                     "sign-in works again after an undecryptable session");
 
+            // 13. getLocalAccountSubject() returns the signed-in userId locally with ZERO network refreshes,
+            // even when the access token is expired and refresh would fail.
+            fakeClock.addAndGet(3600_000L * 24);
+            refreshMode.set(1);
+            int refreshesBeforeLocalSub = refreshCalls.get();
+            check(USER_ID.equals(corruptMgr.getLocalAccountSubject()),
+                    "getLocalAccountSubject returns local userId while expired/offline");
+            check(refreshCalls.get() == refreshesBeforeLocalSub,
+                    "getLocalAccountSubject triggers ZERO network token refreshes");
+            corruptMgr.logout();
+            expectCode("ERR_NOT_SIGNED_IN", corruptMgr::getLocalAccountSubject);
+
             System.out.println("TakuAuthManagerTest: PASS");
         } finally {
             server.stop(0);
