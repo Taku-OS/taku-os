@@ -25,10 +25,24 @@ public final class NotebookBridgeUserTest {
         expectUserChange(19);
         assertContentTarget("get");
 
+        recallTextNoteWithoutImageGrant();
         recallKeepsEntriesWhenAGrantFails();
         recallRejectsUserSwitchDuringGrant();
         recallPropagatesGrantInterrupt();
         System.out.println("NotebookBridgeUserTest: content targeting, grant fallback, user switching, and interruption passed");
+    }
+
+    private static void recallTextNoteWithoutImageGrant() throws Exception {
+        TaskBroker.user = 19;
+        TaskBroker.contentReply = (method, request) -> {
+            if (!method.equals("queryEntries")) throw new AssertionError("Text note must not request an image grant");
+            return ok(new JSONObject().put("items", new JSONArray().put(new JSONObject().put("id", "c".repeat(64))
+                    .put("title", "Text note").put("kind", "knowledge").put("hasImage", false).put("imageUri", JSONObject.NULL))));
+        };
+        JSONObject reply = NotebookBridge.recall(new JSONObject());
+        if (reply.getJSONArray("contentItems").length() != 1) throw new AssertionError("No fabricated preview");
+        JSONObject receipt = new JSONObject(reply.getJSONArray("contentItems").getJSONObject(0).getString("text"));
+        if (!receipt.getJSONArray("items").getJSONObject(0).getString("kind").equals("knowledge")) throw new AssertionError("Kind retained");
     }
 
     private static void recallKeepsEntriesWhenAGrantFails() throws Exception {
