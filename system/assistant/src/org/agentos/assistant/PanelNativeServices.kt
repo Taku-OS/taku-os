@@ -40,9 +40,15 @@ internal class PanelNativeServices(private val context: Context) {
     }
     fun checkScreenshot(input: JSONObject) = AssistantInvocationCapture.check(context, input)
     fun appendScreenshot(input: JSONObject, content: JSONArray) = AssistantInvocationCapture.append(context, input, content)
-    /** userWords: the Agent UI sent this message (see ComposerDelivery.call); other callers' messages are not the user's words. */
-    fun submit(input: JSONObject, userWords: Boolean = false): JSONObject = submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
-        { checkSubmit(input.getString("threadId")); checkScreenshot(liveScreenshotRequest(input)) }, { before -> publish(input, userWords, before) })
+    /**
+     * userWords: the Agent UI sent this message (see ComposerDelivery.call); other callers' messages are not the user's words.
+     * [prepare] runs in the preflight of the call that reserved the request, before its screenshot is checked
+     * (Live Talk writes its shared screen there); a replay never runs it.
+     */
+    fun submit(input: JSONObject, userWords: Boolean = false, prepare: AgentGatewaySubmissions.Preflight? = null): JSONObject =
+        submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
+            { checkSubmit(input.getString("threadId")); prepare?.check(); checkScreenshot(liveScreenshotRequest(input)) },
+            { before -> publish(input, userWords, before) })
     /** A Live Talk request with a stored screenshot reads it through the same screenshot options as an invocation. */
     fun liveScreenshotRequest(input: JSONObject): JSONObject = if (!input.optBoolean("liveScreenshot")) input
         else JSONObject(input.toString()).put("options", liveOptions(input.getString("requestId")))

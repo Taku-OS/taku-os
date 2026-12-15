@@ -210,7 +210,10 @@ class AgentGatewayProvider : ContentProvider() {
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
             "dispatchMatter" -> return matters.dispatch(input)
-            "readTaskDetail" -> return TaskDetails.read(context!!.filesDir, input.getString("taskId"))
+            "readTaskDetail" -> {
+                if (input.optBoolean("live")) requireLiveRead()
+                return TaskDetails.read(context!!.filesDir, input.getString("taskId"))
+            }
             "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation" ->
                 return AssistantCaptureBackend.execute(context!!, action, input)
             "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open",
@@ -272,7 +275,10 @@ class AgentGatewayProvider : ContentProvider() {
                 if (!preferences().edit().putString("conversation", thread).commit()) throw IOException("SELECTION_SAVE_FAILED")
                 return selected
             }
-            "readSession" -> return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"))
+            "readSession" -> {
+                if (input.optBoolean("live")) requireLiveRead()
+                return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"))
+            }
             "subscribeSession" -> return subscribe(input, callerUid)
             "unsubscribeSession" -> return unsubscribe(input.getString("subscriptionId"), callerUid)
             AgentGatewayProtocol.COMPOSER_READ -> return ComposerState.read(preferences(), thread)
@@ -310,8 +316,10 @@ class AgentGatewayProvider : ContentProvider() {
             })
             "cancelQueued" -> return TaskRequests.cancelQueued(thread, input.getString("taskId"))
             "interrupt" -> return TaskRequests.interrupt(thread, input.getString("turnId"))
-            AgentGatewayProtocol.LIVE_TASK_READ, AgentGatewayProtocol.LIVE_TASK_REPLACE, AgentGatewayProtocol.LIVE_TASK_CANCEL ->
-                return TaskRequests.liveTask(submissions, input, action)
+            AgentGatewayProtocol.LIVE_TASK_READ, AgentGatewayProtocol.LIVE_TASK_REPLACE, AgentGatewayProtocol.LIVE_TASK_CANCEL -> {
+                val result = TaskRequests.liveTask(submissions, input, action)
+                return if (liveReadsAllowed()) result else LiveGateway.stateOnly(result)
+            }
             "answer" -> {
                 AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
                 // The broker validates the current request/turn and consumes the answer atomically.
@@ -494,30 +502,47 @@ class AgentGatewayProvider : ContentProvider() {
     private fun submit(input: JSONObject): JSONObject = matters.services.submit(input, userWords = true)
 
     /**
+     * Live Talk's reads (`live/task-*`, and `readSession`/`readTaskDetail` marked `live:true`) follow
+     * Taku Audio's locked-reads switch: while the keyguard is locked and the user turned it off, task
+     * snapshots carry state only and the session and task detail reads fail with UNLOCK_REQUIRED.
+     * An unknown keyguard state counts as locked.
+     */
+    private fun liveReadsAllowed(): Boolean = LiveGateway.lockedReadsAllowed(
+        context!!.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != false) { audioSettings() }
+
+    private fun requireLiveRead() { if (!liveReadsAllowed()) throw IOException(LiveGateway.UNLOCK_REQUIRED) }
+
+    /** Taku Audio's settings snapshot through its open-access provider, as a trusted app reads it; null if unavailable. */
+    private fun audioSettings(): JSONObject? = try {
+        val bundle = context!!.contentResolver.call(Uri.parse(LiveGateway.AUDIO_SETTINGS), "settings", JSONObject().put("action", "read").toString(), null)
+        val envelope = JSONObject(bundle?.getString("result") ?: "{}")
+        if (envelope.optBoolean("ok")) envelope.optJSONObject("result") else null
+    } catch (_: Exception) { null }
+
+    /**
      * Live Talk's `sendMessage` with the screen the user is sharing. The descriptor must be read-only
      * and decode as a bounded image; the screenshot policy and an unlocked device are checked here
-     * again, whatever the caller claims. The image becomes this request's screenshot (the task's
-     * context image) and the message then follows the ordinary durable `sendMessage` receipt, so
-     * replays, ownership and live task actions are unchanged.
+     * again, whatever the caller claims. The request is then reserved through the ordinary durable
+     * `sendMessage` receipt, and only that reservation writes the image as this request's screenshot
+     * (the task's context image), so replays, ownership and live task actions are unchanged.
      */
     private fun liveSend(input: JSONObject, extras: Bundle?): JSONObject {
+        val context = context!!
         val descriptor = extras?.getParcelable("screenshot", android.os.ParcelFileDescriptor::class.java)
-            ?: throw IOException("SCREENSHOT_UNAVAILABLE")
-        descriptor.use {
-            if (!AssistantInvocationCapture.liveScreenshotAllowed(context!!)) throw IOException("SCREENSHOT_UNAVAILABLE")
-            val image = AssistantCaptureBackend.decode(it, false)
-            try {
-                if (!AssistantInvocationCapture.liveScreenshotAllowed(context!!)) throw IOException("SCREENSHOT_UNAVAILABLE")
-                AssistantInvocationCapture.storeLive(context!!, input.getString("requestId"), image)
-            } finally { image.recycle() }
-        }
+        val requestId = input.getString("requestId")
         val request = JSONObject(input.toString()).put("liveScreenshot", true)
-        // A failed submission leaves no screenshot behind (a replay stores it again).
-        val receipt = try { submit(request) } catch (failure: Exception) {
-            AssistantInvocationCapture.discard(context!!, input.getString("requestId")); throw failure
-        }
-        AssistantInvocationCapture.settle(context!!, matters.services.liveScreenshotRequest(request), receipt)
-        return receipt
+        try {
+            return LiveGateway.sendScreen(descriptor != null, object : LiveGateway.ScreenSend<android.graphics.Bitmap> {
+                override fun allowed() = AssistantInvocationCapture.liveScreenshotAllowed(context)
+                override fun decode() = descriptor!!.use { AssistantCaptureBackend.decode(it, false) }
+                override fun recycle(image: android.graphics.Bitmap) = image.recycle()
+                override fun submit(store: AgentGatewaySubmissions.Preflight) = matters.services.submit(request, userWords = true, prepare = store)
+                override fun store(image: android.graphics.Bitmap) = AssistantInvocationCapture.storeLive(context, requestId, image)
+                override fun discard() = AssistantInvocationCapture.discard(context, requestId)
+                override fun settle(receipt: JSONObject) =
+                    AssistantInvocationCapture.settle(context, matters.services.liveScreenshotRequest(request), receipt)
+            })
+        } finally { descriptor?.close() }
     }
 
     private fun checkSubmit(thread: String) { matters.services.checkSubmit(thread) }

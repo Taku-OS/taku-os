@@ -317,7 +317,8 @@ public final class CodexTaskOwnershipTest {
                         .put(new JSONObject().put("step", "Confirm home feed").put("status", "pending"))));
                 JSONObject runningProgress = live(query);
                 check(runningProgress.getInt("stepCount") == 1
-                        && runningProgress.getString("progress").contains("Opening 小红书")
+                        && runningProgress.getString("progress").contains("Opening an app")
+                        && !runningProgress.getString("progress").contains("小红书")
                         && runningProgress.getString("progress").contains("Plan 1/2: Launch Xiaohongshu")
                         && runningProgress.getString("progress").contains("Launching Xiaohongshu now"),
                         "Live read omitted real-time step/plan/note progress: " + runningProgress);
