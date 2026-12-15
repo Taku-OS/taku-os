@@ -30,6 +30,11 @@ internal data class AudioGeminiSettings(val configured: Boolean, val masked: Str
  */
 internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings,
     val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val allowLockedReads: Boolean = true)
+/**
+ * "Hey Taku": the saved setting (`wake` in `audio-settings.json`) and the engine's live runtime [state]
+ * (`off`, `listening`, `paused`, `stopped`, `blocked`) with [blockedReason] when blocked.
+ */
+internal data class AudioWakeSettings(val enabled: Boolean, val allowWhenLocked: Boolean, val state: String, val blockedReason: String?)
 internal data class AudioSettingsSnapshot(
     val enabled: Boolean,
     val audioEnabled: Boolean,
@@ -38,7 +43,8 @@ internal data class AudioSettingsSnapshot(
     val reading: Map<String, AudioReadingSettings>,
     val fal: AudioFalSettings,
     val live: AudioLiveSettings,
-    val dictation: DictationSettingsView
+    val dictation: DictationSettingsView,
+    val wake: AudioWakeSettings
 ) {
     fun toJson(): JSONObject {
         val profiles = JSONObject()
@@ -58,12 +64,19 @@ internal data class AudioSettingsSnapshot(
                     .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL))
                 .put("moss", JSONObject().put("configured", live.moss.configured)
                     .put("masked", live.moss.masked ?: JSONObject.NULL).put("error", live.moss.error?.name ?: JSONObject.NULL)))
+            .put("wake", JSONObject().put("enabled", wake.enabled).put("allowWhenLocked", wake.allowWhenLocked)
+                .put("state", wake.state).put("blockedReason", wake.blockedReason ?: JSONObject.NULL))
     }
 }
 
 internal sealed class AudioSettingsCommand {
     /** Saves, replaces or removes a provider key: trusted callers only, never a Permission Center grant. */
     open val isCredential: Boolean get() = false
+    /**
+     * Turns "Hey Taku" listening on, allows it while locked, or resumes it: trusted callers and the Taku Audio
+     * page only. An app with a `taku.control` grant may only turn it off, tighten it, pause or stop it.
+     */
+    open val loosensWake: Boolean get() = false
     object Read : AudioSettingsCommand()
     class SaveFalKey(private val key: String) : AudioSettingsCommand() {
         override val isCredential get() = true
@@ -87,6 +100,14 @@ internal sealed class AudioSettingsCommand {
     data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
     data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand()
+    /** At least one field is set. Turning listening on also ends a Stop or Pause. */
+    data class ConfigureWake(val enabled: Boolean?, val allowWhenLocked: Boolean?) : AudioSettingsCommand() {
+        override val loosensWake get() = enabled == true || allowWhenLocked == true
+    }
+    /** The notification's Pause, Resume and Stop; engine runtime state, not a saved setting. */
+    data class WakeControl(val mode: String) : AudioSettingsCommand() {
+        override val loosensWake get() = mode == "resume"
+    }
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
     data class ConfigureDictation(
@@ -115,6 +136,8 @@ internal object AudioSettings {
                 "selectLiveProvider" -> setOf("action", "profileId")
                 "setAudioEnabled" -> setOf("action", "enabled")
                 "configureLiveTalk" -> setOf("action", "allowLockedReads")
+                "configureWake" -> setOf("action") + request.keys().asSequence().filter { it in WAKE_FIELDS }.toSet()
+                "wakeControl" -> setOf("action", "mode")
                 "configureReading" -> setOf("action", "language", "voiceId", "speed")
                 "resetReading" -> setOf("action", "language")
                 "configureDictation" -> setOf("action", "scope", "primaryProfileId", "fallbackProfileId", "language")
@@ -122,6 +145,7 @@ internal object AudioSettings {
                 else -> throw failure("UNSUPPORTED_OPERATION")
             }
             if (request.keys().asSequence().toSet() != fields) invalid()
+            if (action == "configureWake" && fields.size == 1) invalid()
             return when (action) {
                 "read" -> AudioSettingsCommand.Read
                 "saveFalKey" -> AudioSettingsCommand.SaveFalKey(string(request, "key"))
@@ -134,6 +158,10 @@ internal object AudioSettings {
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "configureLiveTalk" -> AudioSettingsCommand.ConfigureLiveTalk(request.opt("allowLockedReads") as? Boolean ?: invalid())
+                "configureWake" -> AudioSettingsCommand.ConfigureWake(
+                    if (request.has("enabled")) request.opt("enabled") as? Boolean ?: invalid() else null,
+                    if (request.has("allowWhenLocked")) request.opt("allowWhenLocked") as? Boolean ?: invalid() else null)
+                "wakeControl" -> AudioSettingsCommand.WakeControl(string(request, "mode").takeIf { it in WAKE_MODES } ?: invalid())
                 "configureReading" -> {
                     val speed = (request.opt("speed") as? Number)?.toDouble() ?: invalid()
                     if (!speed.isFinite()) invalid()
@@ -157,8 +185,14 @@ internal object AudioSettings {
 
     fun execute(context: Context, command: AudioSettingsCommand): AudioSettingsSnapshot {
         try {
+            if (command is AudioSettingsCommand.WakeControl) {
+                WakeRuntime.control(context, command.mode)
+                return snapshot(EngineConfig.control(JSONObject().put("op", "settings").put("action", "read")), context)
+            }
             val request = encode(command).put("op", "settings")
-            return snapshot(EngineConfig.control(request), context)
+            val value = EngineConfig.control(request)
+            if (command is AudioSettingsCommand.ConfigureWake) WakeRuntime.configured(context, command.enabled, WakeSetting.from(value))
+            return snapshot(value, context)
         } catch (error: AudioSettingsFailure) {
             throw error
         } catch (error: AudioFailure) {
@@ -191,6 +225,12 @@ internal object AudioSettings {
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.ConfigureLiveTalk -> put("action", "configureLiveTalk").put("allowLockedReads", command.allowLockedReads)
+            is AudioSettingsCommand.ConfigureWake -> {
+                put("action", "configureWake")
+                command.enabled?.let { put("enabled", it) }
+                command.allowWhenLocked?.let { put("allowWhenLocked", it) }
+            }
+            is AudioSettingsCommand.WakeControl -> error("wakeControl is engine runtime state")
             is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
                 .put("voiceId", command.voiceId).put("speed", command.speed)
             is AudioSettingsCommand.ResetReading -> put("action", "resetReading").put("language", command.language)
@@ -238,12 +278,17 @@ internal object AudioSettings {
             if (moss.isNull("error")) null else AudioGeminiError.valueOf(text(moss, "error")))
         // Unset means allowed; any other value than a boolean is an unreadable state.
         val allowLockedReads = if (live.has("allowLockedReads")) boolean(live, "allowLockedReads") else true
+        val wake = value.getJSONObject("wake")
+        val setting = WakeSetting(boolean(wake, "enabled"), boolean(wake, "allowWhenLocked"),
+            boolean(value, "enabled") && boolean(value, "audioEnabled"))
+        val status = WakeRuntime.status(context, setting)
         return AudioSettingsSnapshot(boolean(value, "enabled"), boolean(value, "audioEnabled"),
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
             AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings,
                 allowLockedReads),
-            DictationResolver(context).inspect(value))
+            DictationResolver(context).inspect(value),
+            AudioWakeSettings(setting.enabled, setting.allowWhenLocked, status.state, status.blockedReason))
     }
 
     /**
@@ -255,6 +300,9 @@ internal object AudioSettings {
         if (!live.has("allowLockedReads")) return true
         return live.opt("allowLockedReads") as? Boolean ?: false
     }
+
+    private val WAKE_FIELDS = setOf("enabled", "allowWhenLocked")
+    private val WAKE_MODES = setOf("pause", "resume", "stop")
 
     private fun liveProvider(profileId: String): AudioLiveProvider? = AudioLiveProvider.entries.firstOrNull { it.profileId == profileId }
 

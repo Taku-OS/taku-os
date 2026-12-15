@@ -59,6 +59,10 @@ class AudioOpenAccessProvider : ContentProvider() {
             if (!isTrustedCaller(appContext, callerUid)) {
                 // A key replaced by an app would route the user's dictation or Live Talk audio
                 // to that app's provider account, so Fal, Gemini and MOSS keys stay with trusted callers.
+                // Listening for "Hey Taku" opens the microphone: an app may switch it off or tighten it, never on.
+                if (command.loosensWake) {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Turning on or resuming Hey Taku requires Taku Audio settings or a trusted caller"))
+                }
                 if (command.isCredential) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice credential changes require Taku Audio settings"))
                 }

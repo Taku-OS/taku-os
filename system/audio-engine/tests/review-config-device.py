@@ -84,7 +84,9 @@ def public(request=None, *, method='settings', raw=None, code=None):
         return envelope
     assert envelope['ok'] is True, envelope
     result = envelope['result']
-    assert set(result) == {'enabled', 'audioEnabled', 'systemRevision', 'audioRevision', 'reading', 'fal', 'dictation', 'live'}, result
+    assert set(result) == {'enabled', 'audioEnabled', 'systemRevision', 'audioRevision', 'reading', 'fal', 'dictation', 'live', 'wake'}, result
+    assert set(result['wake']) == {'enabled', 'allowWhenLocked', 'state', 'blockedReason'}, result
+    assert result['wake']['state'] in {'off', 'listening', 'paused', 'stopped', 'blocked'}, result
     assert set(result['fal']) == {'configured', 'masked', 'model', 'models', 'realtimeAvailable', 'error'}, result
     assert result['fal']['realtimeAvailable'] is False
     assert set(result['live']) == {'configured', 'profileId', 'gemini', 'moss'}, result

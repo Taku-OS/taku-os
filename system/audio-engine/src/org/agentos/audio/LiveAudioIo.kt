@@ -58,6 +58,8 @@ internal class LiveAudioIo(
         fun level(level: Float, frames: Int)
         /** Sends one captured PCM block; returns whether the provider accepted it. */
         fun upload(bytes: ByteArray, count: Int): Boolean
+        /** Bytes the provider connection has queued but not sent yet; paces the [preroll]. */
+        fun uploadBacklog(): Long = 0L
         fun localSpeechStarted()
         fun localSpeechMayEnd(): Boolean = true
         fun speechChanged(active: Boolean) {}
@@ -131,6 +133,13 @@ internal class LiveAudioIo(
         private set
     private var meterFrames = 0
     private var meterSquares = 0.0
+
+    /**
+     * The words spoken after "Hey Taku" ([preroll]) followed by the live microphone audio read while they
+     * are still being sent, in order; empty for any other call.
+     */
+    private val held = ArrayDeque<ByteArray>()
+    private var heldBytes = 0
 
     private class PcmChunk(val turn: LiveOutputTurn, val bytes: ByteArray, val ack: PlaybackChunkAck?, var offset: Int = 0)
     private class InFlightChunk(val turn: LiveOutputTurn, val ack: PlaybackChunkAck, val endFrame: Long)
@@ -337,7 +346,13 @@ internal class LiveAudioIo(
         routeUnavailable(reason)
     }
 
-    private companion object { const val MAX_ROUTE_ATTEMPTS = 3 }
+    private companion object {
+        const val MAX_ROUTE_ATTEMPTS = 3
+        /** Preroll is sent only while the connection has less than this queued (below every driver's backlog limit). */
+        const val PREROLL_BACKLOG_BYTES = 16_000L
+        /** 20 s of 16 kHz PCM16: the 8 s preroll and the microphone behind it. */
+        const val MAX_HELD_BYTES = 640_000
+    }
 
     private fun routeUnavailable(reason: String) {
         Log.w("AudioLive", "route unavailable reason=$reason")
@@ -370,6 +385,42 @@ internal class LiveAudioIo(
     }
 
     fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
+
+    /**
+     * Sends [pcm] (16 kHz PCM16, the wake capture) as the first user audio, before the live microphone.
+     * It goes out as fast as the connection drains, never more than [PREROLL_BACKLOG_BYTES] ahead;
+     * microphone audio read meanwhile waits behind it, so nothing is reordered or lost.
+     */
+    fun preroll(pcm: ByteArray) {
+        var offset = 0
+        while(offset + 1 < pcm.size) {
+            val count = minOf(captureBuffer.size, pcm.size - offset) and 1.inv()
+            held.addLast(pcm.copyOfRange(offset, offset + count)); heldBytes += count
+            offset += count
+        }
+        Log.i("AudioLive", "preroll bytes=$heldBytes")
+        drainHeld()
+    }
+
+    private fun hold(bytes: ByteArray, count: Int) {
+        if(heldBytes + count > MAX_HELD_BYTES) {
+            // The connection did not drain the preroll in time: continue live rather than fall further behind.
+            Log.w("AudioLive", "prerollDropped bytes=$heldBytes")
+            held.clear(); heldBytes = 0
+            if(allowed() && listener.upload(bytes, count)) uploadedFrames += count / 2
+            return
+        }
+        held.addLast(bytes.copyOf(count)); heldBytes += count
+    }
+
+    private fun drainHeld() {
+        while(held.isNotEmpty() && allowed() && listener.uploadBacklog() < PREROLL_BACKLOG_BYTES) {
+            val chunk = held.peekFirst() ?: return
+            if(!listener.upload(chunk, chunk.size)) return
+            held.removeFirst(); heldBytes -= chunk.size
+            uploadedFrames += chunk.size / 2
+        }
+    }
 
     /**
      * Drops what the recorder buffered while the worker was not reading it (between a lost connection
@@ -407,6 +458,7 @@ internal class LiveAudioIo(
                 listener.emit(duplex.event())
             }
         }
+        drainHeld()
         repeat(5) {
             if(!allowed()) return
             val count = lock.withLock {
@@ -420,8 +472,10 @@ internal class LiveAudioIo(
             // Turn-taking drains the microphone during replies but never treats them as user speech.
             if(!duplex.listens(outputs.isNotEmpty() || queuedBytes > 0, now) { resetVoice(); if(speaking) setSpeech(false) }) return@repeat
             detectSpeech(captureBuffer, count)
-            if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
+            if(held.isNotEmpty()) hold(captureBuffer, count)
+            else if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
         }
+        drainHeld()
     }
 
     private fun detectSpeech(bytes: ByteArray, count: Int) {
@@ -568,7 +622,7 @@ internal class LiveAudioIo(
         return heard * 1000L / outputRate
     }
 
-    fun clear() { pcm.clear(); inFlightChunks.clear(); outputs.clear(); queuedBytes = 0 }
+    fun clear() { pcm.clear(); inFlightChunks.clear(); outputs.clear(); queuedBytes = 0; held.clear(); heldBytes = 0 }
 
     fun release(): Boolean = lock.withLock {
         var restored = true
