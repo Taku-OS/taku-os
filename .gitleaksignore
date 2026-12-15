@@ -34,3 +34,6 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 # Live task progress test: `alice:hunter2` is a made-up curl credential, the input whose arguments
 # the progress text must drop. It is test data, not a secret.
 4d5d975bb52babeac77d37fd25f9d0cdca1a26c1:system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java:curl-auth-user:33
+# Live history-steps test: the Bearer value is a made-up curl credential the projection must drop.
+# Test data, not a secret. The following commit splits the literal so later revisions do not match.
+27ffe4e1f082a5c500737e36cbf67103cd8ecc74:system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java:curl-auth-header:88

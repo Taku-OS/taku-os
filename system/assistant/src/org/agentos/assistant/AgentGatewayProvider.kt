@@ -132,7 +132,7 @@ class AgentGatewayProvider : ContentProvider() {
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method) {
+        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
@@ -150,7 +150,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method) {
+            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else request = AgentGatewayProtocol.request(method, arg)
@@ -161,7 +161,7 @@ class AgentGatewayProvider : ContentProvider() {
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
-                method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
+                method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true, uiContext = context!!)
                 else -> execute(method, request, callerUid)
             }
             val envelope = JSONObject().put("ok", true).put("result", result)
@@ -223,6 +223,42 @@ class AgentGatewayProvider : ContentProvider() {
             "analyzeCameraFrame" -> return CameraGuide.analyze(input)
             "audioCapabilities" -> return AudioSessionBridge.get(context!!).capabilities()
             "audioCommand" -> return audioCommand(input)
+            "nativeSpotifyLaunch" -> {
+                val mode = input.getString("mode")
+                val intent = when (mode) {
+                    "play_search" -> Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH").apply {
+                        setPackage("com.spotify.music")
+                        putExtra("query", input.getString("query"))
+                        putExtra("android.intent.extra.focus", input.optString("mimeFocus", "vnd.android.cursor.item/*"))
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    else -> throw IOException("SPOTIFY_INVALID_ARGUMENT")
+                }
+                context!!.startActivity(intent)
+                return JSONObject().put("ok", true).put("launched", true).put("displayId", 0)
+            }
+            "nativeFoodLaunch" -> {
+                val pkg = input.optString("packageName", "").trim()
+                if (pkg != "com.dd.doordash" && pkg != "com.ubercab.eats") throw IOException("FOOD_DELIVERY_PLATFORM")
+                val url = input.optString("url", "").trim()
+                if (!url.startsWith("https://")) throw IOException("FOOD_DELIVERY_URL_INVALID")
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val pm = context!!.packageManager
+                var fallbackHome = false
+                val target = if (pm.resolveActivity(viewIntent, 0) != null) {
+                    viewIntent
+                } else {
+                    fallbackHome = true
+                    pm.getLaunchIntentForPackage(pkg)?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        ?: throw IOException("FOOD_DELIVERY_APP_LAUNCH_UNAVAILABLE")
+                }
+                context!!.startActivity(target)
+                return JSONObject().put("ok", true).put("launched", true).put("fallbackToAppHome", fallbackHome).put("displayId", 0)
+            }
             "nativeAudio" -> {
                 val params = JSONObject(input.toString())
                 val operation = params.getString("action")
@@ -322,9 +358,17 @@ class AgentGatewayProvider : ContentProvider() {
                 return if (liveReadsAllowed()) result else LiveGateway.stateOnly(result)
             }
             "answer" -> {
-                AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
+                val pending = AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
+                val key = input.getString("key")
+                val response = input.getJSONObject("response")
+                val msg = JSONObject().put("op", "respond").put("key", key).put("response", response)
+                if (pending.optString("method") == "phone/confirmAction" && response.optString("decision") == "confirm") {
+                    TakuAccountTokenServer.ensureStarted(context!!)
+                    val turnId = pending.optJSONObject("params")?.optString("turnId") ?: ""
+                    msg.put("uiVoucher", UiConfirmationVouchers.issue(key, thread, turnId, "confirm"))
+                }
                 // The broker validates the current request/turn and consumes the answer atomically.
-                return NativeClient.exchange(JSONObject().put("op", "respond").put("key", input.getString("key")).put("response", input.getJSONObject("response")))
+                return NativeClient.exchange(msg)
             }
             "getWorkspaces" -> return workspaces(if (input.has("scope")) null else thread)
             "openWorkspace" -> {

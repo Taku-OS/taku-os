@@ -85,21 +85,23 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   const open = !!state && state.lifecycle !== 'closed';
   // The session this empty chat hosts: seen here before it had a conversation. Only its lazily created
   // conversation is adopted; a detached session already running for another conversation never is.
-  const hosted = useRef<string | null>(null);
+  // Kept in state (adjusted during render) because `active` below reads it while rendering.
+  const [hosted, setHosted] = useState<string | null>(null);
   const sessionId = state?.sessionId;
   const sessionThread = state?.threadId;
+  // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
+  if (threadId) {
+    if (hosted !== null) setHosted(null);
+  } else if (open && sessionId && !sessionThread && hosted !== sessionId) {
+    setHosted(sessionId);
+  }
   useEffect(() => {
-    // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
-    if (threadId) hosted.current = null;
-    else if (open && sessionId && !sessionThread) hosted.current = sessionId;
-  }, [open, sessionId, sessionThread, threadId]);
-  useEffect(() => {
-    if (!loading && !threadId && open && sessionThread && hosted.current === sessionId) selectThread(sessionThread);
-  }, [loading, open, sessionId, sessionThread, threadId, selectThread]);
+    if (!loading && !threadId && open && sessionThread && hosted === sessionId) selectThread(sessionThread);
+  }, [loading, open, sessionId, sessionThread, threadId, hosted, selectThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   // An empty chat owns only a session that has no conversation yet or that it started itself, never a
   // detached session running for another conversation.
-  const active = open && (threadId ? state?.threadId === threadId : !sessionThread || hosted.current === sessionId);
+  const active = open && (threadId ? state?.threadId === threadId : !sessionThread || hosted === sessionId);
   return {
     state, active,
     start: () => action('assistant/live-start', {threadId}),

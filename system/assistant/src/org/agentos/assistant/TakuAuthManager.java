@@ -419,6 +419,24 @@ final class TakuAuthManager {
         }
     }
 
+    /** Returns the locally signed-in user's subject ID without performing any network refresh. */
+    String getLocalAccountSubject() throws Exception {
+        requireUnlocked();
+        synchronized (lock) {
+            if (currentSession == null) {
+                if (STATE_EXPIRED.equals(authState)) {
+                    throw new IOException("ERR_TOKEN_EXPIRED");
+                }
+                throw new IOException("ERR_NOT_SIGNED_IN");
+            }
+            String sub = currentSession.userId == null ? "" : currentSession.userId.trim();
+            if (sub.isEmpty()) {
+                throw new IOException("ERR_NOT_SIGNED_IN");
+            }
+            return sub;
+        }
+    }
+
     String getValidAccessToken(boolean forceRefresh) throws Exception {
         requireUnlocked();
         CompletableFuture<String> flight;

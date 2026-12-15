@@ -13,6 +13,9 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static JSONObject tool(String name, String description, JSONObject fields, String... required) {
+        return new JSONObject().put("name", name).put("properties", fields);
+    }
     static JSONObject string(int max) throws Exception {return new JSONObject().put("type","string").put("maxLength",max); }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
@@ -20,7 +23,15 @@ final class PhoneNativeTools {
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
-    static Dispatch bindForDispatch(JSONObject call,boolean approved) { return () -> execute(call); }
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
+        return () -> {
+            JSONObject result = execute(call);
+            if (NativeBridge.matchesTool(call.optString("tool"), "spotify")) {
+                return SpotifyApproval.toolReply(new JSONObject().put("ok", result.getBoolean("success")), spotifyHandoff);
+            }
+            return result;
+        };
+    }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
@@ -30,13 +41,16 @@ final class PhoneNativeTools {
     static JSONObject failure(String value) throws Exception { return text(value).put("success",false); }
     static JSONObject execute(JSONObject params) throws Exception {
         executions.incrementAndGet();
+        if (NativeBridge.matchesTool(params.optString("tool"), "payment_split"))
+            return text(PhoneVenmo.execute(params).toString());
         JSONObject args=params.optJSONObject("arguments");
         if(args!=null && args.optBoolean("block")) {
             entered.countDown();
             try { new CountDownLatch(1).await(); }
             catch(InterruptedException stopped) { interrupted.countDown();throw stopped; }
         }
-        return text("executed");
+        return text(NativeBridge.matchesTool(params.optString("tool"), "notebook_save_note")
+                ? args.toString() : "executed");
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
@@ -48,11 +62,21 @@ final class WorkspacePolicy {
 final class PhoneSurf {
     static final String AUTHORITY = "content://org.taku.surf.open-access";
     static int currentUser() { throw new AssertionError("Surf user lookup requires Android"); }
-    static final class Action { final boolean write = false; }
+    static final class Action {
+        final boolean write;
+        Action(boolean write) { this.write = write; }
+    }
     record Request(Action action) {}
     record Prepared(Request request) {}
-    static Prepared prepare(JSONObject params) { throw new AssertionError("Surf requires Android"); }
-    static JSONObject execute(Prepared prepared, boolean approved) { throw new AssertionError("Surf requires Android"); }
+    static Prepared prepare(JSONObject params) throws Exception {
+        String action = params.getJSONObject("arguments").getString("action");
+        if (!java.util.Set.of("settings_read", "webapp_inspect").contains(action)) throw new AssertionError("unmocked Surf action");
+        return new Prepared(new Request(new Action(action.equals("webapp_inspect"))));
+    }
+    static JSONObject execute(Prepared prepared, boolean approved) throws Exception {
+        PhoneNativeTools.executions.incrementAndGet();
+        return PhoneNativeTools.text("Surf fixture");
+    }
     static JSONObject failure(Exception error) throws Exception { return PhoneNativeTools.failure(error.getMessage()); }
     static JSONObject toolResult(JSONObject result) throws Exception { return PhoneNativeTools.failure(result.getString("message")); }
     static JSONObject error(String code, String message) { return new JSONObject().put("code", code).put("message", message); }
@@ -133,7 +157,13 @@ final class ModelConnection {
 }
 final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
+    static String locationOutput;
+    static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) {
+            if (locationFailure != null) throw locationFailure;
+            if (locationOutput != null) return locationOutput;
+        }
         if (args.length == 10 && args[7].equals("approval_event")) {
             if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
             return new JSONObject().put("ok", true).put("result", new JSONObject()
@@ -271,7 +301,10 @@ final class WorkspaceLaunch {
 final class WorkspaceJevClose {
     static DedicatedScreens.CloseDecision forTurn(String thread,JSONObject completed){return close -> {};}
 }
-final class PhoneAppCatalog {static JSONObject requireLaunchable(String pkg){return new JSONObject();}}
+final class PhoneAppCatalog {
+    static int currentUser() { return 0; }
+    static JSONObject requireLaunchable(String pkg){return new JSONObject();}
+}
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
 final class MagpieSettings {

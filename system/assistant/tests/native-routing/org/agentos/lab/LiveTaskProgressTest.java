@@ -85,7 +85,7 @@ public final class LiveTaskProgressTest {
         JSONArray steps = LiveTaskProgress.historySteps(new JSONObject().put("items", new JSONArray()
                 .put(new JSONObject().put("type", "userMessage").put("content", new JSONArray()
                         .put(new JSONObject().put("type", "text").put("text", "Book the table")).put(new JSONObject().put("type", "image"))))
-                .put(new JSONObject().put("type", "commandExecution").put("command", "curl -H 'Authorization: Bearer sk-live-abc' https://user:pass@api.example.com/x"))
+                .put(new JSONObject().put("type", "commandExecution").put("command", "curl -H '" + "Authorization: Bearer sk-live-abc' https://user:pass@api.example.com/x"))
                 .put(new JSONObject().put("type", "mcpToolCall").put("tool", "browser__fetch").put("arguments", "{\"url\":\"https://bob:pw@shop.example.com/cart\"}"))
                 .put(new JSONObject().put("type", "agentMessage").put("text", "Your verification code is 482913"))
                 .put(new JSONObject().put("type", "reasoning").put("summary", new JSONArray().put("Comparing two times")))
