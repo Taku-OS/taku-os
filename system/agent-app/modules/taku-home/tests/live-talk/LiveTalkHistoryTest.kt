@@ -26,8 +26,9 @@ private fun historyEvent(value: JSONObject) {
     .put("sessionId", "engine").put("kind", "Live").put("live", value)).toString())
 }
 private fun input(id: String, text: String) = historyEvent(JSONObject().put("kind", "Input").put("itemId", id).put("text", text).put("final", true))
-private fun tool(id: String, item: String, action: String, args: JSONObject = JSONObject(), text: String = "") =
-  historyEvent(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString()))
+private fun tool(id: String, item: String, action: String, args: JSONObject = JSONObject(), text: String = "", userInput: String = item) =
+  historyEvent(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString())
+    .put(LiveTalk.USER_INPUT_ID, userInput))
 private fun reply(call: String): JSONObject = JSONObject(AudioClient.latest.calls.last {
   it.method == "audio.live.tool" && it.params.optString("callId") == call
 }.params.getString("result"))
@@ -42,7 +43,7 @@ private fun sessionOf(thread: String, vararg turns: JSONObject) =
   JSONObject().put("thread", JSONObject().put("id", thread).put("turns", JSONArray(turns.toList()))).put("historyComplete", true)
 
 private class HistoryFixture(val thread: String? = "chat-1", preload: Boolean = true, val provider: String = "moss-live",
-  var allowLockedRead: Boolean = false) {
+  var allowLockedRead: Boolean = true) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { allowLockedRead })
@@ -145,31 +146,44 @@ fun main() = runBlocking {
     } finally { close() }
   }
 
-  // 5. history: threads, the current conversation in pages, and one task's full result and steps.
+  // 5. history: only this Live Talk's conversations and their tasks; the current conversation in pages,
+  //    and one task's full result and steps.
   HistoryFixture().run {
     try {
       val long = (1..30).map { turn("t$it", "Question $it " + "x".repeat(300), "Answer $it") }.toTypedArray()
+      val ownerOf = mapOf("66" to "chat-9", "77" to "chat-1", "55" to "chat-1", "99" to "thread-1")
       delivery.onGateway = { method, args ->
         when (method) {
           "listThreads" -> JSONObject().put("data", JSONArray().put(JSONObject().put("id", "chat-2").put("name", "Trip to Kyoto")
             .put("lastReplyText", "Itinerary ready").put("secretInternal", "x")))
-          "readSession" -> if (args.getString("threadId") == "chat-9") sessionOf("chat-9", turn("turn-77", "Plan the trip", "Here is the plan"))
-            else sessionOf(args.getString("threadId"), *long)
-          "readTaskDetail" -> JSONObject().put("taskId", "77").put("state", "completed").put("threadId", "chat-9").put("turnId", "turn-77")
-            .put("resultAvailable", true).put("reply", "Full report " + "y".repeat(3000) + " END")
+          "readSession" -> when (val id = args.getString("threadId")) {
+            "chat-9" -> sessionOf("chat-9", turn("turn-66", "Plan the trip", "Here is the plan"))
+            "thread-1" -> sessionOf("thread-1", turn("turn-99", "Find a bookshop", "Two bookshops nearby"))
+            else -> sessionOf(id, *long, turn("turn-77", "Plan the trip", "Here is the plan"))
+          }
+          "readTaskDetail" -> args.getString("taskId").let { id ->
+            JSONObject().put("taskId", id).put("state", "completed").put("threadId", ownerOf[id]).put("turnId", "turn-$id")
+              .put("resultAvailable", true).put("reply", "Full report " + "y".repeat(3000) + " END")
+          }
           else -> JSONObject()
         }
       }
       input("u1", "What did we talk about in other chats?")
-      tool("h1", "u1", "history", JSONObject().put("scope", "threads"))
-      check(reply("h1").getString("state") == "notSent")
+      for (scope in listOf("threads", "all")) {
+        tool("h1-$scope", "u1", "history", JSONObject().put("scope", scope))
+        check(reply("h1-$scope").getString("state") == "notSent") { "${reply("h1-$scope")}" }
+      }
       tool("foreign-thread", "u1", "history", JSONObject().put("threadId", "chat-9"))
-      tool("foreign-task", "u1", "history", JSONObject().put("scope", "task").put("taskId", "77"))
-      check(listOf("foreign-thread", "foreign-task").all { reply(it).getString("state") == "notSent" })
-      check(delivery.gatewayReads.none { (method, args) ->
-        method == "readTaskDetail" || method == "listThreads" || args.optString("threadId") == "chat-9"
-      })
-      println("PASS P2 #3: history refuses global listing, foreign threads, and unowned task IDs before reading the gateway")
+      check(reply("foreign-thread").getString("code") == "OUT_OF_SESSION") { "${reply("foreign-thread")}" }
+      tool("foreign-task", "u1", "history", JSONObject().put("scope", "task").put("taskId", "66"))
+      check(reply("foreign-task").getString("state") == "notSent" && reply("foreign-task").getString("code") == "OUT_OF_SESSION" &&
+        !reply("foreign-task").has("page")) { "${reply("foreign-task")}" }
+      check(delivery.gatewayReads.none { (method, args) -> method == "listThreads" || method == "readSession" && args.optString("threadId") == "chat-9" })
+      println("PASS P2 #3: history refuses other scopes, foreign threads (before any read) and tasks of other conversations (nothing returned)")
+
+      // A task in the Live Talk's own conversation is readable even if another turn started it.
+      tool("same-thread-task", "u1", "history", JSONObject().put("scope", "task").put("taskId", "55"))
+      check(reply("same-thread-task").getString("state") == "history") { "${reply("same-thread-task")}" }
 
       tool("h2", "u1", "history", JSONObject().put("scope", "session").put("limit", 20))
       val first = reply("h2").getJSONObject("page")
@@ -202,16 +216,27 @@ fun main() = runBlocking {
       check(detail.getString("reply").endsWith(" END") && detail.getJSONArray("steps").toString().contains("search restaurants")) { detail.toString().take(400) }
       println("PASS history: paged conversation (newest first), and a task's full result with its steps")
 
-      tool("h4", "u2", "history", JSONObject().put("cursor", "unknown:0"))
+      // A conversation the Live Talk created for a parallel task, and the tasks in it, are readable too.
+      delivery.onSubmit = { LiveReceipt("accepted", "99") }
+      input("u3", "Also find a bookshop")
+      tool("parallel", "u3", "submit", text = "Find a bookshop nearby")
+      check(delivery.submitted.last().threadId == "thread-1") { "${delivery.submitted.last()}" }
+      tool("h6", "u3", "history", JSONObject().put("threadId", "thread-1"))
+      check(reply("h6").getJSONObject("page").getString("content").contains("Two bookshops nearby")) { "${reply("h6")}" }
+      tool("h7", "u3", "history", JSONObject().put("scope", "task").put("taskId", "99"))
+      check(reply("h7").getString("state") == "history") { "${reply("h7")}" }
+      println("PASS history: a conversation this Live Talk created for a task, and its task, are readable")
+
+      tool("h4", "u3", "history", JSONObject().put("cursor", "unknown:0"))
       check(reply("h4").getString("code") == "HISTORY_CURSOR_EXPIRED")
-      tool("h5", "u2", "history", JSONObject().put("scope", "task"))
+      tool("h5", "u3", "history", JSONObject().put("scope", "task"))
       check(reply("h5").getString("state") == "notSent")
       println("PASS history: an expired cursor and a task query without taskId are refused clearly")
     } finally { close() }
   }
 
-  // 6. Locked history is withheld until opted in. Phone actions still need unlocking.
-  HistoryFixture().run {
+  // 6. Locked history is withheld when the user turned locked reads off. Phone actions still need unlocking.
+  HistoryFixture(allowLockedRead = false).run {
     try {
       delivery.onGateway = { method, args -> if (method == "readSession") sessionOf(args.getString("threadId"), turn("t1", "Hi", "Hello")) else JSONObject() }
       org.agentos.agent.home.ScreenState.isUsable = false
@@ -230,10 +255,25 @@ fun main() = runBlocking {
     } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
   }
 
-  // 7. A late preload is held while locked without opt-in and sent after unlock.
+  // 6b. Locked reads on (the default), but the gateway itself withholds Live history while locked:
+  //     the model hears only the content-free unlock notice.
+  HistoryFixture().run {
+    try {
+      delivery.onGateway = { _, _ -> throw GatewayException("UNLOCK_REQUIRED", "Unlock to read") }
+      org.agentos.agent.home.ScreenState.isUsable = false
+      talk.refreshLock()
+      input("u1", "What did I ask before?")
+      tool("gw-locked", "u1", "history")
+      check(reply("gw-locked").getString("code") == "UNLOCK_REQUIRED" && !reply("gw-locked").has("page")) { "${reply("gw-locked")}" }
+      check(talk.snapshot!!.open && talk.snapshot!!.error == null)
+      println("PASS locked: a gateway UNLOCK_REQUIRED for history becomes the content-free unlock notice")
+    } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
+  }
+
+  // 7. A late preload is held while locked with locked reads off and sent after unlock.
   // Only MOSS-Live hears the task list; a closed session gets nothing.
   for (provider in listOf("gemini-live", "fal-grok")) {
-    HistoryFixture(preload = false, provider = provider).run {
+    HistoryFixture(preload = false, provider = provider, allowLockedRead = false).run {
       try {
         val states = mutableMapOf<String, JSONObject>()
         delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = JSONObject().put("taskId", id).put("turnId", "turn-$id")
@@ -292,7 +332,7 @@ fun main() = runBlocking {
       // A task result near TaskDetails' 1 MiB bound, in Chinese: its projection is over the snapshot limit.
       val body = "结果段落".repeat(300_000) + " END"
       delivery.onGateway = { method, _ ->
-        if (method == "readTaskDetail") JSONObject().put("taskId", "88").put("state", "completed").put("resultAvailable", true).put("reply", body)
+        if (method == "readTaskDetail") JSONObject().put("taskId", "88").put("threadId", "chat-1").put("state", "completed").put("resultAvailable", true).put("reply", body)
         else JSONObject()
       }
       delivery.onSubmit = { LiveReceipt("accepted", "88") }

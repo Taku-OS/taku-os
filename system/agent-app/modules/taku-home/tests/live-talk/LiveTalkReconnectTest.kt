@@ -48,7 +48,7 @@ private class ReconnectFixture {
   fun submit(item: String) {
     event(JSONObject().put("kind", "Input").put("itemId", item).put("text", "Find coffee shops").put("final", true))
     event(JSONObject().put("kind", "Tool").put("callId", "submit-$item").put("itemId", item).put("action", "submit")
-      .put("text", "Find three nearby quiet coffee shops").put("args", "{}"))
+      .put("text", "Find three nearby quiet coffee shops").put("args", "{}").put(LiveTalk.USER_INPUT_ID, item))
   }
   fun close() { talk.close(); scope.cancel() }
 }

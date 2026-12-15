@@ -16,7 +16,8 @@ private fun event(value: JSONObject) {
 }
 private fun input(id: String, text: String) = event(JSONObject().put("kind", "Input").put("itemId", id).put("text", text).put("final", true))
 private fun tool(id: String, item: String, action: String, args: JSONObject = JSONObject()) =
-  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", "").put("args", args.toString()))
+  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", "").put("args", args.toString())
+    .put(LiveTalk.USER_INPUT_ID, item))
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.optString("callId") == call }
 
 private class StopFixture(locked: Boolean = false, provider: String = "moss-live") {
@@ -108,38 +109,20 @@ fun main() = runBlocking {
     println("PASS a delayed stop for a closed session is dropped")
   } finally { stale.close() }
 
-  // The model's pause: the receipt goes first, then the microphone pauses within the mute grace.
-  val paused = StopFixture()
-  try {
-    input("m", "pause the mic")
-    tool("pause", "m", "mute")
-    check(replies("pause").single().params.getString("result").let { JSONObject(it).getString("state") } == "applied") { "pause got no receipt" }
-    check(!paused.talk.snapshot!!.muted) { "pause applied before its receipt could be sent" }
-    withTimeout(2_000) { while (!paused.talk.snapshot!!.muted) delay(20) }
-    println("PASS mute: receipt first, then the microphone pauses within the mute grace")
-  } finally { paused.close() }
-
-  // A model pause belongs to the connection it arrived on: a pause/resume or engine reconnect
-  // within the grace retires that connection, and the late pause must not override it.
-  val overtaken = listOf<Pair<String, (StopFixture) -> Unit>>(
-    "user pause and resume" to { f -> f.talk.setMuted(true); f.talk.setMuted(false); event(JSONObject().put("kind", "Mic").put("muted", false)) },
-    "engine reconnect" to { _ ->
-      event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
-      event(JSONObject().put("kind", "Connection").put("phase", "connected"))
-    },
-  )
-  for ((name, overtake) in overtaken) {
-    val f = StopFixture()
+  // Muting is the user's alone: the model has no mute action, locked or not.
+  for (locked in listOf(false, true)) {
+    val paused = StopFixture(locked = locked)
     try {
-      input("o", "pause the mic")
-      tool("late-pause", "o", "mute")
-      check(replies("late-pause").size == 1) { "$name: pause got no receipt" }
-      overtake(f)
-      delay(600)
-      check(!f.talk.snapshot!!.muted && f.talk.snapshot!!.open) { "$name: a late model pause overrode the newer state: ${f.talk.snapshot}" }
-    } finally { f.close() }
+      input("m", "pause the mic")
+      tool("pause", "m", "mute")
+      val result = JSONObject(replies("pause").single().params.getString("result"))
+      check(result.getString("state") == "notSent" && result.getString("message") == "Unsupported voice action.") { "locked=$locked: $result" }
+      delay(400)
+      check(!paused.talk.snapshot!!.muted && paused.talk.snapshot!!.open) { "locked=$locked: the model muted the microphone" }
+      check(AudioClient.latest.calls.none { it.method == "audio.live.mute" }) { "locked=$locked: a mute reached the engine" }
+    } finally { paused.close() }
   }
-  println("PASS mute: a pause/resume or engine reconnect within the grace drops the old model pause")
+  println("PASS mute: the model's mute is refused as unsupported and the microphone stays on, locked or not")
 
   // Without an owner, the model's stop is LiveTalk's own close.
   val ownerless = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

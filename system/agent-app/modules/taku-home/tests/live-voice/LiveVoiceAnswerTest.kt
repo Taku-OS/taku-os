@@ -32,7 +32,7 @@ fun main() {
     check(LiveVoiceAnswer.lockedGate(true, action) == "UNLOCK_REQUIRED", "locked $action needs unlock")
   check(LiveVoiceAnswer.lockedGate(true, "video", "screen") == "UNLOCK_REQUIRED", "locked video screen needs unlock")
   check(LiveVoiceAnswer.lockedGate(true, "video", "none") == null, "stopping video allowed while locked")
-  for (action in listOf("status", "history", "stop", "mute"))
+  for (action in listOf("status", "history", "stop"))
     check(LiveVoiceAnswer.lockedGate(true, action) == null, "read-only or safe $action allowed while locked")
   // R2-m1: confirm settles (releases the command and replies) only after the answer went through.
   run {

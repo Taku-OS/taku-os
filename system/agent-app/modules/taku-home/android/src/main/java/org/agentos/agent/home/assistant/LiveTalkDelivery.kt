@@ -39,19 +39,27 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
 
   /**
    * `taku_agent(action="history")`: reads [scope] from the same gateway as the chat, without changing
-   * the selected conversation, and returns its projected text. [allowed] is checked around each read.
+   * the selected conversation, and returns its projected text. Only [threads] (the conversations the
+   * Live Talk involves) and their tasks are read. [allowed] is checked around each read.
    */
-  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String = withContext(worker) {
-    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
-      if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
-      gateway.call(method, args)
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, threads: Set<String>, allowed: () -> Boolean): String =
+    withContext(worker) {
+      LiveHistoryContext.query(scope, threadId, taskId, limit, threads) { method, args ->
+        if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+        gateway.call(method, live(args))
+      }
     }
-  }
 
   /** The recent turns of [threadId] that Live Talk restores when it opens, oldest first. */
   suspend fun recentHistory(threadId: String): List<Pair<String, String>> = withContext(worker) {
-    LiveHistoryContext.recent(gateway.call("readSession", JSONObject().put("threadId", threadId).put("refresh", true)))
+    LiveHistoryContext.recent(gateway.call("readSession", live(JSONObject().put("threadId", threadId).put("refresh", true))))
   }
+
+  /**
+   * Marks a `readSession` / `readTaskDetail` as Live Talk's: the gateway then applies Live's locked
+   * policy (it may answer `UNLOCK_REQUIRED` while the phone is locked).
+   */
+  private fun live(args: JSONObject) = args.put("live", true)
 
   suspend fun createThread(): String = withContext(worker) { HomeComposer.createThread(gateway) }
 
@@ -116,7 +124,7 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
 
   /** The pending native request (question, confirmation, approval) of [threadId]'s [turnId], if any. */
   suspend fun pendingRequest(threadId: String, turnId: String): JSONObject? = withContext(worker) {
-    val requests = gateway.call("readSession", JSONObject().put("threadId", threadId).put("statusOnly", true))
+    val requests = gateway.call("readSession", live(JSONObject().put("threadId", threadId).put("statusOnly", true)))
       .optJSONObject("native")?.optJSONArray("requests") ?: return@withContext null
     (0 until requests.length()).mapNotNull { requests.optJSONObject(it) }.firstOrNull { request ->
       val params = request.optJSONObject("params")

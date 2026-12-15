@@ -124,10 +124,22 @@ test('inactive and loading empty chats do not adopt stale conversations', async 
   env.emit(snapshot('old', false)); await env.settle();
   assert.deepEqual(env.selected, []);
   env.host.loading = true; env.host.render();
+  env.emit(snapshot(null)); await env.settle();
   env.emit(snapshot('new')); await env.settle();
   assert.deepEqual(env.selected, []);
   env.host.loading = false; env.host.render(); await env.settle();
   assert.deepEqual(env.selected, ['new']);
+});
+
+test('an empty chat never adopts the conversation of a detached Live session', async t => {
+  const env = environment(t);
+  // Live Talk keeps running for its own conversation from the island; the user opens an empty chat.
+  env.emit({liveTalk: {...snapshot('island-thread').liveTalk, generation: 1}}); await env.settle();
+  assert.deepEqual(env.selected, []);
+  // A later snapshot of the same session (new sequence) still does not pull the empty chat into it.
+  env.emit({liveTalk: {...snapshot('island-thread').liveTalk, generation: 1, muted: true}}); await env.settle();
+  assert.deepEqual(env.selected, []);
+  assert.deepEqual(env.actions, []);
 });
 
 test('switching conversations keeps Live Talk running for its own thread', async t => {

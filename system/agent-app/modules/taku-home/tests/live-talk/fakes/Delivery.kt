@@ -25,8 +25,8 @@ internal class LiveTalkDelivery {
   val gatewayReads = mutableListOf<Pair<String, JSONObject>>()
   /** Suspends preloads until completed, to model a gateway slower than the connection. */
   var preloadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String =
-    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, threads: Set<String>, allowed: () -> Boolean): String =
+    LiveHistoryContext.query(scope, threadId, taskId, limit, threads) { method, args ->
       if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
       gatewayReads.add(method to args); onGateway(method, args)
     }
