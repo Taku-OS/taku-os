@@ -39,13 +39,13 @@ private fun MossLiveDriver.wait(ms: Long) { var left = ms; while(left > 0) { tic
 
 /**
  * Connect feedback in the real MossLiveDriver worker (host fakes): dialing while connecting, silence
- * before the microphone or preroll, the reconnect drain, and no pulse into a wake capture.
+ * before the microphone, and the reconnect drain.
  */
 fun main() {
   EngineConfig.credential = "fixture-key"
   val http: OkHttpClient = LiveConnectHttp.sharedClient()
-  fun driver(cues: Cues, capture: StandbyVadEngine? = null): MossLiveDriver {
-    val d = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), capture, http, cues)
+  fun driver(cues: Cues): MossLiveDriver {
+    val d = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), http, cues)
     d.javaClass.getDeclaredField("sink").apply { isAccessible = true }.set(d, Events())
     cues.driver = d
     return d
@@ -100,58 +100,6 @@ fun main() {
   }
   println("PASS reconnect: dials while reconnecting; the recorder's buffered audio is dropped before upload")
 
-  // Hey Taku, slow connect: while the user keeps talking the wake capture keeps their words and no pulse
-  // plays; at the first pause the command becomes the preroll, the microphone is released, and dialing starts.
-  Cues().let { cues ->
-    val capture = StandbyVadEngine(Context(), "", {}, {})
-    val live = driver(cues, capture)
-    live.call("openConnection", false)
-    check(live.field("io") == null) { "the wake capture owns the microphone during connect" }
-    live.wait(3_000)
-    check(cues.beats() == 0 && !capture.taken) { "no pulse over the user's command: ${cues.effects()}" }
-    capture.quietMs = LiveConnectCuePolicy.WAKE_QUIET_MS
-    live.wait(50)
-    check(capture.taken && live.field("standbyVad") == null) { "the command was claimed before the first pulse" }
-    check((live.field("preroll") as ByteArray).size == 4)
-    val io = live.field("io") as LiveAudioIo
-    check(io.prepared && io.capturing) { "the echo-cancelled Live recorder takes over at the handover" }
-    check(cues.log.single().let { it.first == LiveConnectCuePolicy.Effect.Beat(1) && it.second }) { "the first pulse plays only once the Live recorder runs: ${cues.log}" }
-    // The user goes on after the pause: the Live recorder keeps it until the provider is ready.
-    LiveAudioIo.captureUpload = true
-    try { live.wait(1_300) } finally { LiveAudioIo.captureUpload = false }
-    check(cues.beats() == 2)
-    val held = (live.field("heldSpeech") as java.io.ByteArrayOutputStream).size()
-    check(held > 0) { "speech after the pause is held" }
-    live.handshake()
-    check(io.discards == 0) { "held speech is never discarded as pulse audio" }
-    check(live.field("preroll") == null && live.field("heldSpeech") == null && live.field("connected") == true)
-    val sent = (live.field("socket") as okhttp3.WebSocket).binary.flatMap { it.drop(1) }
-    check(sent.take(4) == listOf<Byte>(1, 2, 3, 4) && sent.size == 4 + held && sent.drop(4).chunked(2).all { it == listOf<Byte>(1, 2) }) {
-      "the command, then everything said after the pause, in order: $sent" }
-    check(cues.effects().last() == LiveConnectCuePolicy.Effect.ConnectedTick)
-  }
-  // A pause in silent/vibrate/DND mode hands nothing over: the capture keeps listening until ready.
-  Cues(audible = false).let { cues ->
-    val capture = StandbyVadEngine(Context(), "", {}, {}).also { it.quietMs = 5_000 }
-    val live = driver(cues, capture)
-    live.call("openConnection", false)
-    live.wait(3_000)
-    check(!capture.taken && live.field("io") == null && cues.beats() == 0)
-    live.handshake()
-    check(capture.taken)
-  }
-  // A fast wake connect never hands over early either.
-  Cues().let { cues ->
-    val capture = StandbyVadEngine(Context(), "", {}, {}).also { it.quietMs = 5_000 }
-    val live = driver(cues, capture)
-    live.call("openConnection", false)
-    live.wait(300)
-    check(!capture.taken)
-    live.handshake()
-    check(capture.taken && cues.beats() == 0)
-  }
-  println("PASS wake handoff: no pulse over the user's words; dialing after the first pause, command kept as preroll")
-
   // Silent / vibrate / DND: nothing audible, nothing to tick for.
   Cues(audible = false).let { cues ->
     val live = driver(cues)
@@ -166,7 +114,7 @@ fun main() {
   fun pending(cues: Cues, during: (MossLiveDriver, java.util.concurrent.CountDownLatch) -> Unit) {
     val gate = java.util.concurrent.CountDownLatch(1)
     EngineConfig.pending = gate
-    val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), null, http, cues)
+    val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), http, cues)
     cues.driver = live
     try {
       live.start(Events())
@@ -216,21 +164,20 @@ fun main() {
       check(last is LiveConnectCuePolicy.Effect.Silence && last.reason == "released") { "$last" }
     }
   }
-  // A failure while waiting (here the wake audio expired at the handover) still closes the pending read.
+  // A failure while waiting (here the connect deadline ran out) still closes the pending read.
   Cues().let { cues ->
     val gate = java.util.concurrent.CountDownLatch(1)
     EngineConfig.pending = gate
-    val capture = StandbyVadEngine(Context(), "", {}, {}).also { it.quietMs = 5_000; it.expired = true }
-    val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), capture, http, cues)
+    val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), http, cues)
     cues.driver = live
     val closed = EngineConfig.closedReads
     try {
       live.start(Events())
       waitFor("the worker is waiting for the credential") { live.field("credential") != null }
-      tick(400)
+      tick(20_000)
       val worker = live.field("worker") as Thread
       worker.join(3_000)
-      check(!worker.isAlive) { "the handover failure ended the session" }
+      check(!worker.isAlive) { "the connect timeout ended the session" }
       waitFor("the pending read was closed, not left to its timeout") { EngineConfig.closedReads == closed + 1 }
       check(synchronized(cues) { cues.effects().last() }.let { it is LiveConnectCuePolicy.Effect.Silence })
     } finally { EngineConfig.pending = null; gate.countDown(); live.close() }

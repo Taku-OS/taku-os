@@ -24,13 +24,13 @@ fun main() {
     accepts("audio.live.context", JSONObject().put("sessionId", id).put("text", "Task 1 is searching flights"))
     rejects("blank context", "audio.live.context", JSONObject().put("sessionId", id).put("text", " "))
     rejects("long context", "audio.live.context", JSONObject().put("sessionId", id).put("text", "x".repeat(4001)))
-    for(mode in listOf("hot", "cold", "wake")) accepts("audio.live.standby", JSONObject().put("sessionId", id).put("mode", mode))
-    rejects("unknown standby mode", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "sleep"))
     accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", "moss-live"))
-    // CON373-R1-M1: a model-requested standby carries the tool call it answers.
-    accepts("audio.live.standby", JSONObject().put("sessionId", id).put("mode", "hot").put("callId", "call-1"))
-    rejects("blank standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", ""))
-    rejects("long standby callId", "audio.live.standby", JSONObject().put("sessionId", id).put("mode", "cold").put("callId", "c".repeat(257)))
+    // Live Talk is a call: there is no standby to request and no engine-opened session to attach.
+    for((method, params) in listOf("audio.live.standby" to JSONObject().put("sessionId", id).put("mode", "hot"),
+        "audio.session.attach" to JSONObject().put("sessionId", id))) {
+        val code = runCatching { AudioParameters.validate(method, params) }.exceptionOrNull() as? AudioFailure
+        if(code?.code != "METHOD_NOT_FOUND") throw AssertionError("$method: ${code?.code}")
+    }
     // CON373-R1-M3: a replacement connection restores the conversation's video choice.
     for(source in listOf("none", "screen")) accepts("audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("video", source))
     // R2-m2: the typed client carries the video choice; a null choice leaves the engine default.
@@ -59,5 +59,5 @@ fun main() {
         .put("requestKey", "0f8fad5b-d9cb-469f-a165-70867728950e").put("muted", false).put("history", history).put("startCue", false)
         .apply { video?.let { put("video", it) } })
     rejects("unknown live profile", "audio.session.open", JSONObject().put("purpose", "LIVE_TALK").put("profileId", "moss-live-2"))
-    println("PASS AudioParametersLiveTest: video source, keyframe and silent-context validation; standby receipts; initial video (typed client too); live text bound; moss-live open; startCue and the full LiveTalk open")
+    println("PASS AudioParametersLiveTest: video source, keyframe and silent-context validation; no standby or attach; initial video (typed client too); live text bound; moss-live open; startCue and the full LiveTalk open")
 }

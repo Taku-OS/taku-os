@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
  * `response.audio.stop` does, and the driver answers with `playback.stopped`. Every chunk and turn
  * that actually played is acknowledged so the provider's context matches what the user heard.
  */
-internal class MossLiveDriver(private val context: Context, request: AudioRequest, initialWakeCapture: StandbyVadEngine? = null,
+internal class MossLiveDriver(private val context: Context, request: AudioRequest,
     /** The engine-wide client (see [LiveConnectHttp.sharedClient]); this driver never shuts it down. */
     private val client: OkHttpClient = LiveConnectHttp.sharedClient(),
     /** Dialing pulse and connected haptic while connecting (see [LiveConnectCuePolicy]); none in host tests by default. */
@@ -38,33 +38,23 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
         data class Binary(val generation: Long, val bytes: ByteArray) : Work
-        /** [pause] is the [pauseEpoch] when queued: a pause revokes session requests queued before it. */
-        data class Command(val generation: Long, val command: LiveAudioCommand, val pause: Long = 0L, val videoRevision: Long = 0L) : Work
+        data class Command(val generation: Long, val command: LiveAudioCommand, val videoRevision: Long = 0L) : Work
         data object MuteChanged : Work
         class Video(val generation: Long, val capture: Long, val source: String, val monotonicUs: Long, val keyFrame: Boolean, val data: ByteArray) : Work
         data class VideoStarted(val generation: Long, val capture: Long, val source: String) : Work
         data class VideoMasked(val generation: Long, val capture: Long, val source: String, val masked: Boolean, val reason: String) : Work
         data class VideoStopped(val generation: Long, val capture: Long, val source: String, val reason: String) : Work
-        /**
-         * [listener] is the cold-standby listener that heard the speech, or null for a wake that is not a
-         * listener's (a task event or typed text). A listener's wake counts only while it is still [standbyVad].
-         */
-        class Wake(val reason: String, val preroll: ByteArray? = null, val listener: StandbyVadEngine? = null) : Work
-        /** From the cold-standby [listener] that paused or failed; it counts only while that listener is still [standbyVad]. */
-        class StandbyPaused(val listener: StandbyVadEngine, val reason: String?) : Work
     }
     private enum class Handshake { Attaching, Mode, Configuring, Updating, Ready }
     private data class InputTurn(val id: String, val text: StringBuilder = StringBuilder(), var final: Boolean = false,
         val startedAt: Long = SystemClock.elapsedRealtime(), var submitted: Boolean = false, var responseRun: String? = null)
     private data class ToolCall(val id: String, val itemId: String, val action: String, val text: String, val args: String,
         val result: AtomicReference<String?> = AtomicReference(null), var delivered: Boolean = false, var sent: Boolean = false,
-        /** A Live control receipt (standby): its confirmation asks for no spoken reply. */
-        var control: Boolean = false,
         var privacyBlocked: Boolean = false,
         /**
          * When a `taku_agent_submit` (async_effect) call arrived, or 0 for a synchronous call. Its result
-         * comes when the task ends, so it never counts as an unanswered call that keeps Live active;
-         * it only holds off cold standby until the provider's 120 s wait runs out.
+         * comes when the task ends, so it never counts as an unanswered call that holds off a rotation;
+         * it is dropped once the provider's 120 s wait runs out.
          */
         val asyncSince: Long = 0L,
         /** When an async call's result went out (elapsed realtime); it then waits for the provider's confirmation. */
@@ -85,10 +75,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private val finishing = AtomicBoolean()
     private val muted = AtomicBoolean(request.muted)
     private val generation = AtomicLong()
-    /**
-     * Bumped on every mute or unmute. A reconnect keeps an Agent standby request queued (it is about the
-     * session), but a pause is the user's stop: requests queued before it never run after it.
-     */
+    /** Bumped on every mute or unmute, so queued MuteChanged items apply each change once. */
     private val pauseEpoch = AtomicLong()
     /** Worker only: the [pauseEpoch] the last handled MuteChanged applied. */
     private var mutesApplied = 0L
@@ -175,42 +162,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         override fun stopped(capture: Long, source: String, reason: String) { work.offer(Work.VideoStopped(generation.get(), capture, source, reason)) }
     }) }
-    /** `active`, `hot_standby` (connected, video paused) or `cold_standby` (disconnected, listening on the phone). */
-    @Volatile private var standbyState = LiveStandbyPolicy.ACTIVE
-    private var lastActivity = SystemClock.elapsedRealtime()
-    private var standbyCheckedAt = 0L
-    private var batteryCheckedAt = 0L
-    private var standbyVad: StandbyVadEngine? = initialWakeCapture
-    /** Cold standby's wake mode and first wake keyword (see [LiveAudioEvent.Standby]), set when it starts listening. */
-    private var coldWake: Pair<String, String> = LiveStandbyPolicy.current.let {
-        if(it.wakeMode == "keyword") "keyword" to it.keywords.firstOrNull().orEmpty() else "speech" to ""
-    }
-    private var newWakeHandoff = initialWakeCapture != null
-    /** Speech that woke cold standby, replayed to the provider before live capture. */
-    private var preroll: ByteArray? = null
-    /** Video paused by hot standby (not by privacy masking); resumes when the conversation does. */
-    private var videoStandby = false
-    /** The passive listener failed once in this lease; cold standby is not tried again. */
-    private var coldUnavailable = false
-    /** A model-requested cold standby waiting for its receipt to be confirmed before the connection closes. */
-    private var pendingColdCall: String? = null
-    /**
-     * After the provider confirmed an async task result and its reply was requested, cold standby waits
-     * until that reply's audio starts or this time (elapsed realtime) passes, so the outcome is heard.
-     */
-    private var asyncReplyUntil = 0L
-    private var pendingColdDeadline = 0L
+    /** Video paused by a reconnect (not by privacy masking); resumes once connected again. */
+    private var videoReconnecting = false
+    private var asyncCheckedAt = 0L
     /** The last confirmed user input; a tool call after its reply ended still belongs to it. */
     private var lastFinalInput: InputTurn? = null
     // A resumed provider session may still hold previously sent screen or tool data.
     private var sentUntrustedContext = false
     /** Worker only. */
     private val cuePolicy = LiveConnectCuePolicy()
-    /**
-     * Speech recorded by the Live (echo-cancelled) recorder after a wake command was handed over for
-     * dialing and before the provider is ready; sent right after the preroll. Null when not handed over.
-     */
-    private var heldSpeech: java.io.ByteArrayOutputStream? = null
     private val keyguard by lazy { context.getSystemService(android.app.KeyguardManager::class.java) }
     private val power by lazy { context.getSystemService(android.os.PowerManager::class.java) }
 
@@ -218,7 +178,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         override fun emit(event: LiveAudioEvent) = this@MossLiveDriver.emit(event)
         override fun level(level: Float, frames: Int) = sink.level(level, frames)
         override fun upload(bytes: ByteArray, count: Int): Boolean {
-            if(!connected) return holdSpeech(bytes, count)
+            if(!connected) return false
             val sent = sendBinary(MossWireProtocol.encodeAudio(bytes, count))
             if(sent) { clockSamples = (io?.uploadedFrames ?: 0L) + count / 2; clockUs = System.nanoTime() / 1000 }
             return sent
@@ -265,21 +225,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             return
         }
         if(muted.get()) throw AudioFailure("MIC_MUTED", "Resume Live Talk before sending input")
-        if(command is LiveAudioCommand.SetStandby) {
-            command.callId?.let { id ->
-                // The driver answers this call itself; nobody else may answer it differently.
-                val call = calls[id] ?: throw AudioFailure("SESSION_CHANGED", "The provider tool call is no longer active")
-                if(!call.result.compareAndSet(null, CONTROL_RECEIPT)) throw AudioFailure("REQUEST_CONFLICT", "Tool result already accepted")
-            }
-            offer(Work.Command(generation.get(), command, pauseEpoch.get())); return
-        }
-        if(standbyState == LiveStandbyPolicy.COLD) {
-            // Silent context must never wake cold standby; it is dropped and the next connection gets fresh state.
-            if(command is LiveAudioCommand.ContextNote) return
-            // A task result or typed text wakes it; the caller retries once connected.
-            offer(Work.Wake("task_event"))
-            throw AudioFailure("LIVE_CONNECTING", "Live Talk is waking up")
-        }
         if(!connected) throw AudioFailure("LIVE_CONNECTING", "Wait for Live Talk to connect")
         if(command is LiveAudioCommand.SetVideo && command.source != "none") {
             if(videoCodec == null) throw AudioFailure("VIDEO_UNSUPPORTED", "The provider did not accept a video stream for this connection")
@@ -350,7 +295,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             credential?.close()
             socket?.close(1000, null); socket?.cancel(); socket = null
             io?.let { restored = it.release() && restored; it.clear() }
-            standbyVad?.stop(); standbyVad = null; preroll=null; heldSpeech = null
             if(videoCreated) video.release()
             screenShared = false
             work.clear(); calls.clear(); history.clear(); turns.clear(); retired.clear()
@@ -373,8 +317,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         lost.getAndSet(null)?.let { (owner, code) -> if(owner == connectionGeneration) connectionLost(code) }
         val item = work.poll(10, TimeUnit.MILLISECONDS)
         val timer = StepTimer()
-        if(videoOff() && (videoWanted != "none" || videoStandby)) {
-            videoStandby = false
+        if(videoOff() && (videoWanted != "none" || videoReconnecting)) {
+            videoReconnecting = false
             stopVideo("")
         }
         if(item != null) { handle(item); timer.mark(item.javaClass.simpleName) }
@@ -387,7 +331,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             io?.play(); timer.mark("play")
             val now = SystemClock.elapsedRealtime()
             if(now - privacyCheckedAt >= PRIVACY_CHECK_MS) { privacyCheckedAt = now; checkPrivacy(); timer.mark("privacy") }
-            if(standbyState == LiveStandbyPolicy.ACTIVE && now - lastPingSentAt >= PING_INTERVAL_MS) {
+            if(now - lastPingSentAt >= PING_INTERVAL_MS) {
                 lastPingSentAt = now
                 if(runCatching { send(MossWireProtocol.ping(now)) }.getOrDefault(false)) pings.sent(now)
                 timer.mark("ping")
@@ -395,9 +339,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         val now = SystemClock.elapsedRealtime()
         if(link is LiveLink.State.Rotating || link is LiveLink.State.Retrying) { link(LiveLink.Input.Tick(now, quietForReconnect())); timer.mark("link") }
-        if(pendingColdCall != null && now >= pendingColdDeadline) { applyPendingCold(); timer.mark("pendingCold") }
-        if(!muted.get() && now - standbyCheckedAt >= STANDBY_CHECK_MS) { standbyCheckedAt = now; checkStandby(now); timer.mark("standby") }
-        timer.report(standbyState)
+        if(connected && !muted.get() && now - asyncCheckedAt >= ASYNC_CHECK_MS) { asyncCheckedAt = now; expireAsyncCalls(now); timer.mark("async") }
+        timer.report()
     }
 
     /**
@@ -416,9 +359,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             at = now
         }
 
-        fun report(standby: String) {
+        fun report() {
             val total = SystemClock.elapsedRealtime() - started
-            if(total > SLOW_STEP_MS) Log.w("AudioLive", "provider=moss-live slowStep ms=$total phase=$slowest phaseMs=$slowestMs standby=$standby")
+            if(total > SLOW_STEP_MS) Log.w("AudioLive", "provider=moss-live slowStep ms=$total phase=$slowest phaseMs=$slowestMs")
         }
     }
 
@@ -436,26 +379,19 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
             }
             is LiveLink.Effect.Reconnect -> { dropConnection(); openConnection() }
-            is LiveLink.Effect.GoCold -> {
-                dropConnection()
-                // A wake capture still held from a failed wake is replaced by a fresh listener.
-                standbyVad?.stop(); standbyVad = null; preroll = null; newWakeHandoff = false
-                if(standbyState == LiveStandbyPolicy.ACTIVE) enterHot(effect.reason)
-                enterCold(effect.reason)
-            }
             is LiveLink.Effect.End -> throw AudioFailure(effect.code, "Live Talk could not stay connected")
         }
     }
 
     private fun connectionLost(code: String) {
         Log.w("AudioLive", "provider=moss-live connectionLost code=$code link=$link")
-        link(LiveLink.Input.Lost(code, SystemClock.elapsedRealtime(), LiveStandbyPolicy.current.enabled && coldAvailable()))
+        link(LiveLink.Input.Lost(code, SystemClock.elapsedRealtime()))
     }
 
     /** Nobody is speaking or being answered: a provider rotation can switch connections unnoticed. */
     private fun quietForReconnect(): Boolean {
         val audio = io ?: return true
-        return !audio.speaking && output == null && audio.outputs.isEmpty() && pendingColdCall == null &&
+        return !audio.speaking && output == null && audio.outputs.isEmpty() &&
             input.let { it == null || it.final || it.text.isEmpty() } && calls.values.none { it.awaited }
     }
 
@@ -469,13 +405,13 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         val wasConnected = connected
         connected = false; connectDeadline = 0
         // Not connected, so this sends nothing; Live Talk still learns the video paused.
-        if(videoSending || videoStarting) { stopVideo("RECONNECTING", masked = true); videoStandby = true }
+        if(videoSending || videoStarting) { stopVideo("RECONNECTING", masked = true); videoReconnecting = true }
         // Retire the connection before anything that could reach it: from here send()/sendBinary()
         // return false instead of throwing, so playback ACKs below can never cut this cleanup short,
         // and the old socket's own failure callback is ignored.
         generation.incrementAndGet()
         // Calls next: ending speech below delivers held calls, and none may go to a retiring connection.
-        calls.clear(); seenCalls.clear(); input = null; lastFinalInput = null; pendingColdCall = null; asyncReplyUntil = 0L
+        calls.clear(); seenCalls.clear(); input = null; lastFinalInput = null
         if(wasConnected) io?.let { audio -> audio.stopPlayback("interrupted", output); audio.setSpeech(false) }
         output = null; audioContext = null; turns.clear(); retired.clear()
         handshake = Handshake.Attaching
@@ -530,9 +466,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             }
         })
         // OkHttp runs DNS/TCP/TLS/upgrade on its dispatcher; this worker is idle until the socket opens,
-        // so it prepares the audio route meanwhile. Not while a wake capture still owns the microphone,
-        // and a rejected-resume reconnect reuses what is already prepared.
-        if(!muted.get() && standbyVad == null && !newWakeHandoff && io == null && !stopped.get() && current == generation.get()) {
+        // so it prepares the audio route meanwhile; a rejected-resume reconnect reuses what is already prepared.
+        if(!muted.get() && io == null && !stopped.get() && current == generation.get()) {
             val audio = LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
             prepareAudio(audio, tracker)
             tracker.put("audioParallel", true)
@@ -541,7 +476,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     /**
      * Reads the provider credential on its own thread: the broker may take seconds (5 s socket timeout),
-     * and meanwhile the worker keeps the dialing rhythm, the wake handover and held speech going.
+     * and meanwhile the worker keeps the dialing rhythm going.
      * Returns null when the attempt was superseded (close, mute, a newer connection). Every way out
      * closes [operation], so a read still pending ends with it. A broker failure is rethrown as is.
      */
@@ -564,7 +499,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
             }
         } finally {
-            // Also when connectingTurn() failed (route, echo canceller, wake audio) or the worker was interrupted.
+            // Also when connectingTurn() failed or the worker was interrupted.
             operation.close()
         }
     }
@@ -623,50 +558,20 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 incomingBytes.addAndGet(-item.bytes.size)
                 if(item.generation == generation.get()) handleAudio(item.bytes)
             }
-            is Work.Command -> if(item.command is LiveAudioCommand.SetStandby) {
-                    // An Agent request (no callId) is about the session and outlives a reconnect; a model control
-                    // belongs to the connection whose call it answers and retires with it, like any tool receipt.
-                    // Either kind is withdrawn by a pause that came after it was queued, even if resumed since.
-                    val id = item.command.callId
-                    if(muted.get() || item.pause != pauseEpoch.get()) Log.i("AudioLive", "provider=moss-live standby=${item.command.mode} dropped=paused")
-                    else if(id == null || item.generation == generation.get() && calls.containsKey(id)) setStandby(item.command.mode, id)
-                    else Log.i("AudioLive", "provider=moss-live standby=${item.command.mode} dropped=stale_call")
-                } else if(item.generation == generation.get()) {
-                    if(item.command is LiveAudioCommand.SetVideo) {
-                        val revision = item.videoRevision
-                        if(!videoRevision.compareAndSet(revision, if(revision % 2L == 0L) revision else revision + 1)) return
-                    }
-                    // Typed text, a task result and a video request are the user's or a task's activity; tool
-                    // receipts, silent context and keyframe requests never end standby.
-                    if(item.command is LiveAudioCommand.Text || item.command is LiveAudioCommand.Result || item.command is LiveAudioCommand.SetVideo) markActivity()
-                    // An async task's outcome is a task result too (a control receipt never is).
-                    if(item.command is LiveAudioCommand.ToolResult && calls[item.command.callId]?.async == true) markActivity()
-                    handleCommand(item.command)
+            is Work.Command -> if(item.generation == generation.get()) {
+                if(item.command is LiveAudioCommand.SetVideo) {
+                    val revision = item.videoRevision
+                    if(!videoRevision.compareAndSet(revision, if(revision % 2L == 0L) revision else revision + 1)) return
                 }
-            // A listener that was stopped or replaced (mute, wake, a fresh cold standby) may still have a
-            // notification queued; it belongs to no current listener and changes nothing.
-            is Work.Wake -> if(item.listener == null || item.listener === standbyVad) wake(item.reason, item.preroll)
-                else Log.i("AudioLive", "provider=moss-live standby=wake dropped=stale_listener")
-            is Work.StandbyPaused -> if(item.listener !== standbyVad) Log.i("AudioLive", "provider=moss-live standby=paused dropped=stale_listener")
-            else if(standbyState == LiveStandbyPolicy.COLD) {
-                // A real call or other media keeps the microphone free; a listener failure returns to a live connection.
-                // Cold standby bumped the generation, so emit() would drop this; it is still this lease's state.
-                if(item.reason == null || item.reason == "CALL" || item.reason == "MEDIA") {
-                    if(!stopped.get()) sink.live(coldStandby(item.reason?.lowercase() ?: "listening"))
-                } else {
-                    // The listener cannot run: stay connected in hot standby for the rest of this lease
-                    // instead of reconnecting, failing and reconnecting again.
-                    coldUnavailable = true
-                    wake("standby_unavailable", null)
-                }
+                handleCommand(item.command)
             }
             // Every capture callback must come from the instance startVideo() last started; a stopped or
             // replaced instance (same source, same connection) is stale and changes nothing.
             is Work.Video -> if(item.generation == generation.get() && item.capture == videoCapture) sendVideo(item)
-            // Only the start still wanted counts: hot/cold standby, a reconnect, masking or a switch that
-            // stopped it meanwhile turns a late `started` into nothing.
+            // Only the start still wanted counts: a reconnect, masking or a switch that stopped it
+            // meanwhile turns a late `started` into nothing.
             is Work.VideoStarted -> if(item.generation == generation.get() && item.capture == videoCapture && !videoOff() && videoStarting && item.source == videoWanted && !videoMasked &&
-                connected && standbyState == LiveStandbyPolicy.ACTIVE) {
+                connected) {
                 videoStarting = false
                 videoSending = true
                 videoProtectedMasked = false
@@ -701,9 +606,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 if(epoch == mutesApplied) return
                 mutesApplied = epoch
                 cue(cuePolicy.idle("muted", SystemClock.elapsedRealtime()))
-                heldSpeech = null
-                standbyVad?.stop(); standbyVad = null; preroll = null; videoStandby = false; lastFinalInput = null; pendingColdCall = null; backpressure.resetVideo()
-                if(standbyState != LiveStandbyPolicy.ACTIVE) { standbyState = LiveStandbyPolicy.ACTIVE; sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, "mute")) }
+                videoReconnecting = false; lastFinalInput = null; backpressure.resetVideo()
                 stopVideo("MIC_MUTED")
                 connected = false; connectDeadline = 0
                 socket?.close(1000, null); socket?.cancel(); socket = null
@@ -714,7 +617,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                     audio.clear()
                 }
                 io = null
-                input = null; output = null; audioContext = null; turns.clear(); retired.clear(); calls.clear(); seenCalls.clear(); asyncReplyUntil = 0L
+                input = null; output = null; audioContext = null; turns.clear(); retired.clear(); calls.clear(); seenCalls.clear()
                 // Every handled change revoked the connection: the link always passes through Paused, so
                 // retry, rotation and outage budget of the old connection never carry into the new one.
                 link(LiveLink.Input.Mute)
@@ -803,76 +706,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         emit(LiveAudioEvent.Connection(phase, lastRttMs, quality, queued, timings))
     }
 
-    /**
-     * What runs while the provider is not ready, also while the worker waits for the credential: the
-     * dialing rhythm, the wake handover, and reading the Live recorder that keeps the user's words.
-     */
+    /** What runs while the provider is not ready, also while the worker waits for the credential: the dialing rhythm. */
     private fun connectingTurn() {
-        val now = SystemClock.elapsedRealtime()
-        releaseWakeForDialing(now)
-        cue(cuePolicy.tick(now, standbyVad != null) { cueSink?.audible() == true })
-        if(heldSpeech != null) io?.capture()
-    }
-
-    /** Keeps [count] bytes of pre-ready speech; past [HELD_SPEECH_MAX] (the connect deadline) more is dropped. */
-    private fun holdSpeech(bytes: ByteArray, count: Int): Boolean {
-        val held = heldSpeech ?: return false
-        if(held.size() + count > HELD_SPEECH_MAX) return false
-        held.write(bytes, 0, count)
-        return true
-    }
-
-    private fun sendPcm(pcm: ByteArray) {
-        var offset = 0
-        while(offset < pcm.size) { val count = minOf(1280, pcm.size - offset); if(!sendBinary(MossWireProtocol.encodeAudio(pcm.copyOfRange(offset, offset + count), count)))throw AudioFailure("NETWORK_FAILED","Wake audio could not be sent"); offset += count }
-    }
-
-    /**
-     * Takes the kept wake command as this connection's preroll and releases the passive microphone.
-     * Returns false when the conversation went back to cold standby instead.
-     */
-    private fun claimWakeAudio(): Boolean {
-        val capture = standbyVad ?: return true
-        val battery=context.getSystemService(android.os.BatteryManager::class.java)
-        if(LiveStandbyPolicy.mustEnd(battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY),battery.isCharging,power.isPowerSaveMode))
-            throw AudioFailure("BATTERY_LOW","Wake disabled at low battery")
-        try {
-            preroll=capture.takeWakeAudio()
-        } catch(error: AudioFailure) {
-            // Only a new wake session requires the entire command. Never send partial PCM.
-            if(newWakeHandoff || error.code!="WAKE_CAPTURE_EXPIRED")throw error
-            preroll=null
-            standbyVad=null
-            if(capture.yieldReason()!=null) {
-                // The passive recorder has stopped; do not seize the communication route
-                // during a call/media yield. Resume the existing cold conversation.
-                standbyState=LiveStandbyPolicy.HOT
-                enterCold("wake_audio_dropped")
-                return false
-            }
-            emit(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE,"wake_audio_dropped"))
-        }
-        standbyVad=null;newWakeHandoff=false
-        return true
-    }
-
-    /**
-     * A slow connect after a wake: once the user pauses ([LiveConnectCuePolicy.WAKE_QUIET_MS]) and a
-     * dialing pulse is due, the command so far becomes the preroll and the passive microphone (no echo
-     * canceller) is released, so the pulse is never recorded into it. The Live route and its
-     * echo-cancelled recorder start at once: the pulse plays on that route, the canceller removes it,
-     * and whatever the user says next is held ([heldSpeech]) and sent after the preroll at ready.
-     */
-    private fun releaseWakeForDialing(now: Long) {
-        val capture = standbyVad ?: return
-        if(!cuePolicy.due(now) || capture.handoffQuietMs() < LiveConnectCuePolicy.WAKE_QUIET_MS || cueSink?.audible() != true) return
-        if(!claimWakeAudio()) return
-        Log.i("AudioLive", "provider=moss-live connectCue wakeHandover prerollBytes=${preroll?.size ?: 0}")
-        if(muted.get() || stopped.get()) return
-        val audio = io ?: LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
-        if(!audio.prepared) prepareAudio(audio, timing)
-        heldSpeech = java.io.ByteArrayOutputStream()
-        if(!audio.capturing) audio.startCapture()
+        cue(cuePolicy.tick(SystemClock.elapsedRealtime()) { cueSink?.audible() == true })
     }
 
     /**
@@ -887,11 +723,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     private fun ready() {
         checkConnectDeadline()
-        // The dialing pulse stops before anything below can start the microphone or send preroll.
+        // The dialing pulse stops before anything below can start the microphone.
         cue(cuePolicy.beforeCapture(SystemClock.elapsedRealtime()))
-        // Handoff keeps post-keyword speech locally while the socket negotiates. Release before AEC.
-        if(deviceLocked() && !LiveStandbyPolicy.current.lockScreenWakeEnabled)throw AudioFailure("DEVICE_LOCKED","Wake disabled while locked")
-        if(standbyVad != null && !claimWakeAudio()) return
         val tracker = timing
         val waitStart = SystemClock.elapsedRealtime()
         val audio = io ?: LiveAudioIo(context, failure, stopped, ::captureAllowed, listener, outputRate).also { io = it }
@@ -900,7 +733,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         audio.reconfigureOutputRate(outputRate)
         val captureStart = SystemClock.elapsedRealtime()
         // A reconnect keeps the recorder running; what it buffered while the pulse played is dropped.
-        if(audio.capturing) { if(heldSpeech == null && cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
+        if(audio.capturing) { if(cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
         else audio.startCapture()
         val audioDone = SystemClock.elapsedRealtime()
         tracker?.put("audioWaitMs", audioDone - waitStart)
@@ -914,22 +747,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // passed to Ready, after the last send, so neither can accept a handshake the other refuses.
         val readyAt = checkConnectDeadline()
         connected = true; connectDeadline = 0
-        lastActivity = readyAt
         link(LiveLink.Input.Ready(readyAt))
-        lastPingSentAt = lastActivity
-        if(runCatching { send(MossWireProtocol.ping(lastActivity)) }.getOrDefault(false)) pings.sent(lastActivity)
-        preroll?.let { pcm ->
-            // The words that woke cold standby go first, so nothing the user said is lost.
-            sendPcm(pcm)
-            Log.i("AudioLive", "provider=moss-live standby preroll bytes=${pcm.size}")
-        }
-        preroll = null
-        heldSpeech?.let { held ->
-            // Then what the Live recorder kept after a wake handover, before live capture continues.
-            sendPcm(held.toByteArray())
-            Log.i("AudioLive", "provider=moss-live connectCue heldSpeech bytes=${held.size()}")
-        }
-        heldSpeech = null
+        lastPingSentAt = readyAt
+        if(runCatching { send(MossWireProtocol.ping(readyAt)) }.getOrDefault(false)) pings.sent(readyAt)
         // A replacement connection restores the source chosen earlier in the conversation (none stays off);
         // A new conversation may share automatically only with opt-in and privileged capture.
         if(!initialVideoApplied) {
@@ -947,18 +767,15 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 }
             }
         }
-        // Video paused by standby or a reconnect resumes once the conversation is active again; a
-        // reconnect during hot standby stays hot (video paused) until the user speaks.
-        if(videoStandby && standbyState == LiveStandbyPolicy.ACTIVE) {
-            videoStandby = false
+        // Video paused by a reconnect resumes once connected again.
+        if(videoReconnecting) {
+            videoReconnecting = false
             if(!deviceLocked() && videoWanted != "none") videoCodec?.let { startVideo(videoWanted, it) }
         }
         audio.resumeClock()
         if(!announced) { announced = true; sink.ready() }
         sink.live(LiveAudioEvent.Mic(false))
         sink.live(audio.duplex.event())
-        // Mic(false) reads as active to Live Talk; a reconnect during hot standby restates the real state.
-        if(standbyState == LiveStandbyPolicy.HOT) sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.HOT, "reconnected"))
         if(tracker != null) {
             timing = null
             tracker.put("ok", true); tracker.mark("ready")
@@ -972,18 +789,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     private fun conversation(event: MossWireProtocol.Event) {
         val audio = io ?: return
-        // Only the user speaking, a new reply or a new tool call ends standby. Tails of a reply and the
-        // confirmation of a tool receipt keep the quiet timer fresh but never wake it.
-        when(event) {
-            is MossWireProtocol.Event.SpeechStarted -> if(event.active) markActivity() else touchActivity()
-            is MossWireProtocol.Event.InputTranscript -> markActivity()
-            is MossWireProtocol.Event.AudioStarted -> { markActivity(); asyncReplyUntil = 0L }
-            // A tool call counts only once it passes deduplication (toolCall); response.done repeats
-            // calls already seen and must not wake standby.
-            is MossWireProtocol.Event.Ignored, is MossWireProtocol.Event.ItemCreated, is MossWireProtocol.Event.ToolCancelRequested,
-            is MossWireProtocol.Event.ToolCall, is MossWireProtocol.Event.ToolCalls -> Unit
-            else -> touchActivity()
-        }
         when(event) {
             is MossWireProtocol.Event.SpeechStarted -> {
                 Log.i("AudioLive", "provider=moss-live speech active=${event.active}")
@@ -1060,18 +865,12 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             is MossWireProtocol.Event.ToolCall -> toolCall(event)
             is MossWireProtocol.Event.ToolCalls -> event.calls.forEach(::toolCall)
             is MossWireProtocol.Event.ItemCreated -> calls[event.callId]?.takeIf { it.sent }?.let {
-                // A control receipt needs no spoken reply: asking for one would end the standby it confirms.
-                if(!it.control) {
-                    if(input?.id == it.itemId) input = null
-                    send(MossWireProtocol.responseCreate(it.id))
-                }
-                // The spoken outcome of an async task follows; keep the connection until it starts.
-                if(it.async) { asyncReplyUntil = SystemClock.elapsedRealtime() + ASYNC_REPLY_HOLD_MS; markActivity() }
+                if(input?.id == it.itemId) input = null
+                send(MossWireProtocol.responseCreate(it.id))
                 calls.remove(it.id)
                 // The provider holds this tool output now; Live Talk counts results it carried as reported.
                 if (it.privacyBlocked) emit(LiveAudioEvent.ToolCancelled(it.id, "UNLOCK_REQUIRED"))
                 else emit(LiveAudioEvent.ToolDelivered(it.id))
-                if(it.id == pendingColdCall) applyPendingCold()
             }
             is MossWireProtocol.Event.ToolCancelRequested -> {
                 // The provider stopped waiting for this call. The Taku task itself keeps running; Live
@@ -1191,7 +990,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             if(event.runId.isNotBlank()) owner.responseRun = event.runId
             owner.submitted = true
         }
-        markActivity()
         // An input still being transcribed owns the call (delivered once final); otherwise the last
         // confirmed input does, even after its reply ended. Without one the call is answered at once.
         val ownerId = MossWireProtocol.toolOwner(input?.id, input?.final == true, lastFinalInput?.id)
@@ -1213,7 +1011,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(args.opt("attachScreen") == true && action == "submit") forwarded.put("attachScreen", true)
         args.opt("optionIndex")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 0..31) forwarded.put("optionIndex", it.toInt()) }
         args.opt("videoSource")?.let { if(it is String && it in MossWireProtocol.VIDEO_SOURCES) forwarded.put("videoSource", it) }
-        args.opt("standbyMode")?.let { if(it is String && it in MossWireProtocol.STANDBY_MODES) forwarded.put("standbyMode", it) }
         if(action == "stop" && args.opt("silent") == true) forwarded.put("silent", true)
         // Live Talk answers an async call only when its task ends (or asks the user something).
         if(async) {
@@ -1286,7 +1083,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
                 sentUntrustedContext = true
                 MossWireProtocol.thinkingParts(command.text).all { send(it) }
             }
-            is LiveAudioCommand.SetStandby -> setStandby(command.mode)
             is LiveAudioCommand.Mute -> Unit
         }
     }
@@ -1294,196 +1090,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private fun privateReadsBlocked() = deviceLocked() && !allowLockedRead()
 
     private fun deviceLocked(): Boolean = keyguard.isKeyguardLocked || !power.isInteractive
-
-    private fun markActivity() {
-        lastActivity = SystemClock.elapsedRealtime()
-        if(standbyState == LiveStandbyPolicy.HOT) enterActive("activity")
-    }
-
-    private fun touchActivity() { if(standbyState == LiveStandbyPolicy.ACTIVE) lastActivity = SystemClock.elapsedRealtime() }
-
-    private fun checkStandby(now: Long) {
-        if((standbyState != LiveStandbyPolicy.ACTIVE || standbyVad!=null) && now - batteryCheckedAt >= BATTERY_CHECK_MS) {
-            batteryCheckedAt = now
-            val battery = context.getSystemService(android.os.BatteryManager::class.java)
-            if(LiveStandbyPolicy.mustEnd(battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY), battery.isCharging, power.isPowerSaveMode))
-                throw AudioFailure("BATTERY_LOW", "Live Talk standby ended for low battery or battery saver")
-        }
-        if(deviceLocked() && !LiveStandbyPolicy.current.lockScreenWakeEnabled)
-            throw AudioFailure("DEVICE_LOCKED", "Live Talk ends when the phone locks; turn on Keep listening when locked in Taku Audio")
-        if(standbyState == LiveStandbyPolicy.COLD || !connected) return
-        // Hot standby keeps uploading; when it can never turn cold it ends after the cold timeout.
-        if(standbyState == LiveStandbyPolicy.HOT) link(LiveLink.Input.HotCheck(now,
-            LiveStandbyPolicy.current.enabled && coldAvailable(), LiveStandbyPolicy.current.coldTimeoutSec * 1000L))
-        val audio = io ?: return
-        val busy = audio.speaking || output != null || audio.outputs.isNotEmpty() || calls.values.any { it.awaited }
-        if(busy) lastActivity = now
-        expireAsyncCalls(now)
-        // An async task call still within the provider's wait keeps the connection (hot standby at most),
-        // so its result can still return through the call and be spoken in full.
-        val next = LiveStandbyPolicy.next(standbyState, LiveStandbyPolicy.current, now - lastActivity, busy, deviceLocked(),
-            coldAvailable() && calls.values.none { it.async } && now >= asyncReplyUntil)
-        when(next) {
-            standbyState -> Unit
-            LiveStandbyPolicy.ACTIVE -> enterActive("activity")
-            LiveStandbyPolicy.HOT -> enterHot(if(deviceLocked()) "locked" else "quiet")
-            LiveStandbyPolicy.COLD -> { if(standbyState == LiveStandbyPolicy.ACTIVE) enterHot("quiet"); enterCold(if(deviceLocked()) "locked" else "quiet") }
-        }
-    }
-
-    private fun coldAvailable(): Boolean = !coldUnavailable && ModelResources.vadReady(ModelResources.root(context)) &&
-        (LiveStandbyPolicy.current.wakeMode == "speech" || ModelResources.kwsReady(ModelResources.root(context)))
-
-    /**
-     * Changes standby on request. With [callId] (the model asked through its tool) the receipt is sent
-     * first and describes the state actually reached; cold standby then waits until the provider
-     * confirms that receipt (or [COLD_RECEIPT_MS] passes) before it closes the connection.
-     *
-     * Every request ends one of three ways: applied (a `Standby` event with reason `manual`), unchanged
-     * (only when the requested state is already the current one; no event), or refused with a `Standby`
-     * event that repeats the current state and carries the code as its reason: `WAKE_REQUIRED` for hot
-     * from cold standby (wake first), `LIVE_CONNECTING` while the connection is not up, `COLD_UNAVAILABLE`
-     * when the phone cannot listen locally.
-     */
-    private fun setStandby(mode: String, callId: String? = null) {
-        if(muted.get()) return
-        val call = callId?.let { calls[it] }?.takeIf { !it.sent && connected }
-        fun receipt(state: String, message: String, code: String? = null, control: Boolean = true) {
-            call ?: return
-            call.sent = true
-            call.control = control
-            runCatching { send(MossWireProtocol.toolOutput(call.id, JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) } })) }
-        }
-        fun refuse(code: String, message: String) {
-            receipt("failed", message, code)
-            // Sent directly: in cold standby or while reconnecting the connection generation has moved on.
-            if(!stopped.get()) sink.live(if(standbyState == LiveStandbyPolicy.COLD) coldStandby(code) else LiveAudioEvent.Standby(standbyState, code))
-            Log.i("AudioLive", "provider=moss-live standby=$mode refused=$code state=$standbyState")
-        }
-        when(mode) {
-            "wake" -> {
-                wake("manual", null)
-                receipt("applied", "Live Talk is active.", control = false)
-            }
-            "hot" -> {
-                // A newer hot request withdraws a cold standby still waiting for its receipt confirmation.
-                val withdrewCold = pendingColdCall != null
-                pendingColdCall = null
-                if(withdrewCold && standbyState == LiveStandbyPolicy.HOT) {
-                    receipt("applied", "Hot standby: video is paused and the user is still heard. Say nothing more.")
-                    emit(LiveAudioEvent.Standby(LiveStandbyPolicy.HOT, "manual"))
-                } else if(standbyState == LiveStandbyPolicy.HOT) receipt("unchanged", "Live Talk is already in hot standby.")
-                else if(standbyState == LiveStandbyPolicy.COLD) refuse("WAKE_REQUIRED", "Live Talk is in cold standby; wake it first.")
-                else if(!connected) refuse("LIVE_CONNECTING", "Live Talk is still connecting.")
-                else {
-                    receipt("applied", "Hot standby: video is paused and the user is still heard. Say nothing more.")
-                    enterHot("manual")
-                }
-            }
-            "cold" -> when {
-                standbyState == LiveStandbyPolicy.COLD -> receipt("unchanged", "Live Talk is already in cold standby.")
-                !connected -> refuse("LIVE_CONNECTING", "Live Talk is still connecting.")
-                !coldAvailable() -> refuse("COLD_UNAVAILABLE", "Cold standby is unavailable on this phone; Live Talk stays connected.")
-                else -> {
-                    receipt("applied", "Cold standby: the connection closes and the phone listens locally. Say nothing more.")
-                    if(standbyState == LiveStandbyPolicy.ACTIVE) enterHot("manual")
-                    if(call != null) {
-                        pendingColdCall = call.id
-                        pendingColdDeadline = SystemClock.elapsedRealtime() + COLD_RECEIPT_MS
-                    } else enterCold("manual")
-                }
-            }
-        }
-    }
-
-    /** Completes a model-requested cold standby unless the conversation woke in the meantime. */
-    private fun applyPendingCold() {
-        pendingColdCall ?: return
-        pendingColdCall = null
-        if(connected && !muted.get() && standbyState == LiveStandbyPolicy.HOT) enterCold("manual")
-    }
-
-    private fun enterActive(reason: String) {
-        if(standbyState == LiveStandbyPolicy.ACTIVE) return
-        pendingColdCall = null
-        standbyState = LiveStandbyPolicy.ACTIVE
-        link(LiveLink.Input.Active)
-        lastActivity = SystemClock.elapsedRealtime()
-        // While reconnecting the paused share stays pending: ready() resumes it with the new connection's codec.
-        if(videoStandby && connected) {
-            videoStandby = false
-            if(!deviceLocked() && videoWanted != "none") videoCodec?.let { startVideo(videoWanted, it) }
-        }
-        // The standby state belongs to the session, not to one connection: sent directly so a wake
-        // during a reconnect (connection generation already moved on) still reaches Live Talk.
-        if(!stopped.get()) sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, reason))
-        Log.i("AudioLive", "provider=moss-live standby=active reason=$reason")
-    }
-
-    /** Hot standby: the provider stays connected and hears the user at once; video stops to save power. */
-    private fun enterHot(reason: String) {
-        if(standbyState != LiveStandbyPolicy.ACTIVE) return
-        standbyState = LiveStandbyPolicy.HOT
-        link(LiveLink.Input.Hot(SystemClock.elapsedRealtime()))
-        if(videoSending || videoStarting) { stopVideo("STANDBY", masked = true); videoStandby = true }
-        emit(LiveAudioEvent.Standby(LiveStandbyPolicy.HOT, reason))
-        Log.i("AudioLive", "provider=moss-live standby=hot reason=$reason")
-    }
-
-    /**
-     * Cold standby: the provider connection closes (no cloud time), the communication route, focus
-     * and echo canceller are released, and the phone listens locally. The provider session and the
-     * confirmed history stay so waking resumes the same conversation.
-     */
-    private fun enterCold(reason: String) {
-        // Paused: the mute handler is about to close everything; never start local listening now.
-        if(standbyState != LiveStandbyPolicy.HOT || muted.get()) return
-        cue(cuePolicy.idle("cold_standby", SystemClock.elapsedRealtime()))
-        heldSpeech = null
-        pendingColdCall = null
-        standbyState = LiveStandbyPolicy.COLD
-        link(LiveLink.Input.Cold)
-        newWakeHandoff = false
-        connected = false; connectDeadline = 0
-        generation.incrementAndGet()
-        socket?.close(1000, null); socket?.cancel(); socket = null
-        io?.let { audio ->
-            audio.stopPlayback("interrupted", output)
-            audio.setSpeech(false)
-            if(!audio.release()) throw AudioFailure("RESTORE_FAILED", "Live audio route could not be restored")
-            audio.clear()
-        }
-        io = null
-        input = null; output = null; audioContext = null; turns.clear(); retired.clear(); calls.clear(); seenCalls.clear(); lastFinalInput = null; asyncReplyUntil = 0L
-        backpressure.resetVideo()
-        val keywords = LiveStandbyPolicy.current.takeIf { it.wakeMode == "keyword" }?.keywords
-        coldWake = if(keywords != null) "keyword" to keywords.firstOrNull().orEmpty() else "speech" to ""
-        // Each notification names the listener that sent it, so a stopped or replaced one is told apart.
-        lateinit var engine: StandbyVadEngine
-        engine = StandbyVadEngine(context, ModelResources.vadModel(ModelResources.root(context)),
-            onWake = { pcm -> offer(Work.Wake("speech_wake", pcm, engine)) }, onPaused = { why -> offer(Work.StandbyPaused(engine, why)) },
-            keywords = keywords)
-        standbyVad = engine
-        engine.start()
-        sink.live(coldStandby(reason))
-        Log.i("AudioLive", "provider=moss-live standby=cold reason=$reason")
-    }
-
-    /** Returns to a live conversation: stops passive listening first, then reconnects and replays [speech]. */
-    private fun wake(reason: String, speech: ByteArray?) {
-        // Paused: the mute handler resets standby itself and nothing (listener, share) may restart first.
-        if(muted.get()) return
-        if(standbyState == LiveStandbyPolicy.HOT) { enterActive(reason); return }
-        if(standbyState != LiveStandbyPolicy.COLD) return
-        if(speech==null) { standbyVad?.stop();standbyVad=null }
-        standbyState = LiveStandbyPolicy.ACTIVE
-        link(LiveLink.Input.Wake)
-        lastActivity = SystemClock.elapsedRealtime()
-        preroll = null
-        sink.live(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, reason))
-        Log.i("AudioLive", "provider=moss-live standby=wake reason=$reason preroll=${speech?.size ?: 0}")
-        openConnection()
-    }
 
     private fun setVideo(source: String) {
         if(source == videoWanted && (source == "none" || videoSending || videoMasked)) return
@@ -1538,7 +1144,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(videoWanted == "none") return
         val locked = deviceLocked()
         if(locked && !videoMasked) stopVideo("DEVICE_LOCKED", masked = true)
-        else if(!locked && videoMasked && !videoStandby) videoCodec?.let { startVideo(videoWanted, it) }
+        else if(!locked && videoMasked && !videoReconnecting) videoCodec?.let { startVideo(videoWanted, it) }
     }
 
     private fun sendVideo(frame: Work.Video) {
@@ -1614,13 +1220,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(!stopped.get() && (terminal || !muted.get() && connectionGeneration == generation.get())) sink.live(event)
     }
 
-    /** Cold standby as Live Talk shows it: what the local listener wakes on, from the setting it started with. */
-    private fun coldStandby(reason: String) = LiveAudioEvent.Standby(LiveStandbyPolicy.COLD, reason, coldWake.first, coldWake.second)
-
     /**
      * Async calls the provider no longer waits for (its 120 s limit), and results it never confirmed
-     * within [ASYNC_CONFIRM_MS] (Live Talk has announced those as ordinary updates by then), are dropped
-     * so cold standby may follow.
+     * within [ASYNC_CONFIRM_MS] (Live Talk has announced those as ordinary updates by then), are dropped.
      */
     private fun expireAsyncCalls(now: Long) {
         for(call in calls.values.toList()) if(call.async) when {
@@ -1679,12 +1281,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         /** A worker turn longer than this is logged with its slowest phase (capture tolerates 250 ms). */
         private const val SLOW_STEP_MS = 150L
         private const val PING_INTERVAL_MS = 5_000L
-        private const val STANDBY_CHECK_MS = 500L
-        private const val BATTERY_CHECK_MS = 30_000L
-        /** Longest wait for the provider to confirm a cold-standby receipt before the connection closes anyway. */
-        private const val COLD_RECEIPT_MS = 2_000L
-        /** Longest wait for a confirmed async task result's reply to start before cold standby may close the connection. */
-        private const val ASYNC_REPLY_HOLD_MS = 15_000L
+        /** How often unanswered async calls are checked for expiry. */
+        private const val ASYNC_CHECK_MS = 500L
         /** Longest wait for the provider to confirm an async result; Live Talk falls back after 10 s. */
         private const val ASYNC_CONFIRM_MS = 12_000L
         private const val CREDENTIAL_POLL_MS = 20L
@@ -1692,10 +1290,6 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         private const val CONNECT_TIMEOUT_MS = 20_000L
         /** Stopped or played turns remembered per connection so late events for them are recognised. */
         private const val RETIRED_TURNS_MAX = 64
-        /** Pre-ready held speech: the 20 s connect deadline ([CONNECT_TIMEOUT_MS]) of 16 kHz PCM16. */
-        private const val HELD_SPEECH_MAX = 20 * 32_000
-        /** Placeholder result reserving a call the driver answers itself. */
-        private const val CONTROL_RECEIPT = "{\"state\":\"control\"}"
         /** Request-level rejections that leave the conversation usable. */
         private val RECOVERABLE = setOf("unknown_call_id", "tool_task_conflict", "unknown_tool_task", "unsupported_control",
             "invalid_playback_ack", "unknown_run", "unknown_turn", "unknown_chunk")

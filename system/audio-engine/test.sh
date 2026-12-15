@@ -21,19 +21,9 @@ if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:
  assert hashlib.sha256(b).hexdigest()==digest
  p.write_bytes(b)
 PY
-"$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt system/audio-engine/tests/StandbyVadBufferTest.kt -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/moss.jar
+"$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/moss.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossWireProtocolTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioParametersLiveTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.StandbyVadBufferTestKt
-# Ear: reader/inference queue, restore decision, hit cue, front-end counters, presets and wake attach.
-"$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/Ear.kt \
-  system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/EarTest.kt \
-  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/ear.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/ear.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.EarTestKt
-# Live/wake transition log: ring, dedupe, restart readback (Context is linked, never called).
-"$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveTransitionLog.kt system/audio-engine/tests/LiveTransitionLogTest.kt \
-  -classpath system/audio-engine/out/tests/json-20240303.jar:"$ANDROID_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/transition-log.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/transition-log.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LiveTransitionLogTestKt
 # Live communication-route rules: headset arrival, removal fallback, platform switches (device types only).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt system/audio-engine/tests/LiveAudioRouteTest.kt \
   -classpath "$ANDROID_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-route.jar
@@ -57,7 +47,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MossLiveDriver control flow against Android/socket/media fakes (CON-373 R1 regressions).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt system/audio-engine/tests/live-driver/MossLiveConnectTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
-  system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
+  system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt \
   system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/live-driver/MossLiveReconnectTest.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
@@ -88,11 +78,11 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MOSS-Live connection state machine (pure reducer).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/live-link.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/live-link.jar org.agentos.audio.LiveLinkTestKt
-# Open-access provider gate, settings decode (configureWake, wakeControl) and `live` diagnostics against Android/broker fakes.
+# Open-access provider gate and settings decode against Android/broker fakes.
 "$KOTLINC" system/audio-engine/tests/open-access/*.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
-  system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt system/audio-engine/src/org/agentos/audio/LiveStandbyPolicy.kt \
-  system/audio-engine/src/org/agentos/audio/DictationPolicy.kt system/audio-engine/src/org/agentos/audio/Ear.kt \
+  system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt \
+  system/audio-engine/src/org/agentos/audio/DictationPolicy.kt \
   -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/open-access.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioOpenAccessProviderTestKt
 # The Taku Audio page's request order: a focus refresh that arrives during a request is read once after it.

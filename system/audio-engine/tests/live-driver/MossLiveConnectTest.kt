@@ -18,9 +18,9 @@ private class Recorder : AudioDriver.Sink {
   fun timings(phase: String) = events.filterIsInstance<LiveAudioEvent.Connection>().last { it.phase == phase && it.timings != null }.timings!!
 }
 
-private fun driver(http: OkHttpClient, capture: StandbyVadEngine? = null): Pair<MossLiveDriver, Recorder> {
+private fun driver(http: OkHttpClient): Pair<MossLiveDriver, Recorder> {
   val sink = Recorder()
-  val d = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), capture, http)
+  val d = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), http)
   d.assign("sink", sink)
   return d to sink
 }
@@ -64,7 +64,7 @@ fun main() {
   println("PASS B2: route/AEC/track prepared on the worker during connect; capture only at ready; 24 kHz rebuilds the track only")
   println("PASS M3: tracker bound through the request tag; DNS/TCP/TLS/upgrade and handshake RTTs recorded")
 
-  val off = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), null, http)
+  val off = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), http)
   off.assign("sink", Recorder())
   off.call("openConnection", false)
   off.handshake(codec = "h264")
@@ -72,7 +72,7 @@ fun main() {
   println("PASS default screen share stays off without opt-in even with an available video codec")
 
   // R1-m2: with opt-in, screen share starts inside ready(); its first key frame still completes videoStartMs.
-  val (shared, sharedSink) = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), null, http, shareScreenByDefault = { true }).let { d ->
+  val (shared, sharedSink) = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), http, shareScreenByDefault = { true }).let { d ->
     val r = Recorder(); d.assign("sink", r); d to r }
   shared.call("openConnection", false)
   shared.handshake(codec = "h264")
@@ -107,17 +107,8 @@ fun main() {
   check(retried["resumeRejected"] == true && retried["attempts"] == 2 && retried["audioParallel"] == true)
   println("PASS B2: resumeRejected reconnect reuses the prepared audio and times the replacement call on its own")
 
-  // A wake capture still owns the microphone: nothing is prepared until ready() takes the wake audio.
-  val (wake, _) = driver(http, StandbyVadEngine(Context(), "", {}, {}))
-  wake.call("openConnection", false)
-  check(wake.field("io") == null) { "no communication route while the wake capture holds the microphone" }
-  wake.handshake()
-  val wakeIo = wake.field("io") as LiveAudioIo
-  check(wakeIo.prepared && wakeIo.capturing && wake.field("standbyVad") == null)
-  println("PASS B2: standbyVad/new wake handoff never seizes the microphone during connect")
-
   // A muted open prepares nothing.
-  val muted = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", muted = true), null, http)
+  val muted = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", muted = true), http)
   muted.call("openConnection", false)
   check(muted.field("io") == null)
 
@@ -137,5 +128,5 @@ fun main() {
   check((failing.field("io") as LiveAudioIo).released == 1)
   println("PASS B1: failed connect publishes ok=false with the stages reached; release keeps the shared OkHttpClient")
   EngineConfig.credential = null
-  println("PASS MossLiveConnectTest: connect timing, parallel audio prepare, resume reuse, wake guard, shared client")
+  println("PASS MossLiveConnectTest: connect timing, parallel audio prepare, resume reuse, shared client")
 }

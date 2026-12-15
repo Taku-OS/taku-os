@@ -108,8 +108,6 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
             offer(Work.MuteChanged)
             return
         }
-        if(command is LiveAudioCommand.SetStandby)
-            throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support standby")
         if(command is LiveAudioCommand.SetVideo || command is LiveAudioCommand.RequestKeyframe)
             throw AudioFailure("UNSUPPORTED_PROFILE", "This Live Talk provider does not support video")
         if(muted.get()) throw AudioFailure("MIC_MUTED", "Resume Live Talk before sending input")
@@ -500,7 +498,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
                     receiptToSpeak = call.itemId
             }
             is LiveAudioCommand.Mute -> Unit
-            is LiveAudioCommand.SetVideo, is LiveAudioCommand.RequestKeyframe, is LiveAudioCommand.ContextNote, is LiveAudioCommand.SetStandby -> Unit
+            is LiveAudioCommand.SetVideo, is LiveAudioCommand.RequestKeyframe, is LiveAudioCommand.ContextNote -> Unit
         }
     }
 

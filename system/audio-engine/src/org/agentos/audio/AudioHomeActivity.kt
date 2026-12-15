@@ -38,16 +38,8 @@ class AudioHomeActivity : Activity() {
     private lateinit var mossState: TextView
     private lateinit var saveMossKey: TextView
     private lateinit var removeMossKey: TextView
-    private lateinit var standby: Switch
-    private lateinit var alwaysWake: Switch
-    private lateinit var wakeMode: TextView
-    private lateinit var wakeWords: TextView
-    private lateinit var wakeStatus: TextView
-    private lateinit var wakePause: TextView
     private lateinit var lockedRead: Switch
     private lateinit var screenShare: Switch
-    private lateinit var lockWake: Switch
-    private lateinit var standbyTimeouts: TextView
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -115,36 +107,6 @@ class AudioHomeActivity : Activity() {
         screenShare = ui.toggle(live, ui.s("audio_live_screen_share"), ui.s("audio_live_screen_share_summary"), "audio_live_screen_share") {
             updatePrivacy(LivePrivacy.SHARE_SCREEN_BY_DEFAULT, it)
         }
-        ui.rule(live)
-        standby = ui.toggle(live, ui.s("audio_home_live_standby"), ui.s("audio_home_live_standby_summary"), "audio_live_standby") { enabled ->
-            if (!rendering) snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureLiveStandby(it.copy(enabled = enabled))) }
-        }
-        lockWake = ui.toggle(live, ui.s("audio_home_live_lock_wake"), ui.s("audio_home_live_lock_wake_summary"), "audio_live_lock_wake") { enabled ->
-            if (!rendering) snapshot?.live?.standby?.let { request(AudioSettingsCommand.ConfigureLiveStandby(it.copy(lockScreenWakeEnabled = enabled))) }
-        }
-        alwaysWake = ui.toggle(live, ui.s("audio_home_always_wake"), ui.s("audio_home_always_wake_summary"), "audio_always_wake") { enabled ->
-            if(!rendering) snapshot?.live?.standby?.let {
-                if(enabled && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);render()
-                } else request(AudioSettingsCommand.EditWake(enabled = enabled))
-            }
-        }
-        wakeStatus=ui.text("",12);ui.add(live,wakeStatus,bottom=4)
-        wakePause=ui.action(live,ui.s("audio_home_wake_pause"),"audio_wake_pause") {
-            request(AudioSettingsCommand.WakeControl(if(AlwaysOnWake.state=="paused")"resume" else "pause"))
-        }
-        wakeMode = ui.action(live, ui.s("audio_home_wake_mode"), "audio_wake_mode") {
-            snapshot?.live?.standby?.let { request(AudioSettingsCommand.EditWake(mode = if(it.wakeMode=="keyword") "speech" else "keyword")) }
-        }
-        wakeWords = ui.action(live, "Hey Taku / 嘿 Taku", "audio_wake_words") {
-            val current=snapshot?.live?.standby ?: return@action
-            val choices=listOf(WakeKeywords.defaults,listOf("Hey Taku"),listOf("嘿 Taku"))
-            AlertDialog.Builder(this).setTitle(ui.s("audio_home_wake_words")).setSingleChoiceItems(
-                choices.map { it.joinToString(" / ") }.toTypedArray(), choices.indexOf(current.keywords)) { dialog,index ->
-                dialog.dismiss();request(AudioSettingsCommand.EditWake(keywords = choices[index]))
-            }.show()
-        }
-        standbyTimeouts = ui.action(live, ui.s("audio_home_live_standby_timeouts"), "audio_live_standby_timeouts") { selectStandbyTimeouts() }
 
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
@@ -161,31 +123,14 @@ class AudioHomeActivity : Activity() {
         if (savedInstanceState == null) intent.getStringExtra("page")?.let { openPage(it) }
     }
 
-    private val wakeStatusHandler=android.os.Handler(android.os.Looper.getMainLooper())
-    private val wakeStatusTick=object: Runnable {
-        override fun run() {
-            wakeStatus.text = AlwaysOnWake.label(this@AudioHomeActivity,AlwaysOnWake.effectiveState(snapshot?.live?.standby?.alwaysOnWake==true))
-            wakePause.text = ui.s(if(AlwaysOnWake.state=="paused")"audio_home_wake_resume" else "audio_home_wake_pause")
-            wakePause.isEnabled = !busy && AlwaysOnWake.armed
-            if(!busy && snapshot?.live?.standby?.alwaysOnWake==true) {
-                rendering=true
-                alwaysWake.isChecked=AlwaysOnWake.effectiveState(true)!="rearm_required"
-                rendering=false
-            }
-            wakeStatusHandler.postDelayed(this,500)
-        }
-    }
-
     override fun onResume() {
         super.onResume()
-        AlwaysOnWake.settingsForeground=true
-        wakeStatusHandler.post(wakeStatusTick)
         render()
         if (!busy && failure == null) request(AudioSettingsCommand.Read)
     }
 
-    // Pulling down the shade (for example to tap the wake notification's Stop) does not pause this page,
-    // so re-read when it regains focus; an Agent or the notification may have changed settings meanwhile.
+    // Pulling down the shade does not pause this page, so re-read when it regains focus; an Agent may have
+    // changed settings meanwhile.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
@@ -196,9 +141,6 @@ class AudioHomeActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if(requestCode==11 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
-            snapshot?.live?.standby?.let { request(AudioSettingsCommand.EditWake(enabled = true)) }
-        }
         if (requestCode == 10) {
             if (grantResults.isNotEmpty()) getPreferences(MODE_PRIVATE).edit().putBoolean("microphoneAsked", true).apply()
             render()
@@ -241,7 +183,6 @@ class AudioHomeActivity : Activity() {
                 else -> "audio_home_saved"
             })
             render()
-            // A read that is about to be repeated may predate a Stop; re-arm from the fresh one instead.
         },
     )
     private fun request(command: AudioSettingsCommand) = requests.request(command)
@@ -314,23 +255,6 @@ class AudioHomeActivity : Activity() {
         screenShare.isChecked = ((privacy ?: 0) and LivePrivacy.SHARE_SCREEN_BY_DEFAULT) != 0
         lockedRead.isEnabled = privacy != null
         screenShare.isEnabled = privacy != null
-        val standbySettings = live?.standby
-        alwaysWake.isChecked = standbySettings?.alwaysOnWake == true && AlwaysOnWake.effectiveState(true)!="rearm_required"
-        wakeStatus.text = AlwaysOnWake.label(this@AudioHomeActivity,AlwaysOnWake.effectiveState(snapshot?.live?.standby?.alwaysOnWake==true))
-            wakePause.text = ui.s(if(AlwaysOnWake.state=="paused")"audio_home_wake_resume" else "audio_home_wake_pause")
-            wakePause.isEnabled = !busy && AlwaysOnWake.armed
-        alwaysWake.isEnabled = editable && standbySettings!=null
-        wakeMode.isEnabled = editable && standbySettings!=null
-        wakeWords.isEnabled = editable && standbySettings!=null
-        wakeMode.text = ui.s("audio_home_wake_mode") + ": " + ui.s(if(standbySettings?.wakeMode=="speech")"audio_home_wake_speech" else "audio_home_wake_keyword")
-        wakeWords.text = ui.s("audio_home_wake_words") + ": " + (standbySettings?.keywords ?: WakeKeywords.defaults).joinToString(" / ")
-        standby.isChecked = standbySettings?.enabled == true
-        standby.isEnabled = editable && standbySettings != null
-        lockWake.isChecked = standbySettings?.lockScreenWakeEnabled == true
-        lockWake.isEnabled = editable && standbySettings?.enabled == true
-        standbyTimeouts.text = standbySettings?.let { ui.s("audio_home_live_standby_timeouts_value", it.hotTimeoutSec, it.coldTimeoutSec) }
-            ?: ui.s("audio_home_live_standby_timeouts")
-        standbyTimeouts.isEnabled = editable && standbySettings?.enabled == true
         rendering = false
     }
 
@@ -397,21 +321,6 @@ class AudioHomeActivity : Activity() {
             }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
     }
 
-    /** Hot keeps the provider connected; cold disconnects and listens on the device until you speak. */
-    private fun selectStandbyTimeouts() {
-        val current = snapshot?.live?.standby ?: return
-        if (busy) return
-        val choices = listOf(10 to 30, 15 to 60, 30 to 120, 60 to 300)
-        AlertDialog.Builder(this).setTitle(ui.s("audio_home_live_standby_timeouts"))
-            .setSingleChoiceItems(choices.map { (hot, cold) -> ui.s("audio_home_live_standby_timeouts_value", hot, cold) }.toTypedArray(),
-                choices.indexOf(current.hotTimeoutSec to current.coldTimeoutSec)) { dialog, index ->
-                dialog.dismiss()
-                val (hot, cold) = choices[index]
-                if (hot != current.hotTimeoutSec || cold != current.coldTimeoutSec)
-                    request(AudioSettingsCommand.ConfigureLiveStandby(current.copy(hotTimeoutSec = hot, coldTimeoutSec = cold)))
-            }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
-    }
-
     private fun selectModel() {
         val fal = snapshot?.fal ?: return
         if (busy || !fal.configured) return
@@ -424,8 +333,6 @@ class AudioHomeActivity : Activity() {
     }
 
     override fun onPause() {
-        AlwaysOnWake.settingsForeground=false
-        wakeStatusHandler.removeCallbacks(wakeStatusTick)
         requests.left()
         super.onPause()
     }

@@ -51,12 +51,6 @@ sealed interface LiveAudioEvent {
         val phase: String = if(active) "active" else if(masked) "masked" else if(reason.isNotBlank()) "error" else "off",
     ) : LiveAudioEvent
     /**
-     * [state] is `active`, `hot_standby` or `cold_standby`; [reason] says why it changed (`quiet`, `speech_wake`, `task_event`, `manual`, `locked`, ...).
-     * In cold standby [wakeMode] is what the local listener reconnects on, `keyword` or `speech`, and
-     * [wakeWord] the first wake keyword it listens for (empty for `speech`); both are empty otherwise.
-     */
-    data class Standby(val state: String, val reason: String, val wakeMode: String = "", val wakeWord: String = "") : LiveAudioEvent
-    /**
      * Live connection phase and signal quality. [phase] is `connecting`, `handshaking`, `reconnecting` or
      * `connected`; [rttMs] is measured WebSocket ping/pong latency when available; [quality] is
      * `good`, `fair`, `poor` or `unknown`. [timings] is the per-stage connect breakdown (monotonic
@@ -84,12 +78,6 @@ sealed interface LiveAudioCommand {
     data class RequestKeyframe(val reason: String) : LiveAudioCommand
     /** Context for the model that must not prompt a reply (background task progress). */
     data class ContextNote(val text: String) : LiveAudioCommand
-    /**
-     * `hot` or `cold` enters that standby now; `wake` returns to active. With [callId] the request
-     * answers that provider tool call: the driver sends the receipt itself, before the transition,
-     * and the receipt never counts as conversation activity.
-     */
-    data class SetStandby(val mode: String, val callId: String? = null) : LiveAudioCommand
 }
 data class LiveHistoryTurn(val role: String, val text: String)
 data class DictationBackend(

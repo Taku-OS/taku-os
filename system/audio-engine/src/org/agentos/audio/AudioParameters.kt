@@ -12,7 +12,7 @@ object AudioParameters {
             "audio.legacy.acquire" -> emptySet()
             "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue")
             "audio.session.append" -> setOf("sessionId","index","text")
-            "audio.session.finish","audio.session.close","audio.session.status","audio.session.attach" -> setOf("sessionId")
+            "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
             "audio.live.text" -> setOf("sessionId","text")
             "audio.live.result" -> setOf("sessionId","offerId","afterInput","text")
@@ -21,7 +21,6 @@ object AudioParameters {
             "audio.live.keyframe" -> setOf("sessionId","reason")
             "audio.live.context" -> setOf("sessionId","text")
             "audio.live.snapshot" -> setOf("sessionId")
-            "audio.live.standby" -> setOf("sessionId","mode","callId")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
         }
         if(params.keys().asSequence().any{it !in keys})invalid("Audio parameters contain an unknown field")
@@ -113,10 +112,6 @@ object AudioParameters {
                     try{JSONObject(result)}catch(_: Exception){invalid("Tool result must be a JSON object encoded as a string")}
                 }
                 "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen"))invalid("Video source must be none or screen")
-                "audio.live.standby" -> {
-                    if(string(params,"mode","") !in listOf("hot","cold","wake"))invalid("Standby mode must be hot, cold or wake")
-                    if(params.has("callId") && string(params,"callId","").let { it.isBlank() || it.length>256 })invalid("Invalid tool call identifier")
-                }
                 "audio.live.keyframe" -> if(!string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Invalid keyframe reason")
                 "audio.live.context" -> {
                     val text=string(params,"text","")

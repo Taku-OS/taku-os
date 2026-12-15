@@ -34,7 +34,7 @@ private class Page(val context: Context) {
     )
     fun focus() { requests.refreshOnFocus(shows = failure == null && snapshot != null) }
     fun settle() { while (io.pending.isNotEmpty() || ui.pending.isNotEmpty()) { io.drain(); ui.drain() } }
-    val wakeOn get() = snapshot!!.live.standby.alwaysOnWake
+    val provider get() = snapshot!!.live.provider
 }
 
 private fun count(action: String) = EngineConfig.requests.count { it.optString("action") == action }
@@ -61,74 +61,78 @@ private fun deliver(page: Page, held: Pair<Thread, CountDownLatch>) {
 
 fun main() {
     val context = Context()
+    val mine = AudioLiveProvider.MOSS
+    val agents = AudioLiveProvider.GEMINI
+    /** An Agent selects another Live provider through open access while the page is showing. */
+    fun agentChange() = AudioSettings.execute(context, AudioSettingsCommand.SelectLiveProvider(agents))
     fun page(): Page {
-        AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
-        return Page(context).apply { requests.request(AudioSettingsCommand.Read); settle(); check(wakeOn) { "page starts with the switch on" } }
+        AudioSettings.execute(context, AudioSettingsCommand.SelectLiveProvider(mine))
+        return Page(context).apply { requests.request(AudioSettingsCommand.Read); settle(); check(provider == mine) { "page starts with MOSS" } }
     }
 
-    // The read's answer says on; Stop is saved from the notification shade; the page regains focus while the
-    // read is still on its way. The old answer lands, then the page reads once more and shows off.
+    // The read's answer says MOSS; an Agent saves Gemini; the page regains focus while the read is still on its
+    // way. The old answer lands, then the page reads once more and shows Gemini.
     var p = page()
     var held = holdRead(p)
     var reads = count("read")
-    var writes = count("configureWake")
-    AudioSettings.stopWake(context)
-    check(!EngineConfig.standby.alwaysOnWake && count("configureWake") == writes + 1) { "Stop saved off with one write" }
-    val stopReads = count("read") - reads
+    var writes = count("selectLiveProvider")
+    agentChange()
+    check(EngineConfig.provider == agents.profileId && count("selectLiveProvider") == writes + 1) { "the Agent saved with one write" }
+    val agentReads = count("read") - reads
     repeat(3) { p.focus() }
     check(p.io.pending.isEmpty()) { "no second request starts while the first is in flight" }
     deliver(p, held)
-    check(p.wakeOn && p.requests.busy && p.io.pending.size == 1) { "the old answer is followed by exactly one read" }
+    check(p.provider == mine && p.requests.busy && p.io.pending.size == 1) { "the old answer is followed by exactly one read" }
     p.settle()
-    check(!p.wakeOn && !p.requests.busy) { "page shows the saved off after the follow-up read" }
-    check(count("read") == reads + stopReads + 1) { "three focus events while busy cost one read: ${count("read") - reads - stopReads}" }
-    check(count("configureWake") == writes + 1) { "the refresh wrote nothing; Stop is the only wake write" }
+    check(p.provider == agents && !p.requests.busy) { "page shows the saved provider after the follow-up read" }
+    check(count("read") == reads + agentReads + 1) { "three focus events while busy cost one read: ${count("read") - reads - agentReads}" }
+    check(count("selectLiveProvider") == writes + 1) { "the refresh wrote nothing; the Agent is the only writer" }
     check(p.finished.size == 3 && p.finished.all { it === AudioSettingsCommand.Read }) { "initial, held and follow-up reads: ${p.finished}" }
     p.focus(); p.settle()
-    check(count("read") == reads + stopReads + 2 && !p.wakeOn) { "an idle focus reads once, as before" }
-    println("PASS AudioHomeRequestsTest: a focus refresh during a slow read is read once after it and shows the saved Stop")
+    check(count("read") == reads + agentReads + 2 && p.provider == agents) { "an idle focus reads once, as before" }
+    println("PASS AudioHomeRequestsTest: a focus refresh during a slow read is read once after it and shows the Agent's change")
 
-    // The same during the first load, when the page shows nothing yet: the first answer says on, Stop is saved,
-    // focus returns three times, and the page ends on the saved off with one more read.
-    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
+    // The same during the first load, when the page shows nothing yet: the first answer says MOSS, the Agent
+    // saves Gemini, focus returns three times, and the page ends on Gemini with one more read.
+    AudioSettings.execute(context, AudioSettingsCommand.SelectLiveProvider(mine))
     p = Page(context)
     p.focus()
     check(!p.requests.busy && p.io.pending.isEmpty()) { "a page with nothing shown and nothing in flight does not read on focus" }
     held = holdRead(p)
     check(p.snapshot == null) { "first load is still in flight" }
     reads = count("read")
-    writes = count("configureWake")
-    AudioSettings.stopWake(context)
+    writes = count("selectLiveProvider")
+    agentChange()
     repeat(3) { p.focus() }
     check(p.requests.refreshDue && p.io.pending.isEmpty()) { "focus during the first load is kept" }
     deliver(p, held)
-    check(p.wakeOn && p.requests.busy && p.io.pending.size == 1) { "the first answer is followed by exactly one read" }
+    check(p.provider == mine && p.requests.busy && p.io.pending.size == 1) { "the first answer is followed by exactly one read" }
     p.settle()
-    check(!p.wakeOn && !EngineConfig.standby.alwaysOnWake) { "page shows the saved off after the first load" }
-    check(count("read") == reads + stopReads + 1 && count("configureWake") == writes + 1) { "one follow-up read, Stop is the only write" }
+    check(p.provider == agents && EngineConfig.provider == agents.profileId) { "page shows the saved provider after the first load" }
+    check(count("read") == reads + agentReads + 1 && count("selectLiveProvider") == writes + 1) { "one follow-up read, the Agent is the only writer" }
     // A retry after a failure also starts with nothing shown.
     p = Page(context)
     p.fail = true
     p.requests.request(AudioSettingsCommand.Read); p.settle()
     check(p.failure != null && p.snapshot == null) { "first load failed" }
-    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(true, "keyword", WakeKeywords.defaults))
+    AudioSettings.execute(context, AudioSettingsCommand.SelectLiveProvider(mine))
     p.fail = false
     held = holdRead(p)
     reads = count("read")
-    AudioSettings.stopWake(context)
+    agentChange()
     repeat(3) { p.focus() }
     deliver(p, held); p.settle()
-    check(!p.wakeOn && count("read") == reads + stopReads + 1) { "a retry in flight is re-read once after focus" }
+    check(p.provider == agents && count("read") == reads + agentReads + 1) { "a retry in flight is re-read once after focus" }
     println("PASS AudioHomeRequestsTest: a focus refresh during the first load or a retry is read once after it")
 
-    // refreshDue is visible while the stale answer is delivered, so the page does not re-arm from it.
+    // refreshDue is visible while the stale answer is delivered, so the page does not act on it.
     p = page()
     held = holdRead(p)
-    AudioSettings.stopWake(context)
+    agentChange()
     p.focus()
     check(p.requests.refreshDue) { "the page can tell that the answer it is about to get will be re-read" }
     deliver(p, held); p.settle()
-    check(!p.requests.refreshDue && !p.wakeOn) { "the mark is cleared once the follow-up read is sent" }
+    check(!p.requests.refreshDue && p.provider == agents) { "the mark is cleared once the follow-up read is sent" }
 
     // The request in flight fails: the page shows the failure and no read is sent behind it.
     p = page()
@@ -142,25 +146,25 @@ fun main() {
     check(count("read") == reads) { "no automatic read after a failure, also on the next focus" }
     p.fail = false
     p.requests.request(AudioSettingsCommand.Read); p.settle()
-    check(p.failure == null && p.wakeOn) { "the user's retry reads again" }
+    check(p.failure == null && p.provider == mine) { "the user's retry reads again" }
     println("PASS AudioHomeRequestsTest: a failed request drops the owed refresh and waits for retry")
 
     // The page is paused before the answer arrives: the answer is applied, no read is sent from the background.
     p = page()
     held = holdRead(p)
-    AudioSettings.stopWake(context)
+    agentChange()
     p.focus()
     p.requests.left()
     reads = count("read")
     deliver(p, held)
     check(!p.requests.busy && p.io.pending.isEmpty() && count("read") == reads) { "nothing is read after leaving the page" }
     p.requests.request(AudioSettingsCommand.Read); p.settle() // onResume
-    check(!p.wakeOn) { "returning to the page reads the saved off" }
+    check(p.provider == agents) { "returning to the page reads the saved provider" }
 
     // The page is destroyed before the answer arrives: the answer is dropped and nothing more is sent.
     p = page()
     held = holdRead(p)
-    AudioSettings.stopWake(context)
+    agentChange()
     p.focus()
     p.gone = true
     reads = count("read")
@@ -172,22 +176,23 @@ fun main() {
     }
     println("PASS AudioHomeRequestsTest: leaving or destroying the page sends no refresh")
 
-    // A save in flight is covered the same way: its answer may also predate the Stop.
+    // A save in flight is covered the same way: its answer may also predate the Agent's change.
     p = page()
     val answered = CountDownLatch(1)
     val release = CountDownLatch(1)
     p.afterAnswer = { answered.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
-    p.requests.request(AudioSettingsCommand.EditWake(mode = "speech"))
+    p.requests.request(AudioSettingsCommand.SelectLiveProvider(AudioLiveProvider.GROK))
     val saver = Thread { p.io.drain() }
     saver.start()
     check(answered.await(5, TimeUnit.SECONDS)) { "page save answered" }
     p.afterAnswer = null
-    writes = count("configureWake")
-    AudioSettings.stopWake(context)
+    writes = count("selectLiveProvider")
+    agentChange()
     p.focus()
-    deliver(p, saver to release); p.settle()
-    check(!p.wakeOn && p.snapshot!!.live.standby.wakeMode == "speech") { "page shows Stop and its own saved mode" }
-    check(count("configureWake") == writes + 1) { "only Stop wrote after the page's save" }
-    AudioSettings.execute(context, AudioSettingsCommand.ConfigureWake(false, "keyword", WakeKeywords.defaults))
+    deliver(p, saver to release)
+    check(p.provider == AudioLiveProvider.GROK && p.requests.busy) { "the page's own answer is followed by a read" }
+    p.settle()
+    check(p.provider == agents) { "page shows the Agent's later change" }
+    check(count("selectLiveProvider") == writes + 1) { "only the Agent wrote after the page's save" }
     println("PASS AudioHomeRequestsTest: a focus refresh during a save is read once after it")
 }

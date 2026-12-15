@@ -7,15 +7,23 @@ import org.agentos.audio.LiveConnectCuePolicy.Phase
 private val loud = { true }
 
 /** Drives [policy] from [from] to [to] in 10 ms worker turns, as MossLiveDriver.step does. */
-private fun run(policy: LiveConnectCuePolicy, from: Long, to: Long, micHeld: Boolean = false, audible: () -> Boolean = loud): List<Effect> {
+private fun run(policy: LiveConnectCuePolicy, from: Long, to: Long, audible: () -> Boolean = loud): List<Effect> {
     val out = mutableListOf<Effect>()
     var now = from
-    while(now <= to) { out += policy.tick(now, micHeld, audible); now += 10 }
+    while(now <= to) { out += policy.tick(now, audible); now += 10 }
     return out
 }
 
 fun main() {
-    // The start cue plays once per client open (a wake-word start cues itself in upgradeWake, not here).
+    // The start cue follows the ringer and Do Not Disturb.
+    check(CueFeedback.cue(2, 1) == CueFeedback.Cue.Tone) { "normal ringer: short tone" }
+    check(CueFeedback.cue(1, 1) == CueFeedback.Cue.Vibrate) { "vibrate mode: vibration only" }
+    check(CueFeedback.cue(0, 1) == CueFeedback.Cue.None) { "silent: nothing" }
+    check(CueFeedback.cue(2, 0) == CueFeedback.Cue.Tone) { "unknown filter does not silence" }
+    for(filter in 2..4) check(CueFeedback.cue(2, filter) == CueFeedback.Cue.None) { "Do Not Disturb stays quiet: $filter" }
+    println("PASS start cue feedback: tone, vibration or nothing per ringer mode and Do Not Disturb")
+
+    // The start cue plays once per client open.
     check(LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false)) { "client open without its own cue" }
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = true)) { "a muted session does not connect" }
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false, clientCued = true)) { "Taku Agent cued its entry when pressed" }
@@ -25,8 +33,8 @@ fun main() {
 
     // A connection ready before the delay never pulses and gives no connected tick.
     LiveConnectCuePolicy().let { p ->
-        check(p.connecting(0).isEmpty() && p.phase == Phase.WakeAck)
-        check(run(p, 0, 340).isEmpty() && p.phase == Phase.WakeAck)
+        check(p.connecting(0).isEmpty() && p.phase == Phase.StartCue)
+        check(run(p, 0, 340).isEmpty() && p.phase == Phase.StartCue)
         val silence = p.beforeCapture(340).single() as Effect.Silence
         check(silence.reason == "stopBeforeCapture" && silence.beats == 0 && silence.waitedMs == 340L) { "$silence" }
         check(p.connected().isEmpty() && p.phase == Phase.Connected)
@@ -53,16 +61,15 @@ fun main() {
     LiveConnectCuePolicy().let { p ->
         p.connecting(0); p.beforeCapture(100); p.connected()
         p.connecting(10_000)
-        check(p.phase == Phase.WakeAck && p.beats == 0)
-        check(p.tick(10_349, false, loud).isEmpty())
-        check(p.tick(10_350, false, loud) == listOf(Effect.Beat(1)))
-        check(p.tick(15_000, false, loud) == listOf(Effect.Beat(2)) && p.tick(15_010, false, loud).isEmpty()) { "stall: one pulse, not four" }
-        check(p.tick(16_300, false, loud) == listOf(Effect.Beat(3)))
+        check(p.phase == Phase.StartCue && p.beats == 0)
+        check(p.tick(10_349, loud).isEmpty())
+        check(p.tick(10_350, loud) == listOf(Effect.Beat(1)))
+        check(p.tick(15_000, loud) == listOf(Effect.Beat(2)) && p.tick(15_010, loud).isEmpty()) { "stall: one pulse, not four" }
+        check(p.tick(16_300, loud) == listOf(Effect.Beat(3)))
     }
     println("PASS reconnecting: dials again from a fresh delay; a stalled worker plays one pulse, not a burst")
 
-    // Silent, vibrate and Do Not Disturb never sound; a wake capture holding the microphone (its audio
-    // becomes the preroll) never hears a pulse either. The rhythm is kept, so sound resumes on the beat.
+    // Silent, vibrate and Do Not Disturb never sound. The rhythm is kept, so sound resumes on the beat.
     LiveConnectCuePolicy().let { p ->
         var asked = 0
         p.connecting(0)
@@ -71,15 +78,7 @@ fun main() {
         val silence = p.beforeCapture(3_000).single() as Effect.Silence
         check(silence.beats == 0 && p.connected().isEmpty()) { "no tick when nothing was heard" }
     }
-    LiveConnectCuePolicy().let { p ->
-        p.connecting(0)
-        check(!p.due(340) && p.due(350))
-        check(run(p, 0, 3_000, micHeld = true).isEmpty() && p.beats == 0) { "wake handoff: no pulse into the preroll" }
-        check(p.due(3_000)) { "a held pulse stays due" }
-        check(p.tick(3_010, false, loud) == listOf(Effect.Beat(1))) { "the capture released: the pulse plays on that turn" }
-        check(run(p, 3_020, 4_400) == listOf(Effect.Beat(2)) && p.beats == 2) { "then the normal rhythm" }
-    }
-    println("PASS quiet modes: silent/vibrate/DND and a held wake capture never pulse")
+    println("PASS quiet modes: silent/vibrate/DND never pulse")
 
     // Every way out of waiting silences at once and releases the player.
     for(reason in listOf("failed", "closed", "released")) LiveConnectCuePolicy().let { p ->
@@ -95,13 +94,13 @@ fun main() {
         p.connecting(0); p.beforeCapture(10); p.connected()
         check((p.stopped("closed", 50).single() as Effect.Silence).waitedMs == 0L)
     }
-    for(reason in listOf("cold_standby", "muted")) LiveConnectCuePolicy().let { p ->
+    for(reason in listOf("muted")) LiveConnectCuePolicy().let { p ->
         p.connecting(0); run(p, 0, 400)
         check((p.idle(reason, 400).single() as Effect.Silence).reason == reason && p.phase == Phase.Idle)
         check(run(p, 400, 5_000).isEmpty()) { "$reason: quiet until the next connect" }
         check(p.idle(reason, 5_000).isEmpty()) { "idle when not waiting changes nothing" }
         p.connecting(5_000)
-        check(run(p, 5_000, 5_360) == listOf(Effect.Beat(1))) { "$reason: a later wake dials again" }
+        check(run(p, 5_000, 5_360) == listOf(Effect.Beat(1))) { "$reason: a later connect dials again" }
     }
-    println("PASS stop: failed/closed/released/cold_standby/muted silence immediately; stopped is final")
+    println("PASS stop: failed/closed/released/muted silence immediately; stopped is final")
 }

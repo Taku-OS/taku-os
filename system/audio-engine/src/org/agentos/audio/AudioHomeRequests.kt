@@ -3,7 +3,7 @@ package org.agentos.audio
 
 /**
  * Runs the Taku Audio page's settings requests one at a time. An answer can be older than a change saved while
- * it was on its way (the wake notification's Stop, an Agent), so a focus refresh that arrives during a request
+ * it was on its way (by an Agent), so a focus refresh that arrives during a request
  * is kept and read once after it instead of being dropped. All calls and callbacks are on the main thread;
  * only [execute] runs in [background].
  */

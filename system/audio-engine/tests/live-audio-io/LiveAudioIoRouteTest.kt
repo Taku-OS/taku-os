@@ -82,7 +82,7 @@ fun main() {
         println("PASS refused selection: falls back to a usable device; ends only when none accepts")
     }
     run {
-        // R1-M2: the headset Live opened on is unplugged, then Live pauses (mute or cold standby) and resumes.
+        // R1-M2: the headset Live opened on is unplugged, then Live pauses (mute) and resumes.
         val f = Fixture(sco, listOf(earpiece, speaker, sco))
         f.disconnect(sco)
         check("unplugged opening headset falls back", f.failure.get() == null && f.manager.communicationDevice == speaker)
@@ -91,7 +91,7 @@ fun main() {
         f.io.prepare(); f.io.startCapture()
         check("resume after the pause opens on the speaker", f.failure.get() == null && f.manager.communicationDevice == speaker)
         check("second release restores", f.io.release())
-        println("PASS unplugged opening device: release succeeds and clears; mute/resume and cold/wake reopen")
+        println("PASS unplugged opening device: release succeeds and clears; mute/resume reopens")
     }
     run {
         // R1-M3: a queued report for the opening route and the added callback, in both orders.

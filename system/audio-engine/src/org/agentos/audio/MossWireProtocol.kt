@@ -34,18 +34,17 @@ internal object MossWireProtocol {
     /** How long the provider waits for an async tool's result before it cancels the call. */
     const val ASYNC_TOOL_MS = 120_000L
     /** Live Talk delegation and direct Live control actions. */
-    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "standby", "mute", "stop")
+    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "mute", "stop")
     /**
      * Actions `taku_agent` declares; new tasks go to [SUBMIT_TOOL_NAME]. `submit` stays accepted in
      * [TOOL_ACTIONS] so a model that still calls `taku_agent` action=submit is served the old way.
      */
     val DECLARED_TOOL_ACTIONS = TOOL_ACTIONS - "submit"
     /** Actions that do not require a non-blank `text` argument. */
-    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "standby", "mute", "stop")
+    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "mute", "stop")
     /** `history` scopes: recent conversations, one conversation, or one task's full result and steps. */
     val HISTORY_SCOPES = listOf("session", "task")
     val VIDEO_SOURCES = listOf("screen", "none")
-    val STANDBY_MODES = listOf("hot", "cold", "wake")
     /** `taku_agent` actions of the Gemini and Grok Live drivers, which delegate tasks and can end Live Talk. */
     val BASIC_TOOL_ACTIONS = listOf("submit", "correct", "cancel", "stop")
 
@@ -215,12 +214,10 @@ internal object MossWireProtocol {
             .put("optionIndex", JSONObject().put("type", "integer").put("description", "For confirm: the zero-based option the user chose for Taku's question."))
             .put("videoSource", JSONObject().put("type", "string").put("enum", JSONArray(VIDEO_SOURCES))
                 .put("description", "For video: switch Live screen sharing on (screen) or off (none)."))
-            .put("standbyMode", JSONObject().put("type", "string").put("enum", JSONArray(STANDBY_MODES))
-                .put("description", "For standby: switch Live standby to hot, cold, or wake."))
             .put("silent", JSONObject().put("type", "boolean").put("description", SILENT_DESCRIPTION))
         val tool = JSONObject().put("type", "function").put("name", TOOL_NAME).put("execution_mode", "sync")
             .put("description", "Control Live Talk and check on delegated Taku Agent tasks. New phone actions, on-device inspections, and lookups go to $SUBMIT_TOOL_NAME, not here. " +
-                "Use video with videoSource (screen, none) to switch screen sharing on demand; standby with standbyMode (hot, cold, wake) to control standby; " +
+                "Use video with videoSource (screen, none) to switch screen sharing on demand; " +
                 "mute to pause the microphone; stop to end Live Talk (silent=true when the user wants silence now). " +
                 "Use steer with updated instructions in text to adjust a running task; " +
                 "cancel only for an explicit cancellation; status to query authoritative live progress and full results directly from Taku Agent (prefer status over reading screen video); " +
@@ -247,7 +244,7 @@ internal object MossWireProtocol {
     fun instructions(history: List<LiveHistoryTurn>): String {
         val base = "You are Taku's live voice assistant. Reply naturally in the user's language, usually in one or two short sentences. " +
             "Answer ordinary conversation directly. Screen sharing can start on an unlocked phone if the user enabled it in settings. When the user asks, you can turn screen sharing on or off (screen, none), " +
-            "enter standby, pause the microphone, or end Live Talk directly by calling taku_agent when asked. " +
+            "pause the microphone, or end Live Talk directly by calling taku_agent when asked. " +
             "Check the video tool receipt after a user-requested change to screen sharing. " +
             "You cannot directly inspect this phone's installed apps, app versions, settings, files, or live local state; never guess them from memory. " +
             "For current external information, on-device inspection, or phone actions call $SUBMIT_TOOL_NAME once and write a clear, self-contained requirement in text " +
@@ -509,7 +506,7 @@ internal class MossBackpressure {
 
     fun audioAllowed(queued: Long): Boolean = queued <= AUDIO_FATAL_BYTES
 
-    /** Forgets congestion history; a new connection, source or standby starts unthrottled. */
+    /** Forgets congestion history; a new connection or source starts unthrottled. */
     fun resetVideo() { videoPaused = false; highSince = 0L; lowSince = 0L }
 
     fun video(queued: Long, keyFrame: Boolean, now: Long): Video {

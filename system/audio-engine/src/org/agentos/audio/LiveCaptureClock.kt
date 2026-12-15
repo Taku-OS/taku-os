@@ -4,7 +4,7 @@ package org.agentos.audio
 /**
  * Watches the gaps between the Live worker's microphone reads. The recorder buffers about 200 ms, so a
  * gap over [stallMs] means some captured audio was overwritten. A single gap (a slow binder call, a
- * standby switch, a GC pause) only drops that moment's audio and the session keeps going. Stalls are
+ * GC pause) only drops that moment's audio and the session keeps going. Stalls are
  * forgiven only after [healthyMs] of uninterrupted normal reads; [limit] stalls without such a healthy
  * stretch in between end the session, so a worker that keeps stalling (however long each stall is)
  * cannot leave a conversation that looks live but no longer hears the user.

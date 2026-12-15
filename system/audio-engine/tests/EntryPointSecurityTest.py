@@ -44,23 +44,13 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertEqual(receiver.get(ANDROID + 'exported'), 'true')
         self.assertEqual(receiver.get(ANDROID + 'permission'), 'android.permission.DUMP')
 
-    def test_boot_receiver_is_private_and_only_reminds(self):
-        # Decision B: a reboot never re-arms the microphone; the receiver only posts a reminder.
-        receiver = self.component('receiver', '.EarBootReceiver')
-        self.assertEqual(receiver.get(ANDROID + 'exported'), 'false')
-        actions = {a.get(ANDROID + 'name') for a in receiver.iter('action')}
-        self.assertEqual(actions, {'android.intent.action.BOOT_COMPLETED'})
-        source = (ROOT / 'system/audio-engine/src/org/agentos/audio/EarStore.kt').read_text()
-        body = source.split('class EarBootReceiver', 1)[1].split('internal object WakeCue', 1)[0]
-        for forbidden in ('startForegroundService', 'startService', 'AudioRecord', 'StandbyVadEngine'):
-            self.assertNotIn(forbidden, body)
-
-    def test_launcher_intent_cannot_request_wake_rearm(self):
-        self.assertEqual(self.component('activity', '.AudioHomeActivity').get(ANDROID + 'exported'), 'true')
-        source = (ROOT / 'system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt').read_text()
-        self.assertNotIn('REARM_WAKE', source)
-        self.assertNotIn('takeRearm', source)
-        self.assertNotIn('rearmIfPending', source)
+    def test_engine_never_starts_at_boot(self):
+        # Live Talk is a call the user starts; nothing in the engine listens or starts by itself.
+        requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}
+        self.assertNotIn('android.permission.RECEIVE_BOOT_COMPLETED', requested)
+        self.assertNotIn('android.permission.WAKE_LOCK', requested)
+        actions = {a.get(ANDROID + 'name') for a in self.engine.iter('action')}
+        self.assertNotIn('android.intent.action.BOOT_COMPLETED', actions)
 
     def test_engine_has_no_camera_entry(self):
         # Live video is screen sharing only.

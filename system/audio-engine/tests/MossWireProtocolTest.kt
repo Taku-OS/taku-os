@@ -28,7 +28,7 @@ fun main() {
     val tool = session.getJSONArray("tools").getJSONObject(0)
     check(update.getString("action") == "session.update" && tool.getString("type") == "function" && tool.getString("name") == "taku_agent", "client tool registered")
     val actions = tool.getJSONObject("parameters").getJSONObject("properties").getJSONObject("action").getJSONArray("enum")
-    check((0 until actions.length()).map(actions::getString) == listOf("steer", "cancel", "status", "history", "confirm", "video", "standby", "mute", "stop"), "Live Talk tool actions")
+    check((0 until actions.length()).map(actions::getString) == listOf("steer", "cancel", "status", "history", "confirm", "video", "mute", "stop"), "Live Talk tool actions")
     check(tool.getString("execution_mode") == "sync", "control tool stays synchronous")
     check("submit" in MossWireProtocol.TOOL_ACTIONS, "taku_agent action=submit is still accepted from a model that keeps using it")
     // CON-518: new tasks go to the official async tool, whose result the provider speaks in full.
@@ -59,7 +59,7 @@ fun main() {
     check(toolProperties.has("taskId") && toolProperties.getJSONObject("optionIndex").getString("type") == "integer", "task and option arguments")
     check(!toolProperties.has("attachScreen"), "attachScreen belongs to taku_agent_submit")
     check(toolProperties.getJSONObject("videoSource").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("screen", "none") }, "videoSource enum")
-    check(toolProperties.getJSONObject("standbyMode").getJSONArray("enum").let { a -> (0 until a.length()).map(a::getString) == listOf("hot", "cold", "wake") }, "standbyMode enum")
+    check(!toolProperties.has("standbyMode"), "no standby control")
     check(tool.getJSONObject("parameters").getJSONArray("required").length() == 1, "status needs no text")
     check(toolProperties.getJSONObject("scope").getJSONArray("enum").toString() == "[\"session\",\"task\"]" &&
         toolProperties.getJSONObject("threadId").getString("type") == "string" && toolProperties.getJSONObject("cursor").getString("type") == "string" &&

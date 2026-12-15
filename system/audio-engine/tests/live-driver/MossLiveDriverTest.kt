@@ -18,9 +18,8 @@ private fun MossLiveDriver.drain() {
 private fun MossLiveDriver.sent(): List<JSONObject> = (get("socket") as WebSocket).messages.map(::JSONObject)
 /** Live events every test driver emitted, in order. */
 private val liveEvents = mutableListOf<LiveAudioEvent>()
-private fun readyDriver(video: String? = null, capture: StandbyVadEngine? = null,
-  allowLockedRead: () -> Boolean = { false }): MossLiveDriver {
-  val driver = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = video), capture,
+private fun readyDriver(video: String? = null, allowLockedRead: () -> Boolean = { false }): MossLiveDriver {
+  val driver = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = video),
     shareScreenByDefault = { true }, allowLockedRead = allowLockedRead)
   driver.set("sink", object : AudioDriver.Sink {
     override fun ready() {}; override fun text(text: String, final: Boolean) {}
@@ -33,16 +32,11 @@ private fun readyDriver(video: String? = null, capture: StandbyVadEngine? = null
   driver.drain()
   return driver
 }
-private fun MossLiveDriver.standbyCall(id: String, mode: String) {
-  invoke("conversation", MossWireProtocol.Event.InputTranscript("input-$id", "Please enter standby", true))
-  invoke("conversation", MossWireProtocol.Event.ToolCall(id, "taku_agent", """{"action":"standby","standbyMode":"$mode"}"""))
-  live(LiveAudioCommand.SetStandby(mode, id)); drain()
-}
 private fun List<JSONObject>.outputsFor(call: String) = filter { it.optString("action") == "conversation.item.create" && it.toString().contains(call) }
 private fun List<JSONObject>.responseCreates() = filter { it.optString("action") == "response.create" }
 
 /**
- * Host regression for MossLiveDriver's control flow (CON-373 review R1): standby receipts, video
+ * Host regression for MossLiveDriver's control flow (CON-373 review R1): tool receipts, video
  * restored on replacement connections, ping/pong pairing and the empty-id audio path. Android media,
  * sockets and audio hardware are fakes under fakes/; this does not exercise real capture or playback.
  */
@@ -113,194 +107,20 @@ fun main() {
   liveEvents.clear()
   println("PASS status/history provider payload with a lock at send time, with and without opt-in")
 
-  val handoff=StandbyVadEngine(Context(),"",{}, {})
-  val wake=readyDriver("none",handoff)
-  check(handoff.taken && wake.get("standbyVad")==null)
-  check((wake.get("socket") as WebSocket).binary.single().toList()==listOf<Byte>(0,1,2,3,4))
-  check(wake.get("videoSending")==false)
-  val expiredWake=StandbyVadEngine(Context(),"",{}, {}).apply{this.expired=true}
-  try { readyDriver("none",expiredWake);error("expired wake buffer must not open audio") }
-  catch(error: java.lang.reflect.InvocationTargetException){check((error.cause as? AudioFailure)?.code=="WAKE_CAPTURE_EXPIRED")}
-  val resumed=readyDriver("none")
-  resumed.invoke("enterHot","manual");resumed.invoke("enterCold","manual")
-  val coldCapture=resumed.get("standbyVad") as StandbyVadEngine
-  coldCapture.expired=true
-  try { resumed.invoke("wake","speech_wake",byteArrayOf(1,2));error("fixture must not use real credentials") }
-  catch(error: java.lang.reflect.InvocationTargetException) {
-    check(error.cause?.message=="No credentials or network are used by this harness")
-  }
-  resumed.set("socket",WebSocket())
-  resumed.invoke("ready")
-  check(resumed.get("connected")==true && resumed.get("standbyState")=="active")
-  check((resumed.get("socket") as WebSocket).binary.isEmpty())
-  resumed.invoke("enterHot","manual");resumed.invoke("enterCold","manual")
-  (resumed.get("standbyVad") as StandbyVadEngine).apply { this.expired=true;blocked="CALL" }
-  try { resumed.invoke("wake","speech_wake",byteArrayOf(1,2));error("fixture must not use real credentials") }
-  catch(error: java.lang.reflect.InvocationTargetException) {
-    check(error.cause?.message=="No credentials or network are used by this harness")
-  }
-  resumed.set("socket",WebSocket())
-  resumed.invoke("ready")
-  check(resumed.get("connected")==false && resumed.get("standbyState")=="cold_standby")
-  println("PASS cold standby: expired preroll does not end the existing conversation")
-  println("PASS wake handoff: drains local buffer once, sends audio first, fails on interrupted/expired capture")
 
-  // M1 hot: receipt first, exactly once, standby reached; confirmation and reply tails never wake it.
-  val hot = readyDriver()
-  check(hot.get("videoSending") == true)
-  hot.standbyCall("hot-call", "hot")
-  check(hot.get("standbyState") == "hot_standby") { "hot reached: ${hot.get("standbyState")}" }
-  check(hot.get("videoSending") == false)
-  check(hot.sent().outputsFor("hot-call").size == 1)
-  val creates = hot.sent().responseCreates().size
-  hot.invoke("conversation", MossWireProtocol.Event.ItemCreated("hot-call"))
-  hot.invoke("conversation", MossWireProtocol.Event.ResponseEnded("run-x", "", "completed"))
-  hot.invoke("conversation", MossWireProtocol.Event.AudioDone("run-x", ""))
-  hot.drain()
-  check(hot.get("standbyState") == "hot_standby" && hot.get("videoSending") == false) { "tails woke hot standby" }
-  check(hot.sent().responseCreates().size == creates) { "control receipt asked for a spoken reply" }
-  try { hot.live(LiveAudioCommand.ToolResult("hot-call", """{"state":"applied"}""")); error("second receipt accepted") }
-  catch(e: AudioFailure) { check(e.code == "SESSION_CHANGED" || e.code == "REQUEST_CONFLICT") }
-  // R2-M1: response.done repeats the standby call; a repeated call is not new activity.
-  hot.invoke("conversation", MossWireProtocol.Event.ToolCalls(listOf(MossWireProtocol.Event.ToolCall("hot-call", "taku_agent",
-    """{"action":"standby","standbyMode":"hot"}"""))))
-  hot.drain()
-  check(hot.get("standbyState") == "hot_standby" && hot.get("videoSending") == false) { "repeated response.done call woke hot standby" }
-  hot.invoke("conversation", MossWireProtocol.Event.SpeechStarted(true))
-  check(hot.get("standbyState") == "active") { "user speech wakes" }
-  println("PASS M1 hot: receipt sent once before hot standby; item.created/reply tails keep it; user speech wakes it")
-
-  // M1: a regular tool receipt while hot does not wake either.
-  val receipt = readyDriver()
-  receipt.invoke("conversation", MossWireProtocol.Event.InputTranscript("input-r", "status", true))
-  receipt.invoke("conversation", MossWireProtocol.Event.ToolCall("status-call", "taku_agent", """{"action":"status"}"""))
-  receipt.invoke("setStandby", "hot", null)
-  receipt.live(LiveAudioCommand.ToolResult("status-call", """{"state":"status"}""")); receipt.drain()
-  check(receipt.get("standbyState") == "hot_standby") { "tool receipt woke hot standby" }
-  println("PASS M1: GUI hot standby followed by an ordinary tool receipt stays in hot standby")
-
-  // M1 cold: receipt sent, hot at once, cold only after the provider confirms the receipt.
-  val cold = readyDriver()
-  cold.standbyCall("cold-call", "cold")
-  check(cold.get("standbyState") == "hot_standby" && cold.get("pendingColdCall") == "cold-call")
-  check(cold.sent().outputsFor("cold-call").size == 1)
-  val coldSocket = cold.get("socket") as WebSocket
-  cold.invoke("conversation", MossWireProtocol.Event.ItemCreated("cold-call"))
-  check(cold.get("standbyState") == "cold_standby") { "cold after confirmation: ${cold.get("standbyState")}" }
-  check(coldSocket.messages.map(::JSONObject).responseCreates().isEmpty())
-  println("PASS M1 cold: receipt confirmed before the connection closed; no spoken reply requested")
-
-  // R2-M1: a repeated call in response.done does not cancel a pending cold standby; a genuinely new call does wake.
-  val repeat = readyDriver()
-  repeat.standbyCall("repeat-call", "cold")
-  repeat.invoke("conversation", MossWireProtocol.Event.ToolCalls(listOf(MossWireProtocol.Event.ToolCall("repeat-call", "taku_agent",
-    """{"action":"standby","standbyMode":"cold"}"""))))
-  check(repeat.get("standbyState") == "hot_standby" && repeat.get("pendingColdCall") == "repeat-call") { "repeat cancelled pending cold" }
-  repeat.invoke("conversation", MossWireProtocol.Event.ItemCreated("repeat-call"))
-  check(repeat.get("standbyState") == "cold_standby")
-  val fresh = readyDriver()
-  fresh.invoke("setStandby", "hot", null)
-  fresh.invoke("conversation", MossWireProtocol.Event.InputTranscript("input-f", "what time is it", true))
-  check(fresh.get("standbyState") == "active")
-  fresh.invoke("setStandby", "hot", null)
-  fresh.invoke("conversation", MossWireProtocol.Event.ToolCalls(listOf(MossWireProtocol.Event.ToolCall("new-call", "taku_agent", """{"action":"status"}"""))))
-  check(fresh.get("standbyState") == "active") { "a new tool call should wake" }
-  println("PASS R2-M1: repeated response.done calls keep hot/pending cold; a new call still wakes")
-
-  // R2-m1: a newer hot request withdraws a cold standby still waiting for its receipt confirmation.
-  for(viaTool in listOf(false, true)) {
-    val withdraw = readyDriver()
-    withdraw.standbyCall("old-cold", "cold")
-    if(viaTool) withdraw.standbyCall("new-hot", "hot") else withdraw.invoke("setStandby", "hot", null)
-    check(withdraw.get("pendingColdCall") == null) { "hot did not withdraw pending cold" }
-    if(viaTool) check(withdraw.sent().outputsFor("new-hot").single().toString().contains("applied"))
-    withdraw.invoke("conversation", MossWireProtocol.Event.ItemCreated("old-cold"))
-    withdraw.invoke("applyPendingCold")
-    check(withdraw.get("standbyState") == "hot_standby") { "old cold receipt overrode newer hot: ${withdraw.get("standbyState")}" }
-  }
-  println("PASS R2-m1: a newer hot request (GUI or model) withdraws the pending cold; late ACK/deadline stay hot")
-
-  // M1 cold without confirmation: the deadline still completes it; user speech meanwhile cancels it.
-  val late = readyDriver()
-  late.standbyCall("late-call", "cold")
-  late.invoke("conversation", MossWireProtocol.Event.SpeechStarted(true))
-  check(late.get("standbyState") == "active" && late.get("pendingColdCall") == null) { "speech cancels pending cold" }
-  late.invoke("conversation", MossWireProtocol.Event.SpeechStarted(false))
-  val timed = readyDriver()
-  timed.standbyCall("timed-call", "cold")
-  timed.invoke("applyPendingCold")
-  check(timed.get("standbyState") == "cold_standby")
-  println("PASS M1 cold: user speech cancels a pending cold standby; the receipt deadline completes it otherwise")
-
-  // M1 cold unavailable: actual result reported, stays active.
-  ModelResources.ready = false
-  val novad = readyDriver()
-  novad.standbyCall("novad-call", "cold")
-  val out = novad.sent().outputsFor("novad-call").single()
-  check(novad.get("standbyState") == "active" && out.toString().contains("COLD_UNAVAILABLE")) { out.toString() }
-  ModelResources.ready = true
-  println("PASS M1: no VAD model => receipt failed/COLD_UNAVAILABLE, session stays active")
-
-  // R5-M1: an Agent request (no callId) that cannot apply is refused with a Standby event repeating the
-  // current state; only a request for the state already reached is unchanged (no event).
-  fun standbyEvents(driver: MossLiveDriver, mode: String): List<LiveAudioEvent.Standby> {
-    liveEvents.clear(); driver.invoke("setStandby", mode, null); driver.drain()
-    return liveEvents.filterIsInstance<LiveAudioEvent.Standby>()
-  }
-  val coldAgent = readyDriver("none")
-  coldAgent.invoke("enterHot", "manual"); coldAgent.invoke("enterCold", "manual")
-  standbyEvents(coldAgent, "hot").single().let { e ->
-    check(e.state == "cold_standby" && e.reason == "WAKE_REQUIRED" && e.wakeMode.isNotEmpty()) { "cold->hot: $e" }
-  }
-  check(coldAgent.get("standbyState") == "cold_standby") { "cold->hot must not leave cold standby" }
-  check(standbyEvents(coldAgent, "cold").isEmpty()) { "cold->cold is unchanged" }
-  val hotAgent = readyDriver("none")
-  check(standbyEvents(hotAgent, "hot").single().let { it.state == "hot_standby" && it.reason == "manual" })
-  check(standbyEvents(hotAgent, "hot").isEmpty()) { "hot->hot is unchanged" }
-  hotAgent.set("connected", false)
-  check(standbyEvents(hotAgent, "hot").isEmpty()) { "hot->hot while reconnecting is still the reached state" }
-  standbyEvents(hotAgent, "cold").single().let { e -> check(e.state == "hot_standby" && e.reason == "LIVE_CONNECTING") { "hot->cold reconnecting: $e" } }
-  check(hotAgent.get("standbyState") == "hot_standby")
-  val connecting = readyDriver("none")
-  connecting.set("connected", false)
-  for(mode in listOf("hot", "cold")) standbyEvents(connecting, mode).single().let { e ->
-    check(e.state == "active" && e.reason == "LIVE_CONNECTING") { "$mode while connecting: $e" }
-  }
-  check(connecting.get("standbyState") == "active")
-  ModelResources.ready = false
-  val novadAgent = readyDriver("none")
-  standbyEvents(novadAgent, "cold").single().let { e -> check(e.state == "active" && e.reason == "COLD_UNAVAILABLE") { "$e" } }
-  ModelResources.ready = true
-  // The cold->wake path is unchanged: wake from cold reports active/manual.
-  println("PASS R5-M1: Agent standby cold->hot WAKE_REQUIRED, hot/cold while connecting LIVE_CONNECTING, COLD_UNAVAILABLE as events; same-state requests unchanged")
-
-  // R6-M1: a wake from hot standby while the connection is retrying is reported at once (active/manual), and
-  // a screen share paused by hot standby stays pending until the new connection is ready, then resumes
-  // with that connection's codec. Locked: it stays paused. Without a share nothing starts.
+  // R6-M1: a screen share paused by a reconnect stays pending until the new connection is ready, then
+  // resumes with that connection's codec. Locked: it stays paused. Without a share nothing starts.
   fun reconnectAgain(driver: MossLiveDriver, codec: String?) {
     driver.set("socket", WebSocket()); driver.set("videoCodec", codec)
     driver.set("connectionGeneration", (driver.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
     driver.invoke("ready"); driver.drain()
   }
-  for(path in listOf("cold", "reconnecting", "dropped-after-off")) {
+  for(path in listOf("reconnecting", "dropped-after-off")) {
     val driver = readyDriver("screen")
-    if (path == "cold") {
-      driver.invoke("enterHot", "manual")
-      driver.invoke("enterCold", "manual")
-    }
     if (path == "reconnecting") driver.invoke("dropConnection")
     driver.live(LiveAudioCommand.SetVideo("none"))
     if (path == "dropped-after-off") driver.invoke("dropConnection")
     driver.invoke("step")
-    if (path == "cold") {
-      check(driver.get("standbyState") == "cold_standby" && driver.get("connected") == false)
-      try {
-        driver.invoke("wake", "speech_wake", byteArrayOf(1, 2))
-        error("fixture must not use real credentials")
-      } catch(error: java.lang.reflect.InvocationTargetException) {
-        check(error.cause?.message == "No credentials or network are used by this harness")
-      }
-    }
     reconnectAgain(driver, "h264")
     check(driver.get("videoSending") == false && driver.get("videoStarting") == false)
     driver.live(LiveAudioCommand.SetVideo("screen"))
@@ -309,48 +129,20 @@ fun main() {
     println("PASS P2 #5: off survives $path and a later explicit request can enable sharing again")
   }
   for(path in listOf("no-video", "video", "locked")) {
-    val hot = readyDriver(if(path == "no-video") "none" else "screen")
-    check(hot.get("videoSending") == (path != "no-video")) { "$path: initial share" }
-    hot.invoke("enterHot", "manual")
-    hot.invoke("dropConnection")
-    liveEvents.clear()
-    hot.live(LiveAudioCommand.SetStandby("wake", null)); hot.drain()
-    check(hot.get("standbyState") == "active") { "$path: wake while reconnecting stays hot" }
-    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>() == listOf(LiveAudioEvent.Standby(LiveStandbyPolicy.ACTIVE, "manual"))) {
-      "$path: wake while reconnecting not reported: ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}"
-    }
-    check(hot.get("videoSending") == false && hot.get("videoStarting") == false) { "$path: share started without a connection" }
-    check(hot.get("videoStandby") == (path != "no-video")) { "$path: pending share lost" }
+    val driver = readyDriver(if(path == "no-video") "none" else "screen")
+    check(driver.get("videoSending") == (path != "no-video")) { "$path: initial share" }
+    driver.invoke("dropConnection")
+    check(driver.get("videoSending") == false && driver.get("videoStarting") == false) { "$path: share runs without a connection" }
+    check(driver.get("videoReconnecting") == (path != "no-video")) { "$path: pending share lost" }
     if(path == "locked") android.app.KeyguardManager.locked = true
-    reconnectAgain(hot, "vp8")
+    reconnectAgain(driver, "vp8")
     android.app.KeyguardManager.locked = false
     when(path) {
-      "video" -> check(hot.get("videoSending") == true && hot.get("videoStandby") == false) { "share not resumed after ready" }
-      else -> check(hot.get("videoSending") == false) { "$path: share started" }
+      "video" -> check(driver.get("videoSending") == true && driver.get("videoReconnecting") == false) { "share not resumed after ready" }
+      else -> check(driver.get("videoSending") == false) { "$path: share started" }
     }
-    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.state == LiveStandbyPolicy.HOT }) { "$path: ready restated hot" }
-    println("PASS R6-M1 ($path): hot standby woken while reconnecting reports active/manual; share waits for ready")
+    println("PASS R6-M1 ($path): a share paused by a reconnect waits for ready")
   }
-
-  // R6-m1: a model standby control retires with the connection whose call it answers; an Agent request
-  // (no callId) still crosses the reconnect, and a current-connection model receipt still applies.
-  val stale = readyDriver("none")
-  stale.invoke("conversation", MossWireProtocol.Event.InputTranscript("input-old", "Wake up", true))
-  stale.invoke("conversation", MossWireProtocol.Event.ToolCall("old-wake", "taku_agent", """{"action":"standby","standbyMode":"wake"}"""))
-  stale.invoke("enterHot", "manual") // e.g. the hot timeout, before the call's control was handled
-  stale.live(LiveAudioCommand.SetStandby("wake", "old-wake")) // queued, then the connection drops
-  val staleSocket = stale.get("socket") as WebSocket
-  stale.invoke("dropConnection")
-  liveEvents.clear(); stale.drain()
-  check(stale.get("standbyState") == "hot_standby") { "a stale model control changed standby" }
-  check(liveEvents.none { it is LiveAudioEvent.Standby }) { "stale control emitted ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}" }
-  check(staleSocket.messages.map(::JSONObject).outputsFor("old-wake").isEmpty()) { "stale control answered on the retired socket" }
-  stale.live(LiveAudioCommand.SetStandby("wake", null)); stale.drain()
-  check(stale.get("standbyState") == "active") { "Agent wake across the reconnect lost" }
-  val current = readyDriver("none")
-  current.standbyCall("cur-hot", "hot")
-  check(current.get("standbyState") == "hot_standby" && current.sent().outputsFor("cur-hot").size == 1) { "current model receipt" }
-  println("PASS R6-m1: model standby control from a retired connection is dropped; Agent wake crosses it; current receipt applies")
 
   // R6-m2: a provider error message may quote the request; the failure that run() logs never carries it.
   val rejected = readyDriver("none")
@@ -362,53 +154,6 @@ fun main() {
     check(failure.message?.contains("SECRET-REQUEST-TEXT") == false) { "provider text in failure: ${failure.message}" }
   }
   println("PASS R6-m2: provider error text never enters the logged failure")
-
-  // R7-M1: a pause (mute) revokes session standby requests queued before it, and no standby transition
-  // runs in the window between the mute taking effect and the worker handling it. Resuming afterwards
-  // does not replay the revoked request; a request made after the resume applies normally.
-  val pausedCold = readyDriver("none")
-  pausedCold.invoke("enterHot", "manual")
-  pausedCold.live(LiveAudioCommand.SetStandby("cold", null)) // queued, then the user pauses
-  pausedCold.live(LiveAudioCommand.Mute(true))
-  liveEvents.clear(); pausedCold.drain()
-  check(pausedCold.get("standbyVad") == null) { "paused: a queued cold request started local listening" }
-  check(pausedCold.get("standbyState") == "active") { "paused: standby ${pausedCold.get("standbyState")}" }
-  check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.state == LiveStandbyPolicy.COLD }) { "paused: cold reported" }
-  val pausedWake = readyDriver("screen")
-  pausedWake.invoke("enterHot", "manual")
-  check(pausedWake.get("videoStandby") == true)
-  pausedWake.live(LiveAudioCommand.SetStandby("wake", null))
-  pausedWake.live(LiveAudioCommand.Mute(true))
-  liveEvents.clear(); pausedWake.drain()
-  check(pausedWake.get("videoSending") == false && pausedWake.get("videoStarting") == false) { "paused: a queued wake restarted the share" }
-  check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().none { it.reason == "manual" }) { "paused: queued wake applied" }
-  // The window itself: mute is set, MuteChanged not yet handled; a due deferred cold and a direct cold do nothing.
-  val window = readyDriver("none")
-  window.standbyCall("window-cold", "cold")
-  check(window.get("pendingColdCall") == "window-cold" && window.get("standbyState") == "hot_standby")
-  (window.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
-  window.invoke("applyPendingCold")
-  window.invoke("enterCold", "quiet")
-  window.invoke("wake", "manual", null)
-  check(window.get("standbyVad") == null && window.get("standbyState") == "hot_standby") { "window: standby moved while paused" }
-  (window.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(false)
-  // Queued before a pause, still in the queue after the resume: revoked, not replayed.
-  val resumed7 = readyDriver("none")
-  resumed7.live(LiveAudioCommand.SetStandby("hot", null))
-  resumed7.live(LiveAudioCommand.Mute(true)); resumed7.live(LiveAudioCommand.Mute(false))
-  // Only the queued request is handled: the harness has no credentials for the reconnect the resume opens.
-  @Suppress("UNCHECKED_CAST") val resumedQueue = resumed7.get("work") as ArrayBlockingQueue<Any>
-  resumedQueue.toList().forEach { if(it.javaClass.simpleName == "Command") resumed7.invoke("handle", it) }
-  resumedQueue.clear()
-  check(resumed7.get("standbyState") == "active") { "a request revoked by the pause ran after the resume" }
-  // A request after the resume (on the new connection) is a new decision and applies.
-  resumed7.set("connectionGeneration", (resumed7.get("generation") as java.util.concurrent.atomic.AtomicLong).get())
-  liveEvents.clear()
-  resumed7.live(LiveAudioCommand.SetStandby("hot", null)); resumed7.drain()
-  check(resumed7.get("standbyState") == "hot_standby" && liveEvents.filterIsInstance<LiveAudioEvent.Standby>().single().reason == "manual") {
-    "post-resume request: ${liveEvents.filterIsInstance<LiveAudioEvent.Standby>()}"
-  }
-  println("PASS R7-M1: a pause revokes queued standby requests and blocks deferred cold, cold entry and wake; post-resume requests apply")
 
   // R7-m1: provider error codes and types are remote text; logs carry only the local classification.
   android.util.Log.lines.clear()
@@ -459,19 +204,16 @@ fun main() {
   check(driver.get("lastRttMs") == null)
   println("PASS m2: delayed pong measured as 5100 ms; a pong without client_timestamp is not a measurement")
 
-  // Task completion commentary wakes hot_standby and instructs spoken delivery without dropping payload.
+  // Task completion commentary instructs spoken delivery without dropping payload.
   val announcer = readyDriver()
-  announcer.invoke("setStandby", "hot", null)
-  check(announcer.get("standbyState") == "hot_standby")
   announcer.live(LiveAudioCommand.Result("offer-1", "in-1", "Xiaohongshu is now open."))
   announcer.drain()
-  check(announcer.get("standbyState") == "active") { "task result did not wake hot standby" }
   val thinking = announcer.sent().lastOrNull { it.optString("action") == "session.thinking.append" }
   check(thinking != null && thinking.getString("content").contains("Xiaohongshu is now open.")) { "thinking=$thinking" }
   val commentary = announcer.sent().lastOrNull { it.optString("action") == "session.commentary.append" }
   check(commentary != null && commentary.getString("content").contains("4 to 8 words") &&
     commentary.getString("content").contains("Xiaohongshu is now open.")) { "commentary=$commentary" }
-  println("PASS taskResult: completion persists full result to thinking, wakes hot_standby, and prompts concise spoken outcome")
+  println("PASS taskResult: completion persists full result to thinking and prompts concise spoken outcome")
 
   // R9-M2/M3: a task result goes out as complete silent context plus a neutral short cue.
   for(body in listOf("Found three quiet cafes. None has failed its safety inspection.",
@@ -591,10 +333,10 @@ fun main() {
   val history = readyDriver()
   history.invoke("conversation", MossWireProtocol.Event.InputTranscript("h1", "我们上次聊了什么", true))
   history.invoke("conversation", MossWireProtocol.Event.ToolCall("history-call", "taku_agent",
-    """{"action":"history","scope":"session","threadId":"chat-1","cursor":"snap:2400","limit":20,"silent":true,"standbyMode":"x"}"""))
+    """{"action":"history","scope":"session","threadId":"chat-1","cursor":"snap:2400","limit":20,"silent":true}"""))
   val historyTool = liveEvents.filterIsInstance<LiveAudioEvent.Tool>().single()
   check(historyTool.action == "history" && JSONObject(historyTool.args).let { it.getString("scope") == "session" && it.getString("threadId") == "chat-1" &&
-    it.getString("cursor") == "snap:2400" && it.getInt("limit") == 20 && !it.has("silent") && !it.has("standbyMode") }) { "history args: $historyTool" }
+    it.getString("cursor") == "snap:2400" && it.getInt("limit") == 20 && !it.has("silent") }) { "history args: $historyTool" }
   liveEvents.clear()
   val badScope = readyDriver()
   badScope.invoke("conversation", MossWireProtocol.Event.InputTranscript("h2", "history", true))
@@ -618,11 +360,9 @@ fun main() {
   }
   println("PASS CON509-M1: long silent context goes out as ordered appends within the wire limit, nothing dropped")
   // CON-518: taku_agent_submit is an async_effect tool. It reaches Live Talk as a submit marked async,
-  // gets no immediate output, lets Live go hot but holds off cold standby while the provider still
-  // waits, and its late result goes out as function_call_output + response.create (spoken in full).
+  // gets no immediate output, and its late result goes out as function_call_output + response.create
+  // (spoken in full).
   liveEvents.clear()
-  val standby = LiveStandbyPolicy.current
-  val quietMs = (standby.hotTimeoutSec + standby.coldTimeoutSec) * 1000L
   val async = readyDriver()
   async.invoke("conversation", MossWireProtocol.Event.InputTranscript("a1", "帮我找附近的咖啡店", true))
   async.invoke("conversation", MossWireProtocol.Event.ToolCall("async-1", "taku_agent_submit",
@@ -631,56 +371,20 @@ fun main() {
   check(asyncTool.action == "submit" && asyncTool.text == "Find three quiet coffee shops nearby" &&
     JSONObject(asyncTool.args).let { it.getBoolean("async") && it.getBoolean("attachScreen") && !it.has("silent") }) { "async submit: $asyncTool" }
   check(async.sent().outputsFor("async-1").isEmpty()) { "an async call got an immediate output" }
-  SystemClock.now += quietMs + 1_000
-  async.invoke("checkStandby", SystemClock.now)
-  check(async.get("standbyState") == "hot_standby") { "async call must allow hot but hold cold: ${async.get("standbyState")}" }
+  check(JSONObject(asyncTool.args).let { it.getString("asyncTask") == "tt-1" && it.getInt("revision") == 1 }) { "provider task not forwarded: ${asyncTool.args}" }
+  SystemClock.now += 75_000
+  async.invoke("expireAsyncCalls", SystemClock.now)
+  check(liveEvents.none { it is LiveAudioEvent.ToolCancelled }) { "the call is still awaited within the provider's wait" }
   async.live(LiveAudioCommand.ToolResult("async-1", """{"state":"completed","message":"Found three quiet coffee shops: A, B and C."}""")); async.drain()
   check(async.sent().outputsFor("async-1").single().getJSONObject("item").getString("output").contains("A, B and C")) { "late result not sent" }
   async.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-1")); async.drain()
   check(async.sent().responseCreates().last().getJSONObject("response").getJSONArray("call_ids").getString(0) == "async-1") { "no response.create for the result" }
   check(liveEvents.filterIsInstance<LiveAudioEvent.ToolDelivered>().map { it.callId } == listOf("async-1"))
-  SystemClock.now += quietMs + 1_000
-  async.invoke("checkStandby", SystemClock.now)
-  check(async.get("standbyState") == "cold_standby") { "answered async call still holds cold: ${async.get("standbyState")}" }
-  println("PASS CON-518 async submit: forwarded as async submit, no immediate output, hot not cold while waiting, late result spoken via response.create")
-
-  // CON518-M1: a long task (past the 75 s cold threshold) finishing in hot standby. Standby ticks right
-  // after the result is queued and right after the provider confirms it must not close the connection
-  // before the reply's audio starts; only that audio (or a bounded wait) lets cold standby follow.
-  check(JSONObject(asyncTool.args).let { it.getString("asyncTask") == "tt-1" && it.getInt("revision") == 1 }) { "provider task not forwarded: ${asyncTool.args}" }
-  liveEvents.clear()
-  val long = readyDriver()
-  long.invoke("conversation", MossWireProtocol.Event.InputTranscript("l90", "订一张桌子", true))
-  long.invoke("conversation", MossWireProtocol.Event.ToolCall("async-90", "taku_agent_submit", """{"text":"Book a table"}""", "async_effect", "tt-90", 1))
-  SystemClock.now += 90_000
-  long.invoke("checkStandby", SystemClock.now)
-  check(long.get("standbyState") == "hot_standby")
-  val longSocket = long.get("socket") as WebSocket
-  long.live(LiveAudioCommand.ToolResult("async-90", """{"state":"completed","message":"Booked for 7 pm."}"""))
-  long.invoke("checkStandby", SystemClock.now)   // tick between the IPC and the worker sending it
-  check(long.get("standbyState") != "cold_standby" && long.get("socket") === longSocket) { "result queued: connection closed" }
-  long.drain()
-  long.invoke("checkStandby", SystemClock.now)
-  check(long.get("standbyState") == "active") { "an async task result must wake hot standby: ${long.get("standbyState")}" }
-  long.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-90")); long.drain()
-  for(step in 0 until 4) { SystemClock.now += 3_000; long.invoke("checkStandby", SystemClock.now) }
-  check(long.get("standbyState") != "cold_standby" && long.get("socket") === longSocket) { "confirmed result: closed before its reply started" }
-  long.invoke("conversation", MossWireProtocol.Event.AudioStarted("run-90", "turn-90"))
-  check(long.get("standbyState") == "active" && (long.get("asyncReplyUntil") as Long) == 0L)
-  println("PASS CON518-M1: ticks after the result is queued and after it is confirmed keep the connection until the reply starts")
-  // Bounded: a reply that never starts stops holding after 15 s, then ordinary standby applies.
-  val silentReply = readyDriver()
-  silentReply.invoke("conversation", MossWireProtocol.Event.InputTranscript("l91", "book", true))
-  silentReply.invoke("conversation", MossWireProtocol.Event.ToolCall("async-91", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-91", 1))
-  silentReply.live(LiveAudioCommand.ToolResult("async-91", """{"state":"completed","message":"Booked."}""")); silentReply.drain()
-  silentReply.invoke("conversation", MossWireProtocol.Event.ItemCreated("async-91")); silentReply.drain()
-  SystemClock.now += quietMs + 1_000
-  silentReply.invoke("checkStandby", SystemClock.now)
-  check(silentReply.get("standbyState") == "cold_standby") { "the reply hold must be bounded: ${silentReply.get("standbyState")}" }
-  println("PASS CON518-M1: the hold for a confirmed result is bounded when no reply audio ever starts")
+  @Suppress("UNCHECKED_CAST") check((async.get("calls") as Map<String, Any>).isEmpty()) { "a confirmed call is forgotten" }
+  println("PASS CON-518 async submit: forwarded as async submit, no immediate output, late result spoken via response.create")
 
   // CON518-R2-M1: a result sent but never confirmed (no conversation.item.created) is dropped after a
-  // bounded wait, so it stops holding cold standby; a provider cancel also clears a sent call, and a
+  // bounded wait (Live Talk reports it as an ordinary update); a provider cancel also clears a sent call, and a
   // late confirmation of a dropped call is not reported as delivered.
   liveEvents.clear()
   val noAck = readyDriver()
@@ -688,15 +392,12 @@ fun main() {
   noAck.invoke("conversation", MossWireProtocol.Event.ToolCall("no-ack", "taku_agent_submit", """{"text":"Book"}""", "async_effect", "tt-n", 1))
   noAck.live(LiveAudioCommand.ToolResult("no-ack", """{"state":"completed","message":"Booked."}""")); noAck.drain()
   SystemClock.now += 11_000
-  noAck.invoke("checkStandby", SystemClock.now)
+  noAck.invoke("expireAsyncCalls", SystemClock.now)
   check(liveEvents.none { it is LiveAudioEvent.ToolCancelled }) { "dropped before the confirmation wait ran out" }
   SystemClock.now += 2_000
-  noAck.invoke("checkStandby", SystemClock.now)
+  noAck.invoke("expireAsyncCalls", SystemClock.now)
   check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("no-ack", "unconfirmed"))
   @Suppress("UNCHECKED_CAST") check((noAck.get("calls") as Map<String, Any>).isEmpty())
-  SystemClock.now += quietMs + 1_000
-  noAck.invoke("checkStandby", SystemClock.now)
-  check(noAck.get("standbyState") == "cold_standby") { "an unconfirmed result still holds cold: ${noAck.get("standbyState")}" }
   liveEvents.clear()
   val sentCancel = readyDriver()
   sentCancel.invoke("conversation", MossWireProtocol.Event.InputTranscript("n2", "book", true))
@@ -706,7 +407,7 @@ fun main() {
   check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single().callId == "sent-cancel")
   sentCancel.invoke("conversation", MossWireProtocol.Event.ItemCreated("sent-cancel")); sentCancel.drain()
   check(liveEvents.none { it is LiveAudioEvent.ToolDelivered }) { "a late confirmation of a dropped call was reported delivered" }
-  println("PASS CON518-R2-M1: an unconfirmed async result is dropped after 12 s (cold may follow); a provider cancel clears a sent call; a late ACK is not delivered")
+  println("PASS CON518-R2-M1: an unconfirmed async result is dropped after 12 s; a provider cancel clears a sent call; a late ACK is not delivered")
 
   // A synchronous taku_agent action=submit from a model that keeps using it still works the old way.
   liveEvents.clear()
@@ -741,19 +442,19 @@ fun main() {
   check(android.util.Log.lines.none { "SECRET" in it }) { "remote cancel text logged: ${android.util.Log.lines.filter { "SECRET" in it }}" }
   println("PASS R10-m4: a provider cancel reason is logged and forwarded only as its local class (other), never as remote text")
 
-  // Without a provider cancel, the call expires after 120 s on its own and cold standby may follow.
+  // Without a provider cancel, the call expires after 120 s on its own.
   liveEvents.clear()
   val expired = readyDriver()
   expired.invoke("conversation", MossWireProtocol.Event.InputTranscript("e1", "book a table", true))
   expired.invoke("conversation", MossWireProtocol.Event.ToolCall("async-3", "taku_agent_submit", """{"text":"Book a table"}""", "async_effect", "tt-3", 1))
-  SystemClock.now += quietMs + 1_000
-  expired.invoke("checkStandby", SystemClock.now)
-  check(expired.get("standbyState") == "hot_standby" && liveEvents.none { it is LiveAudioEvent.ToolCancelled })
+  SystemClock.now += 75_000
+  expired.invoke("expireAsyncCalls", SystemClock.now)
+  check(liveEvents.none { it is LiveAudioEvent.ToolCancelled })
   SystemClock.now += MossWireProtocol.ASYNC_TOOL_MS
-  expired.invoke("checkStandby", SystemClock.now)
+  expired.invoke("expireAsyncCalls", SystemClock.now)
   check(liveEvents.filterIsInstance<LiveAudioEvent.ToolCancelled>().single() == LiveAudioEvent.ToolCancelled("async-3", "timed out"))
-  check(expired.get("standbyState") == "cold_standby") { "expired async call still holds cold: ${expired.get("standbyState")}" }
-  println("PASS CON-518 expiry: an async call stops holding cold standby once the provider's 120 s wait is over")
+  @Suppress("UNCHECKED_CAST") check((expired.get("calls") as Map<String, Any>).isEmpty())
+  println("PASS CON-518 expiry: an async call is dropped once the provider's 120 s wait is over")
 
   // Barge-in: a reply stopped by barge-in stays stopped. Late audio contexts, PCM, audio starts and
   // transcripts for it (with or without a turn id) never recreate the turn or queue it for playback again.
@@ -814,25 +515,17 @@ fun main() {
     println("PASS late final transcript (turn id ${if(turnId.isEmpty()) "omitted" else "present"}): final transcript after playback keeps one turn, history once")
   }
 
-  // Starting screen share: hot standby, cold standby or a reconnect while the screen share is still starting
-  // withdraw it; the late `started` never activates sharing.
-  for(path in listOf("hot", "cold", "reconnect")) {
+  // Starting screen share: a reconnect while the screen share is still starting withdraws it; the late
+  // `started` never activates sharing.
+  run {
     val share = readyDriver("none")
     share.invoke("setVideo", "screen") // the fake reports started into the work queue
-    when(path) {
-      "hot" -> share.invoke("enterHot", "manual")
-      "cold" -> { share.invoke("enterHot", "manual"); share.invoke("enterCold", "manual") }
-      else -> share.invoke("dropConnection")
-    }
+    share.invoke("dropConnection")
     val before = (share.get("socket") as WebSocket?)?.messages?.size ?: 0
     share.drain()
-    check(share.get("videoSending") == false && share.get("videoStandby") == true) { "$path: late started activated sharing" }
-    check(((share.get("socket") as WebSocket?)?.messages?.size ?: 0) == before) { "$path: videoState sent after withdrawal" }
-    if(path == "hot") {
-      share.invoke("enterActive", "activity"); share.drain()
-      check(share.get("videoSending") == true && share.get("videoStandby") == false) { "share resumes when active again" }
-    }
-    println("PASS starting share ($path): a screen share still starting is withdrawn and its late start ignored")
+    check(share.get("videoSending") == false && share.get("videoReconnecting") == true) { "late started activated sharing" }
+    check(((share.get("socket") as WebSocket?)?.messages?.size ?: 0) == before) { "videoState sent after withdrawal" }
+    println("PASS starting share (reconnect): a screen share still starting is withdrawn and its late start ignored")
   }
 
   // R11-m1: every capture callback is bound to the capture instance it came from. On the same connection
@@ -898,50 +591,5 @@ fun main() {
     println("PASS R11-m2: playback stop/interrupt reasons, response status, tool execution mode and unknown actions are logged only as local classes")
   }
 
-  // R12-m1: a cold-standby listener's wake and paused notifications count only while it is the current
-  // listener. A listener stopped by a wake and replaced by a new cold standby may still have them queued.
-  run {
-    fun MossLiveDriver.drainExpectingConnect() {
-      try { drain(); error("wake must reconnect") }
-      catch(error: java.lang.reflect.InvocationTargetException) { check(error.cause?.message == "No credentials or network are used by this harness") { "${error.cause}" } }
-    }
-    val owner = readyDriver("none")
-    owner.invoke("enterHot", "manual"); owner.invoke("enterCold", "manual")
-    val first = owner.get("standbyVad") as StandbyVadEngine
-    // Typed text is not a listener's wake: it still wakes cold standby and stops the listener.
-    try { owner.live(LiveAudioCommand.Text("hello")); error("cold text must report LIVE_CONNECTING") }
-    catch(error: AudioFailure) { check(error.code == "LIVE_CONNECTING") }
-    owner.drainExpectingConnect()
-    check(first.stopped && owner.get("standbyVad") == null && owner.get("standbyState") == "active") { "task_event wake" }
-    owner.set("socket", WebSocket()); owner.invoke("ready")
-    owner.invoke("enterHot", "manual"); owner.invoke("enterCold", "manual")
-    val second = owner.get("standbyVad") as StandbyVadEngine
-    check(second !== first)
-    liveEvents.clear(); android.util.Log.lines.clear()
-    // Late notifications of the stopped listener: a failure would otherwise force hot standby, speech a reconnect.
-    first.onPaused("ERROR"); first.onPaused("CALL"); first.onWake(byteArrayOf(9, 9))
-    owner.drain()
-    check(owner.get("standbyState") == "cold_standby" && owner.get("coldUnavailable") == false && owner.get("standbyVad") === second && !second.stopped) {
-      "stale listener changed the session: ${owner.get("standbyState")} unavailable=${owner.get("coldUnavailable")}"
-    }
-    check(liveEvents.isEmpty()) { "stale listener reported: $liveEvents" }
-    check(android.util.Log.lines.count { "dropped=stale_listener" in it } == 3) { "${android.util.Log.lines}" }
-    // The current listener still drives cold standby: a yield is reported, its speech wakes with the preroll.
-    second.onPaused("CALL"); owner.drain()
-    check(liveEvents.filterIsInstance<LiveAudioEvent.Standby>().single().let { it.state == "cold_standby" && it.reason == "call" }) { "$liveEvents" }
-    second.onWake(byteArrayOf(7, 7)); owner.drainExpectingConnect()
-    check(owner.get("standbyState") == "active" && owner.get("standbyVad") === second) { "current listener did not wake" }
-    // Its failure, in a second cold standby, still returns to hot standby for the rest of the lease.
-    owner.set("socket", WebSocket()); owner.invoke("ready")
-    owner.invoke("enterHot", "manual"); owner.invoke("enterCold", "manual")
-    val third = owner.get("standbyVad") as StandbyVadEngine
-    second.onPaused("ERROR"); owner.drain()
-    check(owner.get("standbyState") == "cold_standby" && owner.get("coldUnavailable") == false) { "consumed listener's failure applied" }
-    third.onPaused("ERROR")
-    try { owner.drain() } catch(error: java.lang.reflect.InvocationTargetException) { check(error.cause?.message == "No credentials or network are used by this harness") }
-    check(owner.get("coldUnavailable") == true && owner.get("standbyState") == "active" && third.stopped) { "current listener failure ignored" }
-    println("PASS R12-m1: stopped or replaced cold listeners' late wake/paused notifications change nothing; typed text and the current listener still wake, yield and fail as before")
-  }
-
-  println("PASS MossLiveDriverTest: standby receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
+  println("PASS MossLiveDriverTest: tool receipts, video restore on reconnect, pong pairing, empty-id audio, task completion commentary")
 }
