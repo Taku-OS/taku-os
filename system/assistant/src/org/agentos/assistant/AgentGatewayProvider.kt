@@ -136,6 +136,7 @@ class AgentGatewayProvider : ContentProvider() {
         val callerUid = Binder.getCallingUid()
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
+            method.startsWith("runtime/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
@@ -166,6 +167,7 @@ class AgentGatewayProvider : ContentProvider() {
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
+                method.startsWith("runtime/") -> RuntimeUiBridge.execute(method, request, extras)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)

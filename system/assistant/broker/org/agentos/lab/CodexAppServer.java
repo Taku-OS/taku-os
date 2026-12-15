@@ -762,12 +762,16 @@ public final class CodexAppServer implements AutoCloseable {
             } else if (method.startsWith("account/")) {
                 result = accountControl(server, method, params);
             } else if ("thread/start".equals(method)) {
-                AgentSkills.refresh(server, false);
-                JSONObject seed = HarnessContext.seed();
-                result = server.call(method, options(seed.getString("text")).put("dynamicTools", NativeBridge.toolDefinitions()));
-                HarnessContext.started(result.getJSONObject("thread").getString("id"), seed);
-                AgentViews.save(result.getJSONObject("thread"));
-                server.freshThreads.put(result.getJSONObject("thread").getString("id"), result);
+                if (!RuntimeManager.isActiveCodex()) {
+                    result = RuntimeManager.createAcpThread();
+                } else {
+                    AgentSkills.refresh(server, false);
+                    JSONObject seed = HarnessContext.seed();
+                    result = server.call(method, options(seed.getString("text")).put("dynamicTools", NativeBridge.toolDefinitions()));
+                    HarnessContext.started(result.getJSONObject("thread").getString("id"), seed);
+                    AgentViews.save(result.getJSONObject("thread"));
+                    server.freshThreads.put(result.getJSONObject("thread").getString("id"), result);
+                }
             } else if ("thread/list".equals(method)) {
                 result =
                         server.call(
@@ -808,7 +812,11 @@ public final class CodexAppServer implements AutoCloseable {
                 String id = params.getString("threadId");
                 if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
                 boolean fresh = server.freshThreads.containsKey(id);
-                if (fresh) {
+                if (!RuntimeManager.isCodexThread(id)) {
+                    JSONObject projected = AgentViews.snapshot(id);
+                    if (projected == null) throw new IOException("THREAD_UNAVAILABLE");
+                    result = new JSONObject().put("thread", projected);
+                } else if (fresh) {
                     result = new JSONObject(server.freshThreads.get(id).toString());
                     JSONObject projected = AgentViews.snapshot(id);
                     if (projected != null) result.put("thread", projected);

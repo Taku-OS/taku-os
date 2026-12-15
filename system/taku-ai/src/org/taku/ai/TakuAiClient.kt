@@ -140,6 +140,54 @@ internal data class AppPermissionsSnapshot(
     val scopes: List<String>,
 )
 
+internal data class RuntimeAccountStatus(
+    val id: String,
+    val provider: String,
+    val connectionMode: String,
+    val authMode: String,
+    val authKind: String,
+    val configured: Boolean,
+    val magpieModel: String,
+    val keyMasked: String,
+    val baseUrl: String,
+    val supportsSubscription: Boolean,
+    val subscriptionLabel: String,
+    val subscriptionConnected: Boolean,
+    val subscriptionPhase: String,
+    val subscriptionPlan: String,
+    val subscriptionCode: String,
+    val subscriptionUrl: String,
+)
+
+internal data class AgentRuntimeInfo(
+    val id: String,
+    val name: String,
+    val transport: String,
+    val command: String,
+    val endpoint: String,
+    val useMagpie: Boolean,
+    val builtIn: Boolean,
+    val installed: Boolean,
+    val running: Boolean,
+    val ready: Boolean,
+    val version: String,
+    val hasToken: Boolean,
+    val capabilities: List<String>,
+    val account: RuntimeAccountStatus,
+)
+
+internal data class AgentRuntimesSnapshot(
+    val active: String,
+    val runtimes: List<AgentRuntimeInfo>,
+)
+
+internal data class RuntimeTestInfo(
+    val ok: Boolean,
+    val version: String,
+    val latencyMs: Long,
+    val message: String,
+)
+
 internal class GatewayException(val code: String) : IOException(code)
 
 internal class TakuAiClient(private val context: Context) {
@@ -364,6 +412,81 @@ internal class TakuAiClient(private val context: Context) {
     fun resetAppPermission(packageName: String): AppPermissionsSnapshot =
         parseAppPermissions(callRaw("resetAppPermission", JSONObject().put("packageName", packageName)))
 
+    fun listRuntimes(): AgentRuntimesSnapshot = parseRuntimes(callRaw("runtime/list"))
+
+    fun selectRuntime(id: String): AgentRuntimesSnapshot =
+        parseRuntimes(callRaw("runtime/select", JSONObject().put("id", id)))
+
+    fun configureRuntime(
+        id: String,
+        name: String,
+        transport: String,
+        command: String,
+        endpoint: String,
+        useMagpie: Boolean,
+        tlsPin: String,
+        token: String?,
+    ): AgentRuntimeInfo {
+        val params = JSONObject()
+            .put("id", id)
+            .put("name", name)
+            .put("transport", transport)
+            .put("command", command)
+            .put("endpoint", endpoint)
+            .put("useMagpie", useMagpie)
+            .put("tlsPin", tlsPin)
+        val res = if (!token.isNullOrEmpty()) callWithCredential("runtime/configure", params, token)
+        else callRaw("runtime/configure", params)
+        return parseRuntime(res)
+    }
+
+    fun testRuntime(id: String): RuntimeTestInfo {
+        val j = callRaw("runtime/test", JSONObject().put("id", id))
+        return RuntimeTestInfo(
+            ok = j.optBoolean("ok"),
+            version = j.optString("version"),
+            latencyMs = j.optLong("latencyMs"),
+            message = j.optString("message"),
+        )
+    }
+
+    fun removeRuntime(id: String): AgentRuntimesSnapshot =
+        parseRuntimes(callRaw("runtime/remove", JSONObject().put("id", id)))
+
+    fun saveRuntimeConnection(
+        id: String,
+        connectionMode: String,
+        authKind: String = "",
+        magpieModel: String = "",
+        baseUrl: String = "",
+        apiKey: String? = null,
+    ): RuntimeAccountStatus {
+        val params = JSONObject()
+            .put("id", id)
+            .put("connectionMode", connectionMode)
+            .put("authKind", authKind)
+            .put("magpieModel", magpieModel)
+            .put("baseUrl", baseUrl)
+        val res = if (!apiKey.isNullOrEmpty()) callWithCredential("runtime/account/save", params, apiKey)
+        else callRaw("runtime/account/save", params)
+        return parseRuntimeAccount(res, id)
+    }
+
+    fun loginRuntimeSubscription(id: String, methodId: String = ""): RuntimeAccountStatus {
+        val params = JSONObject().put("id", id)
+        if (methodId.isNotEmpty()) params.put("methodId", methodId)
+        return parseRuntimeAccount(callRaw("runtime/account/login", params), id)
+    }
+
+    fun cancelRuntimeSubscription(id: String): RuntimeAccountStatus =
+        parseRuntimeAccount(callRaw("runtime/account/cancel", JSONObject().put("id", id)), id)
+
+    fun submitRuntimeAuthCode(id: String, code: String): RuntimeAccountStatus =
+        parseRuntimeAccount(callWithCredential("runtime/account/auth", JSONObject().put("id", id), code), id)
+
+    fun clearRuntimeAccount(id: String): RuntimeAccountStatus =
+        parseRuntimeAccount(callRaw("runtime/account/clear", JSONObject().put("id", id)), id)
+
     private fun parseSystemAi(j: JSONObject): SystemAiState {
         val bindingsObj = j.optJSONObject("bindings")
         val bindings = LinkedHashMap<String, String>()
@@ -551,6 +674,78 @@ internal class TakuAiClient(private val context: Context) {
             }
         }
         return AppPermissionsSnapshot(mode, allowRoot, apps, scopes)
+    }
+
+    private fun parseRuntimes(j: JSONObject): AgentRuntimesSnapshot {
+        val arr = j.optJSONArray("runtimes")
+        val list = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(parseRuntime(o))
+                }
+            }
+        }
+        return AgentRuntimesSnapshot(j.optString("active", "codex"), list)
+    }
+
+    private fun parseRuntime(o: JSONObject): AgentRuntimeInfo {
+        val capsObj = o.optJSONObject("capabilities") ?: JSONObject()
+        val caps = buildList {
+            if (capsObj.optBoolean("mcpTools")) add("MCP")
+            if (capsObj.optBoolean("streamingText")) add("Stream")
+            if (capsObj.optBoolean("steerInFlight")) add("Steer")
+            if (capsObj.optBoolean("compaction")) add("Compact")
+            if (capsObj.optBoolean("subagents")) add("Subagents")
+        }
+        return AgentRuntimeInfo(
+            id = o.optString("id"),
+            name = o.optString("name", o.optString("id")),
+            transport = o.optString("transport"),
+            command = o.optString("command"),
+            endpoint = o.optString("endpoint"),
+            useMagpie = o.optBoolean("useMagpie"),
+            builtIn = o.optBoolean("builtIn"),
+            installed = o.optBoolean("installed"),
+            running = o.optBoolean("running"),
+            ready = o.optBoolean("ready"),
+            version = o.optString("version"),
+            hasToken = o.optBoolean("hasToken"),
+            capabilities = caps,
+            account = parseRuntimeAccount(o.optJSONObject("account") ?: JSONObject(), o.optString("id")),
+        )
+    }
+
+    private fun parseRuntimeAccount(j: JSONObject, fallbackId: String): RuntimeAccountStatus {
+        val sub = j.optJSONObject("subscription") ?: JSONObject()
+        val authMode = j.optString("authMode", "none")
+        val connMode = j.optString("connectionMode", if (authMode == "magpie") "magpie" else "direct")
+        val authKind = j.optString(
+            "authKind",
+            when (authMode) {
+                "api_key" -> "api_key"
+                "subscription", "acp_oauth" -> "subscription"
+                else -> "none"
+            },
+        )
+        return RuntimeAccountStatus(
+            id = j.optString("id", fallbackId),
+            provider = j.optString("provider"),
+            connectionMode = connMode,
+            authMode = authMode,
+            authKind = authKind,
+            configured = j.optBoolean("configured"),
+            magpieModel = j.optString("magpieModel"),
+            keyMasked = j.optString("keyMasked"),
+            baseUrl = j.optString("baseUrl"),
+            supportsSubscription = j.optBoolean("supportsSubscription", sub.optBoolean("supported", false)),
+            subscriptionLabel = j.optString("subscriptionLabel"),
+            subscriptionConnected = sub.optBoolean("connected", false),
+            subscriptionPhase = sub.optString("phase", "idle"),
+            subscriptionPlan = sub.optString("plan"),
+            subscriptionCode = sub.optString("code"),
+            subscriptionUrl = sub.optString("url"),
+        )
     }
 
     companion object {

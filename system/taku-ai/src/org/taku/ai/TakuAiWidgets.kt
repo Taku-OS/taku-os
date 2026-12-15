@@ -250,7 +250,43 @@ internal object TakuAiLabels {
         "memory" -> "Memory"
         "agent-ui" -> "Agent UI cards"
         "org.agentos.audio" -> "Voice translation"
+        "org.agentos.notebook" -> "Notebook"
+        "org.taku.surf", "org.agentos.surf" -> "Taku Surf"
+        "org.agentos.vault" -> "Taku Vault"
         else -> consumer
+    }
+
+    fun formatLimitMetrics(metrics: List<LimitMetric>): List<Pair<String, String>> {
+        val byKey = LinkedHashMap<String, String>()
+        for (m in metrics) {
+            if (m.key.isNotEmpty() && m.value.isNotEmpty()) byKey[m.key] = m.value
+        }
+        val out = ArrayList<Pair<String, String>>()
+        byKey["rateLimits.planType"]?.let { plan ->
+            out.add("Plan" to plan.replaceFirstChar { it.uppercaseChar() })
+        }
+        byKey["rateLimits.primary.usedPercent"]?.let { used ->
+            out.add("Current window" to used)
+        }
+        byKey["rateLimits.primary.resetsAt"]?.let { resets ->
+            out.add("Resets" to resets)
+        }
+        byKey["rateLimits.secondary.usedPercent"]?.let { used ->
+            out.add("Secondary window" to used)
+        }
+        byKey["rateLimits.credits.balance"]?.takeIf { it != "0" }?.let { bal ->
+            out.add("Extra credits" to bal)
+        }
+        if (out.isEmpty()) {
+            // Fallback for non-Codex metrics: show at most 6 clean entries without raw dotted prefixes.
+            metrics.filter { !it.key.startsWith("rateLimitsByLimitId.") }.take(6).forEach { m ->
+                val clean = (m.label.ifEmpty { m.key }).substringAfterLast('.')
+                    .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+                    .replaceFirstChar { it.uppercaseChar() }
+                out.add(clean to m.value)
+            }
+        }
+        return out
     }
 
     fun friendlyError(code: String): String = when (code) {
@@ -269,6 +305,10 @@ internal object TakuAiLabels {
         "BROWSER_UNAVAILABLE" -> "No browser available to complete sign-in."
         "MAGPIE_MANAGEMENT_UNAVAILABLE" -> "Magpie console is currently unavailable."
         "INVALID_PERMISSION_MODE" -> "Unsupported permission mode. Choose Deny, Manual, Auto, or YOLO."
+        "RUNTIME_NOT_FOUND" -> "That agent runtime profile was not found."
+        "RUNTIME_NOT_INSTALLED" -> "Runtime binary or bridge endpoint is not installed/configured yet."
+        "INVALID_RUNTIME_CONFIG" -> "Invalid runtime settings. Use loopback (127.0.0.1:port) or tls:// with SPKI pin."
+        "UNSUPPORTED_RUNTIME_CAPABILITY" -> "The active runtime does not support that capability."
         else -> code
     }
 }

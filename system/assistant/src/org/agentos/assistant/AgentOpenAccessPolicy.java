@@ -22,7 +22,8 @@ public final class AgentOpenAccessPolicy {
             "taku_relay/status", "taku_relay/regions", "taku_relay/quota", "taku_relay/machines", "taku_relay/client-keys",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
-            "skills/community/check-update", "skills/credentials/status");
+            "skills/community/check-update", "skills/credentials/status",
+            "runtime/list", "runtime/read", "runtime/account/read");
 
     // A frame shows everything inspectUi reads and more, including fields the Vault masks.
     private static final Set<String> TRUSTED_WORKSPACES = Set.of(
@@ -42,7 +43,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("taku_service/")
                 || method.startsWith("shortcuts/") || method.startsWith("recordings/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
-                || method.startsWith("events/");
+                || method.startsWith("events/")
+                || method.startsWith("runtime/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }

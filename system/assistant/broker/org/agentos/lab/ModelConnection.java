@@ -80,6 +80,7 @@ final class ModelConnection {
     }
 
     static boolean busy() {
+        if (RuntimeManager.isBusy()) return true;
         if (CodexAppServer.currentRequest != null || !NativeBridge.calls.isEmpty()) return true;
         try (CleanupWork.Held bridgeHeld = NativeBridge.lock()) {
             for (JSONObject state : NativeBridge.state.values())

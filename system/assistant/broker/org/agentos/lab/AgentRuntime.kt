@@ -1,0 +1,168 @@
+package org.agentos.lab
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Capability flags advertised by an agent runtime (Codex or ACP). */
+internal data class RuntimeCapabilities(
+    val streamingText: Boolean = true,
+    val streamingReasoning: Boolean = true,
+    val steerInFlight: Boolean = false,
+    val interruptTurn: Boolean = true,
+    val subagents: Boolean = false,
+    val compaction: Boolean = false,
+    val modelSelection: Boolean = true,
+    val mcpTools: Boolean = true,
+    val magpieCompatible: Boolean = true,
+    val imageAttachments: Boolean = false,
+    val supportsSubscription: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("streamingText", streamingText)
+        .put("streamingReasoning", streamingReasoning)
+        .put("steerInFlight", steerInFlight)
+        .put("interruptTurn", interruptTurn)
+        .put("subagents", subagents)
+        .put("compaction", compaction)
+        .put("modelSelection", modelSelection)
+        .put("mcpTools", mcpTools)
+        .put("magpieCompatible", magpieCompatible)
+        .put("imageAttachments", imageAttachments)
+        .put("supportsSubscription", supportsSubscription)
+
+    companion object {
+        @JvmField
+        val CODEX = RuntimeCapabilities(
+            streamingText = true,
+            streamingReasoning = true,
+            steerInFlight = true,
+            interruptTurn = true,
+            subagents = true,
+            compaction = true,
+            modelSelection = true,
+            mcpTools = true,
+            magpieCompatible = true,
+            imageAttachments = true,
+            supportsSubscription = true,
+        )
+    }
+}
+
+/** Configuration record for one agent runtime profile (never contains raw credentials). */
+internal data class RuntimeProfile(
+    val id: String,
+    val name: String,
+    val transport: String, // "codex_app_server" | "acp_stdio" | "acp_tcp"
+    val command: String = "",
+    val args: List<String> = emptyList(),
+    val endpoint: String = "",
+    val useMagpie: Boolean = false,
+    val builtIn: Boolean = false,
+    val tlsPin: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("name", name)
+        .put("transport", transport)
+        .put("command", command)
+        .put("args", JSONArray(args))
+        .put("endpoint", endpoint)
+        .put("useMagpie", useMagpie)
+        .put("builtIn", builtIn)
+        .put("tlsPin", tlsPin)
+
+    companion object {
+        const val TRANSPORT_CODEX = "codex_app_server"
+        const val TRANSPORT_ACP_STDIO = "acp_stdio"
+        const val TRANSPORT_ACP_TCP = "acp_tcp"
+
+        fun fromJson(json: JSONObject, builtIn: Boolean = false): RuntimeProfile {
+            val argsJson = json.optJSONArray("args")
+            val args = buildList {
+                if (argsJson != null) {
+                    for (i in 0 until argsJson.length()) {
+                        val value = argsJson.optString(i)
+                        if (value.isNotEmpty()) add(value)
+                    }
+                }
+            }
+            return RuntimeProfile(
+                id = json.getString("id"),
+                name = json.optString("name", json.getString("id")),
+                transport = json.getString("transport"),
+                command = json.optString("command"),
+                args = args,
+                endpoint = json.optString("endpoint"),
+                useMagpie = json.optBoolean("useMagpie", false),
+                builtIn = json.optBoolean("builtIn", builtIn),
+                tlsPin = json.optString("tlsPin"),
+            )
+        }
+    }
+}
+
+internal fun interface RuntimeEvents {
+    @Throws(Exception::class)
+    fun accept(event: JSONObject)
+}
+
+internal data class RuntimeTestResult(
+    val ok: Boolean,
+    val version: String,
+    val capabilities: RuntimeCapabilities,
+    val latencyMs: Long,
+    val message: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("ok", ok)
+        .put("version", version)
+        .put("capabilities", capabilities.toJson())
+        .put("latencyMs", latencyMs)
+        .put("message", message)
+}
+
+/**
+ * Broker-owned agent runtime SPI. TaskBroker remains the single scheduler and turn owner;
+ * runtimes only execute protocol I/O and emit normalized session events.
+ */
+internal interface AgentRuntime : AutoCloseable {
+    val runtimeId: String
+    val runtimeVersion: String
+    val capabilities: RuntimeCapabilities
+    val isReady: Boolean
+
+    @Throws(Exception::class)
+    fun initialize()
+
+    @Throws(Exception::class)
+    fun createSession(threadId: String, cwd: String, mcpServer: JSONObject?): String
+
+    @Throws(Exception::class)
+    fun loadSession(threadId: String, remoteSessionId: String, cwd: String, mcpServer: JSONObject?)
+
+    @Throws(Exception::class)
+    fun runPrompt(
+        threadId: String,
+        remoteSessionId: String,
+        turnId: String,
+        promptText: String,
+        approvalPolicy: String,
+    ): String
+
+    @Throws(Exception::class)
+    fun steer(threadId: String, remoteSessionId: String, promptText: String): JSONObject
+
+    @Throws(Exception::class)
+    fun cancel(threadId: String, remoteSessionId: String)
+
+    @Throws(Exception::class)
+    fun setModel(remoteSessionId: String, modelId: String)
+
+    @Throws(Exception::class)
+    fun listModels(): JSONArray
+
+    @Throws(Exception::class)
+    fun authenticate(methodId: String): JSONObject
+
+    fun authMethods(): JSONArray
+}

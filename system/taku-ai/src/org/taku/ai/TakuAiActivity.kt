@@ -24,17 +24,15 @@ import java.util.concurrent.Executors
 import org.json.JSONObject
 
 class TakuAiActivity : Activity() {
-    private enum class Tab { OVERVIEW, ROUTING, ACCOUNTS, ACCESS }
+    private enum class Tab { RUNTIMES, PROVIDERS, SYSTEM_AI, PERMISSIONS }
 
     private lateinit var style: TakuAiStyle
     private lateinit var client: TakuAiClient
     private val io = Executors.newFixedThreadPool(3) { r -> Thread(r, "taku-ai-io").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
 
-    private var activeTab: Tab = Tab.OVERVIEW
+    private var activeTab: Tab = Tab.RUNTIMES
     private var busy = false
-    private var bannerMessage: String = ""
-    private var bannerIsError = false
     private var pendingUndo: JSONObject? = null
 
     private var state: SystemAiState? = null
@@ -46,6 +44,7 @@ class TakuAiActivity : Activity() {
     private var takuAccount: TakuAccountState? = null
     private var limits: LimitsSnapshot? = null
     private var appPermissions: AppPermissionsSnapshot? = null
+    private var runtimes: AgentRuntimesSnapshot? = null
 
     private lateinit var tabBar: LinearLayout
     private lateinit var scrollView: ScrollView
@@ -58,11 +57,13 @@ class TakuAiActivity : Activity() {
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
-            val signInActive = chatGpt?.phase in setOf("starting", "pending", "verifying") ||
-                takuAccount?.authState in setOf("oauth_pending", "refreshing") ||
+            val runtimeSignInActive = hasPendingRuntimeSignIn()
+            val providerSignInActive = takuAccount?.authState in setOf("oauth_pending", "refreshing") ||
                 agy?.signInPhase == "pending"
-            if (signInActive && activeTab == Tab.ACCOUNTS) {
-                refreshAccountsOnly()
+            if ((runtimeSignInActive && activeTab == Tab.RUNTIMES) ||
+                (providerSignInActive && activeTab == Tab.PROVIDERS)
+            ) {
+                refreshLiveAuth()
                 main.postDelayed(this, 2000L)
             }
         }
@@ -104,16 +105,20 @@ class TakuAiActivity : Activity() {
     private fun applySectionIntent(intent: Intent?) {
         val section = intent?.getStringExtra("section") ?: return
         activeTab = when (section) {
-            "account" -> Tab.ACCOUNTS
-            "routing" -> Tab.ROUTING
-            "usage" -> Tab.ACCESS
-            "connection", "jev" -> Tab.OVERVIEW
+            "account", "connection", "runtimes" -> Tab.RUNTIMES
+            "providers", "keys", "magpie" -> Tab.PROVIDERS
+            "routing", "jev", "system" -> Tab.SYSTEM_AI
+            "usage", "permissions", "access" -> Tab.PERMISSIONS
             else -> activeTab
         }
     }
 
+    private fun hasPendingRuntimeSignIn(): Boolean =
+        chatGpt?.phase in setOf("starting", "pending", "verifying") ||
+            runtimes?.runtimes?.any { it.account.subscriptionPhase in setOf("starting", "pending", "verifying") } == true
+
     private fun applyWindowSecurity() {
-        val secure = activeTab == Tab.ACCOUNTS
+        val secure = activeTab == Tab.PROVIDERS || (activeTab == Tab.RUNTIMES && hasPendingRuntimeSignIn())
         if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
@@ -125,19 +130,17 @@ class TakuAiActivity : Activity() {
             fitsSystemWindows = true
         }
 
-        // Top studio header bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(style.dp(20), style.dp(14), style.dp(20), style.dp(10))
         }
-        val logo = ImageView(this).apply {
+        header.addView(ImageView(this).apply {
             setImageResource(R.drawable.taku_ai_icon)
             layoutParams = LinearLayout.LayoutParams(style.dp(34), style.dp(34)).apply {
                 marginEnd = style.dp(12)
             }
-        }
-        header.addView(logo)
+        })
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -171,10 +174,9 @@ class TakuAiActivity : Activity() {
         header.addView(refreshPill)
         root.addView(header)
 
-        // Segmented tab bar
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = style.rounded(Color.parseColor("#E6E6EB"), 16f)
+            background = style.rounded(style.tabTrack, 16f)
             setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(4))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = style.dp(20)
@@ -184,7 +186,6 @@ class TakuAiActivity : Activity() {
         }
         root.addView(tabBar)
 
-        // Inline status banner (errors / confirmations)
         statusBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -207,11 +208,10 @@ class TakuAiActivity : Activity() {
             setTextColor(style.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setPadding(style.dp(8), 0, 0, 0)
-            setOnClickListener { clearBanner() }
+            setOnClickListener { statusBanner.visibility = View.GONE }
         })
         root.addView(statusBanner)
 
-        // Undo bar for routing mutations
         undoBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -248,7 +248,7 @@ class TakuAiActivity : Activity() {
         }
         contentHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(20), style.dp(4), style.dp(20), style.dp(28))
+            setPadding(style.dp(20), style.dp(4), style.dp(20), style.dp(32))
         }
         scrollView.addView(contentHost)
         root.addView(scrollView)
@@ -257,8 +257,6 @@ class TakuAiActivity : Activity() {
     }
 
     private fun showBanner(message: String, isError: Boolean) {
-        bannerMessage = message
-        bannerIsError = isError
         statusBanner.background = style.rounded(
             if (isError) style.dangerSoft else style.successSoft,
             14f,
@@ -270,32 +268,31 @@ class TakuAiActivity : Activity() {
         statusBanner.visibility = View.VISIBLE
     }
 
-    private fun clearBanner() {
-        bannerMessage = ""
-        statusBanner.visibility = View.GONE
-    }
-
     private fun loadAll(silent: Boolean = false) {
         if (!silent) {
             busy = true
             refreshPill.text = "…"
         }
-        // Stage 1: Core System AI state — renders hero card & controls immediately.
+        // Stage 1: Runtimes + System AI core state — renders home tab immediately.
         io.execute {
             val sResult = runCatching { client.readSystemAi() }
+            val rtResult = runCatching { client.listRuntimes() }
             main.post {
                 if (isFinishing || isDestroyed) return@post
                 busy = false
                 refreshPill.text = getString(R.string.taku_ai_refresh)
                 sResult.onSuccess { state = it }
-                if (sResult.isFailure && !silent) {
+                rtResult.onSuccess { runtimes = it }
+                if (sResult.isFailure && rtResult.isFailure && !silent) {
                     val code = (sResult.exceptionOrNull() as? GatewayException)?.code ?: "RUNTIME_UNAVAILABLE"
                     showBanner(TakuAiLabels.friendlyError(code), isError = true)
                 }
+                applyWindowSecurity()
+                schedulePollingIfNeeded()
                 render()
             }
         }
-        // Stage 2: Connection & Jev details in parallel.
+        // Stage 2: Magpie connection + Jev details.
         io.execute {
             val cResult = runCatching { client.readConnection() }
             val jResult = runCatching { client.readJev() }
@@ -303,10 +300,10 @@ class TakuAiActivity : Activity() {
                 if (isFinishing || isDestroyed) return@post
                 cResult.onSuccess { connection = it }
                 jResult.onSuccess { jevDetails = it }
-                if (activeTab == Tab.OVERVIEW) render()
+                render()
             }
         }
-        // Stage 3: Accounts, keys, limits, and third-party app permissions in parallel.
+        // Stage 3: Providers, keys, permissions & limits.
         io.execute {
             val cgResult = runCatching { client.readChatGpt() }
             val tkResult = runCatching { client.readTakuAccount() }
@@ -322,22 +319,26 @@ class TakuAiActivity : Activity() {
                 agyResult.onSuccess { agy = it }
                 permResult.onSuccess { appPermissions = it }
                 limResult.onSuccess { limits = it }
+                applyWindowSecurity()
                 schedulePollingIfNeeded()
                 render()
             }
         }
     }
 
-    private fun refreshAccountsOnly() {
+    private fun refreshLiveAuth() {
         io.execute {
             val cgResult = runCatching { client.readChatGpt() }
             val tkResult = runCatching { client.readTakuAccount() }
             val agyResult = runCatching { client.readAgy() }
+            val rtResult = runCatching { client.listRuntimes() }
             main.post {
                 if (isFinishing || isDestroyed) return@post
                 cgResult.onSuccess { chatGpt = it }
                 tkResult.onSuccess { takuAccount = it }
                 agyResult.onSuccess { agy = it }
+                rtResult.onSuccess { runtimes = it }
+                applyWindowSecurity()
                 render()
             }
         }
@@ -345,7 +346,7 @@ class TakuAiActivity : Activity() {
 
     private fun schedulePollingIfNeeded() {
         main.removeCallbacks(pollRunnable)
-        val active = chatGpt?.phase in setOf("starting", "pending", "verifying") ||
+        val active = hasPendingRuntimeSignIn() ||
             takuAccount?.authState in setOf("oauth_pending", "refreshing") ||
             agy?.signInPhase == "pending"
         if (active) main.postDelayed(pollRunnable, 2000L)
@@ -363,6 +364,7 @@ class TakuAiActivity : Activity() {
                 refreshPill.text = getString(R.string.taku_ai_refresh)
                 res.onSuccess {
                     if (!successMessage.isNullOrEmpty()) showBanner(successMessage, isError = false)
+                    applyWindowSecurity()
                     render()
                     loadAll(silent = true)
                 }.onFailure { err ->
@@ -376,11 +378,11 @@ class TakuAiActivity : Activity() {
 
     private fun render() {
         renderTabs()
-        undoBar.visibility = if (pendingUndo != null) View.VISIBLE else View.GONE
+        undoBar.visibility = if (pendingUndo != null && activeTab == Tab.SYSTEM_AI) View.VISIBLE else View.GONE
         contentHost.removeAllViews()
 
         val s = state
-        if (s == null) {
+        if (s == null && runtimes == null) {
             val card = style.cardContainer(20)
             card.addView(TextView(this).apply {
                 text = if (busy) getString(R.string.taku_ai_loading) else getString(R.string.taku_ai_unavailable)
@@ -393,31 +395,32 @@ class TakuAiActivity : Activity() {
         }
 
         when (activeTab) {
-            Tab.OVERVIEW -> renderOverviewTab(s)
-            Tab.ROUTING -> renderRoutingTab(s)
-            Tab.ACCOUNTS -> renderAccountsTab(s)
-            Tab.ACCESS -> renderAccessTab(s)
+            Tab.RUNTIMES -> renderRuntimesTab(s)
+            Tab.PROVIDERS -> renderProvidersTab(s)
+            Tab.SYSTEM_AI -> renderSystemAiTab(s)
+            Tab.PERMISSIONS -> renderPermissionsTab(s)
         }
     }
 
     private fun renderTabs() {
         tabBar.removeAllViews()
         val tabs = listOf(
-            Tab.OVERVIEW to getString(R.string.taku_ai_tab_overview),
-            Tab.ROUTING to getString(R.string.taku_ai_tab_routing),
-            Tab.ACCOUNTS to getString(R.string.taku_ai_tab_accounts),
-            Tab.ACCESS to getString(R.string.taku_ai_tab_access),
+            Tab.RUNTIMES to getString(R.string.taku_ai_tab_runtimes),
+            Tab.PROVIDERS to getString(R.string.taku_ai_tab_providers),
+            Tab.SYSTEM_AI to getString(R.string.taku_ai_tab_system_ai),
+            Tab.PERMISSIONS to getString(R.string.taku_ai_tab_permissions),
         )
         tabs.forEach { (tab, label) ->
             val selected = tab == activeTab
-            val tv = TextView(this).apply {
+            tabBar.addView(TextView(this).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                maxLines = 1
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = if (selected) style.mediumFont else style.bodyFont
                 setTextColor(if (selected) style.ink else style.muted)
                 background = if (selected) style.rounded(style.card, 12f) else null
-                setPadding(style.dp(6), style.dp(9), style.dp(6), style.dp(9))
+                setPadding(style.dp(4), style.dp(9), style.dp(4), style.dp(9))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     if (activeTab != tab) {
@@ -428,351 +431,342 @@ class TakuAiActivity : Activity() {
                         render()
                     }
                 }
-            }
-            tabBar.addView(tv)
+            })
         }
     }
 
     // =========================================================================
-    // TAB 1: OVERVIEW
+    // TAB 1: RUNTIMES (Active Agent + Unified Direct/Via Magpie Connections)
     // =========================================================================
-    private fun renderOverviewTab(s: SystemAiState) {
-        // Studio Obsidian Hero Card
+    private fun renderRuntimesTab(s: SystemAiState?) {
+        val rtSnap = runtimes
+        val allRuntimes = rtSnap?.runtimes.orEmpty()
+        val activeRt = allRuntimes.firstOrNull { it.id == rtSnap?.active }
+        val allModels = availableMagpieModels(s)
+
+        // Studio Obsidian Hero Card — single source of truth for the active agent runtime
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = style.rounded(style.obsidian, 24f, style.obsidianStroke, 1f)
             setPadding(style.dp(20), style.dp(18), style.dp(20), style.dp(18))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = style.dp(14)
+                bottomMargin = style.dp(8)
             }
+        }
+        val activeAcc = activeRt?.account
+        val isConnected = when {
+            activeAcc == null -> s?.connected == true
+            activeAcc.connectionMode == "magpie" -> connection?.running != false
+            activeAcc.authKind == "subscription" -> activeAcc.subscriptionConnected
+            else -> activeAcc.configured
         }
         val heroTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val statusColor = if (s.connected) style.successBright else style.accent
         heroTop.addView(style.pill(
-            if (s.connected) "●  ${getString(R.string.taku_ai_connected)}" else "○  ${getString(R.string.taku_ai_disconnected)}",
+            if (isConnected) "●  ${getString(R.string.taku_ai_connected)}" else "○  ${getString(R.string.taku_ai_disconnected)}",
             style.obsidianElevated,
-            statusColor,
+            if (isConnected) style.successBright else style.accent,
             style.obsidianStroke,
             textSizeSp = 11.5f,
             padH = 11,
             padV = 5,
         ))
         heroTop.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
-        val modeLabel = if (s.assistantMode == "magpie") "Magpie" else "ChatGPT"
-        heroTop.addView(style.pill(modeLabel, style.obsidianElevated, Color.parseColor("#E4E4EA"), style.obsidianStroke, 11.5f, 10, 5))
+        val modeChip = if (activeAcc != null) runtimeModeChip(activeAcc, allModels) else "Direct"
+        heroTop.addView(style.pill(modeChip, style.obsidianElevated, Color.parseColor("#E4E4EA"), style.obsidianStroke, 11.5f, 10, 5))
         hero.addView(heroTop)
 
-        val effectiveModel = connection?.model?.takeIf { it.isNotEmpty() } ?: s.assistantModel
-        val activeModelTitle = if (effectiveModel.isNotEmpty()) {
-            TakuAiLabels.modelDisplayName(effectiveModel, connection?.models.orEmpty() + s.models)
-        } else if (s.assistantMode == "magpie") "Select a Magpie model" else "ChatGPT / Codex"
         hero.addView(TextView(this).apply {
-            text = activeModelTitle
+            text = activeRt?.name ?: "Codex"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
             typeface = style.headingFont
-            setPadding(0, style.dp(14), 0, style.dp(4))
+            setPadding(0, style.dp(14), 0, style.dp(3))
         })
 
-        val configuredProviders = s.providers.count { it.configured }
-        val nonGroupModels = s.models.count { !it.id.startsWith("group/") }
+        val heroSub = if (activeRt != null && activeAcc != null) {
+            runtimeDetailLine(activeRt, allModels)
+        } else {
+            "Active on-device agent runtime"
+        }
         hero.addView(TextView(this).apply {
-            text = "$nonGroupModels models · $configuredProviders providers · ${s.groups.size} routing groups"
-            setTextColor(Color.parseColor("#A1A1AA"))
+            text = heroSub
+            setTextColor(Color.parseColor("#A4A29D"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = style.bodyFont
         })
 
+        val installedCount = allRuntimes.count { it.installed }
         val heroStats = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = style.dp(14)
             }
         }
-        heroStats.addView(heroBadge("System AI", if (s.enabled) "Active" else "Paused"))
-        heroStats.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(style.dp(8), 1) })
-        heroStats.addView(heroBadge("Jev", if (s.jevEnabled) "On" else "Off"))
-        heroStats.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(style.dp(8), 1) })
-        heroStats.addView(heroBadge("Credits", takuCreditsShort(takuAccount ?: s.takuAccount)))
+        heroStats.addView(heroBadge("Runtimes", "$installedCount ready"))
+        heroStats.addView(spacer(8))
+        heroStats.addView(heroBadge("System AI", if (s?.enabled == true) "Active" else "Paused"))
+        heroStats.addView(spacer(8))
+        heroStats.addView(heroBadge("Credits", takuCreditsShort(takuAccount ?: s?.takuAccount)))
         hero.addView(heroStats)
         contentHost.addView(hero)
 
-        // Core Controls Card
-        contentHost.addView(style.sectionLabel("Runtime controls"))
-        val controlsCard = style.cardContainer(16)
-        controlsCard.addView(switchRow(
-            title = getString(R.string.taku_ai_system_ai_title),
-            subtitle = getString(R.string.taku_ai_system_ai_sub),
-            checked = s.enabled,
-            onToggle = { enabled ->
-                runMutation(if (enabled) "System AI enabled" else "System AI paused") {
-                    state = client.setSystemAi(enabled)
-                }
-            },
-        ))
-        controlsCard.addView(style.divider())
-        controlsCard.addView(switchRow(
-            title = getString(R.string.taku_ai_screenshots_title),
-            subtitle = getString(R.string.taku_ai_screenshots_sub),
-            checked = s.assistScreenshotsEnabled,
-            onToggle = { enabled ->
-                runMutation("Updated assist screenshots") {
-                    state = client.setAssistScreenshots(enabled)
-                }
-            },
-        ))
-        controlsCard.addView(style.divider())
-        controlsCard.addView(switchRow(
-            title = getString(R.string.taku_ai_jev_title),
-            subtitle = jevDetails?.selected?.takeIf { it.isNotEmpty() }?.let { "Model · ${TakuAiLabels.modelDisplayName(it, s.models)}" }
-                ?: getString(R.string.taku_ai_jev_sub),
-            checked = jevDetails?.enabled ?: s.jevEnabled,
-            onToggle = { enabled ->
-                runMutation(if (enabled) "Jev enabled" else "Jev disabled") {
-                    client.setJev(enabled)
-                }
-            },
-        ))
-        val jevActionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = style.dp(10)
-            }
-        }
-        jevActionRow.addView(style.button(getString(R.string.taku_ai_test_jev), compact = true) {
-            TakuAiSheets.openTestJevSheet(this, style) {
-                runMutation("Jev synthetic test succeeded") { client.testJev() }
-            }
-        })
-        jevActionRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(style.dp(8), 1) })
-        jevActionRow.addView(style.button("Select Jev model", compact = true) {
-            openSceneSheet("jev", s)
-        })
-        controlsCard.addView(jevActionRow)
-        contentHost.addView(controlsCard)
-
-        // Main Assistant Connection Card
-        contentHost.addView(style.sectionLabel(getString(R.string.taku_ai_connection_section)))
-        val connCard = style.cardContainer(16)
-        val conn = connection
-        if (conn != null) {
-            connCard.addView(TextView(this).apply {
-                text = "Magpie ${conn.version.ifEmpty { "runtime" }} · ${if (conn.running) "Available" else "Unavailable"}"
-                setTextColor(if (conn.running) style.success else style.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = style.mediumFont
-                setPadding(0, 0, 0, style.dp(10))
-            })
-        }
-        val activeMode = conn?.mode ?: s.assistantMode
-        val activeModel = conn?.model ?: s.assistantModel
-        connCard.addView(selectableRow(
-            title = getString(R.string.taku_ai_chatgpt_sub),
-            subtitle = getString(R.string.taku_ai_chatgpt_sub_desc),
-            selected = activeMode == "openai" || activeMode.isEmpty(),
-            onClick = {
-                runMutation("Switched assistant to ChatGPT") { client.selectConnection("openai", "") }
-            },
-        ))
-        val connModels = conn?.models ?: emptyList()
-        connModels.forEach { m ->
-            connCard.addView(style.divider())
-            connCard.addView(selectableRow(
-                title = m.name.ifEmpty { m.id },
-                subtitle = "Magpie model service",
-                selected = activeMode == "magpie" && activeModel == m.id,
-                onClick = {
-                    runMutation("Switched assistant to ${m.name.ifEmpty { m.id }}") {
-                        client.selectConnection("magpie", m.id)
-                    }
-                },
-            ))
-        }
-        connCard.addView(style.divider())
-        connCard.addView(navRow(
-            title = getString(R.string.taku_ai_magpie_console),
-            subtitle = getString(R.string.taku_ai_magpie_console_sub),
-            trailing = "Open ›",
-            onClick = { runMutation { client.openMagpie() } },
-        ))
-        contentHost.addView(connCard)
-    }
-
-    private fun heroBadge(label: String, value: String): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = style.rounded(style.obsidianElevated, 14f, style.obsidianStroke, 1f)
-        setPadding(style.dp(12), style.dp(9), style.dp(12), style.dp(9))
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        addView(TextView(context).apply {
-            text = label.uppercase()
-            setTextColor(Color.parseColor("#8A8A94"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            letterSpacing = 0.06f
-            typeface = style.mediumFont
-        })
-        addView(TextView(context).apply {
-            text = value
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = style.mediumFont
-            setPadding(0, style.dp(3), 0, 0)
-            maxLines = 1
-        })
-    }
-
-    // =========================================================================
-    // TAB 2: ROUTING
-    // =========================================================================
-    private fun renderRoutingTab(s: SystemAiState) {
-        contentHost.addView(style.sectionLabel(getString(R.string.taku_ai_scenes_section)))
-        val sceneCard = style.cardContainer(16)
-        TakuAiLabels.FEATURE_SCENES.forEachIndexed { idx, (sceneId, title) ->
-            val bound = s.bindings[sceneId].orEmpty()
-            val sub = when {
-                bound.isEmpty() -> "No model selected"
-                bound.startsWith("group/") -> {
-                    val gid = bound.removePrefix("group/")
-                    val grp = s.groups.firstOrNull { it.id == gid }
-                    grp?.let { "${TakuAiLabels.groupDisplayName(it)} (${it.members.size})" } ?: "Unavailable group"
-                }
-                else -> TakuAiLabels.modelDisplayName(bound, s.models)
-            }
-            sceneCard.addView(navRow(
-                title = title,
-                subtitle = sub,
-                trailing = "Edit ›",
-                onClick = { openSceneSheet(sceneId, s) },
-            ))
-            if (idx < TakuAiLabels.FEATURE_SCENES.lastIndex) sceneCard.addView(style.divider())
-        }
-        contentHost.addView(sceneCard)
-
-        val groupHeader = LinearLayout(this).apply {
+        // Agent Runtimes Header + "+ Add bridge"
+        val rtHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(style.dp(4), style.dp(14), style.dp(4), style.dp(8))
         }
-        groupHeader.addView(TextView(this).apply {
-            text = getString(R.string.taku_ai_groups_section).uppercase()
+        rtHeader.addView(TextView(this).apply {
+            text = "AGENT RUNTIMES"
             setTextColor(style.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             letterSpacing = 0.08f
             typeface = style.mediumFont
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        groupHeader.addView(style.pill(getString(R.string.taku_ai_new_group), style.accentSoft, style.accent, textSizeSp = 12f, padH = 11, padV = 5).apply {
+        rtHeader.addView(style.pill("+ Add bridge", style.accentSoft, style.accent, textSizeSp = 12f, padH = 11, padV = 5).apply {
             setOnClickListener {
-                TakuAiSheets.openGroupEditorSheet(
+                TakuAiSheets.openRuntimeSheet(
                     context = this@TakuAiActivity,
                     style = style,
                     existing = null,
-                    models = s.models,
-                    onSave = { id, name, members ->
-                        runMutation("Saved group $name") { state = client.saveGroup(id, name, members) }
+                    isActive = false,
+                    onSave = { id, name, transport, command, endpoint, useMagpie, tlsPin, token ->
+                        runMutation("Saved ACP runtime $name") {
+                            client.configureRuntime(id, name, transport, command, endpoint, useMagpie, tlsPin, token)
+                            runtimes = client.listRuntimes()
+                        }
                     },
                 )
             }
         })
-        contentHost.addView(groupHeader)
+        contentHost.addView(rtHeader)
 
-        val groupCard = style.cardContainer(16)
-        if (s.groups.isEmpty()) {
-            groupCard.addView(TextView(this).apply {
-                text = "No model groups configured yet."
-                setTextColor(style.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = style.bodyFont
-            })
-        } else {
-            s.groups.forEachIndexed { idx, group ->
-                val membersLine = group.members.joinToString(" → ") { TakuAiLabels.modelDisplayName(it, s.models) }
-                    .ifEmpty { "Empty group" }
-                groupCard.addView(navRow(
-                    title = TakuAiLabels.groupDisplayName(group),
-                    subtitle = membersLine,
-                    trailing = "Edit ›",
-                    onClick = {
-                        TakuAiSheets.openGroupEditorSheet(
-                            context = this@TakuAiActivity,
-                            style = style,
-                            existing = group,
-                            models = s.models,
-                            onSave = { id, name, members ->
-                                runMutation("Updated ${TakuAiLabels.groupDisplayName(group)}") {
-                                    state = if (id.startsWith("default-")) {
-                                        client.reorderGroup(id, members)
-                                    } else {
-                                        client.saveGroup(id, name, members)
-                                    }
-                                }
-                            },
-                            onDelete = { gid ->
-                                runMutation("Deleted group") {
-                                    val (next, undo) = client.deleteGroup(gid)
-                                    state = next
-                                    pendingUndo = undo
-                                }
-                            },
-                        )
-                    },
-                ))
-                if (idx < s.groups.lastIndex) groupCard.addView(style.divider())
+        if (allRuntimes.isEmpty()) {
+            val emptyCard = style.cardContainer(16)
+            emptyCard.addView(bodyNote("Loading agent runtimes…"))
+            contentHost.addView(emptyCard)
+            return
+        }
+
+        allRuntimes.forEachIndexed { idx, rt ->
+            val isActive = rt.id == rtSnap?.active
+            val card = buildRuntimeCard(rt, isActive, allModels)
+            card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx < allRuntimes.lastIndex) bottomMargin = style.dp(12)
+            }
+            contentHost.addView(card)
+        }
+    }
+
+    private fun buildRuntimeCard(
+        rt: AgentRuntimeInfo,
+        isActive: Boolean,
+        allModels: List<AiModel>,
+    ): LinearLayout {
+        val acc = rt.account
+        val isCodex = rt.id == "codex"
+        val subPending = acc.subscriptionPhase in setOf("starting", "pending", "verifying")
+        val connected = acc.configured || acc.connectionMode == "magpie" || acc.subscriptionConnected
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = style.rounded(
+                style.card,
+                20f,
+                if (isActive) style.accent else style.border,
+                if (isActive) 1.5f else 1f,
+            )
+            setPadding(style.dp(16), style.dp(15), style.dp(16), style.dp(15))
+        }
+
+        // Row 1: Title + Active pill + Connection pill
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = style.dp(4)
             }
         }
-        contentHost.addView(groupCard)
-    }
+        topRow.addView(TextView(this).apply {
+            text = rt.name
+            setTextColor(style.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            typeface = style.headingFont
+        })
+        if (isActive) {
+            topRow.addView(spacer(8))
+            topRow.addView(style.pill("Active", style.accentSoft, style.accent, textSizeSp = 11f, padH = 9, padV = 3))
+        }
+        topRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        val badgeText = when {
+            subPending -> "Signing in…"
+            acc.connectionMode == "magpie" -> "Via Magpie"
+            acc.authKind == "subscription" && acc.subscriptionConnected ->
+                "Direct · ${acc.subscriptionPlan.replaceFirstChar { it.uppercaseChar() }.ifEmpty { "Sub" }}"
+            acc.authKind == "api_key" && acc.configured -> "Direct · Key"
+            !rt.installed -> "Not installed"
+            else -> "Not connected"
+        }
+        topRow.addView(style.pill(
+            badgeText,
+            when {
+                subPending -> style.warnSoft
+                connected -> style.successSoft
+                else -> style.chipBg
+            },
+            when {
+                subPending -> style.warn
+                connected -> style.success
+                else -> style.muted
+            },
+            textSizeSp = 11f,
+            padH = 9,
+            padV = 4,
+        ))
+        card.addView(topRow)
 
-    private fun openSceneSheet(sceneId: String, s: SystemAiState) {
-        TakuAiSheets.openSceneBindingSheet(
-            context = this,
-            style = style,
-            scene = sceneId,
-            state = s,
-            onSelectGroup = { gid ->
-                runMutation("Bound ${TakuAiLabels.sceneTitle(sceneId)}") {
-                    val (next, undo) = client.bindSceneGroup(sceneId, gid)
-                    state = next
-                    pendingUndo = undo
+        // Row 2: Crisp 1-line summary
+        card.addView(bodyNote(runtimeDetailLine(rt, allModels)))
+
+        // Optional Row 3: Pending sign-in box (device code OR browser OAuth guidance)
+        if (acc.subscriptionPhase == "pending" && acc.subscriptionCode.isNotEmpty()) {
+            val codeBox = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = style.rounded(style.accentSoft, 14f, style.accent, 1f)
+                setPadding(style.dp(14), style.dp(11), style.dp(14), style.dp(11))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = style.dp(8)
                 }
-            },
-            onSelectModel = { mid ->
-                runMutation("Bound ${TakuAiLabels.sceneTitle(sceneId)}") {
-                    val (next, undo) = client.bindSceneModel(sceneId, mid)
-                    state = next
-                    pendingUndo = undo
+            }
+            codeBox.addView(TextView(this).apply {
+                text = acc.subscriptionCode
+                setTextColor(style.ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                letterSpacing = 0.14f
+                typeface = style.headingFont
+                setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            codeBox.addView(style.pill("Copy", style.card, style.ink, style.border, 12f, 10, 5).apply {
+                setOnClickListener {
+                    val cm = getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("Device code", acc.subscriptionCode))
+                    Toast.makeText(this@TakuAiActivity, "Code copied", Toast.LENGTH_SHORT).show()
                 }
-            },
-        )
+            })
+            card.addView(codeBox)
+        }
+
+        // Row 4: Clean action row
+        val acts = actionRow()
+        if (subPending) {
+            if (acc.subscriptionUrl.startsWith("https://")) {
+                acts.addView(style.button("Open page", primary = true, compact = true) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(acc.subscriptionUrl))) }
+                })
+                acts.addView(spacer(8))
+            }
+            if (!isCodex && acc.subscriptionCode.isEmpty() && acc.subscriptionUrl.startsWith("https://")) {
+                acts.addView(style.button("Enter code", compact = true) {
+                    TakuAiSheets.openRuntimeAuthCodeSheet(this@TakuAiActivity, style, rt.name) { code ->
+                        runMutation("Verified ${rt.name} sign-in") {
+                            client.submitRuntimeAuthCode(rt.id, code)
+                            runtimes = client.listRuntimes()
+                        }
+                    }
+                })
+                acts.addView(spacer(8))
+            }
+            acts.addView(style.button("Cancel", destructive = true, compact = true) {
+                runMutation("Canceled ${rt.name} sign-in") {
+                    client.cancelRuntimeSubscription(rt.id)
+                    if (isCodex) chatGpt = client.readChatGpt()
+                    runtimes = client.listRuntimes()
+                }
+            })
+        } else {
+            if (!isActive && rt.installed) {
+                acts.addView(style.button("Use", primary = connected, compact = true) {
+                    runMutation("Switched runtime to ${rt.name}") {
+                        runtimes = client.selectRuntime(rt.id)
+                    }
+                })
+                acts.addView(spacer(8))
+            }
+            acts.addView(style.button(if (connected) "Connection" else "Connect", primary = !connected, compact = true) {
+                openUnifiedRuntimeAccountSheet(rt, allModels, acc.connectionMode)
+            })
+            if (rt.installed && acc.supportsSubscription && !acc.subscriptionConnected && acc.connectionMode == "direct") {
+                acts.addView(spacer(8))
+                acts.addView(style.button("Sign in", compact = true) {
+                    startRuntimeSubscriptionLogin(rt)
+                })
+            }
+            if (!isCodex) {
+                acts.addView(spacer(8))
+                acts.addView(style.button("Bridge", compact = true) {
+                    openRuntimeBridgeSheet(rt, isActive)
+                })
+            }
+        }
+        card.addView(acts)
+        return card
     }
 
     // =========================================================================
-    // TAB 3: ACCOUNTS (FLAG_SECURE active)
+    // TAB 2: PROVIDERS (FLAG_SECURE — Magpie Gateway & Shared Upstream Supply)
     // =========================================================================
-    private fun renderAccountsTab(s: SystemAiState) {
-        // Security badge banner
+    private fun renderProvidersTab(s: SystemAiState?) {
+        // Security notice
         val secBadge = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = style.rounded(style.obsidian, 16f)
-            setPadding(style.dp(14), style.dp(10), style.dp(14), style.dp(10))
+            background = style.rounded(style.obsidian, 14f)
+            setPadding(style.dp(14), style.dp(9), style.dp(14), style.dp(9))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = style.dp(8)
+                bottomMargin = style.dp(6)
             }
         }
         secBadge.addView(TextView(this).apply {
-            text = "Protected screen · Credentials and device codes are hidden from capture."
+            text = "Protected screen · Credentials are hidden from capture."
             setTextColor(Color.parseColor("#D4D4DC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = style.bodyFont
         })
         contentHost.addView(secBadge)
 
-        // 1. Taku Credits
+        // 1. Magpie Local Gateway
+        contentHost.addView(style.sectionLabel("Magpie gateway"))
+        val conn = connection
+        val magpieCard = style.cardContainer(16)
+        val running = conn?.running == true
+        magpieCard.addView(accountHeader(
+            title = "Local Magpie ${conn?.version?.takeIf { it.isNotEmpty() } ?: ""}".trim(),
+            badge = if (running) "Running" else "Offline",
+            positive = running,
+        ))
+        val nonGroupModels = s?.models?.count { !it.id.startsWith("group/") } ?: conn?.models?.size ?: 0
+        val configuredProviders = s?.providers?.count { it.configured } ?: 0
+        magpieCard.addView(bodyNote(
+            "Shared model gateway for any runtime set to Via Magpie and all System AI scenes · $nonGroupModels models · $configuredProviders providers"
+        ))
+        magpieCard.addView(style.divider())
+        magpieCard.addView(navRow(
+            title = getString(R.string.taku_ai_magpie_console),
+            subtitle = getString(R.string.taku_ai_magpie_console_sub),
+            trailing = "Open ›",
+            onClick = { runMutation { client.openMagpie() } },
+        ))
+        contentHost.addView(magpieCard)
+
+        // 2. Taku Credits
         contentHost.addView(style.sectionLabel("Taku Credits"))
-        val tk = takuAccount ?: s.takuAccount
+        val tk = takuAccount ?: s?.takuAccount
         val tkCard = style.cardContainer(16)
         val tkSignedIn = tk?.authState == "signed_in" || tk?.authState == "refreshing"
         tkCard.addView(accountHeader(
@@ -789,13 +783,13 @@ class TakuAiActivity : Activity() {
         val tkDetail = when (tk?.authState) {
             "signed_in", "refreshing" -> {
                 val bal = tk.creditsBalance?.let { String.format(Locale.US, "$%.2f", it) } ?: "Balance pending"
-                val avail = if (tk.transientOffline) "Offline" else if (tk.providerRegistered) "Provider ready" else "Connecting…"
+                val avail = if (tk.transientOffline) "Offline" else if (tk.providerRegistered) "Ready" else "Connecting…"
                 "${tk.email.ifEmpty { "Active account" }} · $bal · $avail"
             }
             "oauth_pending" -> "Finish sign-in in your browser, then return here."
             "expired" -> "Session expired. Sign in again to restore Taku Credits."
             "locked_boot" -> "Unlock the device to access Taku Credits."
-            else -> "Sign in with Google or email to use Taku Credits across models."
+            else -> "Sign in with Google or email to share Taku Credits across Magpie models."
         }
         tkCard.addView(bodyNote(tkDetail))
         val tkActions = actionRow()
@@ -840,151 +834,14 @@ class TakuAiActivity : Activity() {
         tkCard.addView(tkActions)
         contentHost.addView(tkCard)
 
-        // 2. ChatGPT / Codex
-        contentHost.addView(style.sectionLabel("ChatGPT / Codex"))
-        val cg = chatGpt
-        val cgCard = style.cardContainer(16)
-        cgCard.addView(accountHeader(
-            title = "ChatGPT Subscription",
-            badge = when {
-                cg?.connected == true -> cg.plan.ifEmpty { "Connected" }
-                cg?.phase in setOf("starting", "pending", "verifying") -> "Waiting for code"
-                else -> "Not connected"
-            },
-            positive = cg?.connected == true,
-        ))
-        if (cg?.phase == "pending" && cg.code.isNotEmpty()) {
-            val codeBox = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = style.rounded(style.accentSoft, 14f, style.accent, 1f)
-                setPadding(style.dp(14), style.dp(12), style.dp(14), style.dp(12))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = style.dp(8)
-                    bottomMargin = style.dp(8)
-                }
-            }
-            codeBox.addView(TextView(this).apply {
-                text = cg.code
-                setTextColor(style.ink)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                letterSpacing = 0.14f
-                typeface = style.headingFont
-                setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            codeBox.addView(style.pill("Copy", style.card, style.ink, style.border, 12f, 10, 5).apply {
-                setOnClickListener {
-                    val cm = getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("Device code", cg.code))
-                    Toast.makeText(this@TakuAiActivity, "Code copied", Toast.LENGTH_SHORT).show()
-                }
-            })
-            cgCard.addView(codeBox)
-        } else {
-            cgCard.addView(bodyNote(
-                if (cg?.connected == true) "Connected (${cg.kind.ifEmpty { "chatgpt" }}). Available for Main Assistant and routing."
-                else "Connect your ChatGPT account using one-time device sign-in."
-            ))
-        }
-        val cgActions = actionRow()
-        when {
-            cg?.phase in setOf("starting", "pending", "verifying") -> {
-                if (cg?.url?.startsWith("https://") == true) {
-                    cgActions.addView(style.button("Open sign-in page", primary = true, compact = true) {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(cg.url))) }
-                    })
-                    cgActions.addView(spacer(8))
-                }
-                cgActions.addView(style.button("Cancel", destructive = true, compact = true) {
-                    runMutation("Canceled ChatGPT sign-in") { chatGpt = client.cancelChatGpt() }
-                })
-            }
-            cg?.connected == true -> {
-                cgActions.addView(style.button("Refresh status", compact = true) {
-                    runMutation("Refreshed ChatGPT status") { chatGpt = client.refreshChatGpt() }
-                })
-            }
-            else -> {
-                cgActions.addView(style.button("Connect ChatGPT", primary = true, compact = true) {
-                    runMutation("Started device sign-in") { chatGpt = client.loginChatGpt("chatgptDeviceCode") }
-                })
-            }
-        }
-        cgCard.addView(cgActions)
-        contentHost.addView(cgCard)
-
-        // 3. Agy Gemini
-        contentHost.addView(style.sectionLabel("Gemini (Agy)"))
-        val a = agy
-        val agyCard = style.cardContainer(16)
-        agyCard.addView(accountHeader(
-            title = "Google Gemini via Agy",
-            badge = when {
-                a == null -> "Unavailable"
-                !a.installed -> "Not installed"
-                a.connected -> "Connected"
-                a.signInPhase == "pending" -> "Pending code"
-                a.checking -> "Checking…"
-                else -> "Signed out"
-            },
-            positive = a?.connected == true,
-        ))
-        agyCard.addView(bodyNote(
-            when {
-                a == null -> "Agy provider status is currently unavailable."
-                !a.installed -> "Agy Gemini runtime is not installed on this device."
-                a.connected -> buildString {
-                    append(a.email.ifEmpty { "Connected" })
-                    if (a.selectedModel.isNotEmpty()) append(" · Active: ${a.selectedModel}")
-                }
-                a.signInPhase == "pending" -> "Open Google sign-in and paste the verification code below."
-                else -> "Sign in with Google to use Gemini models through Magpie."
-            }
-        ))
-        val agyActions = actionRow()
-        if (a != null && a.installed) {
-            when {
-                a.signInPhase == "pending" -> {
-                    if (a.signInUrl.startsWith("https://")) {
-                        agyActions.addView(style.button("Open Google", primary = true, compact = true) {
-                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.signInUrl))) }
-                        })
-                        agyActions.addView(spacer(8))
-                    }
-                    agyActions.addView(style.button("Enter code", compact = true) {
-                        TakuAiSheets.openAgyCodeSheet(this, style) { code ->
-                            runMutation("Verified Gemini sign-in") { agy = client.submitAgyCode(code) }
-                        }
-                    })
-                    agyActions.addView(spacer(8))
-                    agyActions.addView(style.button("Cancel", destructive = true, compact = true) {
-                        runMutation { agy = client.cancelAgy() }
-                    })
-                }
-                a.connected -> {
-                    agyActions.addView(style.button("Refresh", compact = true) {
-                        runMutation("Refreshed Gemini") { agy = client.refreshAgy() }
-                    })
-                }
-                else -> {
-                    agyActions.addView(style.button("Sign in with Google", primary = true, compact = true) {
-                        runMutation("Started Gemini sign-in") { agy = client.signInAgy() }
-                    })
-                }
-            }
-        }
-        agyCard.addView(agyActions)
-        contentHost.addView(agyCard)
-
-        // 4. OpenRouter / BYOK API Keys + Magpie Console
+        // 3. API Keys (BYOK)
         val keyHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(style.dp(4), style.dp(14), style.dp(4), style.dp(8))
         }
         keyHeader.addView(TextView(this).apply {
-            text = "API KEYS & BYOK"
+            text = "API KEYS (BYOK)"
             setTextColor(style.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             letterSpacing = 0.08f
@@ -1002,7 +859,7 @@ class TakuAiActivity : Activity() {
 
         val keysCard = style.cardContainer(16)
         if (keys.isEmpty()) {
-            keysCard.addView(bodyNote("No custom API keys saved. Add an OpenRouter key or manage providers in Magpie."))
+            keysCard.addView(bodyNote("No shared BYOK API keys saved yet. Add an OpenRouter key here or configure providers in Magpie Console."))
         } else {
             keys.forEachIndexed { idx, key ->
                 val row = LinearLayout(this).apply {
@@ -1044,26 +901,132 @@ class TakuAiActivity : Activity() {
                 if (idx < keys.lastIndex) keysCard.addView(style.divider())
             }
         }
-        keysCard.addView(style.divider())
-        keysCard.addView(navRow(
-            title = getString(R.string.taku_ai_magpie_console),
-            subtitle = getString(R.string.taku_ai_magpie_console_sub),
-            trailing = "Open ›",
-            onClick = { runMutation { client.openMagpie() } },
-        ))
         contentHost.addView(keysCard)
+
+        // 4. Gemini (Agy) — only displayed when actually installed on device
+        val a = agy
+        if (a != null && a.installed) {
+            contentHost.addView(style.sectionLabel("Gemini (Agy)"))
+            val agyCard = style.cardContainer(16)
+            agyCard.addView(accountHeader(
+                title = "Google Gemini",
+                badge = when {
+                    a.connected -> "Connected"
+                    a.signInPhase == "pending" -> "Pending code"
+                    a.checking -> "Checking…"
+                    else -> "Signed out"
+                },
+                positive = a.connected,
+            ))
+            agyCard.addView(bodyNote(
+                when {
+                    a.connected -> buildString {
+                        append(a.email.ifEmpty { "Connected" })
+                        if (a.selectedModel.isNotEmpty()) append(" · ${a.selectedModel}")
+                    }
+                    a.signInPhase == "pending" -> "Open Google sign-in and paste the verification code below."
+                    else -> "Sign in with Google to use Gemini models through Magpie."
+                }
+            ))
+            val agyActions = actionRow()
+            when {
+                a.signInPhase == "pending" -> {
+                    if (a.signInUrl.startsWith("https://")) {
+                        agyActions.addView(style.button("Open Google", primary = true, compact = true) {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.signInUrl))) }
+                        })
+                        agyActions.addView(spacer(8))
+                    }
+                    agyActions.addView(style.button("Enter code", compact = true) {
+                        TakuAiSheets.openAgyCodeSheet(this, style) { code ->
+                            runMutation("Verified Gemini sign-in") { agy = client.submitAgyCode(code) }
+                        }
+                    })
+                    agyActions.addView(spacer(8))
+                    agyActions.addView(style.button("Cancel", destructive = true, compact = true) {
+                        runMutation { agy = client.cancelAgy() }
+                    })
+                }
+                a.connected -> {
+                    agyActions.addView(style.button("Refresh", compact = true) {
+                        runMutation("Refreshed Gemini") { agy = client.refreshAgy() }
+                    })
+                }
+                else -> {
+                    agyActions.addView(style.button("Sign in with Google", primary = true, compact = true) {
+                        runMutation("Started Gemini sign-in") { agy = client.signInAgy() }
+                    })
+                }
+            }
+            agyCard.addView(agyActions)
+            contentHost.addView(agyCard)
+        }
     }
 
     // =========================================================================
-    // TAB 4: ACCESS & USAGE
+    // TAB 3: SYSTEM AI (Core Switches, Built-In Apps, Scene Routing & Groups)
     // =========================================================================
-    private fun renderAccessTab(s: SystemAiState) {
-        // 1. Built-in Taku System AI Apps
-        contentHost.addView(style.sectionLabel("System AI apps"))
-        val appsCard = style.cardContainer(16)
-        if (s.apps.isEmpty()) {
-            appsCard.addView(bodyNote("No built-in System AI consumers registered."))
-        } else {
+    private fun renderSystemAiTab(s: SystemAiState?) {
+        if (s == null) {
+            val card = style.cardContainer(16)
+            card.addView(bodyNote("Loading System AI configuration…"))
+            contentHost.addView(card)
+            return
+        }
+
+        // 1. Core Controls
+        contentHost.addView(style.sectionLabel("Core controls"))
+        val controlsCard = style.cardContainer(16)
+        controlsCard.addView(switchRow(
+            title = getString(R.string.taku_ai_system_ai_title),
+            subtitle = getString(R.string.taku_ai_system_ai_sub),
+            checked = s.enabled,
+            onToggle = { enabled ->
+                runMutation(if (enabled) "System AI enabled" else "System AI paused") {
+                    state = client.setSystemAi(enabled)
+                }
+            },
+        ))
+        controlsCard.addView(style.divider())
+        controlsCard.addView(switchRow(
+            title = getString(R.string.taku_ai_screenshots_title),
+            subtitle = getString(R.string.taku_ai_screenshots_sub),
+            checked = s.assistScreenshotsEnabled,
+            onToggle = { enabled ->
+                runMutation("Updated assist screenshots") {
+                    state = client.setAssistScreenshots(enabled)
+                }
+            },
+        ))
+        controlsCard.addView(style.divider())
+        controlsCard.addView(switchRow(
+            title = getString(R.string.taku_ai_jev_title),
+            subtitle = jevDetails?.selected?.takeIf { it.isNotEmpty() }?.let { "Model · ${TakuAiLabels.modelDisplayName(it, s.models)}" }
+                ?: getString(R.string.taku_ai_jev_sub),
+            checked = jevDetails?.enabled ?: s.jevEnabled,
+            onToggle = { enabled ->
+                runMutation(if (enabled) "Jev enabled" else "Jev disabled") {
+                    client.setJev(enabled)
+                }
+            },
+        ))
+        val jevRow = actionRow()
+        jevRow.addView(style.button(getString(R.string.taku_ai_test_jev), compact = true) {
+            TakuAiSheets.openTestJevSheet(this, style) {
+                runMutation("Jev synthetic test succeeded") { client.testJev() }
+            }
+        })
+        jevRow.addView(spacer(8))
+        jevRow.addView(style.button("Select Jev model", compact = true) {
+            openSceneSheet("jev", s)
+        })
+        controlsCard.addView(jevRow)
+        contentHost.addView(controlsCard)
+
+        // 2. Built-in Taku System AI Apps
+        if (s.apps.isNotEmpty()) {
+            contentHost.addView(style.sectionLabel("Built-in Taku apps"))
+            val appsCard = style.cardContainer(16)
             s.apps.forEachIndexed { idx, app ->
                 appsCard.addView(switchRow(
                     title = app.name.ifEmpty { TakuAiLabels.consumerName(app.id) },
@@ -1077,21 +1040,120 @@ class TakuAiActivity : Activity() {
                 ))
                 if (idx < s.apps.lastIndex) appsCard.addView(style.divider())
             }
+            contentHost.addView(appsCard)
         }
-        contentHost.addView(appsCard)
 
-        // 2. Third-Party App Permission Center
-        contentHost.addView(style.sectionLabel("Third-party app permission center"))
+        // 3. Scene Routing
+        contentHost.addView(style.sectionLabel(getString(R.string.taku_ai_scenes_section)))
+        val sceneCard = style.cardContainer(16)
+        TakuAiLabels.FEATURE_SCENES.forEachIndexed { idx, (sceneId, title) ->
+            val bound = s.bindings[sceneId].orEmpty()
+            val sub = when {
+                bound.isEmpty() -> "No model selected"
+                bound.startsWith("group/") -> {
+                    val gid = bound.removePrefix("group/")
+                    val grp = s.groups.firstOrNull { it.id == gid }
+                    grp?.let { "${TakuAiLabels.groupDisplayName(it)} (${it.members.size})" } ?: "Unavailable group"
+                }
+                else -> TakuAiLabels.modelDisplayName(bound, s.models)
+            }
+            sceneCard.addView(navRow(
+                title = title,
+                subtitle = sub,
+                trailing = "Edit ›",
+                onClick = { openSceneSheet(sceneId, s) },
+            ))
+            if (idx < TakuAiLabels.FEATURE_SCENES.lastIndex) sceneCard.addView(style.divider())
+        }
+        contentHost.addView(sceneCard)
+
+        // 4. Fallback Model Groups
+        val groupHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(style.dp(4), style.dp(14), style.dp(4), style.dp(8))
+        }
+        groupHeader.addView(TextView(this).apply {
+            text = getString(R.string.taku_ai_groups_section).uppercase()
+            setTextColor(style.muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            letterSpacing = 0.08f
+            typeface = style.mediumFont
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        groupHeader.addView(style.pill(getString(R.string.taku_ai_new_group), style.accentSoft, style.accent, textSizeSp = 12f, padH = 11, padV = 5).apply {
+            setOnClickListener {
+                TakuAiSheets.openGroupEditorSheet(
+                    context = this@TakuAiActivity,
+                    style = style,
+                    existing = null,
+                    models = s.models,
+                    onSave = { id, name, members ->
+                        runMutation("Saved group $name") { state = client.saveGroup(id, name, members) }
+                    },
+                )
+            }
+        })
+        contentHost.addView(groupHeader)
+
+        val groupCard = style.cardContainer(16)
+        if (s.groups.isEmpty()) {
+            groupCard.addView(bodyNote("No model groups configured yet."))
+        } else {
+            s.groups.forEachIndexed { idx, group ->
+                val membersLine = group.members.joinToString(" → ") { TakuAiLabels.modelDisplayName(it, s.models) }
+                    .ifEmpty { "Empty group" }
+                groupCard.addView(navRow(
+                    title = TakuAiLabels.groupDisplayName(group),
+                    subtitle = membersLine,
+                    trailing = "Edit ›",
+                    onClick = {
+                        TakuAiSheets.openGroupEditorSheet(
+                            context = this@TakuAiActivity,
+                            style = style,
+                            existing = group,
+                            models = s.models,
+                            onSave = { id, name, members ->
+                                runMutation("Updated ${TakuAiLabels.groupDisplayName(group)}") {
+                                    state = if (id.startsWith("default-")) {
+                                        client.reorderGroup(id, members)
+                                    } else {
+                                        client.saveGroup(id, name, members)
+                                    }
+                                }
+                            },
+                            onDelete = { gid ->
+                                runMutation("Deleted group") {
+                                    val (next, undo) = client.deleteGroup(gid)
+                                    state = next
+                                    pendingUndo = undo
+                                }
+                            },
+                        )
+                    },
+                ))
+                if (idx < s.groups.lastIndex) groupCard.addView(style.divider())
+            }
+        }
+        contentHost.addView(groupCard)
+    }
+
+    // =========================================================================
+    // TAB 4: PERMISSIONS (Third-Party Policy + Limits & Activity)
+    // =========================================================================
+    private fun renderPermissionsTab(s: SystemAiState?) {
+        // 1. Third-Party App Permission Center
+        contentHost.addView(style.sectionLabel("App permission center"))
         val permCard = style.cardContainer(16)
         val perms = appPermissions
         if (perms == null) {
             permCard.addView(bodyNote("Permission center snapshot unavailable."))
         } else {
-            permCard.addView(bodyNote("Default policy for ordinary third-party Android apps (UID >= 10000)."))
+            permCard.addView(bodyNote("Default access policy for third-party Android apps (UID ≥ 10000)."))
             val modeRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = style.dp(6)
+                    topMargin = style.dp(4)
                     bottomMargin = style.dp(10)
                 }
             }
@@ -1121,7 +1183,7 @@ class TakuAiActivity : Activity() {
             if (perms.apps.isEmpty()) {
                 permCard.addView(bodyNote("No third-party apps installed."))
             } else {
-                perms.apps.take(12).forEachIndexed { idx, extApp ->
+                perms.apps.take(12).forEachIndexed { _, extApp ->
                     val grantsCount = extApp.scopes.count { it.value }
                     permCard.addView(style.divider())
                     permCard.addView(navRow(
@@ -1152,39 +1214,41 @@ class TakuAiActivity : Activity() {
         }
         contentHost.addView(permCard)
 
-        // 3. Limits & Recent Usage
-        contentHost.addView(style.sectionLabel("Limits & recent usage"))
+        // 2. Limits & Recent Activity
+        contentHost.addView(style.sectionLabel("Limits & recent activity"))
         val usageCard = style.cardContainer(16)
         val lim = limits
-        if (lim != null && (lim.limits.isNotEmpty() || lim.usage.isNotEmpty())) {
-            (lim.limits + lim.usage).forEachIndexed { idx, m ->
+        val metrics = if (lim != null) TakuAiLabels.formatLimitMetrics(lim.limits + lim.usage) else emptyList()
+        if (metrics.isNotEmpty()) {
+            metrics.forEachIndexed { idx, (label, value) ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, style.dp(7), 0, style.dp(7))
+                    setPadding(0, style.dp(8), 0, style.dp(8))
                 }
                 row.addView(TextView(this).apply {
-                    text = m.label.ifEmpty { m.key }
+                    text = label
                     setTextColor(style.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                     typeface = style.bodyFont
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 row.addView(TextView(this).apply {
-                    text = m.value
+                    text = value
                     setTextColor(style.ink)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     typeface = style.mediumFont
                 })
                 usageCard.addView(row)
-                if (idx < (lim.limits.size + lim.usage.size) - 1) usageCard.addView(style.divider())
+                if (idx < metrics.lastIndex) usageCard.addView(style.divider())
             }
-            if (s.usage.isNotEmpty()) usageCard.addView(style.divider())
+            if (!s?.usage.isNullOrEmpty()) usageCard.addView(style.divider())
         }
-        if (s.usage.isEmpty()) {
+        val usage = s?.usage.orEmpty()
+        if (usage.isEmpty()) {
             usageCard.addView(bodyNote("No recent System AI calls recorded yet."))
         } else {
-            s.usage.take(10).forEachIndexed { idx, rec ->
+            usage.take(10).forEachIndexed { idx, rec ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -1201,7 +1265,7 @@ class TakuAiActivity : Activity() {
                     typeface = style.mediumFont
                 })
                 col.addView(TextView(this).apply {
-                    text = "${TakuAiLabels.modelDisplayName(rec.model, s.models)} · ${rec.elapsedMs}ms"
+                    text = "${TakuAiLabels.modelDisplayName(rec.model, s?.models.orEmpty())} · ${rec.elapsedMs}ms"
                     setTextColor(style.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     typeface = style.bodyFont
@@ -1217,15 +1281,186 @@ class TakuAiActivity : Activity() {
                     padV = 4,
                 ))
                 usageCard.addView(row)
-                if (idx < minOf(s.usage.size, 10) - 1) usageCard.addView(style.divider())
+                if (idx < minOf(usage.size, 10) - 1) usageCard.addView(style.divider())
             }
         }
         contentHost.addView(usageCard)
     }
 
     // =========================================================================
-    // REUSABLE ROW BUILDERS
+    // RUNTIME SHEETS & HELPERS
     // =========================================================================
+    private fun openSceneSheet(sceneId: String, s: SystemAiState) {
+        TakuAiSheets.openSceneBindingSheet(
+            context = this,
+            style = style,
+            scene = sceneId,
+            state = s,
+            onSelectGroup = { gid ->
+                runMutation("Bound ${TakuAiLabels.sceneTitle(sceneId)}") {
+                    val (next, undo) = client.bindSceneGroup(sceneId, gid)
+                    state = next
+                    pendingUndo = undo
+                }
+            },
+            onSelectModel = { mid ->
+                runMutation("Bound ${TakuAiLabels.sceneTitle(sceneId)}") {
+                    val (next, undo) = client.bindSceneModel(sceneId, mid)
+                    state = next
+                    pendingUndo = undo
+                }
+            },
+        )
+    }
+
+    private fun startRuntimeSubscriptionLogin(rt: AgentRuntimeInfo) {
+        val label = rt.account.subscriptionLabel.ifEmpty { rt.name }
+        runMutation("Started $label sign-in") {
+            val status = client.loginRuntimeSubscription(rt.id)
+            if (rt.id == "codex") chatGpt = client.readChatGpt()
+            runtimes = client.listRuntimes()
+            if (status.subscriptionUrl.startsWith("https://") && status.subscriptionCode.isEmpty()) {
+                main.post {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(status.subscriptionUrl)))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openUnifiedRuntimeAccountSheet(
+        rt: AgentRuntimeInfo,
+        magpieModels: List<AiModel>,
+        initialMode: String,
+    ) {
+        TakuAiSheets.openRuntimeAccountSheet(
+            context = this,
+            style = style,
+            runtime = rt,
+            magpieModels = magpieModels,
+            initialMode = initialMode,
+            onSaveConnection = { connMode, authKind, magpieModel, baseUrl, key ->
+                runMutation("Updated ${rt.name} connection") {
+                    client.saveRuntimeConnection(rt.id, connMode, authKind, magpieModel, baseUrl, key)
+                    if (rt.id == "codex") connection = client.readConnection()
+                    runtimes = client.listRuntimes()
+                }
+            },
+            onStartSubscription = { startRuntimeSubscriptionLogin(rt) },
+            onCancelSubscription = {
+                runMutation("Canceled ${rt.name} sign-in") {
+                    client.cancelRuntimeSubscription(rt.id)
+                    if (rt.id == "codex") chatGpt = client.readChatGpt()
+                    runtimes = client.listRuntimes()
+                }
+            },
+            onClear = {
+                runMutation("Signed out of ${rt.name}") {
+                    client.clearRuntimeAccount(rt.id)
+                    runtimes = client.listRuntimes()
+                }
+            },
+        )
+    }
+
+    private fun openRuntimeBridgeSheet(rt: AgentRuntimeInfo, isActive: Boolean) {
+        TakuAiSheets.openRuntimeSheet(
+            context = this,
+            style = style,
+            existing = rt,
+            isActive = isActive,
+            onSave = { id, name, transport, command, endpoint, useMagpie, tlsPin, token ->
+                runMutation("Updated ${rt.name}") {
+                    client.configureRuntime(id, name, transport, command, endpoint, useMagpie, tlsPin, token)
+                    runtimes = client.listRuntimes()
+                }
+            },
+            onSelect = { id ->
+                runMutation("Switched runtime to ${rt.name}") {
+                    runtimes = client.selectRuntime(id)
+                }
+            },
+            onTest = { id ->
+                runMutation("Tested ${rt.name}") {
+                    val probe = client.testRuntime(id)
+                    main.post {
+                        showBanner("${rt.name} OK (${probe.version}, ${probe.latencyMs}ms)", isError = false)
+                    }
+                }
+            },
+            onRemove = { id ->
+                runMutation("Removed ${rt.name}") {
+                    runtimes = client.removeRuntime(id)
+                }
+            },
+        )
+    }
+
+    private fun availableMagpieModels(s: SystemAiState?): List<AiModel> =
+        connection?.models.orEmpty().ifEmpty { s?.models.orEmpty().filter { !it.id.startsWith("group/") } }
+
+    private fun runtimeModeChip(acc: RuntimeAccountStatus, models: List<AiModel>): String = when {
+        acc.connectionMode == "magpie" ->
+            if (acc.magpieModel.isNotEmpty()) "Via Magpie · ${TakuAiLabels.modelDisplayName(acc.magpieModel, models)}"
+            else "Via Magpie"
+        acc.authKind == "subscription" && acc.subscriptionConnected ->
+            "Direct · ${acc.subscriptionPlan.replaceFirstChar { it.uppercaseChar() }.ifEmpty { "Subscription" }}"
+        acc.authKind == "api_key" && acc.configured -> "Direct · API key"
+        else -> "Direct"
+    }
+
+    private fun runtimeDetailLine(rt: AgentRuntimeInfo, models: List<AiModel>): String {
+        val acc = rt.account
+        val loc = when {
+            rt.transport == "acp_tcp" && rt.endpoint.isNotEmpty() -> "Bridge ${rt.endpoint}"
+            rt.installed -> "On-device"
+            else -> "Not installed"
+        }
+        val conn = when {
+            acc.subscriptionPhase in setOf("starting", "pending", "verifying") ->
+                "Finish sign-in in your browser; status updates automatically"
+            acc.connectionMode == "magpie" -> {
+                val m = if (acc.magpieModel.isNotEmpty()) TakuAiLabels.modelDisplayName(acc.magpieModel, models) else "Magpie default"
+                "Via Magpie ($m)"
+            }
+            acc.authKind == "subscription" && acc.subscriptionConnected ->
+                "${acc.subscriptionLabel.ifEmpty { "Subscription" }} connected"
+            acc.authKind == "api_key" && acc.configured ->
+                "API key ${acc.keyMasked.ifEmpty { "saved" }}"
+            acc.supportsSubscription ->
+                "${acc.subscriptionLabel.ifEmpty { "Subscription" }}, API key, or Via Magpie"
+            else ->
+                "Direct API key or Via Magpie"
+        }
+        return "$loc · $conn"
+    }
+
+    // =========================================================================
+    // REUSABLE UI PRIMITIVES
+    // =========================================================================
+    private fun heroBadge(label: String, value: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = style.rounded(style.obsidianElevated, 14f, style.obsidianStroke, 1f)
+        setPadding(style.dp(12), style.dp(9), style.dp(12), style.dp(9))
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        addView(TextView(context).apply {
+            text = label.uppercase()
+            setTextColor(Color.parseColor("#8D8B86"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            letterSpacing = 0.06f
+            typeface = style.mediumFont
+        })
+        addView(TextView(context).apply {
+            text = value
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = style.mediumFont
+            setPadding(0, style.dp(3), 0, 0)
+            maxLines = 1
+        })
+    }
+
     private fun switchRow(
         title: String,
         subtitle: String,
@@ -1263,46 +1498,6 @@ class TakuAiActivity : Activity() {
             setChecked(checked, animate = false)
             onCheckedChanged = onToggle
         })
-        return row
-    }
-
-    private fun selectableRow(
-        title: String,
-        subtitle: String,
-        selected: Boolean,
-        onClick: () -> Unit,
-    ): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, style.dp(11), 0, style.dp(11))
-            setOnClickListener { onClick() }
-        }
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = style.dp(10)
-            }
-        }
-        col.addView(TextView(this).apply {
-            text = title
-            setTextColor(style.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = style.mediumFont
-        })
-        if (subtitle.isNotEmpty()) {
-            col.addView(TextView(this).apply {
-                text = subtitle
-                setTextColor(style.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = style.bodyFont
-                setPadding(0, style.dp(2), 0, 0)
-            })
-        }
-        row.addView(col)
-        if (selected) {
-            row.addView(style.pill("Active", style.accentSoft, style.accent, textSizeSp = 11.5f, padH = 10, padV = 4))
-        }
         return row
     }
 
@@ -1384,7 +1579,7 @@ class TakuAiActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.START
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = style.dp(6)
+            topMargin = style.dp(4)
         }
     }
 

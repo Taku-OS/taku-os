@@ -1,0 +1,720 @@
+package org.agentos.lab
+
+import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Broker-owned multi-runtime coordinator.
+ *
+ * - Keeps [CodexAppServer] as the default `"codex"` runtime with zero regressions.
+ * - Routes ACP runtimes (`claude`, `dsh`, `acp:*`) through [AcpAgentRuntime] + [TakuMcpBridge].
+ * - Preserves per-thread runtime affinity via [RuntimeRegistry].
+ */
+internal object RuntimeManager {
+    private val registry = RuntimeRegistry()
+    private val acpInstances = ConcurrentHashMap<String, AcpAgentRuntime>()
+    private val mcpBridge = TakuMcpBridge()
+    @Volatile private var activeAcpTurn: ActiveAcpTurn? = null
+    @Volatile private var claudeLoginProcess: Process? = null
+    @Volatile private var claudeLoginCancelled = false
+    private val claudeLoginLock = Any()
+
+    private data class ActiveAcpTurn(
+        val runtimeId: String,
+        val threadId: String,
+        val remoteSessionId: String,
+        val turnId: String,
+    )
+
+    @JvmStatic
+    fun activeRuntimeId(): String = registry.activeRuntimeId()
+
+    @JvmStatic
+    fun threadRuntimeId(threadId: String?): String {
+        if (threadId.isNullOrEmpty()) return registry.activeRuntimeId()
+        return registry.threadRuntimeId(threadId)
+    }
+
+    @JvmStatic
+    fun isCodexThread(threadId: String?): Boolean = threadRuntimeId(threadId) == RuntimeRegistry.CODEX_ID
+
+    @JvmStatic
+    fun isActiveCodex(): Boolean = registry.activeRuntimeId() == RuntimeRegistry.CODEX_ID
+
+    @JvmStatic
+    fun isAnyRuntimeReady(): Boolean =
+        CodexAppServer.shared != null || acpInstances.values.any { it.isReady }
+
+    @JvmStatic
+    fun isBusy(): Boolean = activeAcpTurn != null
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun control(input: JSONObject): JSONObject {
+        val action = input.optString("action", "list")
+        return when (action) {
+            "list" -> listRuntimes()
+            "read" -> readRuntime(input.getString("id"))
+            "select" -> selectRuntime(input.getString("id"))
+            "configure" -> {
+                val token = if (input.has("token")) input.optString("token") else null
+                val configured = registry.configure(input, token)
+                closeInstance(configured.id)
+                describeProfile(configured)
+            }
+            "test" -> testRuntime(input.getString("id"))
+            "remove" -> {
+                val id = input.getString("id")
+                closeInstance(id)
+                registry.remove(id)
+                listRuntimes()
+            }
+            "accountRead" -> {
+                val id = input.optString("id")
+                if (id.isEmpty()) {
+                    val arr = JSONArray()
+                    for (p in registry.profiles()) arr.put(resolveAccountStatus(p))
+                    JSONObject().put("accounts", arr)
+                } else {
+                    val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+                    resolveAccountStatus(profile)
+                }
+            }
+            "accountSave" -> {
+                val id = input.getString("id")
+                if (id == RuntimeRegistry.CODEX_ID) {
+                    val connMode = input.optString("connectionMode", input.optString("authMode", "direct"))
+                    val targetMode = if (connMode == "magpie") "magpie" else "openai"
+                    val model = input.optString("magpieModel")
+                    ModelConnection.control(JSONObject().put("action", "select").put("mode", targetMode).put("model", model))
+                    resolveAccountStatus(registry.profile(id)!!)
+                } else {
+                    val baseUrl = input.optString("baseUrl")
+                    val apiKey = if (input.has("apiKey")) input.optString("apiKey") else null
+                    val saved = if (input.has("connectionMode")) {
+                        registry.saveAccount(
+                            id = id,
+                            connectionMode = input.getString("connectionMode"),
+                            authKind = input.optString("authKind"),
+                            magpieModel = input.optString("magpieModel"),
+                            baseUrl = baseUrl,
+                            apiKey = apiKey,
+                        )
+                    } else {
+                        registry.saveAccount(id, input.getString("authMode"), baseUrl, apiKey)
+                    }
+                    closeInstance(id)
+                    saved
+                }
+            }
+            "accountClear" -> {
+                val id = input.getString("id")
+                if (id == RuntimeRegistry.CODEX_ID) {
+                    runCatching { cancelSubscriptionLogin(id) }
+                    if (ModelConnection.local()) {
+                        ModelConnection.control(JSONObject().put("action", "select").put("mode", "openai").put("model", ""))
+                    }
+                    resolveAccountStatus(registry.profile(id)!!)
+                } else {
+                    if (id == RuntimeRegistry.CLAUDE_ID) {
+                        stopClaudeLoginProcess()
+                        runCatching {
+                            val bin = resolveClaudeCli()
+                            if (bin != null) TaskBroker.command(bin.path, "auth", "logout")
+                        }
+                    }
+                    val cleared = registry.clearAccount(id)
+                    closeInstance(id)
+                    cleared
+                }
+            }
+            "accountLogin" -> {
+                val id = input.getString("id")
+                val methodId = input.optString("methodId")
+                startSubscriptionLogin(id, methodId)
+            }
+            "accountCancel" -> {
+                val id = input.getString("id")
+                cancelSubscriptionLogin(id)
+            }
+            "accountAuth" -> {
+                val id = input.getString("id")
+                val code = input.optString("code").trim()
+                if (id == RuntimeRegistry.CLAUDE_ID && code.isNotEmpty()) {
+                    submitClaudeAuthCode(code)
+                } else {
+                    val methodId = input.getString("methodId")
+                    val runtime = acquireAcp(id)
+                    val res = runtime.authenticate(methodId)
+                    if (res.optBoolean("authenticated", false)) {
+                        registry.updateSubscriptionState(id, "connected", res.optString("plan"))
+                    }
+                    res
+                }
+            }
+            else -> throw IOException("UNSUPPORTED_RUNTIME_ACTION")
+        }
+    }
+
+    @JvmStatic
+    fun listRuntimes(): JSONObject {
+        val active = registry.activeRuntimeId()
+        val arr = JSONArray()
+        for (profile in registry.profiles()) {
+            arr.put(describeProfile(profile))
+        }
+        return JSONObject()
+            .put("active", active)
+            .put("runtimes", arr)
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun readRuntime(id: String): JSONObject {
+        val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        val view = describeProfile(profile)
+        if (profile.id != RuntimeRegistry.CODEX_ID) {
+            val running = acpInstances[profile.id]
+            view.put("models", running?.listModels() ?: JSONArray())
+        }
+        return view
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun selectRuntime(id: String): JSONObject {
+        if (ModelConnection.busy() || activeAcpTurn != null) {
+            throw IOException("TASKS_RUNNING")
+        }
+        val previous = registry.activeRuntimeId()
+        val target = registry.setActive(id)
+        if (previous != target.id) {
+            if (previous == RuntimeRegistry.CODEX_ID) {
+                val codex = CodexAppServer.shared
+                if (codex != null) {
+                    runCatching { codex.close() }
+                    CodexAppServer.shared = null
+                }
+            } else {
+                closeInstance(previous)
+            }
+        }
+        return listRuntimes()
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun testRuntime(id: String): JSONObject {
+        val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
+        val started = System.nanoTime()
+        if (profile.id == RuntimeRegistry.CODEX_ID) {
+            val ver = runCatching { TaskBroker.command(profile.command, "--version").trim() }.getOrDefault("codex")
+            val latencyMs = (System.nanoTime() - started) / 1_000_000L
+            return RuntimeTestResult(
+                ok = true,
+                version = ver,
+                capabilities = RuntimeCapabilities.CODEX,
+                latencyMs = latencyMs,
+                message = "Codex runtime verified",
+            ).toJson()
+        }
+        val probe = AcpAgentRuntime(profile, registry.readToken(profile.id), RuntimeEvents { }, accountEnv = buildAccountEnv(profile))
+        return try {
+            probe.initialize()
+            val latencyMs = (System.nanoTime() - started) / 1_000_000L
+            RuntimeTestResult(
+                ok = true,
+                version = probe.runtimeVersion,
+                capabilities = probe.capabilities,
+                latencyMs = latencyMs,
+                message = "ACP handshake succeeded",
+            ).toJson().put("authMethods", probe.authMethods())
+        } catch (failure: Exception) {
+            throw IOException(failure.message?.takeIf { it.matches(Regex("[A-Z][A-Z_]{2,64}")) } ?: "RUNTIME_UNAVAILABLE")
+        } finally {
+            probe.close()
+        }
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun createAcpThread(): JSONObject {
+        val runtimeId = registry.activeRuntimeId()
+        val runtime = acquireAcp(runtimeId)
+        val threadId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis() / 1000L
+        mcpBridge.ensureStarted()
+        val sessionToken = mcpBridge.mintToken(threadId, "init-$threadId", runtimeId)
+        val remoteSessionId = try {
+            runtime.createSession(threadId, "/data/local/agentos/work", mcpBridge.serverDescriptor(sessionToken))
+        } finally {
+            mcpBridge.revokeToken(sessionToken)
+        }
+        registry.saveThreadMeta(threadId, runtimeId, remoteSessionId)
+        val thread = JSONObject()
+            .put("id", threadId)
+            .put("name", "")
+            .put("preview", "")
+            .put("createdAt", now)
+            .put("updatedAt", now)
+            .put("status", JSONObject().put("type", "idle"))
+            .put("runtimeId", runtimeId)
+            .put("turns", JSONArray())
+        AgentViews.save(thread)
+        return JSONObject().put("thread", AgentViews.snapshot(threadId) ?: thread)
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun runAcpTask(directory: File, request: JSONObject) {
+        val requestedThread = request.optString("conversationId")
+        val runtimeId = if (requestedThread.isNotEmpty()) registry.threadRuntimeId(requestedThread) else registry.activeRuntimeId()
+        val runtime = acquireAcp(runtimeId)
+        val threadId: String
+        var remoteSessionId: String
+        if (requestedThread.isNotEmpty()) {
+            threadId = requestedThread
+            remoteSessionId = registry.threadRemoteSessionId(threadId)
+        } else {
+            val created = createAcpThread()
+            threadId = created.getJSONObject("thread").getString("id")
+            remoteSessionId = registry.threadRemoteSessionId(threadId)
+        }
+        val turnId = UUID.randomUUID().toString()
+        val promptText = request.optString("prompt")
+        val approvalPolicy = if (request.optString("permission", "auto") == "ask") "ask" else "never"
+
+        mcpBridge.ensureStarted()
+        val turnToken = mcpBridge.mintToken(threadId, turnId, runtimeId)
+        val mcpServer = mcpBridge.serverDescriptor(turnToken)
+        try {
+            if (remoteSessionId.isEmpty()) {
+                remoteSessionId = runtime.createSession(threadId, "/data/local/agentos/work", mcpServer)
+                registry.saveThreadMeta(threadId, runtimeId, remoteSessionId)
+            } else {
+                runCatching { runtime.loadSession(threadId, remoteSessionId, "/data/local/agentos/work", mcpServer) }
+            }
+            activeAcpTurn = ActiveAcpTurn(runtimeId, threadId, remoteSessionId, turnId)
+            TaskBroker.write(
+                File(directory, "runtime-info.json"),
+                JSONObject()
+                    .put("taskId", request.getString("id"))
+                    .put("threadId", threadId)
+                    .put("turnId", turnId)
+                    .put("runtime", "$runtimeId-${runtime.runtimeVersion}")
+                    .put("runtimeId", runtimeId)
+                    .put("turnStarted", true)
+                    .toString(),
+            )
+            TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.")
+            // Record user message item in AgentViews so chat immediately shows the user's turn.
+            val userItemId = UUID.randomUUID().toString()
+            AgentViews.event(
+                JSONObject()
+                    .put("method", "turn/started")
+                    .put("params", JSONObject().put("threadId", threadId).put("turn", JSONObject().put("id", turnId).put("status", "inProgress"))),
+            )
+            AgentViews.event(
+                JSONObject()
+                    .put("method", "item/completed")
+                    .put(
+                        "params",
+                        JSONObject()
+                            .put("threadId", threadId)
+                            .put("turnId", turnId)
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", userItemId)
+                                    .put("type", "userMessage")
+                                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", promptText))),
+                            ),
+                    ),
+            )
+            val replyText = runtime.runPrompt(threadId, remoteSessionId, turnId, promptText, approvalPolicy)
+            TaskBroker.write(File(directory, "result.txt"), replyText)
+            TaskBroker.state(directory, request, "completed", "This turn has ended. See the reply for the actual results.")
+            CodexAppServer.writePanelCompletion(directory, request, "completed")
+            TaskBroker.finish(directory, "completed")
+        } catch (failure: Exception) {
+            TaskBroker.state(directory, request, "failed", "This turn failed. Please retry.")
+            CodexAppServer.writePanelCompletion(directory, request, "failed")
+            TaskBroker.finish(directory, "failed")
+            throw failure
+        } finally {
+            activeAcpTurn = null
+            mcpBridge.revokeToken(turnToken)
+            PhoneGestures.endTurn(threadId, turnId)
+        }
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun interruptAcpTurn(threadId: String) {
+        val active = activeAcpTurn ?: return
+        if (active.threadId == threadId) {
+            acpInstances[active.runtimeId]?.cancel(threadId, active.remoteSessionId)
+        }
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun steerAcpTurn(threadId: String, text: String): JSONObject {
+        val active = activeAcpTurn ?: throw IOException("NO_TURN")
+        if (active.threadId != threadId) throw IOException("NO_TURN")
+        val runtime = acpInstances[active.runtimeId] ?: throw IOException("RUNTIME_UNAVAILABLE")
+        return runtime.steer(threadId, active.remoteSessionId, text)
+    }
+
+    private fun acquireAcp(runtimeId: String): AcpAgentRuntime {
+        val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
+        val existing = acpInstances[runtimeId]
+        if (existing != null && existing.isReady) return existing
+        val created = AcpAgentRuntime(
+            profile = profile,
+            token = registry.readToken(runtimeId),
+            events = RuntimeEvents { event ->
+                AgentViews.event(event)
+                runCatching { NativeBridge.event(event) }
+            },
+            accountEnv = buildAccountEnv(profile),
+        )
+        created.initialize()
+        acpInstances.put(runtimeId, created)?.close()
+        return created
+    }
+
+    private fun closeInstance(id: String) {
+        acpInstances.remove(id)?.close()
+    }
+
+    private fun startSubscriptionLogin(id: String, methodId: String): JSONObject {
+        val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (!RuntimeRegistry.supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        if (id == RuntimeRegistry.CODEX_ID) {
+            if (ModelConnection.local()) {
+                ModelConnection.control(JSONObject().put("action", "select").put("mode", "openai").put("model", ""))
+            }
+            val server = CodexAppServer.shared()
+            if (!server.signedIn() && AgentAccount.loginId().isEmpty()) {
+                AgentAccount.starting()
+                val login = server.call("account/login/start", JSONObject().put("type", "chatgptDeviceCode"))
+                AgentAccount.started(login)
+            }
+            return resolveAccountStatus(profile)
+        }
+        if (id == RuntimeRegistry.CLAUDE_ID) {
+            return startClaudeSubscriptionLogin()
+        }
+        if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
+        val runtime = acquireAcp(id)
+        val chosenMethod = methodId.ifEmpty {
+            val methods = runtime.authMethods()
+            if (methods.length() > 0) methods.getJSONObject(0).optString("id", "oauth") else "oauth"
+        }
+        val res = runtime.authenticate(chosenMethod)
+        val phase = when {
+            res.optBoolean("authenticated", false) -> "connected"
+            res.optString("url").isNotEmpty() || res.optString("code").isNotEmpty() -> "pending"
+            else -> "pending"
+        }
+        return registry.updateSubscriptionState(
+            id = id,
+            phase = phase,
+            plan = res.optString("plan"),
+            code = res.optString("code"),
+            url = res.optString("url"),
+        )
+    }
+
+    private fun resolveClaudeCli(): File? {
+        val candidates = listOf(
+            File("/data/local/agentos/bin/claude"),
+            File("/system_ext/bin/claude"),
+        )
+        return candidates.firstOrNull { it.isFile && it.canExecute() }
+    }
+
+    private fun stopClaudeLoginProcess() {
+        synchronized(claudeLoginLock) {
+            claudeLoginCancelled = true
+            claudeLoginProcess?.let { proc ->
+                runCatching { proc.destroyForcibly() }
+            }
+            claudeLoginProcess = null
+        }
+    }
+
+    private fun probeClaudeAuthStatus(): JSONObject? {
+        val cli = resolveClaudeCli() ?: return null
+        return runCatching {
+            val raw = TaskBroker.command(cli.path, "auth", "status").trim()
+            if (raw.startsWith("{")) JSONObject(raw) else null
+        }.getOrNull()
+    }
+
+    private fun startClaudeSubscriptionLogin(): JSONObject {
+        val cli = resolveClaudeCli() ?: throw IOException("RUNTIME_NOT_INSTALLED")
+        // Already logged in? Sync and return immediately.
+        val current = probeClaudeAuthStatus()
+        if (current != null && current.optBoolean("loggedIn", false)) {
+            val plan = current.optString("subscriptionType", current.optString("plan", "")).ifEmpty { "Pro / Max" }
+            return registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "connected", plan)
+        }
+        stopClaudeLoginProcess()
+        val pb = ProcessBuilder(cli.path, "auth", "login", "--claudeai")
+        pb.redirectErrorStream(true)
+        pb.environment()["BROWSER"] = "true"
+        pb.environment()["CI"] = ""
+        val proc = pb.start()
+        synchronized(claudeLoginLock) {
+            claudeLoginCancelled = false
+            claudeLoginProcess = proc
+        }
+
+        val urlRef = AtomicReference("")
+        val urlLatch = CountDownLatch(1)
+        val urlRegex = Regex("https://(?:claude\\.ai|console\\.anthropic\\.com)/[^\\s\"'<>]+")
+
+        Thread({
+            try {
+                BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                    val buf = StringBuilder()
+                    val chunk = CharArray(512)
+                    while (true) {
+                        val n = reader.read(chunk)
+                        if (n < 0) break
+                        buf.append(chunk, 0, n)
+                        if (urlRef.get().isEmpty()) {
+                            val match = urlRegex.find(buf)
+                            if (match != null) {
+                                urlRef.set(match.value.trimEnd('.', ',', ')'))
+                                urlLatch.countDown()
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                urlLatch.countDown()
+            }
+            val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
+            val wasCancelled = synchronized(claudeLoginLock) {
+                if (claudeLoginProcess === proc) claudeLoginProcess = null
+                claudeLoginCancelled
+            }
+            if (!wasCancelled) {
+                val status = probeClaudeAuthStatus()
+                if (exitCode == 0 || status?.optBoolean("loggedIn", false) == true) {
+                    val plan = status?.optString("subscriptionType", status.optString("plan", ""))
+                        ?.takeIf { it.isNotEmpty() } ?: "Pro / Max"
+                    runCatching { registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "connected", plan) }
+                    closeInstance(RuntimeRegistry.CLAUDE_ID)
+                } else {
+                    runCatching { registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "failed") }
+                }
+            }
+        }, "claude-oauth-login").apply {
+            isDaemon = true
+            start()
+        }
+
+        urlLatch.await(10, TimeUnit.SECONDS)
+        val url = urlRef.get()
+        if (url.isEmpty()) {
+            stopClaudeLoginProcess()
+            val after = probeClaudeAuthStatus()
+            if (after != null && after.optBoolean("loggedIn", false)) {
+                val plan = after.optString("subscriptionType", "").ifEmpty { "Pro / Max" }
+                return registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "connected", plan)
+            }
+            throw IOException("ACCOUNT_LOGIN_FAILED")
+        }
+        return registry.updateSubscriptionState(
+            id = RuntimeRegistry.CLAUDE_ID,
+            phase = "pending",
+            plan = "",
+            code = "",
+            url = url,
+        )
+    }
+
+    private fun submitClaudeAuthCode(code: String): JSONObject {
+        val proc = synchronized(claudeLoginLock) { claudeLoginProcess }
+            ?: throw IOException("ACCOUNT_LOGIN_FAILED")
+        if (!proc.isAlive) throw IOException("ACCOUNT_LOGIN_FAILED")
+        try {
+            proc.outputStream.write((code.trim() + "\n").toByteArray(StandardCharsets.UTF_8))
+            proc.outputStream.flush()
+        } catch (_: Exception) {
+            throw IOException("ACCOUNT_LOGIN_FAILED")
+        }
+        val exited = runCatching { proc.waitFor(12, TimeUnit.SECONDS) }.getOrDefault(false)
+        val status = probeClaudeAuthStatus()
+        if (status?.optBoolean("loggedIn", false) == true) {
+            val plan = status.optString("subscriptionType", "").ifEmpty { "Pro / Max" }
+            closeInstance(RuntimeRegistry.CLAUDE_ID)
+            return registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "connected", plan)
+        }
+        if (exited && proc.exitValue() != 0) {
+            return registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "failed")
+        }
+        return registry.updateSubscriptionState(RuntimeRegistry.CLAUDE_ID, "verifying")
+    }
+
+    private fun cancelSubscriptionLogin(id: String): JSONObject {
+        val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (!RuntimeRegistry.supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        if (id == RuntimeRegistry.CODEX_ID) {
+            val loginId = AgentAccount.loginId()
+            if (loginId.isNotEmpty()) {
+                runCatching { CodexAppServer.shared().call("account/login/cancel", JSONObject().put("loginId", loginId)) }
+            }
+            AgentAccount.cancelled()
+            return resolveAccountStatus(profile)
+        }
+        if (id == RuntimeRegistry.CLAUDE_ID) {
+            stopClaudeLoginProcess()
+        }
+        return registry.updateSubscriptionState(id, "idle")
+    }
+
+    private fun resolveAccountStatus(profile: RuntimeProfile): JSONObject {
+        if (profile.id != RuntimeRegistry.CODEX_ID) {
+            return registry.accountStatus(profile.id)
+        }
+        val conn = runCatching { ModelConnection.settings() }.getOrDefault(JSONObject())
+        val isMagpie = conn.optString("mode") == "magpie"
+        val magpieModel = if (isMagpie) conn.optString("model") else ""
+        val accountView = runCatching { JSONObject(AgentAccount.snapshot()) }.getOrDefault(JSONObject())
+        val rawKind = accountView.optString("kind")
+        val connected = accountView.optBoolean("connected", false) && rawKind != "magpie"
+        val rawPhase = accountView.optString("phase", if (connected) "connected" else "idle")
+        val phase = if (rawKind == "magpie") "idle" else rawPhase
+        val plan = if (rawKind == "magpie") "" else accountView.optString("plan")
+        val code = if (phase == "pending") accountView.optString("code") else ""
+        val url = if (phase == "pending") accountView.optString("url") else ""
+        return JSONObject()
+            .put("id", RuntimeRegistry.CODEX_ID)
+            .put("provider", "openai")
+            .put("connectionMode", if (isMagpie) "magpie" else "direct")
+            .put("authMode", if (isMagpie) "magpie" else if (connected) "subscription" else "none")
+            .put("authKind", if (isMagpie) "none" else "subscription")
+            .put("configured", isMagpie || connected)
+            .put("magpieModel", magpieModel)
+            .put("keyMasked", "")
+            .put("baseUrl", "")
+            .put("supportsSubscription", true)
+            .put("subscriptionLabel", "ChatGPT subscription")
+            .put(
+                "subscription",
+                JSONObject()
+                    .put("supported", true)
+                    .put("connected", connected)
+                    .put("phase", phase)
+                    .put("plan", plan)
+                    .put("code", code)
+                    .put("url", url),
+            )
+            .put("updatedAt", 0L)
+    }
+
+    private fun buildAccountEnv(profile: RuntimeProfile): Map<String, String> {
+        val status = runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
+        val connMode = status.optString("connectionMode", "direct")
+        val authKind = status.optString("authKind", "none")
+        val magpieModel = status.optString("magpieModel")
+        val baseUrl = status.optString("baseUrl")
+        val env = LinkedHashMap<String, String>()
+        when {
+            connMode == "magpie" -> {
+                val gwKeyFile = File(ModelConnection.ROOT, "gateway.key")
+                if (gwKeyFile.isFile) {
+                    val gwKey = gwKeyFile.readText(Charsets.UTF_8).trim()
+                    if (gwKey.isNotEmpty()) {
+                        env["OPENAI_BASE_URL"] = "http://127.0.0.1:3425/v1"
+                        env["OPENAI_API_KEY"] = gwKey
+                        env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:3425"
+                        env["ANTHROPIC_API_KEY"] = gwKey
+                        env["DEEPSEEK_BASE_URL"] = "http://127.0.0.1:3425/v1"
+                        env["DEEPSEEK_API_KEY"] = gwKey
+                    }
+                }
+                if (magpieModel.isNotEmpty()) {
+                    env["ANTHROPIC_MODEL"] = magpieModel
+                    env["OPENAI_MODEL"] = magpieModel
+                    env["DEEPSEEK_MODEL"] = magpieModel
+                }
+            }
+            connMode == "direct" && authKind == "api_key" -> {
+                val key = registry.readApiKey(profile.id)
+                if (key.isNotEmpty()) {
+                    when (profile.id) {
+                        RuntimeRegistry.CLAUDE_ID -> {
+                            env["ANTHROPIC_API_KEY"] = key
+                            if (baseUrl.isNotEmpty()) env["ANTHROPIC_BASE_URL"] = baseUrl
+                        }
+                        RuntimeRegistry.DSH_ID -> {
+                            env["DEEPSEEK_API_KEY"] = key
+                            env["OPENAI_API_KEY"] = key
+                            if (baseUrl.isNotEmpty()) {
+                                env["DEEPSEEK_BASE_URL"] = baseUrl
+                                env["OPENAI_BASE_URL"] = baseUrl
+                            }
+                        }
+                        else -> {
+                            env["TAKU_RUNTIME_API_KEY"] = key
+                            env["OPENAI_API_KEY"] = key
+                            if (baseUrl.isNotEmpty()) env["OPENAI_BASE_URL"] = baseUrl
+                        }
+                    }
+                }
+            }
+        }
+        return env
+    }
+
+    private fun describeProfile(profile: RuntimeProfile): JSONObject {
+        val installed = registry.isInstalled(profile)
+        val running: Boolean
+        val ready: Boolean
+        val version: String
+        val caps: RuntimeCapabilities
+        val authMethods: JSONArray
+        if (profile.id == RuntimeRegistry.CODEX_ID) {
+            running = CodexAppServer.shared != null
+            ready = running
+            version = if (installed) "codex-0.161.0" else ""
+            caps = RuntimeCapabilities.CODEX
+            authMethods = JSONArray()
+        } else {
+            val inst = acpInstances[profile.id]
+            running = inst != null && inst.isReady
+            ready = running
+            version = inst?.runtimeVersion.orEmpty()
+            caps = inst?.capabilities ?: RuntimeCapabilities(supportsSubscription = RuntimeRegistry.supportsSubscription(profile.id))
+            authMethods = inst?.authMethods() ?: JSONArray()
+        }
+        return profile.toJson()
+            .put("installed", installed)
+            .put("running", running)
+            .put("ready", ready)
+            .put("version", version)
+            .put("hasToken", registry.hasToken(profile.id))
+            .put("capabilities", caps.toJson())
+            .put("account", resolveAccountStatus(profile))
+            .put("authMethods", authMethods)
+    }
+}

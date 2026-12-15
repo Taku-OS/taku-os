@@ -44,7 +44,10 @@ final class TaskExecution {
             TaskBroker.write(new File(dir, "activity-before.txt"), command.run("/system/bin/dumpsys", "activity", "activities"));
             r.put("displayId", id);
         }
-        CodexAppServer.run(dir, r);
+        String conv = r.optString("conversationId");
+        boolean useAcp = conv.isEmpty() ? !RuntimeManager.isActiveCodex() : !RuntimeManager.isCodexThread(conv);
+        if (useAcp) RuntimeManager.runAcpTask(dir, r);
+        else CodexAppServer.run(dir, r);
         TaskBroker.notifyUser(r.getString("id"));
     }
 }

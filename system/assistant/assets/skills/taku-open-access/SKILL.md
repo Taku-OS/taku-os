@@ -472,7 +472,23 @@ taku_call "$D" requests/list '{"threadId":"THREAD_UUID"}'
 taku_call "$D" requests/read '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 taku_call "$D" requests/submit '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","values":{"FIELD_ID":"VALUE"}}'
 taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
+taku_call "$D" runtime/list
+taku_call "$D" runtime/read '{"id":"codex"}'
+taku_call "$D" runtime/configure '{"id":"acp:host-claude","name":"Claude Bridge","transport":"acp_tcp","endpoint":"127.0.0.1:3435"}'
+taku_call "$D" runtime/test '{"id":"acp:host-claude"}'
+taku_call "$D" runtime/select '{"id":"acp:host-claude"}'
+taku_call "$D" runtime/remove '{"id":"acp:host-claude"}'
+taku_call "$D" runtime/account/read '{"id":"claude"}'
+taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"direct","authKind":"api_key","apiKey":"SK_ANT_KEY"}'
+taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"magpie","magpieModel":"openai/gpt-5"}'
+taku_call "$D" runtime/account/save '{"id":"dsh","connectionMode":"magpie","magpieModel":"deepseek/deepseek-reasoner"}'
+taku_call "$D" runtime/account/login '{"id":"codex"}'
+taku_call "$D" runtime/account/cancel '{"id":"codex"}'
+taku_call "$D" runtime/account/clear '{"id":"claude"}'
+taku_call "$D" runtime/account/auth '{"id":"acp:host-claude","methodId":"oauth"}'
 ```
+
+`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching **Agent Runtime** and **Runtime accounts** in `Taku AI` (`org.taku.ai`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED`, `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
 
 Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
 
