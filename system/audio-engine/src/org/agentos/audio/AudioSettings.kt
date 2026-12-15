@@ -65,6 +65,12 @@ internal data class AudioSettingsSnapshot(
 internal sealed class AudioSettingsCommand {
     /** Saves, replaces or removes a provider key: trusted callers only, never a Permission Center grant. */
     open val isCredential: Boolean get() = false
+    /**
+     * Loosens a user privacy choice: picking the Live provider (which cloud hears the user's audio and can see
+     * a shared screen) or turning locked reads on. Trusted callers only; an app with `taku.control` may turn
+     * locked reads off.
+     */
+    open val isUserPrivacy: Boolean get() = false
     object Read : AudioSettingsCommand()
     class SaveFalKey(private val key: String) : AudioSettingsCommand() {
         override val isCredential get() = true
@@ -85,9 +91,13 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveMossKey([redacted])"
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
-    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
+    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = true
+    }
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
-    data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand()
+    data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = allowLockedReads
+    }
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
     data class ConfigureDictation(

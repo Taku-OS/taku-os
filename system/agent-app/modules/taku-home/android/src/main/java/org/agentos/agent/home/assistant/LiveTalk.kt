@@ -93,7 +93,7 @@ internal data class LiveTalkSnapshot(
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
     "fal-grok" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Grok Voice via fal."
     "gemini-live" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Google Gemini Live."
-    "moss-live" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to MOSS-Live by MOSI."
+    "moss-live" -> "Live Talk sends microphone audio, conversation context, task details for spoken replies and, while you share it, your screen to MOSS-Live by MOSI."
     else -> LiveTalk.DISCLOSURE
   }
 
@@ -325,6 +325,8 @@ internal class LiveTalk(
       prior.reconnectJob?.cancel(); prior.reconnectJob = null
       prior.reconnectAttempts = 0
       prior.reconnecting = false
+      // A new call after a failed one starts without sharing, like every call.
+      prior.videoIntent = null
       prior.timing = ConnectTiming(entry)
       update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null,
         connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
@@ -687,8 +689,12 @@ internal class LiveTalk(
         in s.statusReplies.keys -> s.statusReplies.remove(id)?.let { offer -> if (!ok) releaseStatusOffer(s, offer) }
         s.videoId -> {
           s.videoId = null
-          // A refused video request leaves the voice session running; it only reports why.
-          if (!ok) update(s) { it.copy(video = LiveVideoView("none", active = false, masked = false, reason = code, phase = "error")) }
+          // A refused video request leaves the voice session running; it only reports why. The share it asked
+          // for never started, so no later connection of this call opens with it.
+          if (!ok) {
+            s.videoIntent = null
+            update(s) { it.copy(video = LiveVideoView("none", active = false, masked = false, reason = code, phase = "error")) }
+          }
         }
       }
       return
@@ -847,6 +853,9 @@ internal class LiveTalk(
         }
       }
       val nextVideo = LiveVideoView(source, active, masked, reason, phase)
+      // The engine stopped sharing (turned off, muted, refused or failed; a reconnect or a mask keeps the
+      // source): a later connection of this call opens without it.
+      if (source == "none") s.videoIntent = null
       update(s) { it.copy(video = nextVideo) }
       noteVideo(s, nextVideo)
       return
@@ -2003,7 +2012,7 @@ internal class LiveTalk(
     private val ENGINE_RECONNECT_PHASES = setOf("connecting", "handshaking", "reconnecting")
     /** Providers whose Audio Engine driver reconnects by itself; Live Talk only shows its state. */
     private val ENGINE_RECONNECT_PROVIDERS = setOf("moss-live")
-    const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (MOSS-Live, Grok Voice via fal, or Google Gemini Live)."
+    const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (MOSS-Live, Grok Voice via fal, or Google Gemini Live). With MOSS-Live it also sends your screen while you share it."
     private const val RESPONSE_GRACE_MS = 8_000L
     /** A polite stop lets its receipt reach the model before Live Talk closes; never longer. */
     private const val STOP_GRACE_MS = 300L

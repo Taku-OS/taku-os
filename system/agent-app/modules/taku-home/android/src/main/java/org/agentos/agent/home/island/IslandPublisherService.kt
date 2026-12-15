@@ -147,13 +147,16 @@ class IslandPublisherService : Service() {
       canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh")
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
-    val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId
+    val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId + live.sessionId
     if (value == liveFingerprint) return
     val open = PendingIntent.getActivity(this, ID + 10, Intent().setClassName(packageName, "org.agentos.agent.MainActivity")
       .putExtra("threadId", live.threadId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    // Bound to this session; Mute carries the state its label offers, so a tap never toggles a newer state.
     fun broadcast(kind: String, code: Int) = PendingIntent.getBroadcast(this, ID + code,
-      Intent(this, IslandActionReceiver::class.java).setAction(kind).setData(Uri.parse("taku-island://$kind/live")),
+      Intent(this, IslandActionReceiver::class.java).setAction(kind).setData(Uri.parse("taku-island://$kind/live"))
+        .putExtra(LiveIslandCard.EXTRA_SESSION, live.sessionId)
+        .apply { if (kind == LiveIslandCard.MUTE) putExtra(LiveIslandCard.EXTRA_MUTED, !live.muted) },
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     val intents = mapOf(LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
       LiveIslandCard.MUTE to (LiveIslandCard.actionLabel(view, LiveIslandCard.MUTE) to broadcast(LiveIslandCard.MUTE, 11)),

@@ -252,6 +252,8 @@ class AssistantSession private constructor(private val context: Context, private
       override fun onReceive(context: Context, intent: Intent) {
         usableScreen.value = intent.action != Intent.ACTION_SCREEN_OFF && ScreenState.usable(context)
         if (intent.action == Intent.ACTION_SCREEN_OFF) interruptVoiceForScreenOff()
+        // The Live capsule and Live Talk follow the lock at once, not at the next 500 ms check.
+        live.refreshLock(); refreshLiveIsland()
       }
     }, android.content.IntentFilter().apply {
       addAction(Intent.ACTION_SCREEN_OFF)
@@ -741,11 +743,12 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /** The island's Live capsule actions; each acts on the session that is open now. */
-  fun liveIslandAction(action: String) {
+  fun liveIslandAction(action: String, sessionId: String?, muted: Boolean?) {
     val current = live.snapshot?.takeIf { it.open } ?: return
-    when (action) {
-      org.agentos.agent.home.island.LiveIslandCard.MUTE -> setLiveMic(current.sessionId, !current.muted)
-      org.agentos.agent.home.island.LiveIslandCard.STOP -> stopLiveTalk(sessionId = current.sessionId)
+    val tap = org.agentos.agent.home.island.LiveIslandCard.tap(action, sessionId, muted, current.sessionId) ?: return
+    when (tap.action) {
+      org.agentos.agent.home.island.LiveIslandCard.MUTE -> setLiveMic(tap.sessionId, tap.muted ?: return)
+      org.agentos.agent.home.island.LiveIslandCard.STOP -> stopLiveTalk(sessionId = tap.sessionId)
     }
   }
 

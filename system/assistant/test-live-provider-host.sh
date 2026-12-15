@@ -5,7 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source ../../scripts/android-env.sh
 source ../../scripts/compile-jvm.sh
-out="$PWD/out/live-provider-host"
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
 rm -rf "$out/classes"; mkdir -p "$out/classes"
 JSON_JAR=$(python3 "../../scripts/pinned_json_jar.py")
 compile_jvm "$out/classes" "$ANDROID_JAR" broker/org/agentos/lab/*.java broker/org/agentos/lab/*.kt \

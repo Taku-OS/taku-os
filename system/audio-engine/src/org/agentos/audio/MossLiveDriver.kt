@@ -33,7 +33,14 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     /** Dialing pulse and connected haptic while connecting (see [LiveConnectCuePolicy]); none in host tests by default. */
     private val cueSink: LiveConnectCuePolicy.Sink? = null,
     /** The user's `live.allowLockedReads` audio setting: task status and history may be read to the model while locked. */
-    private val allowLockedRead: () -> Boolean = { false }) : AudioDriver {
+    private val allowLockedRead: () -> Boolean = { false },
+    /**
+     * Android's assistant screenshots switch (`assist_screenshot_enabled`): while it is off the screen is
+     * never shared. A share it finds on is stopped, not masked, and does not come back by itself.
+     */
+    private val screenshotsAllowed: () -> Boolean = { true },
+    /** Why the app in front must not be streamed now (see [LiveScreenPolicy]), or null; checked with the lock. */
+    private val screenMask: () -> String? = { null }) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
@@ -145,6 +152,8 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
     private var videoProtectedMasked = false
     private var awaitingKey = true
     private var privacyCheckedAt = 0L
+    /** The reason the share is masked now (lock, protected app), so a change of reason is reported. */
+    private var maskedReason: String? = null
     private var handshakeSentAt = 0L
     private var lastPingSentAt = 0L
     private val pings = MossPingClock()
@@ -784,19 +793,24 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
             val codec = videoCodec
             val source = initialVideo ?: "none"
             if(!videoOff() && videoWanted == "none" && source != "none" && codec != null) {
-                videoWanted = source
-                if(deviceLocked()) {
-                    videoMasked = true
-                    emit(LiveAudioEvent.Video(source, false, masked = true, reason = "DEVICE_LOCKED", phase = "masked"))
-                } else {
-                    startVideo(source, codec)
+                val mask = maskReason()
+                when {
+                    // Turned off since the user chose to share: the share ends, it is not restored.
+                    !screenshotsAllowed() -> emit(LiveAudioEvent.Video("none", false, reason = "SCREENSHOTS_OFF", phase = "error"))
+                    mask != null -> {
+                        videoWanted = source
+                        videoMasked = true
+                        maskedReason = mask
+                        emit(LiveAudioEvent.Video(source, false, masked = true, reason = mask, phase = "masked"))
+                    }
+                    else -> { videoWanted = source; startVideo(source, codec) }
                 }
             }
         }
         // Video paused by a reconnect resumes once connected again.
         if(videoReconnecting) {
             videoReconnecting = false
-            if(!deviceLocked() && videoWanted != "none") videoCodec?.let { startVideo(videoWanted, it) }
+            if(videoWanted != "none") checkPrivacy(resume = true)
         }
         audio.resumeClock()
         if(!announced) { announced = true; sink.ready() }
@@ -1127,13 +1141,19 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
 
     private fun deviceLocked(): Boolean = keyguard.isKeyguardLocked || !power.isInteractive
 
+    /** Why the shared screen is masked now: locked or dark first, then a protected or unknown app in front. */
+    private fun maskReason(): String? = if(deviceLocked()) "DEVICE_LOCKED" else screenMask()
+
     private fun setVideo(source: String) {
         if(source == videoWanted && (source == "none" || videoSending || videoMasked)) return
         if(videoWanted != "none") stopVideo("")
         if(source == "none") return
         val codec = videoCodec ?: run { emit(LiveAudioEvent.Video(source, false, reason = "VIDEO_UNSUPPORTED", phase = "error")); return }
+        if(!screenshotsAllowed()) { emit(LiveAudioEvent.Video("none", false, reason = "SCREENSHOTS_OFF", phase = "error")); return }
         if(deviceLocked()) { emit(LiveAudioEvent.Video(source, false, masked = true, reason = "DEVICE_LOCKED", phase = "masked")); return }
         videoWanted = source
+        // A protected app in front: the share is on but masked until the user leaves it.
+        screenMask()?.let { reason -> videoMasked = true; maskedReason = reason; emit(LiveAudioEvent.Video(source, false, masked = true, reason = reason, phase = "masked")); return }
         startVideo(source, codec)
     }
 
@@ -1141,6 +1161,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(videoOff()) return
         screenShared = false
         videoMasked = false
+        maskedReason = null
         videoProtectedMasked = false
         videoSending = false
         videoStarting = true
@@ -1170,6 +1191,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         videoProtectedMasked = false
         if(!masked) videoWanted = "none"
         videoMasked = masked
+        maskedReason = if(masked) reason else null
         val phase = when {
             masked -> "masked"
             reason.isNotBlank() && reason != "MIC_MUTED" -> "error"
@@ -1178,18 +1200,30 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         emit(LiveAudioEvent.Video(if(masked) source else "none", false, masked, reason, phase))
     }
 
-    /** Locked or dark screen: withhold frames immediately and resume the wanted source once unlocked. */
-    private fun checkPrivacy() {
+    /**
+     * Assistant screenshots turned off: the share stops for good. Locked or dark screen, or a protected or
+     * unknown app in front: frames are withheld at once and the wanted source resumes once that clears.
+     * [resume] restarts a share a reconnect paused.
+     */
+    private fun checkPrivacy(resume: Boolean = false) {
         if(videoWanted == "none") return
-        val locked = deviceLocked()
-        if(locked && !videoMasked) stopVideo("DEVICE_LOCKED", masked = true)
-        else if(!locked && videoMasked && !videoReconnecting) videoCodec?.let { startVideo(videoWanted, it) }
+        if(!screenshotsAllowed()) { stopVideo("SCREENSHOTS_OFF"); return }
+        val mask = maskReason()
+        when {
+            mask != null && (!videoMasked || resume) -> stopVideo(mask, masked = true)
+            mask != null && mask != maskedReason -> {
+                maskedReason = mask
+                emit(LiveAudioEvent.Video(videoWanted, false, masked = true, reason = mask, phase = "masked"))
+            }
+            mask == null && (videoMasked || resume) && !videoReconnecting -> videoCodec?.let { startVideo(videoWanted, it) }
+        }
     }
 
     private fun sendVideo(frame: Work.Video) {
         if(videoOff() || !videoSending || frame.source != videoWanted || videoMasked || videoProtectedMasked) return
-        // Every frame is checked against the lock and screen state; a locked or dark phone masks at once.
-        if(deviceLocked()) { privacyCheckedAt = SystemClock.elapsedRealtime(); checkPrivacy(); return }
+        // Every frame is checked against the lock, the screen state, the app in front and the assistant
+        // screenshots switch; any of them masks or stops the share at once.
+        if(maskReason() != null || !screenshotsAllowed()) { privacyCheckedAt = SystemClock.elapsedRealtime(); checkPrivacy(); return }
         if(awaitingKey && !frame.keyFrame) return
         val ws = socket ?: return
         when(backpressure.video(ws.queueSize(), frame.keyFrame, SystemClock.elapsedRealtime())) {

@@ -235,15 +235,16 @@ call and does not require OpenRouter or a model catalog refresh. Key replacement
 and removal retain the selected model. Model selection requires a readable fal key.
 
 `live.profileId` is the selected Live Talk provider: `moss-live` (MOSS-Live by MOSI),
-`fal-grok` (Grok Voice via fal), or `gemini-live` (Google Gemini Live). Until one is
-selected, a new device or one with a MOSS key uses `moss-live`; a device that already
-has a fal key keeps `fal-grok`, and one with only a Gemini key keeps `gemini-live`.
-The first key save stores that default. `live.gemini` and `live.moss` report
+`fal-grok` (Grok Voice via fal), or `gemini-live` (Google Gemini Live). Until the user selects one, the provider follows the saved keys on every read: a MOSS key → `moss-live`, else a fal key → `fal-grok`, else a Gemini key → `gemini-live`, else `fal-grok` (Taku Audio then asks for a fal key). Saving or removing a key never stores a provider; only `selectLiveProvider` does. `live.gemini` and `live.moss` report
 `configured`, `masked`, and `error` for the separate Gemini and MOSS-Live keys. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
 `live.configured` reports whether the selected provider has a saved, readable key.
 `live.allowLockedReads` is a boolean and is `true` until `configureLiveTalk` saves
 `false` (stored by the broker as `liveTalk.allowLockedReads` in `audio-settings.json`).
-It is the Taku Audio page's "Read results while locked" toggle. With it off, a
+It is the Taku Audio page's "Read results while locked" toggle. An app granted
+`taku.control` may only turn it off (`allowLockedReads:false`); turning it on, and
+`selectLiveProvider` (which cloud hears the user's audio and can see a shared screen),
+are refused with `PERMISSION_DENIED` unless the caller is trusted (UID 0/1000/2000 or
+platform-signed). Credentials (`save*Key`, `remove*Key`) are trusted-only too. With it off, a
 locked phone answers Live Talk's `status`/`history` reads only with
 `UNLOCK_REQUIRED`; phone actions and screen sharing always need unlocking. The old
 `LivePrivacy` helper, its `Settings.Secure` key `taku_live_privacy` and the

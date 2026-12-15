@@ -18,9 +18,10 @@ private fun MossLiveDriver.drain() {
 private fun MossLiveDriver.sent(): List<JSONObject> = (get("socket") as WebSocket).messages.map(::JSONObject)
 /** Live events every test driver emitted, in order. */
 private val liveEvents = mutableListOf<LiveAudioEvent>()
-private fun readyDriver(video: String? = null, allowLockedRead: () -> Boolean = { false }): MossLiveDriver {
+private fun readyDriver(video: String? = null, allowLockedRead: () -> Boolean = { false },
+    screenshotsAllowed: () -> Boolean = { true }, screenMask: () -> String? = { null }): MossLiveDriver {
   val driver = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = video),
-    allowLockedRead = allowLockedRead)
+    allowLockedRead = allowLockedRead, screenshotsAllowed = screenshotsAllowed, screenMask = screenMask)
   driver.set("sink", object : AudioDriver.Sink {
     override fun ready() {}; override fun text(text: String, final: Boolean) {}
     override fun completed() {}; override fun failed(code: String) { error(code) }; override fun released(restored: Boolean) {}
@@ -675,6 +676,43 @@ fun main() {
       android.os.PowerManager.interactive = true; android.app.KeyguardManager.lock(false); ready.invoke("unwatchPrivacy")
     }
     println("PASS #2 ($trigger): screen-share masking starts at once, not at the next periodic check")
+  }
+
+  // CR 6352092233 #2/#3: the assistant screenshots switch and the app in front, at open, per frame and per check.
+  run {
+    fun frame(driver: MossLiveDriver) = driver.invoke("sendVideo", driver.javaClass.declaredClasses.first { it.simpleName == "Work" }.declaredClasses
+      .first { it.simpleName == "Video" }.declaredConstructors.single().newInstance(driver.get("connectionGeneration"), driver.get("videoCapture"), "screen", 1L, true, ByteArray(10)))
+    liveEvents.clear()
+    val closed = readyDriver("screen", screenshotsAllowed = { false })
+    check(closed.get("videoWanted") == "none" && closed.get("videoStarting") == false && closed.get("videoSending") == false) { "opened sharing with screenshots off" }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Video>().any { it.source == "none" && it.reason == "SCREENSHOTS_OFF" }) { "$liveEvents" }
+
+    var allowed = true
+    val switched = readyDriver("screen", screenshotsAllowed = { allowed })
+    check(switched.get("videoSending") == true)
+    allowed = false
+    frame(switched)
+    check(switched.get("videoWanted") == "none" && switched.get("videoMasked") == false && switched.get("videoSending") == false) { "turned off mid-share: not stopped" }
+    check((switched.get("socket") as WebSocket).binary.isEmpty()) { "a frame went out after screenshots were turned off" }
+    allowed = true
+    switched.invoke("checkPrivacy", false)
+    check(switched.get("videoWanted") == "none" && switched.get("videoStarting") == false) { "sharing came back by itself" }
+
+    var front: String? = null
+    val guarded = readyDriver("screen", screenMask = { front })
+    check(guarded.get("videoSending") == true)
+    front = "SENSITIVE_APP"
+    frame(guarded)
+    check(guarded.get("videoMasked") == true && guarded.get("videoSending") == false && guarded.get("videoWanted") == "screen") { "protected app: not masked" }
+    check((guarded.get("socket") as WebSocket).binary.isEmpty()) { "a frame of a protected app was sent" }
+    check(liveEvents.filterIsInstance<LiveAudioEvent.Video>().last().let { it.masked && it.reason == "SENSITIVE_APP" }) { "${liveEvents.last()}" }
+    front = null
+    guarded.invoke("checkPrivacy", false)
+    check(guarded.get("videoMasked") == false && guarded.get("videoStarting") == true) { "leaving the protected app did not resume the share" }
+
+    val openedOnBank = readyDriver("screen", screenMask = { "SENSITIVE_APP" })
+    check(openedOnBank.get("videoMasked") == true && openedOnBank.get("videoStarting") == false && openedOnBank.get("videoWanted") == "screen") { "opened capturing a protected app" }
+    println("PASS CR#2/#3: screenshots off stops (never masks) a share, at open and mid-share; a protected app in front masks it and leaving resumes")
   }
 
   // #16: a stalled uplink is a transient network failure (the link reconnects), never QUEUE_BACKLOG.
