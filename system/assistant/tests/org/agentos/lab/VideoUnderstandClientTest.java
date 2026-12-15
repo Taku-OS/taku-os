@@ -65,22 +65,26 @@ public final class VideoUnderstandClientTest {
 
         AtomicInteger accepted = new AtomicInteger();
         AtomicInteger limited = new AtomicInteger();
+        long[] pollsAt = new long[6];
         VideoUnderstandClient busy = new VideoUnderstandClient((method, url, headers, body) -> {
             if ("POST".equals(method)) {
                 accepted.incrementAndGet();
                 return new VideoUnderstandClient.HttpResponse(202, "{\"jobId\":\"job_busy\"}");
             }
             check(url.endsWith("/job_busy"), "poll only the accepted job");
-            if (limited.incrementAndGet() <= 4) return new VideoUnderstandClient.HttpResponse(429, "{}");
+            pollsAt[limited.get()] = System.nanoTime();
+            if (limited.incrementAndGet() <= 5) return new VideoUnderstandClient.HttpResponse(429, "{}");
             return new VideoUnderstandClient.HttpResponse(200, "{\"status\":\"completed\",\"data\":{}}");
-        }, 5_000L, 0L);
+        }, 5_000L, 10L);
         String clip = "https://vm.tiktok.com/ZM8abc123/";
         JSONObject pending = busy.understand("owner", clip, "Read", "auto", config);
         check("pending".equals(pending.getString("status")) && limited.get() == 4, "bounded retries yield a pending job");
-        check(pending.getLong("retryAfterMs") > 0, "pending job supplies a retry delay");
+        check(pending.getLong("retryAfterMs") >= 40L, "pending retains backoff");
+        expectError(() -> busy.understand("owner", clip, "Read", "auto", config), "VIDEO_PROVIDER_RATE_LIMITED");
+        check(pollsAt[4] - pollsAt[3] >= 40_000_000L, "early resume honors prior backoff");
         check("job_busy".equals(busy.understand("owner", clip, "Read", "auto", config).getString("jobId")),
                 "same owner resumes after repeated rate limits");
-        check(accepted.get() == 1 && limited.get() == 5, "no duplicate submission on resume");
+        check(accepted.get() == 1 && limited.get() == 6, "no duplicate submission on resume");
     }
 
     public static void main(String[] args) throws Exception {

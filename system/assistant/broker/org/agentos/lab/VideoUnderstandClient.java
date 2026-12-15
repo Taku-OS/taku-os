@@ -40,6 +40,8 @@ final class VideoUnderstandClient {
     private static final class Job {
         volatile long expires = System.nanoTime() + PENDING_TTL_NS;
         String id;
+        int consecutiveRateLimits;
+        long nextPollNs;
         JSONObject result;
     }
 
@@ -254,7 +256,9 @@ final class VideoUnderstandClient {
                     .put("localFileSaved", false)
                     .put("elapsedMs", System.currentTimeMillis() - started);
             if (providerResult == null) {
-                return out.put("status", "pending").put("retryAfterMs", Math.max(2_000L, pollIntervalMs));
+                long retryAfterMs = job.consecutiveRateLimits > 0
+                        ? Math.max(1L, job.consecutiveRateLimits * pollIntervalMs) : Math.max(2_000L, pollIntervalMs);
+                return out.put("status", "pending").put("retryAfterMs", retryAfterMs);
             }
             if (transcript) {
                 String content = transcriptText(providerResult.opt("content"));
@@ -323,9 +327,18 @@ final class VideoUnderstandClient {
             long initialWait = Math.min(TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()), pollIntervalMs);
             if (initialWait > 0) Thread.sleep(initialWait);
         }
-        int consecutiveRateLimits = 0;
         for (boolean first = true; first || deadline - System.nanoTime() > 0; first = false) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            // The same paid job can span calls. Honor its backoff even on an early resume.
+            if (job.consecutiveRateLimits > 0) {
+                long now = System.nanoTime();
+                long waitNs = job.nextPollNs - now;
+                if (waitNs > 0) {
+                    if (waitNs >= deadline - now) return null;
+                    TimeUnit.NANOSECONDS.sleep(waitNs);
+                    if (deadline - System.nanoTime() <= 0) return null;
+                }
+            }
             HttpResponse poll;
             try {
                 poll = send("GET", endpoint + "/" + job.id, headers, null);
@@ -336,17 +349,14 @@ final class VideoUnderstandClient {
             }
             if (poll.status() == 408 || poll.status() == 504) return null;
             if (poll.status() == 429) {
-                consecutiveRateLimits++;
-                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                if (consecutiveRateLimits <= 3 && remainingMs > 0) {
-                    if (pollIntervalMs > 0) {
-                        Thread.sleep(Math.min(remainingMs, pollIntervalMs * consecutiveRateLimits));
-                    }
-                    continue;
-                }
-                return null;
+                job.consecutiveRateLimits = Math.min(5, job.consecutiveRateLimits + 1);
+                job.nextPollNs = System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(pollIntervalMs * job.consecutiveRateLimits);
+                if (job.consecutiveRateLimits >= 5) throw new IOException("VIDEO_PROVIDER_RATE_LIMITED");
+                if (job.consecutiveRateLimits == 4) return null;
+                continue;
             }
-            consecutiveRateLimits = 0;
+            job.consecutiveRateLimits = 0;
             checkStatus(poll, true);
             JSONObject payload = parseJson(poll.body());
             String status = payload.optString("status", "").toLowerCase(Locale.ROOT);
