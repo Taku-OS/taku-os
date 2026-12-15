@@ -367,6 +367,9 @@ final class NativeBridge {
    case "tool": {
     if(matchesTool(input.getString("tool"),"public_discussion"))
      throw new IOException("PUBLIC_DISCUSSION_REQUIRES_CONVERSATION");
+    if(outboundWebResource(input))throw new IOException("OUTBOUND_ACTION_REQUIRES_CONVERSATION");
+    if(matchesTool(input.getString("tool"),"shopping_compare"))
+     throw new IOException("SHOPPING_COMPARE_REQUIRES_CONVERSATION");
     String turn = UUID.randomUUID().toString();
     PhoneGestures.startTurn(thread, turn);
     JSONObject arguments = input.optJSONObject("arguments");
@@ -615,9 +618,11 @@ final class NativeBridge {
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params,false,inspectionDeadline);return;}
    String thread=params.optString("threadId");
    boolean publicDiscussion=matchesTool(tool,"public_discussion");
-   String mode=phonePermissions.getOrDefault(thread,publicDiscussion?"":"full");
-   if(publicDiscussion){
-    String refusal=publicDiscussionRefusal(thread,mode);
+   boolean outbound=outboundWebResource(params);
+   String search=paidSearchName(tool);
+   String mode=phonePermissions.getOrDefault(thread,search!=null?"":outbound?"readOnly":"full");
+   if(search!=null){
+    String refusal=paidSearchRefusal(search,thread,mode);
     if(refusal!=null){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,refusal));return;}
    }
    PhoneSurf.Prepared surf=null;
@@ -661,8 +666,15 @@ final class NativeBridge {
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
    boolean notebookApproval=matchesTool(tool,"notebook_save_note");
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
+   if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
+   if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
    if(surf!=null)observation=!surf.request().action().write;
+   if(matchesTool(tool,"payment_split"))observation=params.optJSONObject("arguments")!=null && PaymentSplitTool.observation(params.getJSONObject("arguments").optString("action"));
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(matchesTool(tool,"food_delivery")) {
+    try { FoodDeliveryTool.validate(params.optJSONObject("arguments")); }
+    catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(publicError(invalid)));return; }
+   }
    // Only a tool declared to send nothing the model chose off the device is an observation (OffDevicePolicy).
    if(!OffDevicePolicy.contained(tool))observation=false;
    if(!observation&&mode.equals("readOnly")){
@@ -696,7 +708,7 @@ final class NativeBridge {
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,invalid.getMessage()));return;}
     }
     // The user approves exactly what leaves the device: every argument, in full, or nothing is sent.
-    if(!publicDiscussion&&OffDevicePolicy.sendsArguments(tool)) {
+    if(!publicDiscussion&&(outbound||OffDevicePolicy.sendsArguments(tool))) {
      try{visible.put("approvalDetails",OffDevicePolicy.approvalDetails(params.optJSONObject("arguments")));}
      catch(IOException tooLarge){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"TOO_LARGE_TO_CONFIRM: the approval card cannot show these arguments in full (at most "+OffDevicePolicy.DETAILS+" parts of "+OffDevicePolicy.DETAIL_CHARS+" characters); nothing was sent. Shorten them"));return;}
     }
@@ -745,28 +757,50 @@ final class NativeBridge {
   },"vault-fill-prepare");
   phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);worker.start();
  }
- private static String publicDiscussionRefusal(String thread,String mode){
-  if("readOnly".equals(mode))return "This conversation is read-only and cannot send Reddit search text";
-  if(!"ask".equals(mode)&&!"full".equals(mode))return "This conversation does not have a confirmed permission mode for Reddit search";
-  if(Connectors.shared().usedIn(thread))return "This conversation has read from a connected app, so it cannot send Reddit search text";
+ private static String paidSearchName(String tool){
+  if(matchesTool(tool,"public_discussion"))return "Reddit search";
+  if(matchesTool(tool,"shopping_compare"))return "product comparison";
   return null;
  }
- private static String publicDiscussionDispatchRefusal(String thread,boolean approved){
+ private static String paidSearchRefusal(String search,String thread,String mode){
+  if("readOnly".equals(mode))return "This conversation is read-only and cannot send "+search+" text";
+  if(!"ask".equals(mode)&&!"full".equals(mode))return "This conversation does not have a confirmed permission mode for "+search;
+  if(Connectors.shared().usedIn(thread))return "This conversation has read from a connected app, so it cannot send "+search+" text";
+  return null;
+ }
+ private static String paidSearchDispatchRefusal(String search,String thread,boolean approved){
   String mode=phonePermissions.get(thread);
-  String refusal=publicDiscussionRefusal(thread,mode);
-  return refusal==null&&"ask".equals(mode)&&!approved?"This Reddit search requires explicit approval":refusal;
+  String refusal=paidSearchRefusal(search,thread,mode);
+  return refusal==null&&"ask".equals(mode)&&!approved?"This "+search+" requires explicit approval":refusal;
+ }
+ private static boolean outboundWebResource(JSONObject params){
+  String tool=params.optString("tool");
+  JSONObject args=params.optJSONObject("arguments");
+  return matchesTool(tool,"fetch_card_image")||matchesTool(tool,"surf")&&args!=null
+      &&"webapp_inspect".equals(args.optString("action"));
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
-  if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
+  if(matchesTool(tool,"surf")){
+   if(args!=null&&"webapp_inspect".equals(args.optString("action")))
+    return "Allow Surf to request the manifest and icons for this open page?";
+   return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
+  }
   if(matchesTool(tool,"run_shortcut"))return "Allow running Shortcut "+(args==null?"":args.optString("shortcutId"))+" (revision "+(args==null?"":args.optInt("revision"))+")? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
   if(matchesTool(tool,"understand_video"))return "Allow sending this video link and question to the configured cloud video analysis service?";
   if(matchesTool(tool,"fetch_card_image"))return "Allow opening this web page to get a picture for the card? The address leaves the device.";
+  if(matchesTool(tool,"food_delivery")){
+   String app="doordash".equals(args.optString("platform"))?"DoorDash":"Uber Eats";
+   return FoodDeliveryTool.launchesApp(args)
+       ? "Allow opening "+app+" on the main screen for the displayed search? The search can be sent to "+app+"."
+       : "Allow preparing the displayed "+app+" search link without opening the app?";
+  }
   if(matchesTool(tool,"public_discussion"))return "Allow sending this text to the Taku search service and its search providers? The search may use Taku credits.";
   if(matchesTool(tool,"notebook_save_note"))return "Allow saving this text/link note to Notebook?";
+  if(matchesTool(tool,"shopping_compare"))return "Allow sending this product query through Taku to Google Shopping? This search may use Taku credits.";
   if(matchesTool(tool,"notebook_open"))return args!=null&&args.optString("destination").equals("source")
       ? "Allow opening the original post for this Notebook item on the main screen?"
       : "Allow opening this Notebook item on the main screen?";
@@ -1023,9 +1057,9 @@ final class NativeBridge {
    return;
   }
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
-  boolean publicDiscussion=matchesTool(tool,"public_discussion");
-  if(changes.isEmpty()&&publicDiscussion){
-   String refusal=publicDiscussionDispatchRefusal(params.optString("threadId"),approved);
+  String search=paidSearchName(tool);
+  if(changes.isEmpty()&&search!=null){
+   String refusal=paidSearchDispatchRefusal(search,params.optString("threadId"),approved);
    if(refusal!=null){
     try{server.nativeReply(id,PhoneNativeTools.rejected(params,refusal));}catch(Exception ignored){}
     return;
@@ -1042,8 +1076,9 @@ final class NativeBridge {
   boolean shortcutTool=matchesTool(tool,"run_shortcut");
   PhoneVault.PreparedFill preparedVault=vaultCalls.remove(params);
   boolean vaultTool=matchesTool(tool,"vault_fill");
-  boolean turnBound = publicDiscussion || surfTool || inspectTool || shortcutTool || vaultTool
-      || matchesTool(tool,"notebook_save_note") || PhoneNativeTools.observedAction(params);
+  boolean outbound=outboundWebResource(params);
+  boolean turnBound = outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+      || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    try{
@@ -1051,7 +1086,16 @@ final class NativeBridge {
     if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
     if(changes.isEmpty()){
-     if(surf!=null)result=PhoneSurf.execute(surf,approved);
+     boolean outboundAllowed=true;
+     if(outbound){
+      try(CleanupWork.Held held=lock()){
+       if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
+       String mode=phonePermissions.get(params.optString("threadId"));
+       outboundAllowed="full".equals(mode)||"ask".equals(mode)&&approved;
+      }
+     }
+     if(!outboundAllowed)result=PhoneNativeTools.rejected(params,"This conversation does not authorize requesting web resources");
+     else if(surf!=null)result=PhoneSurf.execute(surf,approved);
      else if(preparedVault!=null){
       boolean alwaysAllow=params.optBoolean("_vaultAlwaysAllow",false);
       result=PhoneVault.executeFill(preparedVault,approved,alwaysAllow);
@@ -1067,11 +1111,11 @@ final class NativeBridge {
        return kotlin.Unit.INSTANCE;
       });
       result=PhoneNativeTools.text(new JSONObject().put("ok",true).put("result",receipt).toString());
-     }else if(publicDiscussion){
+     }else if(search!=null){
       String refusal;
       try(CleanupWork.Held held=lock()){
        if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
-       refusal=publicDiscussionDispatchRefusal(params.optString("threadId"),approved);
+       refusal=paidSearchDispatchRefusal(search,params.optString("threadId"),approved);
       }
       result=refusal==null?dispatch.run():PhoneNativeTools.rejected(params,refusal);
      }else result=dispatch.run();
