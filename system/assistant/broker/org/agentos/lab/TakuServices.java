@@ -2413,11 +2413,16 @@ final class TakuServices {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
+        if (uri.getRawUserInfo() != null) {
+            throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must not contain userinfo");
+        }
         boolean loopbackHost = "127.0.0.1".equals(host) || "localhost".equals(host);
         if (!"https".equals(scheme)) {
             if (!(allowLoopbackDownloads && "http".equals(scheme) && loopbackHost)) {
                 throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use https");
             }
+        } else if (uri.getPort() != -1 && uri.getPort() != 443) {
+            throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use standard HTTPS port 443");
         }
         int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
         InetAddress[] resolved;
@@ -2497,23 +2502,7 @@ final class TakuServices {
     }
 
     static boolean isPrivateOrLocalAddress(InetAddress addr) {
-        if (addr.isAnyLocalAddress()
-                || addr.isLoopbackAddress()
-                || addr.isLinkLocalAddress()
-                || addr.isSiteLocalAddress()
-                || addr.isMulticastAddress()) {
-            return true;
-        }
-        byte[] raw = addr.getAddress();
-        if (raw.length == 4) {
-            int b0 = raw[0] & 0xff;
-            int b1 = raw[1] & 0xff;
-            if (b0 == 100 && (b1 & 0xc0) == 64) return true;
-            if (b0 == 0) return true;
-        } else if (raw.length == 16) {
-            if ((raw[0] & 0xfe) == 0xfc) return true;
-        }
-        return false;
+        return !CardMediaPolicy.publicAddress(addr);
     }
 
     private static final class MultipartEnvelope {

@@ -634,6 +634,55 @@ public final class NativeBridgeRoutingTest {
             check(!server.replies.get(702).getBoolean("success"), "readOnly blocks disk-writing /download");
             check(NativeBridge.state(th).getJSONArray("requests").length() == 0, "readOnly queues no card");
 
+            // readOnly also blocks free /status and read_docs BEFORE fetching token or sending upstream
+            JSONObject statusArgs = new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("json_body", "{\"subscription_key\":\"sub-secret-ro\"}")
+                    .put("fields_json", "").put("files_json", "").put("query_json", "")
+                    .put("save_dir", "").put("request_id", "");
+            int hitsBeforeReadOnlyFree = upstreamHits.get();
+            int fetchesBeforeReadOnlyFree = tokenFetches.get();
+            NativeBridge.request(server, new JSONObject().put("id", 708).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", statusArgs)));
+            awaitReply(server, 708);
+            check(!server.replies.get(708).getBoolean("success")
+                    && server.replies.get(708).getString("text").contains("read-only"),
+                    "readOnly blocks free /status");
+            check(tokenFetches.get() == fetchesBeforeReadOnlyFree && upstreamHits.get() == hitsBeforeReadOnlyFree,
+                    "readOnly /status makes zero token fetches and zero upstream hits");
+            check(NativeBridge.state(th).getJSONArray("requests").length() == 0, "readOnly /status queues no card");
+
+            NativeBridge.request(server, new JSONObject().put("id", 709).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.read_docs")
+                            .put("arguments", new JSONObject().put("service", "hyper3d"))));
+            awaitReply(server, 709);
+            check(!server.replies.get(709).getBoolean("success")
+                    && server.replies.get(709).getString("text").contains("read-only"),
+                    "readOnly blocks taku_service.read_docs");
+            check(upstreamHits.get() == hitsBeforeReadOnlyFree, "readOnly read_docs makes zero upstream hits");
+
+            // ask mode requires confirmation card for free /status (showing full subscription_key)
+            NativeBridge.setPhonePermission(th, "ask");
+            NativeBridge.request(server, new JSONObject().put("id", 710).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", statusArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject askStatusReq = null;
+            while (System.nanoTime() < deadline && askStatusReq == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) askStatusReq = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            check(askStatusReq != null && askStatusReq.toString().contains("sub-secret-ro"),
+                    "ask mode queues confirmation card for free /status with exact subscription_key");
+            check(upstreamHits.get() == hitsBeforeReadOnlyFree, "unconfirmed ask-mode /status made zero upstream hits");
+            NativeBridge.respond(askStatusReq.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 710);
+            check(!server.replies.get(710).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
+                    "cancelling ask-mode /status sends no request");
+
             // ask mode requires confirmation card for disk-writing /download; cancel declines cleanly
             NativeBridge.setPhonePermission(th, "ask");
             NativeBridge.request(server, new JSONObject().put("id", 703).put("method", "item/tool/call")
@@ -770,6 +819,60 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 707);
             check(server.replies.get(707).getBoolean("success") && upstreamHits.get() == 2,
                     "confirming broker-private deeply nested taku_service.call executes upstream cleanly");
+
+            // Blocking UI voucher verification must NOT hold NativeBridge.lock() (P3)
+            String tuLock = "turn-svc-offlock";
+            start(th, tuLock);
+            JSONObject offLockArgs = new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("json_body", "")
+                    .put("fields_json", "{\"tier\":\"Gen-2.5-High\",\"prompt\":\"lamp\"}")
+                    .put("files_json", "")
+                    .put("query_json", "").put("save_dir", "").put("request_id", "");
+            NativeBridge.request(server, new JSONObject().put("id", 711).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuLock)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", offLockArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            String offLockKey = null;
+            while (System.nanoTime() < deadline && offLockKey == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) offLockKey = reqs.getJSONObject(0).getString("key");
+                else Thread.sleep(15);
+            }
+            check(offLockKey != null, "off-lock voucher test queued confirmation card");
+            java.util.concurrent.CountDownLatch verifierEntered = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch verifierRelease = new java.util.concurrent.CountDownLatch(1);
+            NativeBridge.uiVoucherVerifier = (k, thArg, tuArg, dec, v) -> {
+                verifierEntered.countDown();
+                try {
+                    return verifierRelease.await(5, TimeUnit.SECONDS) && "offlock-voucher".equals(v);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            };
+            String finalOffLockKey = offLockKey;
+            java.util.concurrent.atomic.AtomicReference<Throwable> respondErr = new java.util.concurrent.atomic.AtomicReference<>();
+            Thread respondThread = new Thread(() -> {
+                try {
+                    NativeBridge.respond(finalOffLockKey, new JSONObject().put("decision", "confirm"), "offlock-voucher");
+                } catch (Throwable t) {
+                    respondErr.set(t);
+                }
+            }, "nb-offlock-respond");
+            respondThread.start();
+            check(verifierEntered.await(2, TimeUnit.SECONDS), "blocking UI voucher verifier entered");
+            JSONObject liveState = NativeBridge.state(th);
+            check(verifierRelease.getCount() == 1
+                    && liveState.getJSONArray("requests").length() == 1
+                    && finalOffLockKey.equals(liveState.getJSONArray("requests").getJSONObject(0).getString("key")),
+                    "NativeBridge.state() succeeds without waiting while UI voucher verification blocks");
+            verifierRelease.countDown();
+            respondThread.join(TimeUnit.SECONDS.toMillis(3));
+            check(!respondThread.isAlive() && respondErr.get() == null, "off-lock UI voucher respond finished cleanly");
+            awaitReply(server, 711);
+            check(server.replies.get(711).getBoolean("success") && upstreamHits.get() == 3,
+                    "off-lock confirmed taku_service.call executed once");
         } finally {
             NativeBridge.uiVoucherVerifier = prevVerifier;
             TakuServices.setSharedForTest(null);

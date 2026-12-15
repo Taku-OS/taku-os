@@ -30,9 +30,12 @@ public final class CardMediaPolicyTest {
         for (String url : new String[] {"http://example.com/a.jpg", "https://localhost/a.jpg", "https://printer.local/a.jpg", "https://user:pw@example.com/a.jpg",
                 "https://example.com:8443/a.jpg", "file:///sdcard/a.jpg", "content://media/external/images/1", "https:///a.jpg", "not a url"})
             check(refused(() -> CardMediaPolicy.publicHttps(url), null), "Only public HTTPS sources: " + url);
-        for (String address : new String[] {"127.0.0.1", "10.0.0.8", "192.168.1.4", "172.16.0.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "::1", "fd00::1"})
+        for (String address : new String[] {"127.0.0.1", "10.0.0.8", "192.168.1.4", "172.16.0.1", "169.254.1.1",
+                "100.64.0.1", "0.0.0.0", "192.0.0.1", "198.18.0.1", "240.0.0.1", "255.255.255.255",
+                "::1", "::a00:1", "fd00::1", "64:ff9b::a00:1", "2002:a00:1::"})
             check(!CardMediaPolicy.publicAddress(InetAddress.getByName(address)), "Private address refused: " + address);
-        check(CardMediaPolicy.publicAddress(InetAddress.getByName("93.184.216.34")), "Public addresses are allowed");
+        check(CardMediaPolicy.publicAddress(InetAddress.getByName("93.184.216.34")), "Public IPv4 addresses are allowed");
+        check(CardMediaPolicy.publicAddress(InetAddress.getByName("2606:4700:4700::1111")), "Public IPv6 addresses are allowed");
 
         String page = "<html><head><meta name=\"twitter:image\" content=\"https://cdn.example.com/t.jpg\">"
             + "<META content='/images/cover.jpg?w=1200&amp;h=630' property='og:image'></head>"

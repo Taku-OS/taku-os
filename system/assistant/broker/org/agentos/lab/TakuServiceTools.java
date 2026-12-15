@@ -213,18 +213,17 @@ final class TakuServiceTools {
             if (writesDisk || uploadsFiles) {
                 return "This conversation is read-only; service call /service/" + service + path + " writes or uploads files and was blocked";
             }
+            return "This conversation is read-only; external service call /service/" + service + path + " sends request data off the device and was blocked";
         }
         return null;
     }
 
     static boolean requiresConfirmation(String mode, TakuServices.CallIntent intent) {
-        if (!intent.free) return true;
-        return "ask".equals(mode) && (intent.writesDisk || intent.uploadsFiles);
+        return !intent.free || "ask".equals(mode);
     }
 
     static boolean requiresConfirmation(String mode, TakuServices.PreparedCall call) {
-        if (!call.free) return true;
-        return "ask".equals(mode) && (call.writesDisk || call.uploadsFiles);
+        return !call.free || "ask".equals(mode);
     }
 
     /**

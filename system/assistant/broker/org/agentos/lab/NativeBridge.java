@@ -896,6 +896,9 @@ final class NativeBridge {
    if("readOnly".equals(mode)&&!"list_receipts".equals(name)&&Connectors.shared().usedIn(threadId)){
     return PhoneNativeTools.failure("This read-only conversation has read from a connected app, so it cannot call an external service");
    }
+   if("readOnly".equals(mode)&&"read_docs".equals(name)){
+    return PhoneNativeTools.failure("This conversation is read-only; taku_service.read_docs sends a service name to an external server and was blocked");
+   }
    if(name.equals("call")){
     JSONObject callControl=TakuServiceTools.toCallControl(input);
     TakuServices.CallIntent intent=TakuServices.inspectIntent(callControl);
@@ -1157,8 +1160,42 @@ final class NativeBridge {
  static JSONObject respond(String key,JSONObject payload)throws Exception {
   return respond(key,payload,"");
  }
- static JSONObject respond(String key,JSONObject payload,String uiVoucher)throws Exception { try (CleanupWork.Held held20 = lock()) {
-  JSONObject r=requests.get(key);if(r==null)throw new IOException("The request has ended. Check the latest task status");
+ static JSONObject respond(String key,JSONObject payload,String uiVoucher)throws Exception {
+  JSONObject verifiedServiceTarget=null;
+  String voucherThread="",voucherTurn="",voucherDecision="";
+  try (CleanupWork.Held held20 = lock()) {
+   JSONObject r=requests.get(key);if(r==null)throw new IOException("The request has ended. Check the latest task status");
+   String method=r.optString("method");JSONObject params=r.getJSONObject("params");
+   if(Set.of("phone/action/requestApproval","phone/confirmAction","phone/askUser").contains(method)&&!phoneTurnActive(params)){
+    releaseStagedService(r);requests.remove(key);throw new IOException("The turn associated with this confirmation has stopped");
+   }
+   if(payload==null)throw new IOException("Invalid response format");
+   if(CodexAppServer.shared==null)throw new IOException("The runtime is temporarily unavailable. Check the latest task status");
+   JSONObject takuService=method.equals("phone/confirmAction")?params.optJSONObject("takuService"):null;
+   if(takuService!=null){
+    String decision=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload).getString("decision");
+    if(decision.equals("confirm")){
+     if(!pendingServiceCalls.containsKey(key))throw new IOException("The request has ended. Check the latest task status");
+     verifiedServiceTarget=r;
+     voucherThread=params.optString("threadId");
+     voucherTurn=params.optString("turnId");
+     voucherDecision=decision;
+    }else{
+     return respondLocked(key,payload,null);
+    }
+   }else{
+    return respondLocked(key,payload,null);
+   }
+  }
+  if(!uiVoucherVerifier.consume(key,voucherThread,voucherTurn,voucherDecision,uiVoucher)){
+   throw new IOException("UI_CONFIRMATION_REQUIRED");
+  }
+  try (CleanupWork.Held held20 = lock()) {
+   return respondLocked(key,payload,verifiedServiceTarget);
+  }
+ }
+ private static JSONObject respondLocked(String key,JSONObject payload,JSONObject verifiedServiceTarget)throws Exception {
+  JSONObject r=requests.get(key);if(r==null||(verifiedServiceTarget!=null&&r!=verifiedServiceTarget))throw new IOException("The request has ended. Check the latest task status");
   String method=r.optString("method");JSONObject params=r.getJSONObject("params");Object id=r.get("id");
   if(Set.of("phone/action/requestApproval","phone/confirmAction","phone/askUser").contains(method)&&!phoneTurnActive(params)){
    releaseStagedService(r);requests.remove(key);throw new IOException("The turn associated with this confirmation has stopped");
@@ -1198,7 +1235,7 @@ final class NativeBridge {
    }else if(takuService!=null){
     String decision=answer.getString("decision");
     if(decision.equals("confirm")){
-     if(!uiVoucherVerifier.consume(key,params.optString("threadId"),params.optString("turnId"),decision,uiVoucher)){
+     if(verifiedServiceTarget==null||r!=verifiedServiceTarget){
       throw new IOException("UI_CONFIRMATION_REQUIRED");
      }
      PendingServiceCall pending=pendingServiceCalls.get(key);
@@ -1233,7 +1270,7 @@ final class NativeBridge {
   try { if(executePhoneApproved)executePhone(server,id,params,true);else if(connectorApproved!=null)connectorConfirmed(server,id,params,connectorApproved);else if(serviceApproved!=null)serviceConfirmed(server,id,params,serviceApproved,serviceHandedOver);else server.nativeReply(id,reply); }
   catch(Exception error){IOException uncertain=new IOException("Response delivery has not been confirmed. Check the latest task status and do not confirm again.");uncertain.addSuppressed(error);throw uncertain;}
   return new JSONObject();
- } }
+ }
  static void closed(){ try (CleanupWork.Held held21 = lock()) {
   swipeGrants.clear();
   AgentViews.runtimeClosed();admissions.clear();PhoneGestures.cancelAll();

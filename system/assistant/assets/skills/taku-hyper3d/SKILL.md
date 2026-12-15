@@ -11,7 +11,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 
 ## Workflow
 
-1. **Check docs if needed (free)**: Call `taku_service.read_docs` with `{"service":"hyper3d"}` whenever you need to verify optional parameters or current pricing.
+1. **Check docs if needed (free)**: Call `taku_service.read_docs` with `{"service":"hyper3d"}` whenever you need to verify optional parameters or current pricing (refused in `readOnly` conversations because the service id leaves the device).
 2. **Prepare input photos (for image-to-3D)**:
    - Allowed broker upload roots are `/data/local/agentos/work` and `/data/local/agentos/tmp` (at most 8 files, 24 MiB total, no symlinks).
    - Copy or stage album photos under `/data/local/agentos/work/3d/input/` via `content read` first and inspect them with `view_image` to confirm the subject.
@@ -35,7 +35,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
    - Use `"mesh_mode":"Quad"` if the user explicitly wants clean quad topology for 3D editing; otherwise `"Raw"` preserves finer detail.
    - Taku OS stages attached files inside the broker and displays a native confirmation card showing the estimated cost, all executed arguments, and attached file paths/digests in full. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
    - Save `data.uuid` and `data.jobs.subscription_key` from the returned envelope (`{"status":201,"requestId":"...","data":{"uuid":"...","jobs":{"subscription_key":"..."}}}`).
-4. **Poll until finished (`POST /status` — free, 0 credits, no confirmation card)**:
+4. **Poll until finished (`POST /status` — free, 0 credits; confirmation card in `ask` mode, refused in `readOnly` mode)**:
    - Call `taku_service.call` with `json_body` as a JSON string containing ONLY `subscription_key`:
      ```json
      {
@@ -66,7 +66,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
        "request_id": ""
      }
      ```
-   - In `ask` mode, the broker shows a free confirmation card before writing to disk; in `readOnly` mode, disk-writing `/download` is refused.
+   - In `ask` mode, the broker shows a confirmation card for every `taku_service.call` (including free `/status` and `/download`) with all executed parameters in full; in `readOnly` mode, all `taku_service.call` and `taku_service.read_docs` requests are refused before fetching tokens.
    - The broker downloads all files over DNS-pinned HTTPS directly into `save_dir` (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
    - Inspect the saved `preview.webp` with `view_image` to check geometry/texture quality before replying.

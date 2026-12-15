@@ -2546,6 +2546,13 @@ public final class TakuServicesTest {
                 TakuServices.DnsResolver fakeDns = host -> {
                     if ("cdn.public.example".equals(host)) return new InetAddress[]{InetAddress.getByName("1.1.1.1")};
                     if ("internal.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("127.0.0.1")};
+                    if ("nat64.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("64:ff9b::a00:1")};
+                    if ("sixtofour.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("2002:a00:1::")};
+                    if ("v4compat.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("::a00:1")};
+                    if ("future.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("240.0.0.1")};
+                    if ("bcast.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("255.255.255.255")};
+                    if ("ietf.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("192.0.0.1")};
+                    if ("bench.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("198.18.0.1")};
                     throw new java.net.UnknownHostException(host);
                 };
                 TakuServices.DownloadConnector fakeConn = (uri, addrs) -> {
@@ -2580,6 +2587,26 @@ public final class TakuServicesTest {
                             .put("body", new JSONObject().put("task_uuid", "t1"))
                             .put("saveDir", allowedDir.resolve("3d/redir2").toString())),
                             "DOWNLOAD_BLOCKED", "HTTPS-to-HTTP redirect downgrade blocked");
+                    String[] blockedArtifactUrls = new String[] {
+                            "https://nat64.rebind.example/a.glb",
+                            "https://sixtofour.rebind.example/a.glb",
+                            "https://v4compat.rebind.example/a.glb",
+                            "https://future.rebind.example/a.glb",
+                            "https://bcast.rebind.example/a.glb",
+                            "https://ietf.rebind.example/a.glb",
+                            "https://bench.rebind.example/a.glb",
+                            "https://user:pass@cdn.public.example/a.glb",
+                            "https://cdn.public.example:8443/a.glb"
+                    };
+                    for (int uIdx = 0; uIdx < blockedArtifactUrls.length; uIdx++) {
+                        manifestUrl.set(blockedArtifactUrls[uIdx]);
+                        Path targetDir = allowedDir.resolve("3d/blk-" + uIdx);
+                        expectFailure(() -> pinnedSvc.control(new JSONObject()
+                                .put("action", "call").put("service", "hyper3d").put("method", "POST").put("path", "/download")
+                                .put("body", new JSONObject().put("task_uuid", "t1"))
+                                .put("saveDir", targetDir.toString())),
+                                "DOWNLOAD_BLOCKED", "blocked artifact URL: " + blockedArtifactUrls[uIdx]);
+                    }
                 } finally {
                     manifestServer.stop(0);
                 }
@@ -2676,9 +2703,11 @@ public final class TakuServicesTest {
                     .put("service", "hyper3d").put("method", "POST").put("path", "/status")
                     .put("body", new JSONObject().put("subscription_key", "k")));
             check(TakuServiceTools.refusal("readOnly", dlPrep) != null, "readOnly blocks disk-writing /download");
-            check(TakuServiceTools.refusal("readOnly", stPrep) == null, "readOnly allows read-only /status");
+            check(TakuServiceTools.refusal("readOnly", stPrep) != null, "readOnly blocks free /status");
             check(TakuServiceTools.requiresConfirmation("ask", dlPrep), "ask mode confirms disk-writing /download");
+            check(TakuServiceTools.requiresConfirmation("ask", stPrep), "ask mode confirms free /status");
             check(!TakuServiceTools.requiresConfirmation("full", dlPrep), "full mode runs free /download directly");
+            check(!TakuServiceTools.requiresConfirmation("full", stPrep), "full mode runs free /status directly");
             check(TakuServiceTools.requiresConfirmation("full", getPrep), "full mode always confirms paid call");
 
             // 12. P0 UiConfirmationVouchers one-time consumption, binding & open-access bucket isolation (#1)

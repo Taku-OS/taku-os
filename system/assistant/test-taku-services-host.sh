@@ -36,6 +36,7 @@ compile_jvm "$OUTPUT/classes" "$ANDROID_JAR:$JSON_JAR" \
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
   system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
+  system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
   system/assistant/broker/org/agentos/lab/TakuServices.java \
   system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
   system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
