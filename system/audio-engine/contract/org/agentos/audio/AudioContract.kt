@@ -24,7 +24,16 @@ sealed interface LiveAudioEvent {
     data class Output(val responseId: String, val text: String, val final: Boolean) : LiveAudioEvent
     data class Playback(val responseId: String, val state: String) : LiveAudioEvent
     data class ResponseDone(val responseId: String, val itemId: String) : LiveAudioEvent
-    /** [args] is the provider's complete argument object as JSON (e.g. `taskId`, `optionIndex`). */
+    /**
+     * A provider tool call for Taku Agent. [args] is the provider's complete argument object as JSON
+     * (e.g. `taskId`, `optionIndex`). [itemId] is the user input the call answers: set only when the
+     * call comes from the response answering a final user transcript that arrived since the previous
+     * response. An empty or blank [itemId] means the call is NOT the user's request (the model made it
+     * while answering a task result, a context note, the shared screen or nothing the user said): Taku
+     * Agent must refuse `submit`, `steer` and `correct` for it. Drivers already answer such calls for
+     * `submit`, `steer`, `correct`, `cancel` and `confirm` with `notSent` themselves, so only
+     * `status`, `history`, `video` (`videoSource:"none"` only), `mute` and `stop` arrive unowned.
+     */
     data class Tool(val callId: String, val itemId: String, val action: String, val text: String, val args: String = "{}") : LiveAudioEvent
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent

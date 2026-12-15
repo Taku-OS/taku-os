@@ -180,7 +180,8 @@ fun main() {
       it.getJSONObject("item").optString("type") == "message" }
     check(items.size == 1) { "items=$items" }
     val item = items.single().getJSONObject("item")
-    check(item.getString("role") == "user" && item.getJSONArray("content").getJSONObject(0).getString("text") == NOTE) { "item=$item" }
+    check(item.getString("role") == "system" && item.getJSONArray("content").getJSONObject(0).getString("text") ==
+      MossWireProtocol.untrusted("task_progress", NOTE)) { "context is a system-role untrusted-data item, never a user turn: $item" }
     val creates = driver.sent().count { it.optString("type") == "response.create" }
     check(creates == 0) { "context asked the model for a reply ($creates response.create)" }
     driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.drain(); driver.invoke("flushContext")

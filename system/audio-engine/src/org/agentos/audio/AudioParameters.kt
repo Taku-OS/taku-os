@@ -10,7 +10,7 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue","promotion")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
@@ -36,6 +36,8 @@ object AudioParameters {
             if(purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")
             if(params.has("muted") && (purpose!="LIVE_TALK" || params.opt("muted") !is Boolean))invalid("Initial mute applies only to Live Talk and must be boolean")
             if(params.has("startCue") && (purpose!="LIVE_TALK" || params.opt("startCue") !is Boolean))invalid("Start cue applies only to Live Talk and must be boolean")
+            // The token of this client's own foreground promotion (AudioClient.promoteForeground); only it may release that promotion.
+            if(params.has("promotion") && (purpose!="LIVE_TALK" || (params.opt("promotion") as? String)?.let{it.length in 1..64 && it.all{c->c.isLetterOrDigit() || c=='-'}}!=true))invalid("Promotion applies only to Live Talk and must be a promotion token")
             if(params.has("history")) {
                 if(purpose!="LIVE_TALK")invalid("Conversation history applies only to Live Talk")
                 val history=params.optJSONArray("history") ?: invalid("History must be an array")

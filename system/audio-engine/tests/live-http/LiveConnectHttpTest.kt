@@ -77,5 +77,40 @@ fun main() {
   val f = failed.snapshot()
   check(f["tcpMs"] != null && f["wsUpgradeMs"] == null && f["totalEngineMs"] != null) { "failed: $f" }
   println("PASS LiveConnectHttpTest: refused connect keeps the TCP attempt and leaves later stages null")
+
+  // A redirected upgrade is never followed (the credential header stays with the named endpoint), and a
+  // failure reads at most 4 KB of the response body.
+  check(!client.followRedirects && !client.followSslRedirects) { "redirects must be off" }
+  val target = ServerSocket(0)
+  val hits = java.util.concurrent.atomic.AtomicInteger()
+  Thread { runCatching { while(true) { target.accept().close(); hits.incrementAndGet() } } }.apply { isDaemon = true }.start()
+  val body = "x".repeat(64 * 1024)
+  val redirect = ServerSocket(0)
+  Thread {
+    runCatching {
+      while(true) {
+        val socket = redirect.accept()
+        val reader = socket.getInputStream().bufferedReader()
+        while(true) { val line = reader.readLine() ?: break; if(line.isEmpty()) break }
+        socket.getOutputStream().write(("HTTP/1.1 302 Found\r\nLocation: http://localhost:${target.localPort}/live\r\n" +
+          "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray())
+        socket.getOutputStream().flush(); socket.close()
+      }
+    }
+  }.apply { isDaemon = true }.start()
+  val done = CountDownLatch(1); var status = 0; var peeked: String? = null
+  client.newWebSocket(Request.Builder().url("ws://localhost:${redirect.localPort}/live").header("Authorization", "Bearer secret").build(),
+    object : WebSocketListener() {
+      override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.cancel(); done.countDown() }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        status = response?.code ?: 0; peeked = LiveConnectHttp.failureBody(response); done.countDown()
+      }
+    })
+  check(done.await(10, TimeUnit.SECONDS))
+  Thread.sleep(200)
+  check(status == 302 && hits.get() == 0) { "redirect followed: status=$status hits=${hits.get()}" }
+  check(peeked != null && peeked!!.length.toLong() == LiveConnectHttp.FAILURE_BODY_BYTES) { "body read is bounded: ${peeked?.length}" }
+  check(LiveConnectHttp.failureBody(null) == null)
+  println("PASS LiveConnectHttpTest: redirects are not followed and a failed upgrade reads at most 4 KB of its body")
   client.dispatcher.executorService.shutdown()
 }

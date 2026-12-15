@@ -103,9 +103,24 @@ internal object LiveConnectHttp {
         finally { current.set(previous) }
     }
 
-    /** One client per engine process: DNS cache, connection pool and TLS sessions survive between Live connections. */
+    /** Most of a failed upgrade's response body ever read, for error classification. */
+    const val FAILURE_BODY_BYTES = 4096L
+
+    /**
+     * At most [FAILURE_BODY_BYTES] of a failed WebSocket upgrade's response body, peeked without
+     * reading the rest of the stream; null without a body or when it cannot be read.
+     */
+    fun failureBody(response: okhttp3.Response?): String? =
+        runCatching { response?.peekBody(FAILURE_BODY_BYTES)?.string() }.getOrNull()
+
+    /**
+     * One client per engine process: DNS cache, connection pool and TLS sessions survive between Live
+     * connections. Redirects are never followed: the credential header must reach only the provider
+     * endpoint the driver named, and a redirected upgrade fails instead.
+     */
     fun sharedClient(): OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).retryOnConnectionFailure(false)
+        .followRedirects(false).followSslRedirects(false)
         .dns(timedDns).socketFactory(timedSockets).sslSocketFactory(timedTls, trust)
         .addInterceptor(bind).build()
 }

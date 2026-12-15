@@ -70,8 +70,43 @@ fun main() {
         check(answer.getString("code") == "UNSUPPORTED_OPERATION") { "removed action $action: $answer" }
     }
     check(EngineConfig.requests.size == before) { "nothing invalid reaches the broker" }
+    // configureLiveTalk takes exactly one boolean; nothing else reaches the broker.
+    fun liveTalk(value: Any?) = JSONObject().put("action", "configureLiveTalk").apply { if (value != null) put("allowLockedReads", value) }.toString()
+    for (arg in listOf(liveTalk(null), liveTalk("false"), liveTalk(0), liveTalk(JSONObject.NULL),
+        JSONObject(liveTalk(false)).put("shareScreenByDefault", false).toString())) {
+        answer = call(2000, arg)
+        check(answer.getString("code") == "INVALID_ARGUMENT") { "rejected $arg: $answer" }
+    }
+    check(EngineConfig.requests.size == before) { "invalid configureLiveTalk reaches nothing" }
+    // The removed screen-share default is not a settings action.
+    check(call(2000, JSONObject().put("action", "configureLivePrivacy").toString()).getString("code") == "UNSUPPORTED_OPERATION")
     // The `live` diagnostics method is gone for every caller.
     for (arg in listOf("ear", "transitions")) for (uid in listOf(2000, platform, thirdParty))
         check(call(uid, arg, "live").getString("code") == "UNSUPPORTED_OPERATION") { "live $arg for $uid" }
     println("PASS AudioOpenAccessProviderTest: invalid and removed settings actions, and the removed live method, are refused before the broker")
+
+    // Locked reads: on while unset, then whatever configureLiveTalk stored; the snapshot reports a boolean.
+    answer = call(2000, JSONObject().put("action", "read").toString())
+    check(answer.getJSONObject("result").getJSONObject("live").get("allowLockedReads") == true) { "unset reads as allowed: $answer" }
+    for (allowed in listOf(false, true)) {
+        answer = call(2000, liveTalk(allowed))
+        check(answer.getBoolean("ok")) { "configureLiveTalk $allowed: $answer" }
+        val sent = EngineConfig.requests.last()
+        check(sent.keySet() == setOf("op", "action", "allowLockedReads") && sent.get("allowLockedReads") == allowed) { "forwarded: $sent" }
+        check(answer.getJSONObject("result").getJSONObject("live").get("allowLockedReads") == allowed) { "snapshot: $answer" }
+    }
+    // Not a credential: an app with the taku.control grant may change it, one without may not.
+    permissions.allowed = false
+    val writes2 = EngineConfig.requests.size
+    check(call(thirdParty, liveTalk(false)).getString("code") == "PERMISSION_DENIED" && EngineConfig.requests.size == writes2) { "ungranted app refused" }
+    permissions.allowed = true
+    answer = call(thirdParty, liveTalk(false))
+    check(answer.getBoolean("ok") && EngineConfig.allowLockedReads == false) { "granted app may change locked reads: $answer" }
+    // The engine reads the subscribed snapshot: unset is allowed, a missing snapshot or a non-boolean is not.
+    check(AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject())))
+    check(AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", true))))
+    check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", false))))
+    check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", "true"))))
+    check(!AudioSettings.allowLockedReads(null) && !AudioSettings.allowLockedReads(JSONObject()))
+    println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting, not a credential")
 }
