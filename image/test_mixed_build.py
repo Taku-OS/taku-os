@@ -116,6 +116,53 @@ class MixedBuildTest(unittest.TestCase):
         with archive(files) as target:
             return mixed.audit(target, PACK)[0]
 
+    def test_release_ime_and_assistant_must_agree(self):
+        key_dir_env = signing.signing_keys.load()["productLines"][PACK["productLine"]]["releaseKeyDirEnv"]
+        files = {
+            "META/apkcerts.txt": 'name="TakuInputMethod.apk" certificate="PRESIGNED"\n'
+                                 'name="TakuAssistant.apk" certificate="keys/platform.x509.pem"\n',
+            "META/apexkeys.txt": b"", "META/otakeys.txt": b"",
+            "META/misc_info.txt": "default_system_dev_certificate=keys/testkey\n",
+            "SYSTEM_EXT/app/TakuInputMethod.apk": b"ime",
+            "SYSTEM_EXT/priv-app/TakuAssistant.apk": b"assistant",
+        }
+        plan = {"schema": "taku.mixed-signing/1", "productLine": PACK["productLine"]}
+        with tempfile.TemporaryDirectory() as tmp, archive(files) as target, \
+                patch.dict(os.environ, {key_dir_env: tmp}), patch.object(signing, "avb_arguments", return_value=[]):
+            root = Path(tmp).resolve()
+            certs = {}
+            for key in signing.signing_keys.load()["releaseKeyNames"]:
+                (root / (key + ".pk8")).touch()
+                (root / (key + ".x509.pem")).touch()
+                certs[key] = hashlib.sha256(key.encode()).hexdigest()
+
+            def fingerprint(path):
+                return certs[path.name.split(".")[0]]
+
+            dev = signing.ime_signer.DEVELOPMENT_IME_CERT_SHA256
+            with patch.object(signing.signing_keys, "certificate_sha256", side_effect=fingerprint):
+                args, expected, _ = signing.prepare(target, PACK, plan, "release")
+                self.assertIn("TakuInputMethod.apk=" + str(root / "ime"), args)
+                for bad in (dev, certs["platform"], certs["releasekey"]):
+                    with patch.dict(certs, ime=bad), self.assertRaises(ValueError):
+                        signing.prepare(target, PACK, plan, "release")
+
+            def verify(ime, assistant):
+                def run(tool, *args):
+                    if tool == "aapt2":
+                        return ('resource 0x7f010000 array/ime_reply_signers\n'
+                                '  () (array) size=1\n  ["' + assistant + '"]\n')
+                    self.assertEqual(tool, "apksigner")
+                    signer = ime if args[-1].read_bytes() == b"ime" else certs["platform"]
+                    return "Signer #1 certificate SHA-256 digest: " + signer
+                return signing.verify(target, target, expected, run, root)
+
+            self.assertEqual(len(verify(certs["ime"], certs["ime"])), 2)
+            with self.assertRaisesRegex(ValueError, "certificate mismatch"):
+                verify(dev, certs["ime"])
+            with self.assertRaisesRegex(ValueError, "ime_reply_signers"):
+                verify(certs["ime"], dev)
+
     def test_valid(self):
         files = fixture()
         report = self.verify(files)
