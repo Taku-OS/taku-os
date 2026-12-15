@@ -46,7 +46,8 @@ public final class AppPermissionPolicyTest {
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
                 "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
                 "panels/future", "card-view/future", "matter/future", "workspaces/frame"}) {
-            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+            String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
+            check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
                     "all scope grants must not expose the owner's cards or screens: " + method);
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
@@ -69,6 +70,37 @@ public final class AppPermissionPolicyTest {
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted answers must not depend on a scope grant");
             }) == null, "trusted callers still answer: " + method);
+        }
+        // vault/* forwards Taku Vault's provider with the Assistant's own trust; apps call the
+        // Vault directly, where results are limited to their own packages.
+        for (String method : new String[]{"vault/capabilities", "vault/settings/read", "vault/settings/set",
+                "vault/items/list", "vault/items/delete", "vault/audit/list", "vault/internal/resolveFill"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "no scope grant opens the Vault forwarding: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted Vault access must not depend on a scope grant");
+            }) == null, "trusted Vault forwarding must remain available: " + method);
+        }
+        check("settings/set".equals(org.agentos.assistant.VaultOpenAccess.vaultMethod("vault/settings/set")),
+                "vault/<method> forwards <method> unchanged");
+        for (String method : new String[]{"vault/internal/resolveFill", "vault/internal/prepareFill", "vault/", "vault//internal/x",
+                "settings/read"}) {
+            check(org.agentos.assistant.VaultOpenAccess.vaultMethod(method) == null,
+                    "internal/* and malformed names are never forwarded to the Vault: " + method);
+        }
+        // Leases are not owned by any app UID: reading another conversation's screen, its pixels
+        // included, stays with trusted callers whatever the app was granted.
+        for (String method : new String[]{"workspaces/list", "workspaces/inspectUi", "workspaces/frame",
+                "workspaces/configure", "workspaces/release"}) {
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
+                try { return store.check(app, scope).getBoolean("allowed"); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            })), "control-only caller must receive WORKSPACE_PERMISSION_DENIED: " + method);
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "no scope grant opens another conversation's screen: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted workspace access must not depend on a scope grant");
+            }) == null, "trusted workspace access must remain available: " + method);
         }
     }
     private static void check(boolean cond, String msg) {

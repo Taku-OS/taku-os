@@ -24,8 +24,9 @@ public final class AgentOpenAccessPolicy {
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
 
+    // A frame shows everything inspectUi reads and more, including fields the Vault masks.
     private static final Set<String> TRUSTED_WORKSPACES = Set.of(
-            "workspaces/list", "workspaces/inspectUi", "workspaces/configure", "workspaces/release");
+            "workspaces/list", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
 
@@ -62,6 +63,9 @@ public final class AgentOpenAccessPolicy {
         // A reply or composer change represents the user, even when an app has a root scope.
         if ((method.startsWith("requests/") || method.startsWith("composer/")) && !CONTROL_READS.contains(method))
             return trusted ? null : "PERMISSION_DENIED";
+        // Taku Vault's provider methods forwarded for the Agent (VaultOpenAccess). An app calls the
+        // Vault under its own UID instead, where it sees only its own packages' items.
+        if (method.startsWith("vault/")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
     }
 

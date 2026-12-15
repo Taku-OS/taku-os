@@ -86,6 +86,14 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error(denied).toString());
             return out;
         }
+        if (method.startsWith(VaultOpenAccess.PREFIX)) {
+            try {
+                return transport(out, VaultOpenAccess.call(ctx, method, arg), caller);
+            } catch (Exception failed) {
+                out.putString("result", error("VAULT_UNAVAILABLE").toString());
+                return out;
+            }
+        }
         if (ShortcutCommands.isShortcutMethod(method)) return callShortcut(out, ctx, caller, method, arg);
         if (WorkspaceCommands.INSPECT_UI.equals(method)) return inspectUi(out, ctx, caller, arg);
         int callerPid = Binder.getCallingPid();

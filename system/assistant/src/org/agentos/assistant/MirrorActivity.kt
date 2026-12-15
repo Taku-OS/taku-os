@@ -45,6 +45,8 @@ class MirrorActivity : Activity() {
 
     private companion object {
         const val OWNER_FRESHNESS_MS = 3000L
+        const val FRAME_POLL_MIN_MS = 200L
+        const val FRAME_POLL_MAX_MS = 1600L
         const val STAGE_BG = 0xFF131316.toInt()
         const val STAGE_SURFACE = 0xFF1A1A1F.toInt()
         const val STAGE_RIM_IDLE = 0x26FFFFFF
@@ -1013,6 +1015,9 @@ class MirrorActivity : Activity() {
                 updateConnection(Connection.WAITING_FOR_FRAME)
             }
         }
+        // Back off while identical frames arrive, without relying on a hash collision check.
+        var lastFrame: String? = null
+        var idleMs = FRAME_POLL_MIN_MS
         while (watching(token)) {
             if (SystemClock.elapsedRealtime() - checked > 1500) {
                 binding = verifyLease()
@@ -1029,7 +1034,11 @@ class MirrorActivity : Activity() {
                 height = y
             }
             val encoded = reply.optString("frameBase64", "")
-            if (encoded.isNotEmpty()) {
+            if (encoded.isNotEmpty() && encoded == lastFrame) {
+                idleMs = (idleMs * 2).coerceAtMost(FRAME_POLL_MAX_MS)
+            } else if (encoded.isNotEmpty()) {
+                lastFrame = encoded
+                idleMs = FRAME_POLL_MIN_MS
                 val jpeg = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
                 val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                 if (bitmap != null) main.post {
@@ -1037,7 +1046,7 @@ class MirrorActivity : Activity() {
                     else bitmap.recycle()
                 }
             }
-            Thread.sleep(200)
+            Thread.sleep(idleMs)
         }
     }
 

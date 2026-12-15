@@ -40,7 +40,14 @@ final class PhoneNativeTools {
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class WorkspacePolicy {
+    static void requireAppAllowed(String pkg) {
+        throw new AssertionError("Workspace app policy is outside this routing test");
+    }
+}
 final class PhoneSurf {
+    static final String AUTHORITY = "content://org.taku.surf.open-access";
+    static int currentUser() { throw new AssertionError("Surf user lookup requires Android"); }
     static final class Action { final boolean write = false; }
     record Request(Action action) {}
     record Prepared(Request request) {}
@@ -161,6 +168,9 @@ final class SystemAi {
 }
 final class PhoneExecutionScreens {
     static final class Admission {final long revision;Admission(long revision){this.revision=revision;}}
+    /** Native Vault fills name these; the routing tests never reach a screen. */
+    static final class Screen {final String screenKey="",generation="";final int displayId=0;}
+    interface Action { JSONObject run(Screen screen)throws Exception; }
     interface Ledger {
         boolean agentAdmitted(String thread)throws Exception;
         Admission admission(String thread)throws Exception;
@@ -173,6 +183,14 @@ final class DedicatedScreensOnDevice {
     static DedicatedScreens shared() { return shared; }
 }
 final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
+    JSONObject browserLease(String thread, String turn) { throw new AssertionError("Browser leases require Android"); }
+    enum Use { ACT }
+    JSONObject actionTarget(String thread, String turn) { throw new AssertionError("Screen control requires Android"); }
+    java.util.function.BooleanSupplier requireActionControl(String thread, String turn, PhoneExecutionScreens.Screen screen,
+            JSONObject target) { throw new AssertionError("Screen control requires Android"); }
+    JSONObject withScreen(String thread, String turn, Use use, String pkg, PhoneExecutionScreens.Action action) {
+        throw new AssertionError("Screen input requires Android");
+    }
     java.util.List<String> family=java.util.List.of("parent","child");
     private java.util.function.Predicate<String> fence=thread->false;
     void removalFence(java.util.function.Predicate<String> fence){this.fence=fence;}
