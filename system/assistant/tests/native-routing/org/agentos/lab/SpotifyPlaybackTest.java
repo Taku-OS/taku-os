@@ -3,6 +3,7 @@ package org.agentos.lab;
 import android.media.session.PlaybackState;
 import java.io.IOException;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -32,6 +33,38 @@ public final class SpotifyPlaybackTest {
             calls++;
             return new JSONObject().put("query", query).put("focus", focus);
         }
+    }
+
+    private static void helperErrors() throws Exception {
+        MediaPlayback.Output unused = output -> {
+            throw new AssertionError("Failed helper output must not reach the success parser");
+        };
+        errorResult("SPOTIFY_NO_ACTIVE_SESSION", MediaPlayback.commandResult(TaskBroker::command, unused,
+                "/bin/sh", "-c", "printf 'diagnostic\\nTAKU_MEDIA_CTRL_ERROR:SPOTIFY_NO_ACTIVE_SESSION\\n'\nexit 2"));
+        errorResult("MEDIA_SESSION_UNAVAILABLE", MediaPlayback.commandResult(TaskBroker::command, unused,
+                "/bin/sh", "-c", "printf 'MEDIA_SESSION_UNAVAILABLE\\n'\nexit 1"));
+        errorResult("SPOTIFY_TIMEOUT", MediaPlayback.commandResult(TaskBroker::command, unused,
+                "/bin/sh", "-c", "exit 124"));
+        errorResult("SPOTIFY_TIMEOUT", MediaPlayback.commandResult(arguments -> {
+            throw new TimeoutException("SESSION_CLEANUP_COMMAND_TIMEOUT");
+        }, unused));
+        errorResult("MEDIA_SESSION_UNAVAILABLE", MediaPlayback.commandResult(arguments -> {
+            throw new IOException("command exit=2: TAKU_MEDIA_CTRL_ERROR:SPOTIFY_NO_ACTIVE_SESSION extra");
+        }, unused));
+        JSONObject playback = MediaPlayback.commandResult(arguments -> "TAKU_MEDIA:{\"userId\":0,\"hasSession\":false}",
+                output -> MediaPlayback.parse(output, 0));
+        check(!playback.getBoolean("hasSession"), "A successful snapshot without media remains a read result");
+        errorResult("ANDROID_USER_CHANGED", MediaPlayback.commandResult(arguments -> "TAKU_MEDIA:{\"userId\":9}",
+                output -> MediaPlayback.parse(output, 0)));
+    }
+
+    private static void errorResult(String code, JSONObject result) throws Exception {
+        check(result.similar(new JSONObject().put("ok", false).put("code", code)), "structured helper error " + code);
+        JSONObject reply = SpotifyApproval.toolReply(result, new JSONObject().put("returnTo", "Spotify"));
+        JSONObject receipt = new JSONObject(reply.getJSONArray("contentItems").getJSONObject(0).getString("text"));
+        check(!reply.getBoolean("success")&&code.equals(receipt.getString("code"))
+                        &&"Spotify".equals(receipt.getJSONObject("handedOver").getString("returnTo")),
+                "structured helper failure keeps the hand-off " + code);
     }
 
     public static void main(String[] unused) throws Exception {
@@ -71,6 +104,7 @@ public final class SpotifyPlaybackTest {
         check(MediaPlayback.parse(response, 0).getJSONArray("sessions").length() == 1, "session decoded");
         reject("ANDROID_USER_CHANGED", () -> MediaPlayback.parse(response, 1));
         reject("MEDIA_SESSION_UNAVAILABLE", () -> MediaPlayback.parse("unavailable", 0));
+        helperErrors();
 
         Device device = new Device();
         JSONObject play = new JSONObject().put("action", "local_control").put("command", "play");

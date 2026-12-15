@@ -264,6 +264,9 @@ final class PhoneNativeTools {
   return failure(message);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
+  return bindForDispatch(call,approved,null);
+ }
+ static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
   if(toolName(call).equals("spotify")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
@@ -271,8 +274,7 @@ final class PhoneNativeTools {
    return () -> {
     JSONObject args=new JSONObject(snapshot);
     String permission=NativeBridge.phonePermission(thread);
-    JSONObject result=PhoneSpotify.execute(args,permission,approved);
-    return text(result.toString()).put("success",result.optBoolean("ok"));
+    return SpotifyApproval.toolReply(PhoneSpotify.execute(args,permission,approved),spotifyHandoff);
    };
   }
   return () -> {
@@ -346,7 +348,7 @@ final class PhoneNativeTools {
    }catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
   }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
-  if(name.equals("media_playback"))return text(MediaPlayback.read(args).toString());
+  if(name.equals("media_playback"))return SpotifyApproval.toolReply(MediaPlayback.read(args),null);
   if(name.equals("card_layout_guide")){
    try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}
    catch(Exception unavailable){return failure("REPLY_CONTRACT_UNAVAILABLE");}

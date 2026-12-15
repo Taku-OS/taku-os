@@ -59,6 +59,11 @@ final class SpotifyApproval {
     }
 
     static JSONObject error(String code) throws JSONException { return new JSONObject().put("ok", false).put("code", code); }
+
+    static JSONObject toolReply(JSONObject result, JSONObject handedOver) throws Exception {
+        if (handedOver != null) result.put("handedOver", handedOver);
+        return PhoneNativeTools.text(result.toString()).put("success", !Boolean.FALSE.equals(result.opt("ok")));
+    }
     static String text(JSONObject args, String field, int max, String prefix) throws IOException {
         Object raw=args.opt(field);
         if (!(raw instanceof String value) || value.isBlank() || value.length()>max || value.indexOf('\0')>=0)

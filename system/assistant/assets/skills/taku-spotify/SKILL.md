@@ -32,4 +32,7 @@ flag or retry an uncertain action automatically.
 
 Stop on app-policy, sign-in or permission restrictions. On `ANDROID_USER_CHANGED`
 discard the result. On `MEDIA_SESSION_UNAVAILABLE` or `SPOTIFY_LOCAL_LAUNCH_FAILED`
-report the failed read or launch. Do not change permissions or account settings.
+report the failed read or launch. `SPOTIFY_TIMEOUT` means the helper timed out.
+Check playback before offering a retry. If the result includes `handedOver`, it
+records app control returned to the user while the confirmation was open.
+Do not change permissions or account settings.

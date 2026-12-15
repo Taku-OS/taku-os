@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.TimeoutException;
 import org.json.*;
 
 /** Local, package-pinned Spotify playback and confirmed foreground search. */
@@ -39,11 +40,12 @@ final class PhoneSpotify {
         public JSONObject localControl(String command) throws Exception {
             WorkspacePolicy.requireAppAllowed(SPOTIFY_PACKAGE);
             int user = PhoneAppCatalog.currentUser();
-            String out = TaskBroker.command("/system/bin/timeout", "10", "/system/bin/env",
+            return MediaPlayback.commandResult(TaskBroker::command, out -> {
+                NotebookBridge.requireCurrentUser(user);
+                return parseMediaCtrl(out, user);
+            }, "/system/bin/timeout", "10", "/system/bin/env",
                     "CLASSPATH=/system_ext/framework/agentos-task-broker.jar", "/system/bin/app_process", "/system/bin",
-                    SpotifyMediaController.class.getName(), "control", Integer.toString(user), SPOTIFY_PACKAGE, command).trim();
-            NotebookBridge.requireCurrentUser(user);
-            return parseMediaCtrl(out, user);
+                    SpotifyMediaController.class.getName(), "control", Integer.toString(user), SPOTIFY_PACKAGE, command);
         }
 
         @Override
@@ -60,13 +62,20 @@ final class PhoneSpotify {
                     .put("mode", "play_search")
                     .put("query", query)
                     .put("mimeFocus", mimeFocus);
-            String started = BoundedCommand.run(output, 5000, "/system/bin/content", "call",
-                    "--user", Integer.toString(user),
-                    "--uri", "content://org.agentos.assistant.agent-gateway",
-                    "--method", "nativeSpotifyLaunch",
-                    "--arg", arg.toString()).trim();
+            String started;
+            try {
+                started = BoundedCommand.run(output, 5000, "/system/bin/content", "call",
+                        "--user", Integer.toString(user),
+                        "--uri", "content://org.agentos.assistant.agent-gateway",
+                        "--method", "nativeSpotifyLaunch",
+                        "--arg", arg.toString()).trim();
+            } catch (TimeoutException timedOut) {
+                return SpotifyApproval.error("SPOTIFY_TIMEOUT");
+            } catch (IOException failed) {
+                return SpotifyApproval.error("SPOTIFY_LOCAL_LAUNCH_FAILED");
+            }
             if (!started.contains("\"launched\":true")) {
-                throw new IOException("SPOTIFY_LOCAL_LAUNCH_FAILED");
+                return SpotifyApproval.error("SPOTIFY_LOCAL_LAUNCH_FAILED");
             }
             return new JSONObject()
                     .put("ok", true)
@@ -80,8 +89,6 @@ final class PhoneSpotify {
         }
 
         private static JSONObject parseMediaCtrl(String out, int user) throws Exception {
-            int err = out.indexOf("TAKU_MEDIA_CTRL_ERROR:");
-            if (err >= 0) throw new IOException(out.substring(err + "TAKU_MEDIA_CTRL_ERROR:".length()).trim());
             int start = out.indexOf("TAKU_MEDIA_CTRL:");
             if (start < 0) throw new IOException("MEDIA_SESSION_UNAVAILABLE");
             JSONObject result = new JSONObject(out.substring(start + "TAKU_MEDIA_CTRL:".length()).trim());
