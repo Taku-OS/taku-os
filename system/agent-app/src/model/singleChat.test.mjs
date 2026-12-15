@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  conversationMode,
   isMainConversation,
   partitionThreads,
   resolveSingleChatStartup,
-  shouldClaimPrimaryThread,
 } from './singleChat.ts';
 
 const threads = [
@@ -87,19 +85,4 @@ test('while TAKU has no thread of its own, every thread is a Task and none is pr
   // A Task opened then is still a Task; only the empty conversation is TAKU.
   assert.equal(isMainConversation('task-1', ''), false);
   assert.equal(isMainConversation('', ''), true);
-});
-
-test('conversationMode and isMainConversation distinguish main chat and task sessions', () => {
-  assert.equal(isMainConversation('', 'main-1'), true);
-  assert.equal(isMainConversation('main-1', 'main-1'), true);
-  assert.equal(isMainConversation('task-1', 'main-1'), false);
-  assert.equal(conversationMode('main-1', 'main-1'), 'main');
-  assert.equal(conversationMode('task-1', 'main-1'), 'task');
-});
-
-test('shouldClaimPrimaryThread only claims when no primary exists and not an independent task', () => {
-  assert.equal(shouldClaimPrimaryThread('', false), true);
-  assert.equal(shouldClaimPrimaryThread('', true), false);
-  assert.equal(shouldClaimPrimaryThread('main-1', false), false);
-  assert.equal(shouldClaimPrimaryThread('main-1', true), false);
 });

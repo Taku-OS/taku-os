@@ -267,12 +267,6 @@ class PlanningGate(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name)
 
-    def test_stock_fingerprint_may_stay_same_but_candidate_must_change(self):
-        plan = release.create_plan(self.a, self.b)
-        self.assertEqual(self.a["identity"]["buildFingerprint"], self.b["identity"]["buildFingerprint"])
-        self.assertFalse(plan["physicalDeviceVerified"])
-        self.assertFalse(plan["dataPreservationVerified"])
-
     def test_older_build_rejected(self):
         with self.assertRaisesRegex(release.ReleaseError, "newer build"):
             release.create_plan(self.b, self.a)

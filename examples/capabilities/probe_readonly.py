@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """White-listed emulator probe; never starts/stops apps or reads account data."""
-import datetime, json, os, pathlib, re, subprocess
+import argparse, datetime, json, os, pathlib, re, shutil, subprocess
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-ADB = os.environ.get('ANDROID_ADB', 'adb')
-SERIAL = 'emulator-5582'
-def call(*args):
-    p = subprocess.run([ADB, '-s', SERIAL, *args], capture_output=True, text=True, timeout=20)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--serial', default=os.environ.get('TAKU_OS_SERIAL', 'emulator-5582'),
+                    help='Target emulator serial (default: $TAKU_OS_SERIAL or emulator-5582)')
+parser.add_argument('--adb', default=os.environ.get('ANDROID_ADB', 'adb'),
+                    help='Path to adb executable (default: $ANDROID_ADB or adb on PATH)')
+args = parser.parse_args()
+ADB = shutil.which(args.adb)
+if not ADB:
+    raise SystemExit(f"adb not found ('{args.adb}'): install Android platform-tools or set ANDROID_ADB / --adb")
+SERIAL = args.serial
+def call(*cmd):
+    p = subprocess.run([ADB, '-s', SERIAL, *cmd], capture_output=True, text=True, timeout=20)
     return {'exitCode': p.returncode, 'output': p.stdout.strip(), 'stderr': p.stderr.strip()}
 avd = call('emu', 'avd', 'name')
-if avd['exitCode'] or avd['output'].splitlines()[0] != 'AgentOS_ImageCheck':
-    raise SystemExit('Target guard failed: only AgentOS_ImageCheck / emulator-5582 is allowed')
+avd_lines = avd['output'].splitlines()
+if avd['exitCode'] or not avd_lines or avd_lines[0] != 'AgentOS_ImageCheck':
+    raise SystemExit(f'Target guard failed for {SERIAL}: only AgentOS_ImageCheck is allowed')
 commands = {
     'identity': ['id'], 'selinux': ['getenforce'],
     'androidRelease': ['getprop', 'ro.build.version.release'],

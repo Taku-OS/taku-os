@@ -10,6 +10,7 @@ import org.json.JSONObject
 internal object TaskDetails {
     private val taskIdPattern = Regex("[0-9]{1,20}")
     private const val maxRecordBytes = 256 * 1024
+    private val sharedTasks = File("/data/local/agentos/runtime/tasks")
 
     @JvmStatic
     fun validTaskId(value: String?): Boolean = value != null && taskIdPattern.matches(value)
@@ -35,22 +36,24 @@ internal object TaskDetails {
     @Throws(IOException::class)
     fun read(filesDir: File, taskId: String): JSONObject {
         val directory = taskDirectory(filesDir, taskId)
-        readRecord(File(directory, "request.json"), taskId)
+        val request = readRecord(File(directory, "request.json"), taskId)
         val state = readState(directory, taskId)
         return JSONObject().put("taskId", taskId)
             .put("state", state.optString("state"))
-            .put("prompt", state.optString("prompt"))
+            .put("prompt", request.optString("displayPrompt", state.optString("prompt")))
             .put("message", state.optString("message"))
     }
 
     private fun taskDirectory(filesDir: File, taskId: String): File {
         if (!validTaskId(taskId)) throw IOException("INVALID_TASK_ID")
-        return File(filesDir, "runtime/tasks/$taskId")
+        val local = File(filesDir, "runtime/tasks/$taskId")
+        return if (local.isDirectory) local else File(sharedTasks, taskId).takeIf { it.isDirectory } ?: local
     }
 
     private fun readState(directory: File, taskId: String): JSONObject {
         val state = readRecord(File(directory, "state.json"), taskId)
         if ((state.opt("state") as? String).isNullOrBlank()) throw IOException("TASK_UNAVAILABLE")
+        if (state.has("prompt")) state.put("prompt", LegacyMenuFrame.userText(state.optString("prompt")))
         return state
     }
 

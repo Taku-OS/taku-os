@@ -46,7 +46,7 @@ safety but can prevent further execution in that Session.
 - Internal design review, unavailable in this source distribution: Chat, screen controls and confirmations, lightweight input, and surface placement.
 - Internal design review, unavailable in this source distribution: generation boundaries, iterative design, task-sized GenUI, and reusable framework behavior.
 - Internal design review, unavailable in this source distribution: PRD §4 defines Agent interaction and §5 defines confirmation gates.
-- [Mobile DS v0.8 Skill](https://github.com/Taku-OS/taku-os-mobile-design-system/blob/design/mobile-ds-v0.8/skill/taku-design-system/SKILL.md) and the [local import record](README.md) define visual tokens and return-context rules. The imported package is pinned to `355e8c2d4edc436b6664e30c3edb396f732ad76c` and supplies a light theme only.
+- Mobile DS v0.8 Skill (upstream `skill/taku-design-system/SKILL.md`, pinned to `355e8c2d4edc436b6664e30c3edb396f732ad76c`) and the [local import record](README.md) define visual tokens and return-context rules. The imported package supplies a light theme only.
 
 The meetings define behavior, not new color, radius or spacing values. Use the DS for those values. Where spoken behavior and the PRD conflict, preserve the existing runtime contract until product and runtime owners agree on the change.
 

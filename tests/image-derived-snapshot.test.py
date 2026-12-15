@@ -31,6 +31,10 @@ class Derived(unittest.TestCase):
             path = self.work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, path)
+        for name in ('image/core/taku-core.mk', 'image/devices/tokay/product.mk'):
+            target = self.work / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
         # A frozen E-style build has no newer IME/AI release inputs. Later WIP
         # in the developer's entrypoint must never replace this runtime.
         (self.work/'image/build.sh').write_text(
@@ -57,6 +61,19 @@ class Derived(unittest.TestCase):
         self.patches = [mock.patch.object(IMAGE, "ROOT", self.work), mock.patch.object(IMAGE, "OUT", self.out)]
         for patch in self.patches:
             patch.start(); self.addCleanup(patch.stop)
+
+    def test_staged_pixel_camera_requires_userdebug(self):
+        with mock.patch.dict(IMAGE.os.environ, {}, clear=True):
+            self.assertEqual(IMAGE.pixel_build_variant(self.work), 'user')
+            runtime = self.work / 'out/pixel-camera-runtime'
+            runtime.mkdir(parents=True)
+            with mock.patch.object(IMAGE, 'snapshot') as snapshot, mock.patch.object(IMAGE.subprocess, 'run') as docker:
+                with self.assertRaisesRegex(SystemExit, 'requires TAKU_BUILD_VARIANT=userdebug'):
+                    IMAGE.start()
+                snapshot.assert_not_called()
+                docker.assert_not_called()
+        with mock.patch.dict(IMAGE.os.environ, {'TAKU_BUILD_VARIANT': 'userdebug'}):
+            self.assertEqual(IMAGE.pixel_build_variant(self.work), 'userdebug')
 
     def test_exact_overlay_preserves_assistant_and_locks(self):
         before = {p.relative_to(self.previous): p.read_bytes() for p in self.previous.rglob("*") if p.is_file()}
@@ -188,7 +205,7 @@ class Derived(unittest.TestCase):
                      'image/branding/settings.patch','image/branding-properties.json'):
             files[name]=(ROOT/name).read_bytes()
         files['image/apply-updater-patches.py']=files['image/apply-updater-patches.py'].replace(
-            b'version_code in (2, 3, 4, 5, 6, 7, 8, 9, 10)',b'version_code in (2, 3)')
+            b'version_code in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)',b'version_code in (2, 3)')
         records=[{'path':name,'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(files.items())]
         key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
         parent=self.out/'snapshots'/key
@@ -339,7 +356,8 @@ class Derived(unittest.TestCase):
         before_inputs,before_status=inputs.read_bytes(),status.read_bytes()
         for name in ['resolved-manifest.xml','resolved-kernel-manifest.xml','kernel-artifacts.json','build-workarounds.json']:
             (self.out/name).write_text('fixture checkpoint')
-        info={'State':{'Running':False,'ExitCode':0},'HostConfig':{'NanoCpus':4_000_000_000,'Memory':8*1024**3,'MemorySwap':10*1024**3}}
+        # Parent limits must fit the recorded machine settings (ninjaJobs, Soong Go memory).
+        info={'State':{'Running':False,'ExitCode':0},'HostConfig':{'NanoCpus':8_000_000_000,'Memory':36*1024**3,'MemorySwap':40*1024**3}}
         raw_apk=b'fixture APK, not Android acceptance'
         def docker(command,**kwargs):
             command=list(command)
@@ -361,6 +379,9 @@ class Derived(unittest.TestCase):
         self.assertEqual(observed['snapshotParentDigest'],self.base)
         self.assertEqual(observed['snapshotOverlayPaths'],sorted(IMAGE.UPDATER_OVERLAYS))
         self.assertEqual(observed['buildNumber'],'fixture-D')
+        for key in ('machineProfile','ninjaJobs','r8SerialGc','soongGoMemoryLimitGiB','soongGoMaxProcs'):
+            self.assertEqual(observed[key],IMAGE.CONFIG[key])
+        self.assertEqual((observed['cpuQuota'],observed['memoryGiB']),(8,36))
         self.assertEqual(inputs.read_bytes(),before_inputs)
         self.assertEqual(status.read_bytes(),before_status)
 

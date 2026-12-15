@@ -33,5 +33,6 @@ private fun LiveAudioEvent.json(): JSONObject = JSONObject().apply {
         is LiveAudioEvent.Mic -> put("kind","Mic").put("muted",event.muted)
         is LiveAudioEvent.Speech -> put("kind","Speech").put("active",event.active)
         is LiveAudioEvent.TaskResult -> put("kind","TaskResult").put("offerId",event.offerId).put("sent",event.sent)
+        is LiveAudioEvent.Duplex -> put("kind","Duplex").put("mode",event.mode).put("reason",event.reason ?: JSONObject.NULL)
     }
 }

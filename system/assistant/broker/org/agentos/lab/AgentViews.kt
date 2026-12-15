@@ -32,6 +32,7 @@ internal class AgentViews {
                     val saved = File(ROOT, "$id.json")
                     if (saved.isFile) try { previous = MainReplySession.restored(JSONObject(TaskBroker.read(saved))) } catch (_: Exception) { }
                 }
+                AgentSessionReducer.retainReasoningTiming(raw, previous)
                 rawThreads[id] = raw
                 val session = replies.getOrPut(id) { MainReplySession(id, null) }
                 val view = session.project(raw, previous, true)
@@ -46,9 +47,24 @@ internal class AgentViews {
         @Throws(Exception::class)
         fun saveMetadata(metadata: JSONObject) {
             synchronized(AgentViews::class.java) {
-                val id = metadata.getString("id")
-                val previous = existing(id)
-                save(AgentViewProjection.mergeMetadata(previous, metadata))
+                val bounded = AgentViewProjection.mergeMetadata(null, metadata)
+                val id = bounded.getString("id")
+                val raw = rawThreads[id]
+                val view = threads[id]
+                if (raw == null || view == null) {
+                    save(AgentViewProjection.mergeMetadata(existing(id), metadata))
+                    return
+                }
+                // Metadata has no authority over turns. Keep the raw items used by reply validation
+                // and the indexed live items intact when refreshing the conversation summary.
+                for (key in AgentViewProjection.METADATA_FIELDS) if (bounded.has(key)) {
+                    val value = bounded.get(key)
+                    raw.put(key, value)
+                    view.put(key, value)
+                }
+                AgentViewProjection.boundReasoningSummaries(view)
+                events.publish(id, "session/snapshot", JSONObject().put("thread", view))
+                checkpoint(view)
             }
         }
 
@@ -129,6 +145,33 @@ internal class AgentViews {
                 val thread = threads[id]
                 return if (thread == null) null else JSONObject(thread.toString())
             }
+        }
+
+        fun workspaceUtterance(thread: String, completed: JSONObject): String? = synchronized(AgentViews::class.java) {
+            val turns = rawThreads[thread]?.optJSONArray("turns")
+            val turn = turns?.let { MainReplyStream.find(it, completed.getString("id")) }
+            latestText(turn?.optJSONArray("items") ?: completed.optJSONArray("items"))
+        }
+
+        private fun latestText(items: JSONArray?): String? {
+            if (items == null) return null
+            for (i in items.length() - 1 downTo 0) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("type") != "userMessage") continue
+                val parts = item.optJSONArray("content") ?: return null
+                return buildString {
+                    for (j in 0 until parts.length()) {
+                        val part = parts.optJSONObject(j) ?: continue
+                        if (part.optString("type") != "text") continue
+                        val text = part.opt("text") as? String ?: continue
+                        if (text.isBlank()) continue
+                        if (length + text.length + (if (isEmpty()) 0 else 1) > 4_000) return null
+                        if (isNotEmpty()) append('\n')
+                        append(text)
+                    }
+                }.takeIf { it.isNotBlank() }
+            }
+            return null
         }
 
         /**
@@ -288,8 +331,33 @@ internal class AgentViews {
 
         @JvmStatic
         fun readableTurn(id: String, turnId: String): String? {
+            synchronized(AgentViews::class.java) { return readableTurnOf(threads[id] ?: return null, turnId) }
+        }
+
+        /**
+         * The readable text of [id]'s latest answered turn, from its view or, when it is not loaded,
+         * its saved projection: what the conversation list shows as the Task's reply (ThreadActivity).
+         */
+        @JvmStatic
+        fun latestReadable(id: String): String? {
             synchronized(AgentViews::class.java) {
-                val turn = MainReplyStream.find(threads[id]?.optJSONArray("turns") ?: return null, turnId) ?: return null
+                var thread = threads[id]
+                if (thread?.optJSONArray("turns") == null && id.matches(Regex("[a-f0-9-]{36}"))) {
+                    val file = File(ROOT, "$id.json")
+                    thread = if (file.isFile) try { MainReplySession.restored(JSONObject(TaskBroker.read(file))) } catch (_: Exception) { null } else null
+                }
+                val turns = thread?.optJSONArray("turns") ?: return null
+                for (i in turns.length() - 1 downTo 0) {
+                    val text = readableTurnOf(thread, turns.getJSONObject(i).optString("id"))
+                    if (!text.isNullOrBlank()) return text
+                }
+                return null
+            }
+        }
+
+        private fun readableTurnOf(thread: JSONObject, turnId: String): String? {
+            run {
+                val turn = MainReplyStream.find(thread.optJSONArray("turns") ?: return null, turnId) ?: return null
                 val items = turn.optJSONArray("items") ?: return ""
                 val anchor = (0 until items.length()).count { items.getJSONObject(it).optString("type") == "userMessage" } - 1
                 val mainReplies = turn.optJSONObject("mainReplies")
@@ -323,7 +391,22 @@ internal class AgentViews {
                 replies.remove(id)
                 liveThreads.remove(id)
                 events.publish(id, "session/resync", JSONObject().put("reason", "thread-unavailable"))
+                ThreadActivity.forget(id)
                 index()
+            }
+        }
+
+        /** A title written for [id] outside the app server's own rename path (a generated title). */
+        @JvmStatic
+        fun rename(id: String, name: String) {
+            synchronized(AgentViews::class.java) {
+                if (!threads.containsKey(id)) return
+                try {
+                    saveMetadata(JSONObject().put("id", id).put("name", name))
+                    index()
+                } catch (_: Exception) {
+                    // The list still reads the title from ThreadActivity.
+                }
             }
         }
 
@@ -355,6 +438,11 @@ internal class AgentViews {
                     for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status")) {
                         if (view.has(key)) row.put(key, view.get(key))
                     }
+                    // Latest user message, reply and read times, unread, and a generated title. A reply
+                    // record dropped as unreadable (saved before the reply protocol was read) is rebuilt here.
+                    val id = view.getString("id")
+                    if (ThreadActivity.replyPending(id)) ThreadActivity.restoreReply(id, latestReadable(id))
+                    ThreadActivity.fields(id, row)
                     rows.put(row)
                 }
                 TaskBroker.write(File(ROOT, "threads.json"), JSONObject().put("data", ThreadListOrder.sorted(rows)).put("source", "app-server").toString())
@@ -372,10 +460,16 @@ internal class AgentViews {
                     return
                 }
                 val id = params.optString("threadId")
+                threads[id]?.let {
+                    // A finished turn's reply as the chat reads it (the reply protocol's readable text), never the raw item.
+                    val reply = if (method == "turn/completed") params.optJSONObject("turn")?.optString("id")?.takeIf(String::isNotEmpty)?.let { turn -> readableTurn(id, turn) } else null
+                    ThreadActivity.event(method, params, ThreadActivity.hasName(it), System.currentTimeMillis(), reply)
+                }
                 val raw = rawThreads[id] ?: return
                 val view = threads[id] ?: return
                 val session = replies[id] ?: return
-                if (method == "turn/started" || method == "item/agentMessage/delta") liveThreads.add(id)
+                val streamed = method == "item/agentMessage/delta" || method == AgentSessionReducer.REASONING_SUMMARY_DELTA
+                if (method == "turn/started" || streamed) liveThreads.add(id)
                 if (method == "turn/completed") liveThreads.remove(id)
                 val update = session.update(raw, view, event) ?: return
                 for (change in update.replies) events.publish(id, "session/reply", change)
@@ -400,7 +494,7 @@ internal class AgentViews {
                     events.publish(id, publicMethod, publicParams)
                 }
                 val elapsed = System.nanoTime() - checkpoints.getOrDefault(id, 0L)
-                if (method != "item/agentMessage/delta" || terminalReply || elapsed >= 250_000_000L) checkpoint(view)
+                if (!streamed || terminalReply || elapsed >= 250_000_000L) checkpoint(view)
             }
         }
     }

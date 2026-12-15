@@ -19,6 +19,16 @@ final class MemoryBridge {
   Thread t=new Thread(reading,"memory-provider-read");t.setDaemon(true);t.start();
   try{if(!p.waitFor(12,TimeUnit.SECONDS))throw new IOException("Memory service timed out");String s=reading.get(1,TimeUnit.SECONDS);if(p.exitValue()!=0)throw new IOException("Memory service denied access");return s;}finally{p.destroyForcibly();}
  }
+ /**
+  * The JSON a `content call` printed after "result=" ("Result: Bundle[{result={...}}]"), read with a
+  * tokenizer so a "}]" inside a field cannot cut it short; null when there is none.
+  */
+ static JSONObject contentResult(String output){
+  int start=output.indexOf("result=");
+  if(start<0)return null;
+  try{Object value=new JSONTokener(output.substring(start+7)).nextValue();return value instanceof JSONObject?(JSONObject)value:null;}
+  catch(JSONException malformed){return null;}
+ }
  static JSONObject control(JSONObject p)throws Exception{
   switch(p.optString("action")){
    case "systemModel":return SystemAi.resolve("memory","text",p.optString("model"));
@@ -31,6 +41,7 @@ final class MemoryBridge {
     String override=data.optBoolean("followsSystem")?"":data.getString("modelOverride");JSONObject selected=SystemAi.resolve("memory","text",override);if(!selected.getString("id").equals(p.getString("model")))throw new IOException("The system model changed. Memory will be queued again");
     return SystemAi.memory(override,state.toString(),p.getJSONObject("questions"));
    }
+   case "chatsSwitch":TakuChatMemory.switched(p.getBoolean("on"),p.optLong("generation",-1));return new JSONObject();   // Taku Memory's conversation switch, told on change and by maintenance.
    case "generate":{
     // Graph/board organization accepts only reserved-batch tokens. Broker reads evidence; work is asynchronous and returns to Memory's root interface.
     String token=p.getString("token"),kind=p.getString("kind");

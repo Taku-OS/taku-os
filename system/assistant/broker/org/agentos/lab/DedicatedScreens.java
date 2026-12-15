@@ -4,8 +4,10 @@ import org.json.*;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -20,6 +22,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private final java.util.concurrent.locks.Condition changed = stateLock.newCondition();
     CleanupWork.Held lock() { return CleanupWork.lock(stateLock); }
     boolean lockHeld() { return stateLock.isHeldByCurrentThread(); }
+
+    // Policy commits advance this under the ledger lock, including changes that are later reverted.
+    private long inspectionPolicyRevision;
 
     static final int MAX_APPS_PER_REQUEST = 5;
 
@@ -53,11 +58,51 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     /** emptySince until the session first lets its last App go. */
     private static final long NEVER = Long.MAX_VALUE;
+    static final String SURF_PACKAGE = "org.taku.surf";
 
     private final PhoneExecutionScreens.Host host;
     private final PhoneTasks tasks;
     private final Clock clock;
     private final PhoneSubAgents.Rpc codex;
+
+    interface AppRelease {
+        void release(String allocationId, int userId, long controlRevision, Collection<String> packages) throws Exception;
+
+        default void release(String allocationId, int userId, long controlRevision, Collection<String> packages, int displayId) throws Exception {
+            release(allocationId, userId, controlRevision, packages);
+        }
+    }
+    private AppRelease appRelease;
+    void appRelease(AppRelease release) { appRelease = release; }
+
+    /** Optional hook invoked when blockedPackages policy changes, so cached Shortcut outputs are evicted. */
+    private volatile Consumer<Set<String>> policyListener;
+    void policyListener(Consumer<Set<String>> listener) { policyListener = listener; }
+
+    /** Typed owner subject for a dedicated screen allocation. */
+    enum SubjectKind {
+        THREAD,
+        SHORTCUT_RUN,
+        RECORDING
+    }
+
+    /** Broker-issued lease for a standalone Shortcut run or Action Recorder session. */
+    record StandaloneLease(
+            String subjectId,
+            SubjectKind subjectKind,
+            String screenKey,
+            String generation,
+            String allocationId,
+            int displayId,
+            int userId,
+            long controlRevision,
+            long policyRevision,
+            String mirrorSocket) {}
+
+    @FunctionalInterface
+    interface TurnShortcutOperation<T> {
+        T run(InspectionLease lease, Runnable recheck) throws Exception;
+    }
 
     /** The system language ("zh", "en", ...), for the waitReason sentences. */
     private final Supplier<String> systemLanguage;
@@ -83,12 +128,15 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private final Map<String, String> mainSessions = new HashMap<>();
 
     /** Immutable spawn ancestry, recorded before allocation so deletion cannot erase it. */
-    private final Map<String, List<String>> sessionFamilies = new HashMap<>();
+    private final Map<String, List<String>> sessionFamilies = new ConcurrentHashMap<>();
     private final Map<String, Long> cacheTimes = new LinkedHashMap<>();
     private final Map<String, Integer> cacheRequests = new HashMap<>();
     private static final long CACHE_CHECK_MS = 60 * 60 * 1000L, CACHE_DAY_MS = 24 * CACHE_CHECK_MS;
     private volatile java.util.function.Predicate<String> removalFence = session -> false;
-    private final Set<String> endingSessions = new HashSet<>();
+    private final Set<String> endingSessions = ConcurrentHashMap.newKeySet();
+
+    /** Native turns can start before they acquire an allocation. */
+    private final Map<String, String> activeTurns = new HashMap<>();
 
     /** For a closed sub-agent: its parent, and what the parent is told when it wakes it. */
     record ParentNote(String parent, String text) {}
@@ -118,11 +166,141 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /** How long a screen stays idle before it is closed; scripts shorten it. */
     private volatile long idleMs = IDLE_MS;
 
-    /** What a screen tool does: look (screenshot), act (tap, swipe, type), or open a held App. */
+    /** What a screen tool does on the session's execution display. */
     enum Use {
         LOOK,
+        LOOK_HELD,
+        READ_LINK,
+        PRESENT,
         ACT,
-        OPEN
+        ACT_HELD,
+        OPEN,
+        OPEN_LINK;
+
+        boolean opensApp() {
+            return this == OPEN || this == OPEN_LINK;
+        }
+
+        boolean requiresNamedApp() {
+            return opensApp() || this == ACT_HELD || this == LOOK_HELD || this == READ_LINK;
+        }
+    }
+
+    private enum CompletionDisposition {
+        RELEASE, RETURN_PENDING, RETURNED, OPEN_ONLY, READ_ONLY, READY
+    }
+
+    /** What happened to a screen, as far as keeping it after its turn is concerned. */
+    private enum Retention {
+        /** It went to a session (idle or reclaimed). */
+        ALLOCATED,
+        /** The user paused it or took it over. */
+        PAUSED,
+        /** returnAndResume began: the next handback turn keeps the screen. */
+        RETURN_BEGUN,
+        /** A begun return did not give control back to the Agent (it stayed with the user, paused, or failed). */
+        CONTROL_NOT_RETURNED,
+        /** The broker queued a turn for its session. */
+        QUEUED,
+        /** An ordinary turn started. */
+        TURN_STARTED,
+        /** The turn a returnAndResume admitted started. */
+        HANDBACK_STARTED,
+        /** The Agent tapped, swiped, typed or opened something on it. */
+        AGENT_ACTED,
+        /** More Apps were granted to it. */
+        APPS_GRANTED,
+        /** The Agent opened an App and did nothing else (so far). */
+        APP_OPENED,
+        /** hand_over_screen: the user must finish something on it. */
+        HANDED_TO_USER,
+        /** Apps on it were released. */
+        APPS_RELEASED,
+        /** Its Apps were handed to another session that asked for them. */
+        APPS_HANDED_AWAY,
+        /** The user launched an App on it themselves (Open With BScreen). */
+        USER_LAUNCHED,
+        /** Its turn ended and it is kept. */
+        KEPT_AFTER_TURN,
+        /** A pending close decision was settled. */
+        DECISION_SETTLED,
+        /** It is being released. */
+        LEAVING
+    }
+
+    /**
+     * The one place that changes whether a screen is kept after its turn: {@code completion},
+     * {@code heldForUser} and a pending {@code closeDecision} (code review: these were set ad hoc in
+     * about 13 places, which let a failed handback's RETURN_PENDING leak into an unrelated turn).
+     * Hold the ledger lock.
+     */
+    private static void transition(DedicatedScreen screen, Retention event) {
+        switch (event) {
+            case ALLOCATED, PAUSED, APPS_HANDED_AWAY, LEAVING -> {
+                clearPresentation(screen);
+                screen.completion = CompletionDisposition.RELEASE;
+                screen.heldForUser = false;
+                screen.closeDecision = null;
+                screen.handbackGranted = false;
+                if (event != Retention.PAUSED) screen.requestTurn = "";
+            }
+            case RETURN_BEGUN -> screen.completion = CompletionDisposition.RETURN_PENDING;
+            case CONTROL_NOT_RETURNED -> {
+                screen.handbackGranted = false;
+                if (screen.completion == CompletionDisposition.RETURN_PENDING)
+                    screen.completion = CompletionDisposition.RELEASE;
+            }
+            case QUEUED, DECISION_SETTLED -> screen.closeDecision = null;
+            case TURN_STARTED, HANDBACK_STARTED -> {
+                screen.presentationReady = false;
+                screen.closeDecision = null;
+                screen.heldForUser = false;
+                screen.handbackGranted = false;
+                screen.completion = switch (screen.completion) {
+                    // Only the turn the return admitted is a handback; any other turn is ordinary.
+                    case RETURN_PENDING -> event == Retention.HANDBACK_STARTED
+                            ? CompletionDisposition.RETURNED : CompletionDisposition.RELEASE;
+                    case READY -> screen.apps.isEmpty() || screen.presentationOnly
+                            ? CompletionDisposition.RELEASE : CompletionDisposition.READ_ONLY;
+                    default -> CompletionDisposition.RELEASE;
+                };
+            }
+            case AGENT_ACTED -> {
+                screen.closeDecision = null;
+                screen.heldForUser = false;
+                // RETURNED stays: a resumed turn acts on the screen the user gave back, and keeps it.
+                if (screen.completion == CompletionDisposition.OPEN_ONLY || screen.completion == CompletionDisposition.READ_ONLY)
+                    screen.completion = CompletionDisposition.RELEASE;
+            }
+            case APPS_GRANTED -> {
+                screen.closeDecision = null;
+                if (screen.completion == CompletionDisposition.READ_ONLY)
+                    screen.completion = CompletionDisposition.RELEASE;
+            }
+            case APP_OPENED -> {
+                if (screen.completion != CompletionDisposition.RETURNED)
+                    screen.completion = CompletionDisposition.OPEN_ONLY;
+            }
+            case HANDED_TO_USER -> {
+                screen.heldForUser = true;
+                screen.closeDecision = null;
+                screen.completion = CompletionDisposition.OPEN_ONLY;
+            }
+            case APPS_RELEASED -> {
+                screen.closeDecision = null;
+                screen.heldForUser = false;
+                if (screen.completion != CompletionDisposition.READY)
+                    screen.completion = CompletionDisposition.RELEASE;
+            }
+            case USER_LAUNCHED, KEPT_AFTER_TURN -> screen.completion = CompletionDisposition.READY;
+        }
+    }
+
+    /** The other write to this state: a Jev close decision is now pending for the kept screen. */
+    private static Object awaitDecision(DedicatedScreen screen) {
+        Object token = new Object();
+        screen.closeDecision = token;
+        return token;
     }
 
     /**
@@ -141,6 +319,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         /** The session using the screen; null while idle. */
         String session;
 
+        /** Typed subject kind: chat thread, standalone Shortcut run, or Recorder preview. */
+        SubjectKind subjectKind = SubjectKind.THREAD;
+
         /** One allocation to a session, even when its next turn reuses this physical screen. */
         Object occupancy;
 
@@ -151,10 +332,20 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
          * The session's turn ended; its tasks are being removed. Neither the screen nor its Apps
          * are handed out yet.
          */
-        boolean releasing;
+        volatile boolean releasing;
 
         /** Persists the ownership evidence independently of the invalidated ticket marker. */
         String allocationId = "";
+
+        String turnId = "";
+        CompletionDisposition completion = CompletionDisposition.RELEASE;
+        Object closeDecision;
+        /**
+         * hand_over_screen: the user must act in an App here (log in, a verification code, a
+         * payment). Kept after the turn, without the Jev close check, so the conversation shows the
+         * screen's card to open and take over (BUG-0006). A later screen action cancels it.
+         */
+        boolean heldForUser;
 
         /** Task cleanup and physical close both failed; keep the entry until close confirms. */
         String cleanupError = "";
@@ -184,7 +375,13 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         String controlOwner = "agent";
 
         /** Counts every control change; a user's tap or a give-back names the one it saw. */
-        long controlRevision;
+        volatile long controlRevision;
+
+        /**
+         * Counts Surf releases on this allocation. A browser lease names controlRevision plus this
+         * count, so releasing Surf fences the leases issued so far without a control change.
+         */
+        long browserReleases;
 
         /** A pause has started; its control change is not made yet. */
         boolean stopping;
@@ -198,6 +395,24 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
          * it is the one the takeover stopped, or one refused since.
          */
         boolean resumeRequired;
+        /**
+         * A sub-agent's screen was given back (resumeGranted): its parent wakes it inside Codex,
+         * so no broker ticket carries the handback. The sub-agent's next turn is that resume.
+         */
+        boolean handbackGranted;
+        /**
+         * The turn whose request_apps made this allocation, from the tool call itself: a turn whose
+         * turn/started was never seen still ends its own allocation (turnEnded), and only that.
+         */
+        String requestTurn = "";
+
+        long presentationUntil;
+        boolean presentationReady;
+        boolean presentationOnly;
+        int presentationEpoch;
+
+        /** A one-way Agent handoff: the same page is retained until explicit user control. */
+        JSONObject review;
 
         /** Why the last control change failed, for the UI. */
         String lastError = "";
@@ -232,6 +447,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /** A request_apps call not granted yet. */
     private static final class Ticket {
         final String session, taskTitle;
+        final SubjectKind subjectKind;
 
         /** Package to label, in request order. */
         final Map<String, String> apps;
@@ -242,6 +458,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         /** The screen occupancy in which this ticket was granted, never the host generation. */
         Object occupancy;
 
+        String allocationTurn = "";
         boolean granted, withdrawn;
         Exception failure;
 
@@ -252,7 +469,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         List<String> wanted;
 
         Ticket(String session, Map<String, String> apps, String taskTitle) {
+            this(session, SubjectKind.THREAD, apps, taskTitle);
+        }
+
+        Ticket(String session, SubjectKind subjectKind, Map<String, String> apps, String taskTitle) {
             this.session = session;
+            this.subjectKind = subjectKind;
             this.apps = apps;
             this.taskTitle = taskTitle;
         }
@@ -355,6 +577,13 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return exactScreen(session, key, generation);
     } }
 
+    PhoneExecutionScreens.Lease exact(String session, String key, String generation, String allocation)
+            throws IOException {
+        try (CleanupWork.Held held = lock()) {
+            return exactScreen(session, key, generation, allocation);
+        }
+    }
+
     private DedicatedScreen exactScreen(String session, String key, String generation)
             throws IOException {
         PhoneExecutionScreens.thread(session);
@@ -362,6 +591,14 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         if (screen == null) throw new IOException("SCREEN_NOT_BOUND");
         if (!screen.key.equals(key) || !screen.generation.equals(generation))
             throw new IOException("SCREEN_OWNER_MISMATCH");
+        return screen;
+    }
+
+    private DedicatedScreen exactScreen(String session, String key, String generation, String allocation)
+            throws IOException {
+        DedicatedScreen screen = exactScreen(session, key, generation);
+        if (allocation != null && !allocation.equals(screen.allocationId))
+            throw new IOException("SCREEN_LEASE_CHANGED");
         return screen;
     }
 
@@ -380,12 +617,128 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return screen == null ? new JSONObject().put("bound", false) : item(screen);
     } }
 
+    private DedicatedScreen actionScreen(String session, String turn) throws Exception {
+        DedicatedScreen screen = allowed(session, Use.ACT, "");
+        if (screen.resumeRequired || sessionUnavailable(session) || turn.isEmpty()
+                || !turn.equals(screen.turnId) || !turn.equals(activeTurns.get(session)))
+            throw new IOException("ACTION_CONTROL_CHANGED");
+        return screen;
+    }
+
+    JSONObject actionTarget(String session, String turn) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = actionScreen(session, turn);
+            return new JSONObject().put("generation", screen.generation).put("allocationId", screen.allocationId)
+                    .put("controlRevision", screen.controlRevision);
+        }
+    }
+
+    BooleanSupplier requireActionControl(String session, String turn, PhoneExecutionScreens.Screen handle, JSONObject target) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = actionScreen(session, turn);
+            long revision = target.getLong("controlRevision");
+            if (!screen.input.isHeldByCurrentThread() || !screen.key.equals(handle.screenKey)
+                    || !screen.generation.equals(handle.generation) || !screen.generation.equals(target.getString("generation"))
+                    || !screen.allocationId.equals(target.getString("allocationId"))
+                    || screen.controlRevision != revision)
+                throw new IOException("ACTION_CONTROL_CHANGED");
+            return () -> screen.controlRevision == revision && !screen.releasing && !sessionUnavailable(session);
+        }
+    }
+
+    JSONObject browserLease(String session, String turnId) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = allowed(session, Use.OPEN, SURF_PACKAGE);
+            if (screen.resumeRequired || sessionUnavailable(session)) throw agentPaused(screen);
+            if (turnId.isEmpty() || !turnId.equals(activeTurns.get(session)) || !turnId.equals(screen.turnId))
+                throw new IOException("TURN_NOT_ACTIVE");
+            return screen.screenHandle().json().put("threadId", session).put("turnId", turnId)
+                    .put("allocationId", screen.allocationId).put("controlRevision", browserRevision(screen));
+        }
+    }
+
+    /** The browser revision Surf fences at for this session's allocation, or null when unbound. */
+    JSONObject browserFence(String session) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            for (DedicatedScreen screen : ledger) if (session.equals(screen.session) && !screen.allocationId.isEmpty())
+                return new JSONObject().put("allocationId", screen.allocationId).put("controlRevision", browserRevision(screen));
+            return null;
+        }
+    }
+
+    /** Rises with every control change and every Surf release; never falls within an allocation. */
+    private static long browserRevision(DedicatedScreen screen) {
+        return screen.controlRevision + screen.browserReleases;
+    }
+
+    record InspectionLease(String threadId, String turnId, String screenKey, String generation,
+            String allocationId, int displayId, int userId, long controlRevision,
+            long policyRevision) {}
+
+    InspectionLease inspectionLease(String session, String turn, String key, String generation,
+            String allocation, long deadlineNanos) throws IOException, InterruptedException {
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            DedicatedScreen screen = own(session);
+            if (key != null && (screen == null || !key.equals(screen.key)
+                    || !generation.equals(screen.generation) || !allocation.equals(screen.allocationId)))
+                throw new IOException("SCREEN_CHANGED");
+            requireInspectionAccess(session, turn, screen);
+            if (screen.apps.isEmpty()) throw new IOException("APPS_NOT_REQUESTED");
+            return new InspectionLease(session, turn, screen.key, screen.generation,
+                    screen.allocationId, screen.display, screen.userId, screen.controlRevision,
+                    inspectionPolicyRevision);
+        }
+    }
+
+    void checkInspectionLease(InspectionLease lease, String topPackage, Set<String> blocked,
+            long deadlineNanos) throws IOException, InterruptedException {
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            DedicatedScreen screen = own(lease.threadId());
+            if (screen == null || !screen.key.equals(lease.screenKey())
+                    || !screen.generation.equals(lease.generation()) || !screen.allocationId.equals(lease.allocationId())
+                    || screen.display != lease.displayId() || screen.userId != lease.userId())
+                throw new IOException("SCREEN_CHANGED");
+            requireInspectionAccess(lease.threadId(), lease.turnId(), screen);
+            if (screen.controlRevision != lease.controlRevision() || inspectionPolicyRevision != lease.policyRevision()
+                    || screen.apps.isEmpty())
+                throw new IOException("SCREEN_CHANGED");
+            if (blocked != null && (blocked.contains(topPackage) || !Collections.disjoint(screen.apps, blocked)))
+                throw new IOException("APP_NOT_ALLOWED");
+            if (topPackage != null && (!screen.apps.contains(topPackage) || screen.handing.contains(topPackage)))
+                throw new IOException(blocked == null ? "SCREEN_CHANGED" : "UNHELD_APP_ON_TOP");
+        }
+    }
+
+    private void requireInspectionAccess(String session, String turn, DedicatedScreen screen) throws IOException {
+        if (!turn.isEmpty() && !turn.equals(activeTurns.get(session))) throw new IOException("TURN_NOT_ACTIVE");
+        if (sessionUnavailable(session) || screen != null && (screen.subjectKind != SubjectKind.THREAD
+                || !agentControls(screen)
+                || screen.closing || !screen.cleanupError.isEmpty() || !turn.isEmpty() && screen.resumeRequired))
+            throw new IOException("SCREEN_AGENT_PAUSED");
+        if (screen == null) throw new IOException("APPS_NOT_REQUESTED");
+        if (screen.occupancy == null || screen.display <= MAIN_DISPLAY || screen.allocationId.isEmpty())
+            throw new IOException("SCREEN_CHANGED");
+        if (!turn.isEmpty() && !turn.equals(screen.turnId)) throw new IOException("TURN_NOT_ACTIVE");
+    }
+
+    private CleanupWork.Held inspectionLock(long deadlineNanos)
+            throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0 || !stateLock.tryLock(remaining, TimeUnit.NANOSECONDS))
+            throw new IOException("UI_INSPECT_TIMEOUT");
+        return new CleanupWork.Held(stateLock);
+    }
+
     /** Policy writes and App grants share the ledger lock. Work that waits runs outside it. */
     List<RevokedScreen> configurePolicy(JSONObject patch) throws Exception { try (CleanupWork.Held held3 = lock()) {
         JSONObject policy = WorkspacePolicy.configure(patch);
+        inspectionPolicyRevision++;
         if (!patch.has("blockedPackages")) return List.of();
         grantReady();
         Set<String> blocked = WorkspacePolicy.blockedPackages(policy);
+        Consumer<Set<String>> listener = policyListener;
+        if (listener != null) listener.accept(blocked);
         List<RevokedScreen> affected = new ArrayList<>();
         for (DedicatedScreen screen : ledger) {
             if (screen.session == null || screen.releasing) continue;
@@ -481,57 +834,84 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * Apps (the user only borrows them), and gives up what it was still waiting for: its request in
      * line and its card.
      */
-    public void beginPause(String session, String key, String generation)
-            throws Exception { try (CleanupWork.Held held6 = lock()) {
-        DedicatedScreen screen = exactScreen(session, key, generation);
+    public void beginPause(String session, String key, String generation) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            beginPause(exactScreen(session, key, generation));
+        }
+    }
+
+    String beginControl(String session, String key, String generation, String allocationId,
+            long controlRevision, boolean close) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = exactScreen(session, key, generation, allocationId);
+            if (controlRevision >= 0 && (screen.controlRevision != controlRevision || screen.stopping))
+                throw new IOException("SCREEN_CONTROL_CHANGED");
+            beginPause(screen);
+            if (close) {
+                screen.closing = true;
+                screen.closingOccupancy = screen.occupancy;
+                screen.occupancy = null;
+            }
+            return screen.allocationId;
+        }
+    }
+
+    private void beginPause(DedicatedScreen screen) throws Exception {
+        String session = screen.session;
         screen.controlOwner = "paused";
         screen.controlRevision++;
         screen.stopping = true;
         screen.closing = false;
         screen.resumeRequired = true;
+        transition(screen, Retention.PAUSED);
         screen.lastError = "";
         questions.remove(session);
         Ticket ticket = pending(session);
         if (ticket != null) withdraw(ticket);
-    } }
+    }
 
     void beginReturn(String session, String key, String generation) throws Exception { try (CleanupWork.Held held7 = lock()) {
-        requireAppsAllowed(exactScreen(session, key, generation));
+        DedicatedScreen screen = exactScreen(session, key, generation);
+        if (screen.review != null) throw new IOException("WORKSPACE_REVIEW_REQUIRED");
+        requireAppsAllowed(screen);
         beginPause(session, key, generation);
+        transition(screen, Retention.RETURN_BEGUN);
     } }
 
     /**
      * The user starts closing the screen: as for a pause, except the session is told its screen is
      * closing. close follows once the session has stopped.
      */
-    public void beginClose(String session, String key, String generation)
-            throws Exception { try (CleanupWork.Held held8 = lock()) {
-        beginPause(session, key, generation);
-        DedicatedScreen screen = exactScreen(session, key, generation);
-        screen.closing = true;
-        screen.closingOccupancy = screen.occupancy;
-        screen.occupancy = null;
-    } }
+    public void beginClose(String session, String key, String generation) throws Exception {
+        beginControl(session, key, generation, null, -1, true);
+    }
 
     /**
      * The control change, once the session has stopped: owner agent (given back), user or paused.
      */
     public JSONObject finishControl(String session, String key, String generation, String owner)
             throws Exception {
+        return finishControl(session, key, generation, null, owner);
+    }
+
+    JSONObject finishControl(String session, String key, String generation, String allocation, String owner)
+            throws Exception {
         if (!Set.of("agent", "user", "paused").contains(owner))
             throw new IOException("INVALID_SCREEN_CONTROL_OWNER");
         DedicatedScreen screen;
         try (CleanupWork.Held held21 = lock()) {
-            screen = exactScreen(session, key, generation);
+            screen = exactScreen(session, key, generation, allocation);
         }
         if (!screen.input.tryLock(2, TimeUnit.SECONDS))
             throw new IOException("SCREEN_INPUT_NOT_QUIESCENT");
         try {
             validate(screen);
             try (CleanupWork.Held held22 = lock()) {
-                if (exactScreen(session, key, generation) != screen)
+                if (exactScreen(session, key, generation, allocation) != screen)
                     throw new IOException("SCREEN_BINDING_CHANGED");
                 if (owner.equals("agent")) requireAppsAllowed(screen);
+                else transition(screen, Retention.CONTROL_NOT_RETURNED);
+                if (owner.equals("agent") || owner.equals("user")) screen.review = null;
                 screen.controlOwner = owner;
                 screen.controlRevision++;
                 screen.stopping = false;
@@ -544,13 +924,61 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         }
     }
 
+    @FunctionalInterface
+    interface ReviewCommit {
+        void persist(long controlRevision) throws Exception;
+    }
+
+    /** The caller holds its input lease. No turn is stopped while waiting on its own tool. */
+    JSONObject handoffForReview(String session, String key, String generation, String title,
+            String summary, ReviewCommit commit) throws Exception {
+        if (title == null || title.isBlank() || title.length() > 120 || summary == null
+                || summary.isBlank() || summary.length() > 300
+                || title.codePoints().anyMatch(Character::isISOControl)
+                || summary.codePoints().anyMatch(Character::isISOControl))
+            throw new IOException("INVALID_REVIEW_PRESENTATION");
+        DedicatedScreen screen;
+        try (CleanupWork.Held held = lock()) { screen = exactScreen(session, key, generation); }
+        // User controls acquire control before input; never wait in the opposite order.
+        if (!screen.control.tryLock()) throw new IOException("WORKSPACE_CONTROL_BUSY");
+        try {
+            if (!screen.input.tryLock()) throw new IOException("SCREEN_INPUT_NOT_QUIESCENT");
+            try {
+                validate(screen);
+                try (CleanupWork.Held held = lock()) {
+                    if (exactScreen(session, key, generation) != screen || !agentControls(screen)
+                            || screen.releasing || screen.apps.isEmpty())
+                        throw new IOException("SCREEN_AGENT_PAUSED");
+                    if (questions.containsKey(session)) throw new IOException("WORKSPACE_WAITING_FOR_USER");
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    // A failed evidence write leaves the original lease and control revision intact.
+                    commit.persist(screen.controlRevision + 1);
+                    screen.controlOwner = "paused";
+                    screen.controlRevision++;
+                    screen.resumeRequired = true;
+                    screen.review = new JSONObject().put("status", "awaiting_review")
+                            .put("title", title).put("summary", summary).put("userAccepted", false);
+                    screen.lastError = "";
+                    Ticket ticket = pending(session);
+                    if (ticket != null) withdraw(ticket);
+                    return item(screen);
+                }
+            } finally { screen.input.unlock(); }
+        } finally { screen.control.unlock(); }
+    }
+
     /**
      * The session could not be stopped. Paused rather than left stopping: a give-back stops it
      * again before handing control back.
      */
     public void controlFailed(
-            String session, String key, String generation, String error) throws Exception { try (CleanupWork.Held held9 = lock()) {
-        DedicatedScreen screen = exactScreen(session, key, generation);
+            String session, String key, String generation, String error) throws Exception {
+        controlFailed(session, key, generation, null, error);
+    }
+
+    void controlFailed(String session, String key, String generation, String allocation, String error)
+            throws Exception { try (CleanupWork.Held held9 = lock()) {
+        DedicatedScreen screen = exactScreen(session, key, generation, allocation);
         if (screen.closing) {
             screen.occupancy = screen.closingOccupancy;
             screen.closingOccupancy = null;
@@ -561,6 +989,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         screen.closing = false;
         screen.resumeRequired = true;
         screen.lastError = error;
+        transition(screen, Retention.CONTROL_NOT_RETURNED);
     } }
 
     /** The user's own tap, swipe or back key while the screen is taken over. */
@@ -598,7 +1027,10 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     public void resumeGranted(String session, String key, String generation)
             throws Exception { try (CleanupWork.Held held10 = lock()) {
-        exactScreen(session, key, generation).resumeRequired = false;
+        DedicatedScreen screen = exactScreen(session, key, generation);
+        screen.resumeRequired = false;
+        // The handback credential goes with the sub-agent's own resumed turn, not the parent's relay.
+        screen.handbackGranted = screen.completion == CompletionDisposition.RETURN_PENDING;
     } }
 
     /** The session may run a turn: its screen, if it has one, is under the agent's control. */
@@ -630,6 +1062,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         PhoneExecutionScreens.thread(session);
         if (!agentAdmitted(session)) throw new IOException("SCREEN_AGENT_PAUSED");
         DedicatedScreen screen = own(session);
+        if (screen != null) transition(screen, Retention.QUEUED);
         return screen == null
                 ? new PhoneExecutionScreens.Admission(session, "", "", -1)
                 : new PhoneExecutionScreens.Admission(
@@ -662,6 +1095,23 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             screen.resumeRequired = false;
         }
         return true;
+    } }
+
+    void nativeTurnStarted(String session, String turnId) {
+        nativeTurnStarted(session, turnId, false);
+    }
+
+    /**
+     * [handback]: the turn a returnAndResume admitted through a broker ticket; a sub-agent's first
+     * turn after resumeGranted is one too. Only such a turn keeps the screen as a handback.
+     */
+    void nativeTurnStarted(String session, String turnId, boolean handback) { try (CleanupWork.Held held = lock()) {
+        if (turnId.equals(activeTurns.put(session, turnId))) return;
+        DedicatedScreen screen = own(session);
+        if (screen != null) {
+            screen.turnId = turnId;
+            transition(screen, handback || screen.handbackGranted ? Retention.HANDBACK_STARTED : Retention.TURN_STARTED);
+        }
     } }
 
     /** Nobody has taken the screen over or paused it. */
@@ -727,7 +1177,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private void handOverIfWanted(String session) {
         Question q = questions.get(session);
         DedicatedScreen screen = own(session);
-        if (q == null || !q.due || screen == null || screen.apps.isEmpty()) return;
+        if (q == null || !q.due || screen == null || screen.apps.isEmpty() || screen.review != null) return;
         boolean wanted = false;
         for (Ticket t : waiting)
             wanted |= !t.session.equals(session) && !wants(t, screen.apps).isEmpty();
@@ -735,6 +1185,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         q.handedOver = new ArrayList<>(screen.apps);
         screen.handing.addAll(screen.apps);
         screen.apps.clear();
+        transition(screen, Retention.APPS_HANDED_AWAY);
         Thread clear =
                 new Thread(
                         () -> handOver(screen, session),
@@ -774,9 +1225,25 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     JSONObject request(String session, Map<String, String> apps, String taskTitle)
             throws Exception {
+        return request(session, apps, taskTitle, false, "");
+    }
+
+    /** request_apps from a native turn: the allocation remembers that turn (see requestTurn). */
+    JSONObject request(String session, Map<String, String> apps, String taskTitle, String turnId)
+            throws Exception {
+        return request(session, apps, taskTitle, false, turnId);
+    }
+
+    private JSONObject request(String session, Map<String, String> apps, String taskTitle,
+            boolean immediate, String turnId) throws Exception {
+        return request(session, SubjectKind.THREAD, apps, taskTitle, immediate, turnId);
+    }
+
+    private JSONObject request(String session, SubjectKind subjectKind, Map<String, String> apps, String taskTitle,
+            boolean immediate, String turnId) throws Exception {
         PhoneExecutionScreens.thread(session);
         try (CleanupWork.Held held = lock()) { cacheRequests.merge(session, 1, Integer::sum); }
-        try { return requestPinned(session, apps, taskTitle); }
+        try { return requestPinned(session, subjectKind, apps, taskTitle, immediate, turnId); }
         finally {
             try (CleanupWork.Held held = lock()) {
                 cacheRequests.computeIfPresent(session, (key, count) -> count == 1 ? null : count - 1);
@@ -785,15 +1252,253 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         }
     }
 
-    private JSONObject requestPinned(String session, Map<String, String> apps, String taskTitle)
+    /**
+     * Allocates a standalone BScreen for a Shortcut run or Action Recorder session directly through
+     * the workspace ledger without creating a chat thread or requiring a running model service.
+     */
+    StandaloneLease launchStandalone(String subjectId, SubjectKind subjectKind, String pkg, String label,
+            PhoneExecutionScreens.Action action) throws Exception {
+        if (subjectKind == SubjectKind.THREAD) throw new IOException("INVALID_ARGUMENT");
+        try {
+            String title = label == null || label.isBlank() ? pkg : label.substring(0, Math.min(80, label.length()));
+            JSONObject allocation = request(subjectId, subjectKind, Map.of(pkg, title), title, true, "");
+            DedicatedScreen screen;
+            try (CleanupWork.Held held = lock()) {
+                screen = exactScreen(subjectId, allocation.getString("screenKey"), allocation.getString("generation"));
+            }
+            screen.control.lockInterruptibly();
+            try {
+                screen.input.lockInterruptibly();
+                try {
+                    withScreen(subjectId, "", Use.OPEN, pkg, action, true);
+                    try (CleanupWork.Held held = lock()) {
+                        if (allowed(subjectId, Use.OPEN, pkg) != screen) throw new IOException("SCREEN_BINDING_CHANGED");
+                        if (!WorkspacePolicy.snapshot().getBoolean("allowBackground"))
+                            throw new IOException("BACKGROUND_WORK_DISABLED");
+                        transition(screen, Retention.USER_LAUNCHED);
+                        if (subjectKind == SubjectKind.RECORDING) {
+                            screen.controlOwner = "recorder";
+                            screen.controlRevision++;
+                        }
+                        return new StandaloneLease(
+                                subjectId,
+                                subjectKind,
+                                screen.key,
+                                screen.generation,
+                                screen.allocationId,
+                                screen.display,
+                                screen.userId,
+                                screen.controlRevision,
+                                inspectionPolicyRevision,
+                                screen.screenHandle().json().getString("mirrorSocket"));
+                    }
+                } finally {
+                    screen.input.unlock();
+                }
+            } finally {
+                screen.control.unlock();
+            }
+        } catch (Exception failure) {
+            boolean interrupted = Thread.interrupted() || failure instanceof InterruptedException;
+            try {
+                DedicatedScreen screen = leave(subjectId, true);
+                if (screen != null && !finishTurn(screen)) {
+                    IOException cleanup = new IOException("WORKSPACE_LAUNCH_CLEANUP_FAILED");
+                    cleanup.addSuppressed(failure);
+                    throw cleanup;
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+            throw failure;
+        }
+    }
+
+    /** Releases a standalone Shortcut or Recording lease through the normal ledger cleanup path. */
+    boolean releaseStandalone(String subjectId, String key, String generation, String allocationId) {
+        DedicatedScreen target = null;
+        try (CleanupWork.Held held = lock()) {
+            for (DedicatedScreen screen : ledger) {
+                if (subjectId.equals(screen.session)
+                        && key.equals(screen.key)
+                        && generation.equals(screen.generation)
+                        && allocationId.equals(screen.allocationId)) {
+                    screen.releasing = true;
+                    screen.occupancy = null;
+                    screen.turnId = "";
+                    transition(screen, Retention.LEAVING);
+                    target = screen;
+                    break;
+                }
+            }
+        }
+        if (target == null) return true;
+        return finishTurn(target, allocationId);
+    }
+
+    /** Reconciles an abandoned standalone screen host discovered after a Broker restart. */
+    boolean reconcileAbandonedHost(String key, String generation) {
+        try {
+            String state = host.removalState(key, generation);
+            if (state.equals("gone") || state.equals("replaced")) return true;
+            if (state.equals("current")) {
+                host.stopRemoval(key, generation);
+                return true;
+            }
+            return false;
+        } catch (Exception failure) {
+            warn.accept("abandoned shortcut screen " + key + " " + generation + " cleanup failed: " + failure.getMessage());
+            return false;
+        }
+    }
+
+    /** Validates a Broker-issued standalone capability against the live ledger. */
+    void checkStandaloneLease(StandaloneLease lease, String expectedPackage, Set<String> blocked,
+            long deadlineNanos) throws IOException, InterruptedException {
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            DedicatedScreen screen = own(lease.subjectId());
+            if (screen == null
+                    || screen.subjectKind != lease.subjectKind()
+                    || !screen.key.equals(lease.screenKey())
+                    || !screen.generation.equals(lease.generation())
+                    || !screen.allocationId.equals(lease.allocationId())
+                    || screen.display != lease.displayId()
+                    || screen.userId != lease.userId()
+                    || screen.releasing
+                    || screen.closing
+                    || !screen.cleanupError.isEmpty())
+                throw new IOException("SCREEN_CHANGED");
+            if (lease.subjectKind() == SubjectKind.SHORTCUT_RUN && !agentControls(screen))
+                throw new IOException("SCREEN_AGENT_PAUSED");
+            if (lease.subjectKind() == SubjectKind.RECORDING
+                    && (!"recorder".equals(screen.controlOwner) || screen.stopping))
+                throw new IOException("SCREEN_CHANGED");
+            if (screen.controlRevision != lease.controlRevision()
+                    || inspectionPolicyRevision != lease.policyRevision()
+                    || screen.apps.isEmpty())
+                throw new IOException("SCREEN_CHANGED");
+            if (blocked != null && (blocked.contains(expectedPackage) || !Collections.disjoint(screen.apps, blocked)))
+                throw new IOException("APP_NOT_ALLOWED");
+            if (expectedPackage != null && (!screen.apps.contains(expectedPackage) || screen.handing.contains(expectedPackage)))
+                throw new IOException("SCREEN_CHANGED");
+        }
+    }
+
+    /** Runs a standalone capture, dispatch, or Explore gesture under the screen's exclusive input lock. */
+    JSONObject withStandaloneInput(StandaloneLease lease, String expectedPackage, long deadlineNanos,
+            PhoneExecutionScreens.Action action) throws Exception {
+        DedicatedScreen screen;
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            screen = own(lease.subjectId());
+            if (screen == null || screen.subjectKind != lease.subjectKind()
+                    || !screen.key.equals(lease.screenKey())
+                    || !screen.generation.equals(lease.generation())
+                    || !screen.allocationId.equals(lease.allocationId()))
+                throw new IOException("SCREEN_CHANGED");
+        }
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0 || !screen.input.tryLock(remaining, TimeUnit.NANOSECONDS))
+            throw new IOException("SCREEN_INPUT_BUSY");
+        try {
+            Set<String> blocked = WorkspacePolicy.blockedPackages(WorkspacePolicy.snapshot());
+            checkStandaloneLease(lease, expectedPackage, blocked, deadlineNanos);
+            return action.run(screen.screenHandle());
+        } finally {
+            screen.input.unlock();
+        }
+    }
+
+    /**
+     * Runs a Shortcut as a child operation on an active turn's already-authorized BScreen.
+     * Acquires exclusive input ownership; parent turn retains its workspace and cleanup policy.
+     */
+    <T> T withTurnShortcut(String threadId, String turnId, String expectedPackage, boolean appInput,
+            long deadlineNanos, TurnShortcutOperation<T> operation) throws Exception {
+        InspectionLease lease = inspectionLease(threadId, turnId, null, null, null, deadlineNanos);
+        DedicatedScreen screen;
+        try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+            screen = own(threadId);
+            if (screen == null || !screen.allocationId.equals(lease.allocationId()))
+                throw new IOException("SCREEN_CHANGED");
+        }
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0 || !screen.input.tryLock(remaining, TimeUnit.NANOSECONDS))
+            throw new IOException("SCREEN_INPUT_BUSY");
+        try {
+            Set<String> blocked = WorkspacePolicy.blockedPackages(WorkspacePolicy.snapshot());
+            checkInspectionLease(lease, expectedPackage, blocked, deadlineNanos);
+            if (appInput) {
+                try (CleanupWork.Held held = inspectionLock(deadlineNanos)) {
+                    if (own(threadId) != screen || !screen.allocationId.equals(lease.allocationId()))
+                        throw new IOException("SCREEN_CHANGED");
+                    transition(screen, Retention.AGENT_ACTED);
+                }
+            }
+            Runnable recheck = () -> {
+                try {
+                    Set<String> currentBlocked = WorkspacePolicy.blockedPackages(WorkspacePolicy.snapshot());
+                    checkInspectionLease(lease, expectedPackage, currentBlocked, deadlineNanos);
+                } catch (Exception failure) {
+                    throw new RuntimeException(failure);
+                }
+            };
+            return operation.run(lease, recheck);
+        } finally {
+            screen.input.unlock();
+        }
+    }
+
+    JSONObject launch(String session, String pkg, String label, PhoneExecutionScreens.Action action)
             throws Exception {
+        try {
+            JSONObject allocation = request(session, Map.of(pkg, label), label.substring(0, Math.min(80, label.length())), true, "");
+            DedicatedScreen screen;
+            try (CleanupWork.Held held = lock()) {
+                screen = exactScreen(session, allocation.getString("screenKey"), allocation.getString("generation"));
+            }
+            screen.control.lockInterruptibly();
+            try {
+                screen.input.lockInterruptibly();
+                try {
+                    withScreen(session, "", Use.OPEN, pkg, action, true);
+                    try (CleanupWork.Held held = lock()) {
+                        if (allowed(session, Use.OPEN, pkg) != screen) throw new IOException("SCREEN_BINDING_CHANGED");
+                        if (!WorkspacePolicy.snapshot().getBoolean("allowBackground"))
+                            throw new IOException("BACKGROUND_WORK_DISABLED");
+                        transition(screen, Retention.USER_LAUNCHED);
+                        return item(screen);
+                    }
+                } finally {
+                    screen.input.unlock();
+                }
+            } finally {
+                screen.control.unlock();
+            }
+        } catch (Exception failure) {
+            boolean interrupted = Thread.interrupted() || failure instanceof InterruptedException;
+            try {
+                DedicatedScreen screen = leave(session, true);
+                if (screen != null && !finishTurn(screen)) {
+                    IOException cleanup = new IOException("WORKSPACE_LAUNCH_CLEANUP_FAILED");
+                    cleanup.addSuppressed(failure);
+                    throw cleanup;
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+            throw failure;
+        }
+    }
+
+    private JSONObject requestPinned(String session, SubjectKind subjectKind, Map<String, String> apps,
+            String taskTitle, boolean immediate, String turnId) throws Exception {
         if (apps.isEmpty() || apps.size() > MAX_APPS_PER_REQUEST)
             throw new IOException("INVALID_SCREEN_PACKAGE");
         for (String pkg : apps.keySet()) PhoneExecutionScreens.packageName(pkg);
         if (taskTitle == null || taskTitle.isBlank() || taskTitle.length() > 80)
             throw new IOException("INVALID_TASK_TITLE");
-        family(session);
-        Ticket ticket = new Ticket(session, new LinkedHashMap<>(apps), taskTitle);
+        if (subjectKind == SubjectKind.THREAD) family(session);
+        Ticket ticket = new Ticket(session, subjectKind, new LinkedHashMap<>(apps), taskTitle);
         List<DedicatedScreen> retired = new ArrayList<>();
         try {
             try (CleanupWork.Held held29 = lock()) {
@@ -803,6 +1508,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     throw new IOException("BACKGROUND_WORK_DISABLED");
                 Set<String> blocked = WorkspacePolicy.blockedPackages(policy);
                 if (!Collections.disjoint(blocked, apps.keySet())) throw new IOException("APP_NOT_ALLOWED");
+                if (immediate && (own(session) != null || activeTurns.containsKey(session)))
+                    throw new IOException("WORKSPACE_EXECUTION_BUSY");
+                if (immediate && blocker(ticket) != null) throw new IOException("APP_IN_USE");
                 if (pending(session) != null)
                     throw new IOException(
                             "REQUEST_PENDING: another request_apps call of yours is still pending.");
@@ -819,6 +1527,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 }
                 refuseIfQueueFull(session, ticket.apps.keySet());
                 if (ticket.screen == null) {
+                    ticket.allocationTurn = turnId;
                     int max = policy.getInt("maxActiveScreens");
                     Iterator<DedicatedScreen> idle = ledger.iterator();
                     while (ledger.size() + opening > max && idle.hasNext()) {
@@ -829,8 +1538,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                         retired.add(screen);
                     }
                     int count = ledger.size() + opening;
-                    if (count <= max) ticket.screen = idle(session);
-                    if (ticket.screen == null && count == max) ticket.screen = reclaim(session);
+                    if (count <= max) ticket.screen = idle(session, subjectKind);
+                    if (ticket.screen == null && count == max) ticket.screen = reclaim(session, subjectKind);
                     if (ticket.screen == null && count >= max)
                         throw new IOException(
                                 "SCREEN_LIMIT_REACHED: retry in 30 seconds, or tell the user the phone"
@@ -874,7 +1583,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 if (interrupted) Thread.currentThread().interrupt();
             }
         }
-        if (ticket.screen == null) start(ticket);
+        if (ticket.screen == null) start(ticket, immediate);
         return await(ticket);
     }
 
@@ -921,7 +1630,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * Starts the ticket's new screen outside the table lock, so other sessions go on meanwhile. A
      * session stopped meanwhile leaves the screen idle for the next one.
      */
-    private void start(Ticket ticket) throws Exception {
+    private void start(Ticket ticket, boolean immediate) throws Exception {
         String key = "task-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         DedicatedScreen screen = null;
         Exception failed = null;
@@ -935,17 +1644,20 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             screen = readBack(key);
         } catch (Exception error) {
             failed = error;
+            if (immediate) screen = readBack(key);
         }
         boolean stopped = cut || Thread.interrupted();
         boolean codexWentAway;
         try (CleanupWork.Held held30 = lock()) {
             opening--;
-            codexWentAway = ticket.codexRestarts != codexRestarts;
+            codexWentAway = ticket.subjectKind == SubjectKind.THREAD && ticket.codexRestarts != codexRestarts;
             if (screen != null && !codexWentAway) ledger.add(screen);
-            if (screen != null && !codexWentAway && !stopped && !ticket.withdrawn) {
+            if (screen != null && !codexWentAway && (immediate || !stopped && !ticket.withdrawn)) {
                 screen.session = ticket.session;
+                screen.subjectKind = ticket.subjectKind;
                 screen.occupancy = new Object();
                 screen.allocationId = UUID.randomUUID().toString();
+                screen.turnId = activeTurns.getOrDefault(ticket.session, "");
                 ticket.screen = screen;
             } else {
                 waiting.remove(ticket);
@@ -1008,7 +1720,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         if (!Collections.disjoint(blocked, ticket.apps.keySet())
                 || !Collections.disjoint(blocked, ticket.screen.apps))
             throw new IOException("APP_NOT_ALLOWED");
-        return granted(ticket.screen);
+        JSONObject allocation = granted(ticket.screen);
+        if (!ticket.allocationTurn.isEmpty()) ticket.screen.requestTurn = ticket.allocationTurn;
+        return allocation;
     } }
 
     private void withdraw(Ticket ticket) {
@@ -1053,6 +1767,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             }
             if (sessionUnavailable(t.session) || t.screen == null || blocker(t) != null) continue;
             t.screen.apps.addAll(t.apps.keySet());
+            if (!t.apps.isEmpty()) transition(t.screen, Retention.APPS_GRANTED);
             t.screen.labels.putAll(t.apps);
             t.screen.taskTitle = t.taskTitle;
             t.occupancy = t.screen.occupancy;
@@ -1107,7 +1822,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     private boolean sessionUnavailable(String session) {
         if (endingSessions.contains(session)) return true;
-        List<String> chain = sessionFamilies.getOrDefault(session, List.of(session));
+        List<String> chain = sessionFamilies.getOrDefault(session, List.of());
         for (String member : chain) if (removalFence.test(member)) return true;
         if (removalFence.test(session)) return true;
         return false;
@@ -1148,6 +1863,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 result.put(new JSONObject().put("session", screen.session).put("screenKey", screen.key)
                         .put("generation", screen.generation).put("allocationId", screen.allocationId)
                         .put("displayId", screen.display).put("userId", screen.userId)
+                        .put("surfHeld", holdsSurf(screen))
                         .put("resourceId", screen.key + "/" + screen.generation + "/" + screen.allocationId));
             return result;
         }
@@ -1156,6 +1872,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     void removalCancelled(String session) {
         try (CleanupWork.Held held = lock()) {
             questions.remove(session); refusals.remove(session);
+            activeTurns.remove(session);
             Ticket ticket = pending(session); if (ticket != null) withdraw(ticket);
         }
     }
@@ -1181,6 +1898,14 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         } else {
             // Broker restart: there is no ledger entry, but the durable key/generation remains.
             String key = resource.getString("screenKey"), generation = resource.getString("generation");
+            if (appRelease != null && resource.optBoolean("surfHeld")) {
+                // Best effort, as in releaseBrowser: the host must still be stopped.
+                try {
+                    appRelease.release(resource.getString("allocationId"), resource.getInt("userId"), Long.MAX_VALUE, null);
+                } catch (Exception unconfirmed) {
+                    warn.accept("Surf revocation not confirmed: " + unconfirmed.getMessage());
+                }
+            }
             String state = host.removalState(key, generation);
             if (state.equals("current")) host.stopRemoval(key, generation);
             else if (!state.equals("gone") && !state.equals("replaced")) throw new IOException("SCREEN_HOST_UNVERIFIED");
@@ -1194,13 +1919,17 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             cacheTimes.keySet().removeIf(session -> !sessionFamilies.containsKey(session) && !mainSessions.containsKey(session));
             closedSubAgents.keySet().removeAll(sessions); questions.keySet().removeAll(sessions);
             refusals.keySet().removeAll(sessions);
+            activeTurns.keySet().removeAll(sessions);
         }
     }
 
     /**
      * A screen tool for the session: only on its own screen, never the default one. LOOK needs the
-     * screen; ACT needs an App held; OPEN needs that App held. ACT and OPEN also need the App on
-     * top of the screen to be held (an in-App jump may have opened another one).
+     * screen; LOOK_HELD requires the specified App but never grants Agent input. READ_LINK reads a
+     * held browser only when it is on top of an agent-controlled screen. PRESENT opens the viewer
+     * for an agent-controlled screen with a held App and preserves its completion state. ACT needs
+     * an App held; ACT_HELD, OPEN and OPEN_LINK need the specified App held. PRESENT and actions
+     * require the App on top of the screen to be held (an in-App jump may have opened another one).
      *
      * <p>The same App open on the main screen or in Recents never blocks the session (the user's
      * decision: the agent may take an App over at any time). OPEN lands the App on the session's
@@ -1208,13 +1937,27 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     JSONObject withScreen(String session, Use use, String pkg, PhoneExecutionScreens.Action action)
             throws Exception {
+        return withScreen(session, "", use, pkg, action);
+    }
+
+    JSONObject withScreen(String session, String turnId, Use use, String pkg,
+            PhoneExecutionScreens.Action action) throws Exception {
+        return withScreen(session, turnId, use, pkg, action, false);
+    }
+
+    private JSONObject withScreen(String session, String turnId, Use use, String pkg,
+            PhoneExecutionScreens.Action action, boolean requirePlacement) throws Exception {
         DedicatedScreen screen;
         try (CleanupWork.Held held33 = lock()) {
             screen = allowed(session, use, pkg);
         }
-        screen.input.lockInterruptibly();
+        if (use == Use.ACT_HELD || use == Use.LOOK_HELD || use == Use.READ_LINK) {
+            if (!screen.input.tryLock(3, TimeUnit.SECONDS)) throw new IOException("SCREEN_INPUT_BUSY");
+        } else {
+            screen.input.lockInterruptibly();
+        }
         try {
-            List<PhoneTasks.Task> now = use == Use.LOOK ? List.of() : tasks.list();
+            List<PhoneTasks.Task> now = use == Use.LOOK || use == Use.LOOK_HELD ? List.of() : tasks.list();
             try (CleanupWork.Held held34 = lock()) {
                 if (allowed(session, use, pkg) != screen)
                     throw new IOException(
@@ -1231,19 +1974,25 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                                                     "The App on top of your screen is not one you"
                                                             + " hold. request_apps it, then use it"
                                                             + " or release_apps it to close it."));
+                if (use == Use.READ_LINK && !Objects.equals(pkg, top))
+                    throw new IOException("BROWSER_NOT_ON_TOP: observe_background and return to the held browser first");
+                if (use == Use.ACT || use == Use.ACT_HELD || use.opensApp())
+                    transition(screen, Retention.AGENT_ACTED);
             }
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             try {
                 PhoneExecutionScreens.Screen handle = screen.screenHandle();
                 JSONObject result = action.run(handle);
-                if (use == Use.OPEN && pkg != null && !pkg.isEmpty())
-                    result = settleOpen(screen, pkg, now, () -> action.run(handle), result);
+                if (use.opensApp() && pkg != null && !pkg.isEmpty())
+                    result = settleOpen(screen, session, turnId, pkg, now, () -> action.run(handle), result,
+                            requirePlacement, use == Use.OPEN_LINK);
                 return result;
             } catch (InterruptedException stopped) {
                 throw stopped;
             } catch (Exception failed) {
                 // Asked only now: asking costs a phone-display run (about half a second)
-                if (alive(screen)) throw failed;
+                // A held-app read cannot retire a workspace as a side effect of a failed read.
+                if (use == Use.LOOK_HELD || use == Use.READ_LINK || alive(screen)) throw failed;
                 lost(screen);
                 throw new IOException(
                         "SCREEN_LOST: Your screen crashed; its pages are gone and your Apps are"
@@ -1252,6 +2001,39 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             }
         } finally {
             screen.input.unlock();
+        }
+    }
+
+    /**
+     * hand_over_screen: keep this turn's screen, as it is now, for the user after the turn ends, so
+     * the conversation shows it as a card to open and take over instead of only telling the user to
+     * go and act (BUG-0006). Only for the turn that holds it, while the Agent controls it, with an
+     * App held; a later screen action cancels it, like an App left open.
+     */
+    JSONObject keepForUser(String session, String turnId) throws Exception {
+        PhoneExecutionScreens.thread(session);
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = own(session);
+            if (screen == null || screen.apps.isEmpty())
+                throw new IOException("APPS_NOT_REQUESTED: request_apps and open_app the App the user must use first");
+            if (!agentControls(screen)) throw agentPaused(screen);
+            if (turnId.isEmpty() || !turnId.equals(screen.turnId) || !turnId.equals(activeTurns.get(session)))
+                throw new IOException("TURN_NOT_ACTIVE: hand_over_screen only works during the turn that holds the screen");
+            transition(screen, Retention.HANDED_TO_USER);
+            return new JSONObject().put("handedOver", true).put("screenKey", screen.key).put("generation", screen.generation)
+                .put("apps", new JSONArray(screen.apps))
+                .put("advice", "End your turn now without further screen actions. The screen stays open and the"
+                    + " conversation shows it as a card: tell the user to open it and finish there, then to tell you"
+                    + " when done so you can check the result.");
+        }
+    }
+
+    private void retainOpenedApp(DedicatedScreen screen, String session, String turnId) {
+        if (turnId.isEmpty()) return;
+        try (CleanupWork.Held held = lock()) {
+            if (own(session) == screen && !screen.resumeRequired && agentControls(screen)
+                    && turnId.equals(screen.turnId) && turnId.equals(activeTurns.get(session)))
+                transition(screen, Retention.APP_OPENED);
         }
     }
 
@@ -1338,25 +2120,48 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     private JSONObject settleOpen(
             DedicatedScreen screen,
+            String session,
+            String turnId,
             String pkg,
             List<PhoneTasks.Task> before,
             Launch launch,
-            JSONObject result)
+            JSONObject result,
+            boolean requirePlacement,
+            boolean linkOnly)
             throws Exception {
         boolean onMainBefore = false;
         for (PhoneTasks.Task t : before)
             if (t.displayId() == MAIN_DISPLAY && t.packageName().equals(pkg)) onMainBefore = true;
+        Set<Integer> existing = new HashSet<>();
+        for (PhoneTasks.Task t : before) existing.add(t.id());
+        // A missing task is a failure for a native turn or a required placement, so give Android
+        // openSettleMs to create it first rather than judging one snapshot taken right after
+        // `am start` (code review: slow-starting Apps failed with APP_NOT_OPENED_ON_SCREEN).
+        boolean judged = requirePlacement || linkOnly || !turnId.isEmpty();
         for (int attempt = 0; ; attempt++) {
-            List<PhoneTasks.Task> now = placed(screen, pkg, onMainBefore);
+            List<PhoneTasks.Task> now = placed(screen, pkg, onMainBefore || judged);
             List<Integer> onMain = new ArrayList<>();
-            boolean onScreen = false;
+            boolean onScreen = false, newOnScreen = false;
             for (PhoneTasks.Task t : now) {
+                if (t.displayId() == screen.display && !existing.contains(t.id())) newOnScreen = true;
                 if (!t.packageName().equals(pkg)) continue;
                 if (t.displayId() == screen.display) onScreen = true;
                 else if (t.displayId() == MAIN_DISPLAY) onMain.add(t.id());
             }
-            if (onScreen || onMain.isEmpty()) return result;
-            if (attempt > 0 || PROTECTED_PACKAGES.contains(pkg))
+            if (onScreen) {
+                retainOpenedApp(screen, session, turnId);
+                return result;
+            }
+            if (onMain.isEmpty()) {
+                // A launcher that redirects into another package still opened on this screen: as
+                // before, that is success, but it is not clearly the App asked for, so it does not
+                // keep the screen after the turn. An App that landed on another display fails.
+                if (newOnScreen && !linkOnly) return result;
+                if (judged) throw new IOException("APP_NOT_OPENED_ON_SCREEN");
+                return result;
+            }
+            // A web link must never close the user's existing main-screen browser as a fallback.
+            if (linkOnly || attempt > 0 || PROTECTED_PACKAGES.contains(pkg))
                 throw new IOException(
                         "OPEN_LANDED_ON_MAIN: "
                                 + new JSONObject()
@@ -1424,25 +2229,115 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         try (CleanupWork.Held held39 = lock()) {
             for (String pkg : packages) if (screen.apps.contains(pkg)) released.add(pkg);
             if (released.isEmpty()) return released(released, screen.apps);
+            transition(screen, Retention.APPS_RELEASED);
             last = released.containsAll(screen.apps);
         }
         closeTasks(screen, last ? null : released);
         try (CleanupWork.Held held40 = lock()) {
             screen.apps.removeAll(released);
-            if (screen.apps.isEmpty()) screen.emptySince = clock.now();
+            if (screen.apps.isEmpty()) {
+                screen.emptySince = clock.now();
+                clearPresentation(screen);
+            }
             grantReady();
             return released(released, screen.apps);
         }
     }
 
-    /**
-     * The session's turn ended: its request still in line is withdrawn, everything it holds is
-     * released and its screen becomes idle. Marks the screen at once, then removes every task on it
-     * (including Apps opened by an in-App jump) on a thread of its own, after the step in flight;
-     * the Apps and the screen are handed out only then. Returns that thread, or null when nothing
-     * is released: the session had no screen, or the user has taken it over (the session keeps it).
-     */
+    interface CloseDecision {
+        void request(Runnable close);
+    }
+
+    Thread turnEnded(String session, String turnId, boolean successful) {
+        return turnEnded(session, turnId, successful, null);
+    }
+
+    Thread turnEnded(String session, String turnId, boolean successful, CloseDecision decision) {
+        try (CleanupWork.Held held = lock()) {
+            if (!activeTurns.containsKey(session)) {
+                // Its turn/started was never seen (a lost event, a reconnect). End only the
+                // allocation this very turn requested and that no recorded turn holds; a newer
+                // turn's screen, or one kept from an earlier turn, is not this turn's to end.
+                DedicatedScreen lost = own(session);
+                if (lost == null || turnId.isEmpty() || !lost.turnId.isEmpty() || !turnId.equals(lost.requestTurn))
+                    return null;
+                activeTurns.put(session, turnId);
+                lost.turnId = turnId;
+            }
+            if (!turnId.equals(activeTurns.get(session))) return null;
+            activeTurns.remove(session);
+            DedicatedScreen screen = own(session);
+            if (screen == null || !turnId.equals(screen.turnId) || !canComplete(screen))
+                return turnEnded(session);
+
+            screen.turnId = "";
+
+            long policyRevision = screen.apps.isEmpty() ? -1 : jevCloseRevision();
+            boolean handback = screen.completion == CompletionDisposition.RETURNED;
+            // Waiting for the user is not "finished": no Jev close check for a handed-over screen.
+            boolean forUser = screen.heldForUser;
+            boolean retain = successful && (handback || screen.completion == CompletionDisposition.OPEN_ONLY
+                    || screen.completion == CompletionDisposition.READ_ONLY);
+            // Jev close keeps a screen only while it decides: a successful turn with a decision to
+            // ask and a readable policy. A failed or stopped turn, an internal steer (no decision)
+            // or an unreadable policy releases as with Jev off; nothing would ever close it otherwise.
+            boolean jevDecides = successful && !handback && !forUser && decision != null
+                    && policyRevision >= 0 && policyRevision != Long.MAX_VALUE;
+            if (successful && !screen.releasing && !screen.apps.isEmpty()
+                    && screen.presentationUntil > clock.now()) {
+                screen.presentationReady = true;
+                screen.presentationOnly = !retain;
+                retainAfterTurn(screen);
+                return null;
+            }
+            clearPresentation(screen);
+            if (retain || jevDecides) {
+                retainAfterTurn(screen);
+                if (jevDecides) {
+                    Object token = awaitDecision(screen);
+                    long controlRevision = screen.controlRevision;
+                    decision.request(() -> closeAfterDecision(session, token, controlRevision, policyRevision));
+                }
+                return null;
+            }
+            return turnEnded(session);
+        }
+    }
+
+    private static boolean canComplete(DedicatedScreen screen) {
+        return !screen.resumeRequired && !screen.closing && agentControls(screen);
+    }
+
+    private void retainAfterTurn(DedicatedScreen screen) {
+        refusals.remove(screen.session);
+        questions.remove(screen.session);
+        Ticket ticket = pending(screen.session);
+        if (ticket != null) withdraw(ticket);
+        transition(screen, Retention.KEPT_AFTER_TURN);
+    }
+
+    private static long jevCloseRevision() {
+        try {
+            JSONObject policy = WorkspacePolicy.snapshot();
+            return policy.getBoolean("jevCloseEnabled") ? policy.getLong("revision") : -1;
+        } catch (Exception unavailable) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    private void closeAfterDecision(String session, Object token, long controlRevision, long policyRevision) {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = own(session);
+            if (screen == null || screen.closeDecision != token || activeTurns.containsKey(session)
+                    || !canComplete(screen) || screen.controlRevision != controlRevision || sessionUnavailable(session)) return;
+            transition(screen, Retention.DECISION_SETTLED);
+            if (jevCloseRevision() == policyRevision && policyRevision != Long.MAX_VALUE)
+                turnEnded(session);
+        }
+    }
+
     Thread turnEnded(String session) {
+        try (CleanupWork.Held held = lock()) { activeTurns.remove(session); }
         DedicatedScreen screen = leave(session, false);
         if (screen == null) return null;
         // Named after the screen (one release per screen at a time) and its session.
@@ -1453,6 +2348,49 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         release.setDaemon(true);
         release.start();
         return release;
+    }
+
+    /** The caller holds the input lock for the same screen lease. */
+    JSONObject present(String session, String key, String generation, int seconds) throws Exception {
+        try (CleanupWork.Held held = lock()) {
+            if (seconds < 10 || seconds > 1800) throw new IOException("INVALID_PRESENTATION_DURATION");
+            DedicatedScreen screen = exactScreen(session, key, generation);
+            if (!agentControls(screen) || screen.resumeRequired) throw agentPaused(screen);
+            if (screen.apps.isEmpty()) throw new IOException("APPS_NOT_REQUESTED");
+            requireAppsAllowed(screen);
+            long durationMs = seconds * 1000L;
+            screen.presentationUntil = clock.now() + durationMs;
+            int epoch = ++screen.presentationEpoch;
+            clock.after(durationMs, () -> expirePresentation(screen, epoch));
+            return item(screen).put("presentationSeconds", seconds);
+        }
+    }
+
+    void cancelPresentation(String session, String key, String generation, String allocationId) {
+        try (CleanupWork.Held held = lock()) {
+            DedicatedScreen screen = own(session);
+            if (screen != null && screen.key.equals(key) && screen.generation.equals(generation)
+                    && screen.allocationId.equals(allocationId))
+                clearPresentation(screen);
+        }
+    }
+
+    private static void clearPresentation(DedicatedScreen screen) {
+        screen.presentationUntil = 0;
+        screen.presentationReady = false;
+        screen.presentationOnly = false;
+        screen.presentationEpoch++;
+    }
+
+    private void expirePresentation(DedicatedScreen screen, int epoch) {
+        try (CleanupWork.Held held = lock()) {
+            if (screen.presentationEpoch != epoch || !ledger.contains(screen)
+                    || screen.session == null || screen.releasing) return;
+            boolean release = screen.presentationReady && screen.presentationOnly
+                    && !activeTurns.containsKey(screen.session) && agentControls(screen) && !screen.resumeRequired;
+            clearPresentation(screen);
+            if (release) turnEnded(screen.session);
+        }
     }
 
     /**
@@ -1519,13 +2457,19 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         List<DedicatedScreen> closing = new ArrayList<>();
         try (CleanupWork.Held held43 = lock()) {
             codexRestarts++;
-            // none is granted what another one frees on the way out
-            for (Ticket t : waiting) t.withdrawn = true;
-            waiting.clear();
+            // none is granted what another one frees on the way out; standalone subjects stay alive
+            for (Iterator<Ticket> it = waiting.iterator(); it.hasNext(); ) {
+                Ticket t = it.next();
+                if (t.subjectKind == SubjectKind.THREAD) {
+                    t.withdrawn = true;
+                    it.remove();
+                }
+            }
             questions.clear();
             refusals.clear();
+            activeTurns.clear();
             for (DedicatedScreen screen : ledger)
-                if (!screen.releasing) {
+                if (!screen.releasing && screen.subjectKind == SubjectKind.THREAD) {
                     screen.releasing = true;
                     screen.occupancy = null;
                     closing.add(screen);
@@ -1549,14 +2493,19 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * and evenTakenOver is false: the session keeps a screen it lent to the user.
      */
     private DedicatedScreen leave(String session, boolean evenTakenOver) { try (CleanupWork.Held held18 = lock()) {
+        activeTurns.remove(session);
         refusals.remove(session);
         questions.remove(session);
         Ticket ticket = pending(session);
         if (ticket != null) withdraw(ticket);
         DedicatedScreen screen = own(session);
-        if (screen == null || (screen.resumeRequired && !evenTakenOver)) return null;
+        if (screen == null) return null;
+        clearPresentation(screen);
+        if (screen.resumeRequired && !evenTakenOver) return null;
         screen.releasing = true;
         screen.occupancy = null;
+        screen.turnId = "";
+        transition(screen, Retention.LEAVING);
         return screen;
     } }
 
@@ -1574,6 +2523,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 }
                 String state = host.removalState(screen.key, screen.generation);
                 if (state.equals("gone") || state.equals("replaced")) {
+                    releaseBrowser(screen, null);
                     try (CleanupWork.Held held = lock()) {
                         ledger.remove(screen); screen.apps.clear(); screen.handing.clear();
                         screen.session = null; grantReady();
@@ -1636,10 +2586,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 screen.apps.clear();
                 screen.handing.clear();
                 screen.session = null;
+                screen.subjectKind = SubjectKind.THREAD;
                 screen.releasing = false;
                 // An archived session's screen is freed even while the user has it; the next
                 // session gets it under the agent's control.
                 screen.controlOwner = "agent";
+                screen.review = null;
                 screen.stopping = false;
                 screen.resumeRequired = false;
                 screen.lastError = "";
@@ -1669,32 +2621,49 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     void close(String session, String key, String generation, ParentNote subAgent,
             boolean confirmHostStopped) throws Exception {
+        close(session, key, generation, null, subAgent, confirmHostStopped);
+    }
+
+    void close(String session, String key, String generation, String allocation, ParentNote subAgent,
+            boolean confirmHostStopped) throws Exception {
         DedicatedScreen screen;
         Object occupancy = null;
         boolean retiring = false;
         try (CleanupWork.Held held48 = lock()) {
-            screen = exactScreen(session, key, generation);
+            screen = exactScreen(session, key, generation, allocation);
         }
         screen.input.lockInterruptibly();
         try {
             try (CleanupWork.Held held49 = lock()) {
-                if (exactScreen(session, key, generation) != screen)
+                if (exactScreen(session, key, generation, allocation) != screen)
                     throw new IOException("SCREEN_BINDING_CHANGED");
                 occupancy = screen.occupancy;
                 screen.occupancy = null;
                 retiring = true;
             }
-            try {
-                if (confirmHostStopped) validate(screen);
-                closeTasks(screen, null);
-            } catch (Exception error) {
-                if (confirmHostStopped) throw error;
-                warn.accept("dedicated screen tasks not removed: " + error.getMessage());
+            if (confirmHostStopped) {
+                boolean live = true;
+                try {
+                    validate(screen);
+                } catch (IOException unavailable) {
+                    String state = host.removalState(screen.key, screen.generation);
+                    if (!state.equals("gone") && !state.equals("replaced")) throw unavailable;
+                    live = false;
+                }
+                if (live) {
+                    closeTasks(screen, null);
+                    host.stop(screen.key, screen.generation);
+                } else releaseBrowser(screen, null);
+            } else {
+                try {
+                    closeTasks(screen, null);
+                } catch (Exception error) {
+                    warn.accept("dedicated screen tasks not removed: " + error.getMessage());
+                }
             }
-            // Automatic revocation reports a successful release only after the host exits. Keep
-            // the paused lease available for retry if Android could not complete the close.
-            if (confirmHostStopped) host.stop(screen.key, screen.generation);
             try (CleanupWork.Held held50 = lock()) {
+                if (exactScreen(session, key, generation, allocation) != screen)
+                    throw new IOException("SCREEN_BINDING_CHANGED");
                 ledger.remove(screen);
                 screen.occupancy = null;
                 screen.closingOccupancy = null;
@@ -1762,9 +2731,38 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /** Removes the tasks on the screen: those of these Apps, or every one if apps is null. */
     private void closeTasks(DedicatedScreen screen, Collection<String> apps) throws Exception {
         if (apps != null && apps.isEmpty()) return;
+        releaseBrowser(screen, apps);
         for (PhoneTasks.Task t : tasks.list())
             if (t.displayId() == screen.display && (apps == null || apps.contains(t.packageName())))
                 tasks.remove(t.id());
+    }
+
+    private static boolean holdsSurf(DedicatedScreen screen) {
+        return screen.apps.contains(SURF_PACKAGE) || screen.handing.contains(SURF_PACKAGE);
+    }
+
+    /**
+     * Tells Surf to drop the agent's leases on this allocation. Best effort: a Surf that cannot
+     * confirm (locked user, hung or slow process) must not keep the screen's tasks or its cleanup
+     * alive. The broker issues no further lease for the released Surf, and removing the task ends
+     * Surf's activity on this display, which drops the agent's pages there.
+     */
+    private void releaseBrowser(DedicatedScreen screen, Collection<String> apps) {
+        if (appRelease == null || screen.allocationId.isEmpty() || !holdsSurf(screen)
+                || apps != null && !apps.contains(SURF_PACKAGE)) return;
+        long revision;
+        try (CleanupWork.Held held = lock()) {
+            // Only the browser revision moves: queued turns and composer requests name the
+            // control revision, and releasing Surf is not a control change.
+            if (screen.releasing || screen.closing) revision = Long.MAX_VALUE;
+            else revision = browserRevision(screen);
+            if (revision != Long.MAX_VALUE) screen.browserReleases++;
+        }
+        try {
+            appRelease.release(screen.allocationId, screen.userId, revision, apps, screen.display);
+        } catch (Exception unconfirmed) {
+            warn.accept("Surf revocation not confirmed: " + unconfirmed.getMessage());
+        }
     }
 
     /**
@@ -1806,11 +2804,15 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             for (Asking a : asking) a.item.put("waitReason", userReason(a.text, language));
         }
         if (items.isEmpty()) return new JSONArray();
-        Map<Integer, String> top = listedTopApps(items);
+        Map<Integer, Set<String>> packages = taskPackages(listedTasks(items, tasks::appActivities));
         for (int i = 0; i < items.size(); i++) {
             JSONObject item = items.get(i);
-            item.put("mainThreadId", mainSession(item.getString("threadId")));
-            item.put("packageName", top.getOrDefault(displays.get(i), ""));
+            String kind = item.optString("subjectKind", SubjectKind.THREAD.name());
+            item.put("mainThreadId", SubjectKind.THREAD.name().equals(kind)
+                    ? mainSession(item.getString("threadId")) : item.getString("threadId"));
+            Set<String> onScreen = packages.getOrDefault(displays.get(i), Set.of());
+            item.put("packageName", onScreen.isEmpty() ? "" : onScreen.iterator().next());
+            item.put("taskPackages", new JSONArray(onScreen));
         }
         // A session can acquire another screen while its previous turn finishes cleanup.
         items.sort(Comparator.comparing(item -> item.optString("status").equals("cleanup_failed")));
@@ -1823,6 +2825,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         JSONObject item = screen.screenHandle()
                 .json()
                 .put("threadId", screen.session)
+                .put("subjectKind", screen.subjectKind.name())
+                .put("allocationId", screen.allocationId)
                 .put("taskTitle", waits == null ? screen.taskTitle : waits.taskTitle)
                 .put("label", "")
                 .put("status", status(screen))
@@ -1830,11 +2834,15 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 .put("controlOwner", screen.controlOwner)
                 .put("controlRevision", screen.controlRevision)
                 .put("admitted", !screen.releasing)
-                .put("homePreviewEligible", screen.session != null && !screen.closing && !screen.releasing)
+                .put("homePreviewEligible", screen.subjectKind == SubjectKind.THREAD && screen.session != null && !screen.releasing)
                 .put("stopping", screen.stopping || screen.releasing)
                 .put("resumeRequired", screen.resumeRequired)
-                .put("canResume", !screen.releasing && !screen.controlOwner.equals("agent") && !screen.stopping)
+                .put("presentationReady", screen.presentationReady)
+                .put("presentationRemainingMs", Math.max(0, screen.presentationUntil - clock.now()))
+                .put("canResume", screen.review == null && !screen.releasing
+                        && !screen.controlOwner.equals("agent") && !screen.stopping)
                 .put("lastError", screen.cleanupError.isEmpty() ? screen.lastError : screen.cleanupError);
+        if (screen.review != null) item.put("review", new JSONObject(screen.review.toString()));
         if (!screen.cleanupError.isEmpty())
             item.put("heldApps", new JSONArray(screen.apps))
                     .put("cleanupRetryDelayMs", CLEANUP_RETRY_MS);
@@ -1880,9 +2888,11 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         if (!screen.cleanupError.isEmpty()) return "cleanup_failed";
         if (screen.stopping) return "stopping";
         if (screen.controlOwner.equals("user")) return "user_control";
+        if (screen.review != null && screen.controlOwner.equals("paused")) return "awaiting_review";
         if (screen.controlOwner.equals("paused")) return "paused";
         if (questions.containsKey(screen.session)) return "waiting_for_user";
-        return pending(screen.session) == null ? "running" : "waiting_for_app";
+        if (pending(screen.session) != null) return "waiting_for_app";
+        return screen.completion == CompletionDisposition.READY ? "ready" : "running";
     }
 
     /**
@@ -1955,9 +2965,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     app.put("waiting", app.getInt("waiting") + 1);
                 }
         }
-        Map<Integer, String> top = listedTopApps(screens);
-        for (int i = 0; i < screens.size(); i++)
-            screens.get(i).put("topApp", top.getOrDefault(displays.get(i), ""));
+        // The same App workspaces/list reports as packageName, so the model and Home agree.
+        Map<Integer, Set<String>> packages = taskPackages(listedTasks(screens, tasks::appActivities));
+        for (int i = 0; i < screens.size(); i++) {
+            Set<String> onScreen = packages.getOrDefault(displays.get(i), Set.of());
+            screens.get(i).put("topApp", onScreen.isEmpty() ? "" : onScreen.iterator().next());
+        }
         return new JSONObject()
                 .put("you", session)
                 .put("maxScreens", max)
@@ -1975,6 +2988,19 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return app;
     }
 
+    /**
+     * Each display's distinct App packages from its tasks' current base activities, top task
+     * first. A leftover Android dialog (permission prompt, installer, resolver, chooser) is no App.
+     */
+    private static Map<Integer, Set<String>> taskPackages(List<PhoneTasks.AppActivity> activities) {
+        Map<Integer, Set<String>> packages = new HashMap<>();
+        for (PhoneTasks.AppActivity activity : activities)
+            if (!PhoneTasks.SYSTEM_DIALOG_PACKAGES.contains(activity.packageName()))
+                packages.computeIfAbsent(activity.displayId(), display -> new LinkedHashSet<>())
+                        .add(activity.packageName());
+        return packages;
+    }
+
     /** The App of each display's top task. */
     private static Map<Integer, String> topApps(List<PhoneTasks.Task> now) {
         Map<Integer, String> top = new HashMap<>();
@@ -1982,26 +3008,31 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return top;
     }
 
+    private interface TaskRead<T> {
+        List<T> read() throws Exception;
+    }
+
     /** Cleanup failures stay queryable even when Android cannot report the current pages. */
-    private Map<Integer, String> listedTopApps(List<JSONObject> items) throws Exception {
+    private static <T> List<T> listedTasks(List<JSONObject> items, TaskRead<T> source) throws Exception {
         if (items.stream().allMatch(item -> item.optString("status").equals("cleanup_failed")))
-            return Map.of();
+            return List.of();
         try {
-            return topApps(tasks.list());
+            return source.read();
         } catch (Exception unavailable) {
             if (items.stream().noneMatch(item -> item.optString("status").equals("cleanup_failed")))
                 throw unavailable;
-            return Map.of();
+            return List.of();
         }
     }
 
     private DedicatedScreen allowed(String session, Use use, String pkg) throws Exception {
         DedicatedScreen screen = own(session);
         if (screen == null) throw new IOException("APPS_NOT_REQUESTED: call request_apps first");
-        if (use != Use.LOOK && !agentControls(screen)) throw agentPaused(screen);
-        if (use != Use.LOOK && screen.apps.isEmpty())
+        boolean readOnly = use == Use.LOOK || use == Use.LOOK_HELD;
+        if (!readOnly && !agentControls(screen)) throw agentPaused(screen);
+        if (!readOnly && screen.apps.isEmpty())
             throw new IOException("APPS_NOT_REQUESTED: call request_apps first");
-        if (use == Use.OPEN && !screen.apps.contains(pkg)) throw new IOException("APP_NOT_HELD");
+        if (use.requiresNamedApp() && !screen.apps.contains(pkg)) throw new IOException("APP_NOT_HELD");
         if (use != Use.LOOK) requireAppsAllowed(screen);
         return screen;
     }
@@ -2012,12 +3043,16 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         return null;
     }
 
-    private DedicatedScreen idle(String session) {
+    private DedicatedScreen idle(String session, SubjectKind subjectKind) {
         for (DedicatedScreen screen : ledger)
             if (screen.session == null && !screen.releasing) {
                 screen.session = session;
+                screen.subjectKind = subjectKind;
+                screen.review = null;
                 screen.occupancy = new Object();
                 screen.allocationId = UUID.randomUUID().toString();
+                screen.turnId = activeTurns.getOrDefault(session, "");
+                transition(screen, Retention.ALLOCATED);
                 screen.emptySince = NEVER;
                 return screen;
             }
@@ -2029,12 +3064,15 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * its last App go, goes to this session; null if there is none. Its tasks are gone already. A
      * screen taken over is never taken: the user is using it.
      */
-    private DedicatedScreen reclaim(String session) {
+    private DedicatedScreen reclaim(String session, SubjectKind subjectKind) {
         for (DedicatedScreen screen : ledger)
             if (reclaimable(screen)) {
                 screen.session = session;
+                screen.subjectKind = subjectKind;
                 screen.occupancy = new Object();
                 screen.allocationId = UUID.randomUUID().toString();
+                screen.turnId = activeTurns.getOrDefault(session, "");
+                transition(screen, Retention.ALLOCATED);
                 screen.emptySince = NEVER;
                 return screen;
             }

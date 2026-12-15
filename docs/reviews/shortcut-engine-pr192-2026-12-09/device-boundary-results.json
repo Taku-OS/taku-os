@@ -1,0 +1,33 @@
+{
+  "cards-setup": {
+    "passed": true,
+    "mode": "manual",
+    "explicitRootGrant": true,
+    "untrustedUid": 10204,
+    "bothGrantsVerified": true
+  },
+  "shortcuts": {
+    "passed": true,
+    "checks": 46,
+    "uid": 10204,
+    "trusted": false
+  },
+  "trusted-shortcuts": {
+    "passed": true,
+    "checks": 44,
+    "uid": 10171,
+    "trusted": true
+  },
+  "cards": {
+    "passed": true,
+    "checks": 30,
+    "uid": 10204,
+    "trusted": false
+  },
+  "trusted-cards": {
+    "passed": true,
+    "checks": 29,
+    "uid": 10171,
+    "trusted": true
+  }
+}

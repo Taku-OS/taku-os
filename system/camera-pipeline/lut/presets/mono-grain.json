@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "mono-grain",
+  "title": "银盐黑白",
+  "category": "mono",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "mono",
+      "intensity": 1,
+      "exposure": -0.05,
+      "saturation": 0
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.2,
+          0.11
+        ],
+        [
+          0.5,
+          0.51
+        ],
+        [
+          0.8,
+          0.9
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 0,
+        "amount": 0
+      },
+      "highlights": {
+        "hueDegrees": 0,
+        "amount": 0
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.085,
+    "grainSize": 2,
+    "vignette": 0.5,
+    "chromaticAberration": 0,
+    "softFocus": 0,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.dust.01",
+      "sha256": "1b32ad20a6bb9cbd5635e87b50e772441a526421f2cdfdefc6daba5afc2dac27",
+      "opacity": 0.55,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "film"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

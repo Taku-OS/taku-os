@@ -49,7 +49,7 @@ Frozen image source was `83fde2b62af18ef7ae41ea02f952139426a3ea3b`, target build
 - GMS APEX, Play Store, Google Services Framework, account authentication entry, and the Google login page were verified on the physical device. The Taku default assistant, default input method, and original input-method subtype were retained; Google's voice service added only one optional input method. Original settings-equivalence diff reports and verification of exact additions are retained; phone settings were not rewritten to eliminate differences.
 - Although the first automatic Recovery restart attempt had an ADB transfer-success record, it actually booted the old system and was not counted as upgrade success. Later native-updater installation and restart evidence is recorded independently.
 
-The private acceptance summary is in ignored `out/reviews/gapps-default-20261028/installation-P/assembled-verification.json`, SHA-256 `e6491456c5eba651612c1ea8d04c55ecc253530d95581ad0e0dc93a6d2da7768`; its 21 referenced evidence items were verified on the MacBook and synchronized to the Mac mini. Backup, account, and configuration contents do not enter Git.
+The private acceptance summary is in ignored `out/reviews/gapps-default-20261028/installation-P/assembled-verification.json`, SHA-256 `e6491456c5eba651612c1ea8d04c55ecc253530d95581ad0e0dc93a6d2da7768`; its 21 referenced evidence items were verified on the development workstation and archived on the build host. Backup, account, and configuration contents do not enter Git.
 
 Actual Google-account login, store downloads, Wallet certification, account-preserving upgrades between two Google-enabled versions, and public-channel publication are outside this accepted scope. Android 17 automation remains paused.
 
@@ -58,5 +58,5 @@ Actual Google-account login, store downloads, Wallet certification, account-pres
 - [LineageOS Google Apps instructions and Android 17 ARM64 downloads](https://github.com/LineageOS/lineage_wiki/blob/main/pages/gapps.md)
 - [Pinned MindTheGapps native inputs](https://github.com/MindTheGapps/vendor_gapps/tree/822ff6a805533792ae43a9c3f2a159222da22a6f)
 - [Android RRO configuration and priority](https://source.android.com/docs/core/runtime/rros)
-- [Google Wallet device requirements](https://support.google.com/wallet/answer/12200245)
+- [Android Play Integrity API overview](https://developer.android.com/google/play/integrity/overview) (custom ROMs and unlocked bootloaders do not satisfy Google Wallet NFC device-integrity requirements)
 - [Google Mobile Services](https://www.android.com/gms/)

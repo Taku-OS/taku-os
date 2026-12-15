@@ -54,7 +54,7 @@ const LOOSE = String.raw`(?<!\\)\[([^\[\]\n]{0,299}[^\[\]\n\\])\][ \t]*[(\uFF08]
 const INLINE = new RegExp(`${LOOSE}|${BARE}`, 'gi');
 
 /** GFM's rule: trailing sentence punctuation and an unbalanced `)`/`]` are not part of a bare URL. */
-function trimBare(url: string): string {
+export function trimBare(url: string): string {
   let end = url.length;
   for (;;) {
     const last = url[end - 1];

@@ -2,7 +2,7 @@
 
 Source: `taku-animation-handoff-10-15`, supplied by the designer. The pure renderer, integration functions and SVG masks below are copied verbatim. The effect READMEs retain the upstream web API reference, with links adapted to this Android integration; only the required renderers are bundled.
 
-`host.js` adapts measured Engine PCM RMS to `waveAt` and `stepLight`, and uses the supplied `LightField` shader and masks. `scripts/build-voice-effects.cjs` builds `android/src/main/assets/voice-effects.html` using the existing TypeScript compiler; it installs no packages and makes no network requests. Run it after changing the wrapper or supplied source. The Android release build runs it automatically.
+`host.js` adapts measured Engine PCM RMS to `waveAt` and `stepLight`, and uses the supplied `LightField` shader and masks. `system/agent-app/scripts/build-voice-effects.cjs` builds `android/src/main/assets/voice-effects.html` using the existing TypeScript compiler; it installs no packages and makes no network requests. Run it after changing the wrapper or supplied source. The Android release build runs it automatically.
 
 Both native 1-1 and React Native Live Talk render this asset in a transparent, noninteractive WebView. File/content access and network loading are disabled; the page has a restrictive CSP and no JavaScript/native interface. Data URLs contain only the bundled SVG masks. Animation stops offscreen/detached and respects the Android animator setting. If WebGL is unavailable, the same supplied layers render statically. Recognition and recording remain owned by the Audio Engine, never the WebView.
 

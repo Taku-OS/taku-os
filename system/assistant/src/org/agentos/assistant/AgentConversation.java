@@ -10,6 +10,9 @@ import java.util.Map;
 
 /** A presentation of native records. Identity, ordering and status come from Codex. */
 final class AgentConversation {
+    private static final java.util.regex.Pattern PLUGIN_NOTE = java.util.regex.Pattern.compile(
+            "The user attached the plugin \".*\" \\(id: [A-Za-z0-9_.@:-]{1,128}\\) to this message\\."
+                    + "( Prefer this plugin's tools for this request: .*\\.)?");
     enum Kind { USER, ASSISTANT, TOOL, PLAN }
 
     static final class Entry {
@@ -118,8 +121,15 @@ final class AgentConversation {
                                 String prefix = value.startsWith("用户选择的附件：") ? "用户选择的附件：" : "User-selected attachment: ";
                                 String[] file = value.split(prefix.equals("用户选择的附件：") ? "\\n本机路径：" : "\\nLocal path: ", -1);
                                 if (value.startsWith(prefix) && file.length == 2
-                                        && file[1].startsWith("/data/user/0/org.agentos.assistant/files/composer-attachments/")) {
+                                        && (file[1].startsWith("/data/local/agentos/runtime/composer-attachments/")
+                                                || file[1].startsWith("/data/user/0/org.agentos.assistant/files/composer-attachments/"))) {
                                     user.attachments.add(file[0].substring(prefix.length()));
+                                } else if (PLUGIN_NOTE.matcher(value).matches()) {
+                                    // ComposerInput.appendPlugins: the composer's plugin chip, not words the user typed.
+                                } else if (org.agentos.lab.ComposerInput.isQuote(value)) {
+                                    // ComposerInput.appendQuote: what the message replies to, not words the user typed.
+                                } else if (org.agentos.lab.ComposerInput.isPanelContext(value)) {
+                                    // ComposerInput.appendPanelContext: the edited panel's card, not words the user typed.
                                 } else {
                                     if (text.length() > 0) text.append('\n');
                                     text.append(value);
@@ -229,7 +239,7 @@ final class AgentConversation {
 
     /** Presentation-only provenance; user-selected files keep their actual names. */
     static boolean workspaceObservation(String path) {
-        return path.matches("/data/(?:user/0|data)/org\\.agentos\\.assistant/files/runtime/workspace-executions/"
+        return path.matches("(?:/data/local/agentos/runtime|/data/(?:user/0|data)/org\\.agentos\\.assistant/files/runtime)/workspace-executions/"
                 + "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/observation\\.png");
     }
 }

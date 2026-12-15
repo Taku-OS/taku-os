@@ -1,0 +1,116 @@
+{
+  "catalogVersion": 1,
+  "generatorVersion": 1,
+  "presets": [
+    {
+      "id": "warm-film",
+      "title": "暖调胶片",
+      "category": "film",
+      "file": "warm-film.json",
+      "sourceSha256": "203eef47756e60cf33337cf68051285dbaaf453c7d657a4774cabda1dd279e81",
+      "thumbnail": {
+        "file": "thumbnails/warm-film.png",
+        "sha256": "67b964a5b3bb7ac33864097eb31ee45141253fc4b8bf671a318acd29c371e941"
+      }
+    },
+    {
+      "id": "cool-film",
+      "title": "冷影胶片",
+      "category": "film",
+      "file": "cool-film.json",
+      "sourceSha256": "c6d95efa3ab2fdbbbbb5ea36672915abe30a5bf83539c42544a5030148c91223",
+      "thumbnail": {
+        "file": "thumbnails/cool-film.png",
+        "sha256": "51d36dd4727c6492cd3686bdf8e8efa6af5e16123d0d9bdeacf56af4a662b2b8"
+      }
+    },
+    {
+      "id": "faded-vintage",
+      "title": "褪色旧片",
+      "category": "vintage",
+      "file": "faded-vintage.json",
+      "sourceSha256": "5dd312767619734d14afa202a98afcbf1baf16a87baff6674688a5f8d095429e",
+      "thumbnail": {
+        "file": "thumbnails/faded-vintage.png",
+        "sha256": "8e843331a743911d1c245cddc4e287e8d953fa7f02ff304d0c83c50d422425a6"
+      }
+    },
+    {
+      "id": "mono-grain",
+      "title": "银盐黑白",
+      "category": "mono",
+      "file": "mono-grain.json",
+      "sourceSha256": "b584155482baf13f8ab1d8b13861d32bf668dd4cabfc5c1219ca6744d00718b4",
+      "thumbnail": {
+        "file": "thumbnails/mono-grain.png",
+        "sha256": "3649fe159bd18a93154ec63468eb2b5ecd97032c4c74026702fdb6d8685bec93"
+      }
+    },
+    {
+      "id": "lomo-contrast",
+      "title": "浓郁 Lomo",
+      "category": "lomo",
+      "file": "lomo-contrast.json",
+      "sourceSha256": "c84cb9889f4cad8de128806ca82266ae3af0d1db4f85686b50cacdfdfb4d359c",
+      "thumbnail": {
+        "file": "thumbnails/lomo-contrast.png",
+        "sha256": "c73d484b89f4530af1167d2176f6aec39df8d7f1d27c666f00a9426dfd1e3912"
+      }
+    },
+    {
+      "id": "disposable",
+      "title": "一次性相机",
+      "category": "film",
+      "file": "disposable.json",
+      "sourceSha256": "d51898d2dc572af50e3b1d80221796c51e21ae4df4ba7eea72403d072fd15957",
+      "thumbnail": {
+        "file": "thumbnails/disposable.png",
+        "sha256": "b95b22786e25a03834e517f8fe08b92dab6210e0ce2e61217eebfd783fdb2ba8"
+      }
+    },
+    {
+      "id": "instant-color",
+      "title": "即时彩色",
+      "category": "instant",
+      "file": "instant-color.json",
+      "sourceSha256": "bdd1e862f55e920f7e5932a8c74c0c1341cb558de3f67358af51ad137ff3888d",
+      "thumbnail": {
+        "file": "thumbnails/instant-color.png",
+        "sha256": "1c510ff8ff495e9e5c31ffca20ecaeecd62535506a7df86d4a583361cd0a1d50"
+      }
+    },
+    {
+      "id": "night-flash",
+      "title": "夜闪光斑",
+      "category": "night",
+      "file": "night-flash.json",
+      "sourceSha256": "b44ca3b0b20a4e2c1da07ca42469a2f7b002ec7338591f381e22e911cb32cf9e",
+      "thumbnail": {
+        "file": "thumbnails/night-flash.png",
+        "sha256": "484b96135fd81c92577856a1ca7fc33314cca43cd3aca3ac93b918a3b3360c87"
+      }
+    },
+    {
+      "id": "dusty-film",
+      "title": "尘封胶卷",
+      "category": "vintage",
+      "file": "dusty-film.json",
+      "sourceSha256": "c3a6b0210643bf951c13a6e7b4336ed13a419f71c8a5ca1de458fed38a7d64c0",
+      "thumbnail": {
+        "file": "thumbnails/dusty-film.png",
+        "sha256": "fe01a49b11d575c2a23db613086d2f9e07c0220f23fcd0d5081b73235d0bb8fd"
+      }
+    },
+    {
+      "id": "date-film",
+      "title": "日付胶片",
+      "category": "film",
+      "file": "date-film.json",
+      "sourceSha256": "e483b3880131ab5aa5edade3a4b598f620dfadc10b89a08aeef9093819171894",
+      "thumbnail": {
+        "file": "thumbnails/date-film.png",
+        "sha256": "71b7048e65efd8d6191b7d7b4d3861fc6510b7659c38ccac5dc988131da5a519"
+      }
+    }
+  ]
+}

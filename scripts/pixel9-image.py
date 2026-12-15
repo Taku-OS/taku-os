@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Snapshot source inputs and run the isolated, pinned Pixel 9 builder."""
-import argparse,datetime,fcntl,hashlib,json,os,pathlib,shutil,subprocess,sys,runpy
+import argparse,datetime,fcntl,hashlib,json,os,pathlib,re,shutil,subprocess,sys,runpy
+import time
 import urllib.error,urllib.request
-from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE
+from image_build_config import ROOT,CONFIG,SOURCE_LOCK,OUT,NAME,VOLUME,REFERENCE,PREVIOUS,IMAGE,MACHINES,load_machine
+import importlib.util
+_release_variant_spec=importlib.util.spec_from_file_location(
+    'release_variant',pathlib.Path(__file__).resolve().parents[1]/'image/release_variant.py')
+release_variant=importlib.util.module_from_spec(_release_variant_spec)
+_release_variant_spec.loader.exec_module(release_variant)
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
 def digest(p):
     h=hashlib.sha256()
@@ -13,12 +19,17 @@ def digest(p):
 # These describe one candidate, unlike the source/kernel checkpoints reused by
 # an incremental build. Never let a new candidate inherit a previous proof.
 PER_RUN_OUTPUTS = (
+    'timing-baseline.json', 'kernel-timing.json',
     'baseline-receipt.json', 'updater-integration.json', 'updater-apk-verification.json',
     'product-branding-integration.json', 'product-branding-migration.json', 'resume-check.json', 'incremental-check.json',
     'ninja-fifo-guard.log', 'resource-adjustments.json', 'system-ai-rom.json', 'google-services-artifacts.json',
     'google-apps-artifacts.json', 'audio-rom.json',
+    'privapp-permissions.json', 'island-artifacts.json',
+    'pixel-camera-framework.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
+    'ime-signer.json',
+    'release-variant.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',
@@ -28,6 +39,7 @@ RUN_EVIDENCE = (
 SNAPSHOT_ADDITIONAL_FILES = frozenset({
     'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java',
 })
+CAMERA_RUNTIME = pathlib.Path('out/pixel-camera-runtime')
 
 
 def fsync_directory(path):
@@ -86,7 +98,7 @@ def ensure_report_server():
     except urllib.error.URLError:pass
     with (OUT/'publication.log').open('a') as log:
         subprocess.Popen([sys.executable,str(ROOT/'scripts/serve-image-status.py')],stdout=log,stderr=log,start_new_session=True)
-def snapshot():
+def snapshot(preinstall_tryon=False):
     subprocess.run(['node',str(ROOT/'system/agent-app/scripts/export-reply-contract.ts')],check=True,stdout=subprocess.DEVNULL)
     runpy.run_path(str(ROOT/'image/agent_ui.py'))['validate_inputs'](ROOT)
     asset_lock=json.loads((ROOT/'image/runtime-assets.lock.json').read_text())
@@ -99,13 +111,33 @@ def snapshot():
     # Generated APKs are ignored by Git, so explicitly seal this pinned release.
     asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
     asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
+    # Soong needs these sources for TakuPersonalProxy; prepare-image-assets.py stages them.
+    flclash_lock=ROOT/'adapters/network-client/rom-jni-lock.json'
+    if flclash_lock.is_file():
+        flclash=json.loads(flclash_lock.read_text())
+        runpy.run_path(str(ROOT/'adapters/network-client/prepare-rom.py'))['validate_inputs'](ROOT,flclash)
+        asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in flclash['jni']]
     audio=json.loads((ROOT/'system/audio-engine/rom-input-lock.json').read_text())
     runpy.run_path(str(ROOT/'system/audio-engine/prepare-rom.py'))['validate_inputs'](ROOT,audio)
     asset_lock['assets'] += audio['assets']
     for item in asset_lock['assets']:
         p=ROOT/item['path']
         if not p.is_file() or digest(p)!=item['sha256']:raise SystemExit('Runtime asset missing/hash mismatch: '+item['path'])
+    codex_prebuilts = (
+        [
+            'adapters/codex-runtime/downloads/codex-aarch64-unknown-linux-musl',
+            'adapters/codex-runtime/downloads/codex-code-mode-host',
+        ]
+        if any(item.get('path') == 'adapters/codex-runtime/downloads/codex.tar.gz' for item in asset_lock.get('assets', ()))
+        else []
+    )
+    for rel in codex_prebuilts:
+        p = ROOT / rel
+        if not p.is_file():
+            raise SystemExit('Missing unpacked Codex prebuilt (run prepare-image-assets.py): ' + rel)
     listed=subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
+    app_kit = (ROOT / 'image/app-kit-files.txt').read_text().splitlines()
+    additional_files = SNAPSHOT_ADDITIONAL_FILES.union('tooling/app-kit/' + name for name in app_kit)
     files=[]
     for name in listed:
         p=pathlib.PurePosixPath(name)
@@ -113,10 +145,23 @@ def snapshot():
         # Proprietary extras are opt-in through their reviewed internal profile.
         # A broad fresh snapshot must not silently turn another build internal.
         if name in GOOGLE_APPS_ADDITIONS:continue
-        if name=='Android.bp' or name in SNAPSHOT_ADDITIONAL_FILES or p.parts[0] in ('system','adapters','core','spec','image'):
+        if name=='Android.bp' or name in additional_files or p.parts[0] in ('system','adapters','core','spec','image'):
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
+    files += runpy.run_path(str(ROOT / 'image/app-kit-native.py'))['stage'](ROOT, ROOT)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
+    files+=codex_prebuilts
+    camera_runtime = ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'
+    if camera_runtime.is_file():
+        files += runpy.run_path(str(camera_runtime))['snapshot_paths'](ROOT)
+    if preinstall_tryon:
+        tryon_helper = ROOT / 'system/tryon/app/prepare-native-deps.py'
+        if not tryon_helper.is_file():
+            raise SystemExit('Missing TryOn dependency helper: system/tryon/app/prepare-native-deps.py')
+        try:
+            files += runpy.run_path(str(tryon_helper))['soong_inputs'](ROOT)
+        except (OSError, ValueError) as error:
+            raise SystemExit('TryOn preinstall inputs are missing or unverified: ' + str(error)) from error
     records=[{'path':name,'sha256':digest(ROOT/name)} for name in sorted(set(files))]
     key=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     dest=OUT/'snapshots'/key
@@ -126,6 +171,7 @@ def snapshot():
             target=dest/record['path'];target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(ROOT/record['path'],target)
         manifest={'digest':key,'files':records}
+        if preinstall_tryon:manifest['tryonPreinstall']=True
         if 'image/branding/manifest.json' in {record['path'] for record in records}:manifest['integrationProfile']='taku-branding-v1'
         elif 'image/updater/manifest.json' in {record['path'] for record in records}:manifest['integrationProfile']='updater-canary'
         (dest/'input-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
@@ -138,6 +184,8 @@ UPDATER_OVERLAYS = (
 UPDATER_ADDITIONS = frozenset(UPDATER_OVERLAYS[3:])
 BRANDING_OVERLAYS = (
     'image/build.sh', 'image/taku.mk', 'image/verify-artifacts.py', 'image/apply-updater-patches.py',
+    'image/branding/updater-v12.patch', 'image/branding/previous-v11-manifest.json',
+    'image/branding/updater-v11.patch', 'image/branding/previous-v10-manifest.json',
     'image/branding/updater-v10.patch', 'image/branding/previous-v9-manifest.json',
     'image/apply-product-branding.py', 'image/product_branding.py', 'image/product-branding.json',
     'image/product-branding.mk', 'image/branding/manifest.json',
@@ -151,6 +199,8 @@ BRANDING_OVERLAYS = (
 )
 BRANDING_ADDITIONS = frozenset(BRANDING_OVERLAYS[4:])
 BRANDING_VERSION_OVERLAYS = (
+    'image/branding/updater-v12.patch', 'image/branding/previous-v11-manifest.json',
+    'image/branding/updater-v11.patch', 'image/branding/previous-v10-manifest.json',
     'image/branding/updater-v10.patch', 'image/branding/previous-v9-manifest.json',
     'image/apply-product-branding.py', 'image/apply-updater-patches.py', 'image/product_branding.py',
     'image/product-branding.json', 'image/product-branding.mk',
@@ -204,6 +254,13 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
         if (name not in records and name not in additions) or p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(ROOT.resolve()):raise SystemExit('Invalid repair overlay: '+name)
         source=content_overrides.get(name,p)
         sources[name]=source;records[name]={'path':name,'sha256':hashlib.sha256(source).hexdigest() if isinstance(source,bytes) else digest(source)}
+    build=sources.get('image/build.sh')
+    build_bytes=build if isinstance(build,bytes) else build.read_bytes() if build else b''
+    if b'TAKU_DEVICE_PACK' in build_bytes:
+        required={'image/build-config.json','image/core/taku-core.mk','image/core/integrate.py',
+                  'image/devices/tokay/build.sh','image/devices/tokay/product.mk'}
+        if not required.issubset(sources):
+            raise SystemExit('Core/device-pack migration requires a complete new snapshot, not a controller-only repair')
     entries=[records[name] for name in sorted(records)]
     key=hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest();dest=OUT/'snapshots'/key
     if not dest.exists():
@@ -240,11 +297,19 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
     return dest,key
 
 
+# image/verify-artifacts.py runs these Core/tokay verifier layers; a repaired
+# verifier carries them, even onto a base snapshot that predates the layering.
+LAYERED_VERIFIER=('image/core/verify-core-artifacts.py','image/core/core-artifacts.json',
+                  'image/devices/tokay/verify-device-artifacts.py')
+
+
 def repair_snapshot(base,overlays):
     """Derive immutable build-controller repairs without importing unrelated WIP."""
-    allowed={'Android.bp','image/build.sh','image/resume-check.py','image/check-incremental.py','image/verify-artifacts.py','image/ninja-fifo-guard.py'}
+    allowed={'Android.bp','image/build.sh','image/resume-check.py','image/check-incremental.py','image/verify-artifacts.py','image/ninja-fifo-guard.py',*LAYERED_VERIFIER}
     if not overlays or any(name not in allowed for name in overlays):raise SystemExit('Only explicit build-controller repair overlays are supported')
-    return _derive_snapshot(base,overlays)
+    if 'image/verify-artifacts.py' in overlays:
+        overlays=[*overlays,*(name for name in LAYERED_VERIFIER if name not in overlays)]
+    return _derive_snapshot(base,overlays,additions=LAYERED_VERIFIER)
 
 
 def integration_snapshot(base,profile):
@@ -453,7 +518,7 @@ def integration_snapshot(base,profile):
         marker=b'$(call inherit-product, vendor/taku/image/product-branding.mk)\n'
         uri=('PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri='+helper['BASE']['URI']+'\n').encode()
         if product.count(uri)!=1 or b'product-branding.mk' in product:raise SystemExit('Unexpected parent product integration')
-        if (ROOT/'image/taku.mk').read_bytes().count(marker)!=1:raise SystemExit('Missing exact working branding integration')
+        if (ROOT/'image/core/taku-core.mk').read_bytes().count(marker)!=1:raise SystemExit('Missing exact working branding integration')
         product=marker+b'\n'+product
         # Inherit the accepted canary's runtime, including its build entrypoint.
         # A newer developer build.sh can require IME/AI inputs absent from E.
@@ -475,9 +540,11 @@ def integration_snapshot(base,profile):
     # inherits D's exact module set; only the reviewed URI is inserted here.
     if len(base)!=64 or any(c not in '0123456789abcdef' for c in base):raise SystemExit('Expected a snapshot SHA-256')
     product=(OUT/'snapshots'/base/'image/taku.mk').read_bytes()
-    uri_line=('PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri='+contract['uri']+'\n').encode()
-    current_product=(ROOT/'image/taku.mk').read_bytes()
-    if current_product.count(uri_line)!=1:raise SystemExit('Working product does not contain the exact Updater URI')
+    uri_property=('lineage.updater.uri='+contract['uri']+'\n').encode()
+    uri_line=b'PRODUCT_SYSTEM_EXT_PROPERTIES += '+uri_property
+    current_product=(ROOT/'image/devices/tokay/product.mk').read_bytes()
+    if current_product.count(b'_taku_device_system_ext_properties := '+uri_property)!=1:
+        raise SystemExit('Working product does not contain the exact Updater URI')
     if b'lineage.updater.uri' in product:
         if product.count(uri_line)!=1:raise SystemExit('Parent product already has a different Updater URI')
     else:
@@ -522,7 +589,7 @@ def verify_signatures(inputs):
                        ['otaPackageSignatureVerified','payloadSignatureVerified','avbSignatureVerified'])):
         raise SystemExit('Signature verification does not prove this candidate')
     return evidence,frozen
-def validate_carrier_candidate(snap):
+def validate_carrier_candidate(snap, preinstall_tryon=False):
     """Accept a rebound derivative or an exact clean full-workspace snapshot."""
     import runpy
     manifest=json.loads((snap/'input-manifest.json').read_text())
@@ -547,7 +614,7 @@ def validate_carrier_candidate(snap):
         commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT).strip()
         if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT):
             raise SystemExit('Fresh carrier snapshot requires a clean Git checkout')
-        fresh,key=snapshot()
+        fresh,key=snapshot(preinstall_tryon=True) if preinstall_tryon else snapshot()
         if (key!=manifest['digest'] or fresh.resolve()!=snap.resolve()
                 or subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)
                 or subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT).strip()!=commit):
@@ -555,25 +622,258 @@ def validate_carrier_candidate(snap):
     return runpy.run_path(str(snap/'image/carrier_defaults.py'))['declaration']()
 
 
-def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None):
+def _verified_builder_scripts(snap, manifest=None):
+    manifest = manifest if manifest is not None else json.loads((snap / 'input-manifest.json').read_text())
+    receipts = manifest['files']
+    if manifest.get('digest') != hashlib.sha256(json.dumps(receipts, sort_keys=True).encode()).hexdigest():
+        raise ValueError('snapshot digest differs')
+    by_path = {item['path']: item['sha256'] for item in receipts}
+
+    def read_verified(rel):
+        if rel not in by_path:
+            raise ValueError('snapshot manifest missing ' + rel)
+        p = snap / rel
+        if p.is_symlink() or not p.is_file():
+            raise ValueError('snapshot builder file missing: ' + rel)
+        if digest(p) != by_path[rel]:
+            raise ValueError('snapshot builder file differs: ' + rel)
+        return p.read_text(errors='replace')
+
+    entry = read_verified('image/build.sh')
+    scripts = [entry]
+    if 'TAKU_DEVICE_PACK' in entry:
+        pack = json.loads(read_verified('image/build-config.json')).get('devicePack', '')
+        if not isinstance(pack, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', pack):
+            raise ValueError('invalid snapshot device pack: ' + repr(pack))
+        scripts.append(read_verified(f'image/devices/{pack}/build.sh'))
+    return scripts
+
+
+def _allows_legacy_camera_receipt(snap, previous_run_input, reuse_frozen_snapshot):
+    if not reuse_frozen_snapshot or previous_run_input is None:
+        return False
+    if 'releaseHardened' in previous_run_input:
+        return False
+    try:
+        scripts = _verified_builder_scripts(snap)
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+    return not any('release_variant.py resolve' in text for text in scripts)
+
+
+def has_camera_runtime(snapshot):
+    runtime = snapshot / CAMERA_RUNTIME
+    return runtime.exists() or runtime.is_symlink()
+
+
+def pixel_build_variant(snapshot, recorded=None):
+    fallback = 'user' if recorded is None else recorded.get('buildVariant', 'userdebug')
+    variant = os.environ.get('TAKU_BUILD_VARIANT') or fallback
+    if variant not in ('user', 'userdebug'):
+        raise SystemExit(f'Unsupported TAKU_BUILD_VARIANT: {variant}')
+    if recorded is not None and variant != fallback:
+        raise SystemExit(f'Resume/verify needs the recorded Pixel camera build variant {fallback}')
+    if variant != 'userdebug' and has_camera_runtime(snapshot):
+        raise SystemExit('The Pixel camera runtime requires TAKU_BUILD_VARIANT=userdebug')
+    return variant
+
+
+def pixel_ime_signer(recorded=None):
+    recorded_val = recorded.get('imeSignerSha256') if recorded is not None else None
+    env_val = os.environ.get('TAKU_IME_SIGNER_SHA256', '').strip() or None
+    if recorded is not None:
+        if env_val is not None and env_val != recorded_val:
+            raise SystemExit('Resume/verify needs the recorded IME signer SHA-256')
+        selected = recorded_val
+    else:
+        selected = env_val
+    if selected is None:
+        return None
+    try:
+        return runpy.run_path(str(ROOT/'image/ime_signer.py'))['validate_release_cert_sha256'](selected)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+
+def check_camera_variant(snapshot, build_variant, release_hardened, legacy_recorded=False):
+    if not has_camera_runtime(snapshot):
+        return
+    if build_variant != 'userdebug':
+        raise SystemExit('The Pixel camera runtime requires TAKU_BUILD_VARIANT=userdebug')
+    if release_hardened is not False and not (legacy_recorded and release_hardened is None):
+        raise SystemExit('The Pixel camera runtime requires TAKU_RELEASE_HARDENED=false (dev variant)')
+
+
+def check_tryon_preinstall(previous_run_input, inherit, build_variant):
+    raw = os.environ.get('TAKU_PREINSTALL_TRYON')
+    if raw not in (None, '', 'true', 'false'):
+        raise SystemExit('Unsupported TAKU_PREINSTALL_TRYON: ' + raw)
+    requested = None if not raw else (raw == 'true')
+    if inherit:
+        recorded = bool((previous_run_input or {}).get('tryonPreinstall'))
+        if requested is not None and requested != recorded:
+            raise SystemExit(f'TAKU_PREINSTALL_TRYON={raw} differs from the recorded candidate ({str(recorded).lower()})')
+        enabled = recorded
+    else:
+        enabled = bool(requested)
+    if enabled and build_variant != 'userdebug':
+        raise SystemExit('TAKU_PREINSTALL_TRYON=true requires TAKU_BUILD_VARIANT=userdebug')
+    return enabled
+
+
+def verify_tryon_snapshot(snap):
+    tryon_helper = snap / 'system/tryon/app/prepare-native-deps.py'
+    if not tryon_helper.is_file():
+        raise SystemExit('TryOn preinstall snapshot is missing system/tryon/app/prepare-native-deps.py')
+    try:
+        runpy.run_path(str(tryon_helper))['soong_inputs'](snap)
+    except (OSError, ValueError) as error:
+        raise SystemExit('TryOn preinstall snapshot is missing sealed dependencies: ' + str(error)) from error
+
+
+def recorded_camera_snapshot(inputs):
+    path = inputs.get('snapshotPath')
+    snap = pathlib.Path(path) if isinstance(path, str) and path else None
+    if not inputs.get('pixelCameraRuntime') and (snap is None or not has_camera_runtime(snap)):
+        return None
+    key = inputs.get('snapshotDigest')
+    try:
+        if snap is None:
+            raise ValueError('snapshot path is missing')
+        manifest = json.loads((snap / 'input-manifest.json').read_text())
+        receipts = manifest['files']
+        if key != manifest['digest'] or key != hashlib.sha256(json.dumps(receipts, sort_keys=True).encode()).hexdigest():
+            raise ValueError('snapshot digest differs')
+        runtime = snap / CAMERA_RUNTIME
+        if not runtime.is_dir() or runtime.is_symlink():
+            raise ValueError('staged runtime is missing')
+        if (not isinstance(inputs.get('sourceCommit'), str)
+                or not isinstance(inputs.get('sourceTreeDirty'), bool)):
+            raise ValueError('source provenance is missing')
+        files = {item['path']: item['sha256'] for item in receipts
+                 if item['path'].startswith(CAMERA_RUNTIME.as_posix() + '/')}
+        if (CAMERA_RUNTIME / 'runtime-manifest.json').as_posix() not in files:
+            raise ValueError('runtime manifest is missing')
+        for relative, expected in files.items():
+            source = snap / relative
+            if source.parent != runtime or source.is_symlink() or digest(source) != expected:
+                raise ValueError('staged runtime file differs: ' + relative)
+        _verified_builder_scripts(snap, manifest=manifest)
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        raise SystemExit('Cannot resume/verify without the recorded immutable Pixel camera snapshot: ' + str(error)) from error
+    return snap, key
+
+
+def check_build_variant(previous_run_input,inherit):
+    """Validate TAKU_BUILD_VARIANT (default user; inherited candidates keep their recorded variant)."""
+    requested=os.environ.get('TAKU_BUILD_VARIANT')
+    if requested and requested not in ('user','userdebug'):
+        raise SystemExit('Unsupported TAKU_BUILD_VARIANT: '+requested)
+    if inherit:
+        recorded=(previous_run_input or {}).get('buildVariant','userdebug')
+        if requested and requested!=recorded:
+            raise SystemExit(f'TAKU_BUILD_VARIANT={requested} differs from the recorded candidate ({recorded})')
+        return recorded
+    return requested or 'user'
+
+
+def check_release_variant(previous_run_input,inherit,build_variant=None):
+    """Validate TAKU_RELEASE_HARDENED before any container, evidence or output changes."""
+    if build_variant is None:
+        build_variant=check_build_variant(previous_run_input,inherit)
+    try:
+        return release_variant.controller_value(os.environ.get(release_variant.ENV),previous_run_input,inherit,build_variant=build_variant)
+    except ValueError as error:raise SystemExit(str(error))
+
+
+def inherited_machine(cpus,memory,swap):
+    """The machine profile an inherited container was created with, found from its limits:
+    the current profile when its limits match, otherwise the only profile whose limits do."""
+    gib=1024**3
+    def matches(config):
+        return (config['cpuQuota']==cpus and config['memoryGiB']*gib==memory
+                and config['memoryAndSwapGiB']*gib==swap)
+    if matches(CONFIG):return CONFIG['machineProfile'],CONFIG
+    found=[load_machine(path.stem) for path in sorted(MACHINES.glob('*.json'))]
+    found=[(name,config) for name,config in found if matches(config)]
+    return found[0] if len(found)==1 else (CONFIG['machineProfile'],CONFIG)
+
+
+def container_resources(inherited=None):
+    """Container limits plus the machine settings recorded for build.sh, kept consistent.
+
+    An explicit TAKU_BUILD_MACHINE means the caller chose a profile for this run, so its
+    limits replace the inherited container's. Otherwise retries keep the previous
+    container's limits and the Ninja/Go settings of the profile those limits belong to;
+    when no single profile matches them, the current profile's settings must fit inside.
+    """
+    explicit=bool(os.environ.get('TAKU_BUILD_MACHINE'))
+    limits={} if explicit or not inherited else inherited
+    gib=1024**3
+    cpus=(limits.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
+    memory=limits.get('Memory') or CONFIG['memoryGiB']*gib
+    swap=limits.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*gib
+    profile,machine=inherited_machine(cpus,memory,swap) if limits else (CONFIG['machineProfile'],CONFIG)
+    problems=[]
+    if machine['ninjaJobs']>cpus:problems.append(f"ninjaJobs {machine['ninjaJobs']} > {cpus:g} CPUs")
+    if machine['soongGoMaxProcs']>cpus:problems.append(f"soongGoMaxProcs {machine['soongGoMaxProcs']} > {cpus:g} CPUs")
+    if machine['soongGoMemoryLimitGiB']*gib>=memory:
+        problems.append(f"soongGoMemoryLimitGiB {machine['soongGoMemoryLimitGiB']} >= {memory/gib:g} GiB memory")
+    if swap!=-1 and swap<memory:problems.append('memory plus swap is below memory')
+    if problems:
+        raise SystemExit('Machine profile '+profile+' does not fit the '
+                         +('inherited container limits' if limits else 'profile limits')+': '+'; '.join(problems)
+                         +'. Set TAKU_BUILD_MACHINE to the profile this run should use.')
+    settings={'machineProfile':profile,'ninjaJobs':machine['ninjaJobs'],
+              'r8SerialGc':machine['r8SerialGc'],'soongGoMemoryLimitGiB':machine['soongGoMemoryLimitGiB'],
+              'soongGoMaxProcs':machine['soongGoMaxProcs']}
+    return cpus,memory,swap,settings
+
+
+def start(resume=False,verify=False,incremental=False,snapshot_input=None,resources=None,kernel_cache_dir=None,retry_candidate=False):
+    prepare_started=time.monotonic()
+    # Hardened user (default) or userdebug (dev / release-preview); resume, verify and retry keep the recorded candidate's variant.
+    # Resume continues the same candidate; only a new build/retry gets a new ID.
+    # Verification likewise retains the identity of the existing bytes.
+    inherit_variant=resume or verify or retry_candidate
+    previous_run_input=json.loads((OUT/'run-input.json').read_text()) if inherit_variant else None
+    camera_snapshot=None
+    if verify or resume:
+        build_number=previous_run_input.get('buildNumber')
+        if not isinstance(build_number,str) or not build_number.isdigit():
+            raise SystemExit('Cannot resume/verify a candidate without its recorded build number')
+        camera_snapshot=recorded_camera_snapshot(previous_run_input)
+        if camera_snapshot:
+            if snapshot_input and snapshot_input!=camera_snapshot:
+                raise SystemExit('Resume/verify must keep the recorded immutable Pixel camera snapshot')
+            snapshot_input=camera_snapshot
+    else:
+        build_number=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')
+    if camera_snapshot:
+        build_variant=pixel_build_variant(snapshot_input[0],previous_run_input)
+    else:
+        build_variant=check_build_variant(previous_run_input,inherit_variant)
+    release_hardened=check_release_variant(previous_run_input,inherit_variant,build_variant=build_variant)
+    reuse_frozen=bool(snapshot_input) and inherit_variant
+    precheck_target=snapshot_input[0] if snapshot_input else ROOT
+    legacy_recorded=_allows_legacy_camera_receipt(precheck_target,previous_run_input,reuse_frozen)
+    check_camera_variant(precheck_target,build_variant,release_hardened,legacy_recorded=legacy_recorded)
+    tryon_preinstall=check_tryon_preinstall(previous_run_input,inherit_variant,build_variant)
+    cpus,memory,swap,machine=container_resources(resources)
+    ime_signer=pixel_ime_signer(previous_run_input)
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
         raise SystemExit('Builder already exists. Inspect status/logs; do not overwrite its inputs.')
     if not resume and not verify and any((OUT/name).exists() or (OUT/name).is_symlink() for name in PER_RUN_OUTPUTS):
         raise SystemExit('Previous per-run outputs must be sealed and retired before starting a new candidate')
-    # Resume continues the same candidate; only a new build/retry gets a new ID.
-    # Verification likewise retains the identity of the existing bytes.
-    if verify or resume:
-        build_number=json.loads((OUT/'run-input.json').read_text()).get('buildNumber')
-        if not isinstance(build_number,str) or not build_number.isdigit():
-            raise SystemExit('Cannot resume/verify a candidate without its recorded build number')
-    else:
-        build_number=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')
     run('docker','image','inspect',IMAGE,stdout=subprocess.DEVNULL)
     run('docker','volume','inspect',REFERENCE,stdout=subprocess.DEVNULL)
     run('docker','volume','inspect',PREVIOUS,stdout=subprocess.DEVNULL)
-    snap,key=snapshot_input if snapshot_input else snapshot();OUT.mkdir(exist_ok=True)
-    carrier=validate_carrier_candidate(snap)
-    import runpy
+    snap,key=snapshot_input if snapshot_input else (snapshot(preinstall_tryon=True) if tryon_preinstall else snapshot());OUT.mkdir(exist_ok=True)
+    check_camera_variant(snap,build_variant,release_hardened,
+                         legacy_recorded=_allows_legacy_camera_receipt(snap,previous_run_input,reuse_frozen))
+    if tryon_preinstall:
+        verify_tryon_snapshot(snap)
+    carrier=validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
     google=None
     if (snap/'image/google-services.lock.json').is_file():
         google=runpy.run_path(str(ROOT/'image/google_services.py'))['build_mount'](snap,ROOT)
@@ -582,16 +882,18 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if (snap/'image/google-apps.lock.json').is_file():
         apps=runpy.run_path(str(snap/'image/google_apps.py'))['build_mount'](snap,ROOT)
     apps_mount=[] if apps is None else ['--mount',f"type=bind,source={apps['path']},target=/src/vendor/taku-google-apps,readonly"]
-    resources=resources or {}
-    cpus=(resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9
-    memory=resources.get('Memory') or CONFIG['memoryGiB']*1024**3
-    swap=resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3
     run('docker','volume','create',VOLUME,stdout=subprocess.DEVNULL)
-    commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     manifest=json.loads((snap/'input-manifest.json').read_text())
     runtime=manifest.get('runtimeIntegration')
     if runtime and runtime.get('readyForBuild') is not True:raise SystemExit('Runtime preparation is not approved build input')
-    inputs={'snapshotDigest':key,'snapshotPath':str(snap),'sourceCommit':commit,'sourceTreeDirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT)),'container':NAME,'volume':VOLUME,'referenceVolume':REFERENCE,'builderImage':IMAGE,'resumeCompile':resume,'verifyOnly':verify,'incrementalIntegration':incremental,'ninjaJobs':None if verify else CONFIG['ninjaJobs'],'cpuQuota':cpus,'memoryGiB':memory/1024**3,'memoryAndSwapGiB':swap/1024**3,'platform':SOURCE_LOCK['platform'],'r8SerialGc':CONFIG['r8SerialGc'],'buildNumber':build_number}
+    if camera_snapshot:
+        commit, dirty = previous_run_input['sourceCommit'], previous_run_input['sourceTreeDirty']
+    else:
+        commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+        dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT))
+    inputs={'snapshotDigest':key,'snapshotPath':str(snap),'sourceCommit':commit,'sourceTreeDirty':dirty,'container':NAME,'volume':VOLUME,'referenceVolume':REFERENCE,'builderImage':IMAGE,'resumeCompile':resume,'verifyOnly':verify,'incrementalIntegration':incremental,**machine,'ninjaJobs':None if verify else machine['ninjaJobs'],'cpuQuota':cpus,'memoryGiB':memory/1024**3,'memoryAndSwapGiB':swap/1024**3,'platform':SOURCE_LOCK['platform'],'buildNumber':build_number}
+    if has_camera_runtime(snap):
+        inputs['pixelCameraRuntime'] = True
     if any(item['path']=='system/agent-app/out/TakuAgent.apk' for item in manifest['files']):
         ui_gate=runpy.run_path(str(ROOT/'image/agent_ui.py'))
         inputs['agentUi']=ui_gate['input_identity'](ui_gate['validate_inputs'](snap))
@@ -605,16 +907,44 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     if apps:
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
+    inputs['buildVariant']=build_variant
+    if ime_signer is not None:inputs['imeSignerSha256']=ime_signer
     inputs['previousSourceVolume']=PREVIOUS
+    variant_env=[]
+    if release_hardened is not None:
+        inputs['releaseHardened']=release_hardened
+        variant_env=['--env',release_variant.ENV+'='+('true' if release_hardened else 'false')]
+    if tryon_preinstall:
+        inputs['tryonPreinstall']=True
+        variant_env+=['--env','TAKU_PREINSTALL_TRYON=true']
+    cache_mount=[]
+    launch_image=IMAGE
+    if not (resume or verify or incremental):
+        cache_path=kernel_cache_dir or os.environ.get('TAKU_KERNEL_CACHE_DIR')
+        if cache_path:
+            if not (snap/'image/kernel_cache.py').is_file():
+                raise SystemExit('Kernel caching requires a cache-aware build snapshot')
+            cache_path=pathlib.Path(cache_path).expanduser().resolve()
+            if ',' in str(cache_path):
+                raise SystemExit('Kernel cache directory cannot contain a comma')
+            cache_path.mkdir(parents=True,exist_ok=True)
+            image_id=subprocess.check_output(
+                ['docker','image','inspect','--format={{.Id}}',IMAGE],text=True).strip()
+            launch_image=image_id
+            cache_mount=['--mount',f'type=bind,source={cache_path},target=/kernel-cache',
+                         '--env','TAKU_KERNEL_CACHE_DIR=/kernel-cache',
+                         '--env',f'TAKU_KERNEL_BUILDER_IMAGE_ID={image_id}']
     (OUT/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
     (OUT/'status.json').write_text(json.dumps({'phase':'initialize','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':False,'physicalDeviceVerified':False},indent=2)+'\n')
+    host_timing=['--env',f'TAKU_HOST_PREPARE_SECONDS={time.monotonic()-prepare_started}','--env',f'TAKU_BUILD_VARIANT={build_variant}']
+    if ime_signer is not None:host_timing+=['--env',f'TAKU_IME_SIGNER_SHA256={ime_signer}']
     run('docker','run','-d','--name',NAME,'--platform','linux/amd64','--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap),
         '--mount',f'type=volume,source={VOLUME},target=/src',
         '--mount',f'type=volume,source={REFERENCE},target=/reference,readonly',
         '--mount',f'type=volume,source={PREVIOUS},target=/previous,readonly',
         '--mount',f'type=bind,source={snap},target=/taku,readonly',
         '--mount',f'type=bind,source={OUT},target=/results',
-        *google_mount,*apps_mount,IMAGE,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
+        *google_mount,*apps_mount,*cache_mount,*host_timing,*variant_env,launch_image,'bash','-c',('bash /taku/image/build.sh'+(' --incremental' if incremental else ' --verify-only' if verify else ' --resume' if resume else '')+' > /results/build.log 2>&1'))
     with (OUT/'publication.log').open('a') as publication:
         publisher=subprocess.Popen([sys.executable,str(ROOT/'scripts/publish-image-status.py'),'--watch'],stdout=publication,stderr=publication,start_new_session=True)
     ensure_report_server()
@@ -639,7 +969,13 @@ def _export():
     receipt_data=json.loads((OUT/'baseline-receipt.json').read_text())
     if receipt_data['runInputSha256']!=digest(OUT/'run-input.json'):
         raise SystemExit('Build inputs changed after baseline verification')
-    crypto,validator=verify_signatures(inputs)
+    timing=runpy.run_path(str(ROOT/'image/build_timing.py'))['add_host_stage']
+    export_started=time.monotonic()
+    try:
+        crypto,validator=verify_signatures(inputs)
+    finally:
+        timing(OUT,'verify_signatures',time.monotonic()-export_started)
+    export_started=time.monotonic()
     status['artifactSignaturesVerified']=True
     status['signatureVerification']={'path':str(crypto/'signature-verification.json'),
                                     'sha256':digest(crypto/'signature-verification.json')}
@@ -715,6 +1051,7 @@ def _export():
         copy_verified(target,digest(source),lambda partial:shutil.copy2(source,partial),'signature evidence')
     if digest(OUT/'run-input.json')!=receipt_data['runInputSha256']:
         raise SystemExit('Build candidate changed during export')
+    timing(OUT,'export',time.monotonic()-export_started)
     status['artifactsExported']=True
     status['exportDirectory']=str(dest)
     temporary=OUT/'status.tmp';temporary.write_text(json.dumps(status,indent=2)+'\n');temporary.replace(OUT/'status.json')
@@ -724,6 +1061,10 @@ def updater_preview(base,profile):
     """Build only the reviewed system Updater, preserving current ROM evidence."""
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     current=json.loads((OUT/'run-input.json').read_text())
+    build_variant=check_build_variant(current,True)
+    release_hardened=check_release_variant(current,True,build_variant=build_variant)
+    tryon_preinstall=check_tryon_preinstall(current,True,build_variant)
+    cpus,memory,swap,machine=container_resources(info['HostConfig'])
     status=json.loads((OUT/'status.json').read_text())
     if (info['State']['Running'] or info['State']['ExitCode']!=0 or not status.get('romBuilt')
             or not status.get('artifactSignaturesVerified') or not status.get('artifactsExported')
@@ -736,7 +1077,11 @@ def updater_preview(base,profile):
     if accepted['runInputSha256']!=hashlib.sha256(frozen_inputs).hexdigest():
         raise SystemExit('Updater preview parent differs from immutable export')
     snap,key=integration_snapshot(base,profile)
-    validate_carrier_candidate(snap)
+    check_camera_variant(snap,build_variant,release_hardened,
+                         legacy_recorded=_allows_legacy_camera_receipt(snap,current,True))
+    if tryon_preinstall:
+        verify_tryon_snapshot(snap)
+    validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     results=OUT/'updater-previews'/(stamp+'-'+key[:16]);results.mkdir(parents=True)
     preview_name=NAME+'-updater-'+stamp
@@ -744,22 +1089,30 @@ def updater_preview(base,profile):
         shutil.copy2(OUT/name,results/name)
     snapshot_manifest=json.loads((snap/'input-manifest.json').read_text())
     inputs={**current,'snapshotDigest':key,'snapshotPath':str(snap),'integrationProfile':profile,
+            'buildVariant':build_variant,
             'snapshotParentDigest':snapshot_manifest['parentSnapshotDigest'],
             'snapshotOverlayPaths':snapshot_manifest['overlayPaths'],
             'moduleOnly':'Updater','container':preview_name,'parentSnapshotDigest':base}
+    if has_camera_runtime(snap):inputs['pixelCameraRuntime']=True
+    else:inputs.pop('pixelCameraRuntime',None)
+    if tryon_preinstall:inputs['tryonPreinstall']=True
+    else:inputs.pop('tryonPreinstall',None)
+    inputs.update(machine,cpuQuota=cpus,memoryGiB=memory/1024**3,memoryAndSwapGiB=swap/1024**3)
     (results/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
-    resources=info['HostConfig']
+    env_args=['--env',f'TAKU_BUILD_VARIANT={build_variant}']
+    if release_hardened is not None:
+        env_args+=['--env',release_variant.ENV+'='+('true' if release_hardened else 'false')]
+    if tryon_preinstall:
+        env_args+=['--env','TAKU_PREINSTALL_TRYON=true']
     command=['docker','run','--name',preview_name,'--platform','linux/amd64',
-             '--cpus='+str((resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9),
-             '--memory='+str(resources.get('Memory') or CONFIG['memoryGiB']*1024**3),
-             '--memory-swap='+str(resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3)]
+             '--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap)]
     for mount in [f'type=volume,source={VOLUME},target=/src',
                   f'type=volume,source={REFERENCE},target=/reference,readonly',
                   f'type=volume,source={PREVIOUS},target=/previous,readonly',
                   f'type=bind,source={snap},target=/taku,readonly',
                   f'type=bind,source={results},target=/results']:
         command+=['--mount',mount]
-    command += [IMAGE,'bash','/taku/image/build.sh','--updater-only']
+    command += [*env_args,IMAGE,'bash','/taku/image/build.sh','--updater-only']
     with (results/'build.log').open('xb') as log:
         completed=subprocess.run(command,stdout=log,stderr=subprocess.STDOUT)
     if completed.returncode!=0:
@@ -788,6 +1141,10 @@ def google_apps_preview(candidate,telephony=False):
     """
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     current=json.loads((OUT/'run-input.json').read_text())
+    build_variant=check_build_variant(current,True)
+    release_hardened=check_release_variant(current,True,build_variant=build_variant)
+    tryon_preinstall=check_tryon_preinstall(current,True,build_variant)
+    cpus,memory,swap,machine=container_resources(info['HostConfig'])
     status=json.loads((OUT/'status.json').read_text())
     if info['State']['Running'] or info['State']['ExitCode']!=0 or not all(status.get(k) for k in
             ('romBuilt','artifactSignaturesVerified','artifactsExported')):
@@ -800,7 +1157,11 @@ def google_apps_preview(candidate,telephony=False):
     if accepted['runInputSha256']!=hashlib.sha256(frozen_inputs).hexdigest():
         raise SystemExit('Internal app preview parent differs from immutable export')
     snap=OUT/'snapshots'/candidate;manifest=json.loads((snap/'input-manifest.json').read_text())
-    carrier=validate_carrier_candidate(snap)
+    check_camera_variant(snap,build_variant,release_hardened,
+                         legacy_recorded=_allows_legacy_camera_receipt(snap,current,True))
+    if tryon_preinstall:
+        verify_tryon_snapshot(snap)
+    carrier=validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
     if telephony and carrier is None:raise SystemExit('Telephony preview requires declared carrier inputs')
     if manifest.get('digest')!=candidate or hashlib.sha256(json.dumps(manifest['files'],sort_keys=True).encode()).hexdigest()!=candidate:
         raise SystemExit('Prepared internal app snapshot differs')
@@ -824,6 +1185,7 @@ def google_apps_preview(candidate,telephony=False):
     for name in ('resolved-manifest.xml','resolved-kernel-manifest.xml','kernel-artifacts.json','build-workarounds.json'):
         shutil.copy2(OUT/name,results/name)
     inputs={**current,'snapshotDigest':candidate,'snapshotPath':str(snap),
+            'buildVariant':build_variant,
             'runtimeIntegration':manifest['runtimeIntegration'],'integrationProfile':'taku-branding-v1',
             'snapshotParentDigest':manifest['parentSnapshotDigest'],'snapshotOverlayPaths':manifest['overlayPaths'],
             'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
@@ -832,12 +1194,19 @@ def google_apps_preview(candidate,telephony=False):
             'moduleOnly':'TeleService+Updater' if telephony else 'InternalGoogleApps','container':preview_name,
             'parentSnapshotDigest':current['snapshotDigest']}
     if carrier:inputs['carrierDefaults']=carrier
+    if has_camera_runtime(snap):inputs['pixelCameraRuntime']=True
+    else:inputs.pop('pixelCameraRuntime',None)
+    if tryon_preinstall:inputs['tryonPreinstall']=True
+    else:inputs.pop('tryonPreinstall',None)
+    inputs.update(machine,cpuQuota=cpus,memoryGiB=memory/1024**3,memoryAndSwapGiB=swap/1024**3)
     (results/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
-    resources=info['HostConfig']
+    env_args=['--env',f'TAKU_BUILD_VARIANT={build_variant}']
+    if release_hardened is not None:
+        env_args+=['--env',release_variant.ENV+'='+('true' if release_hardened else 'false')]
+    if tryon_preinstall:
+        env_args+=['--env','TAKU_PREINSTALL_TRYON=true']
     command=['docker','run','--name',preview_name,'--platform','linux/amd64',
-        '--cpus='+str((resources.get('NanoCpus') or CONFIG['cpuQuota']*1_000_000_000)/1e9),
-        '--memory='+str(resources.get('Memory') or CONFIG['memoryGiB']*1024**3),
-        '--memory-swap='+str(resources.get('MemorySwap') or CONFIG['memoryAndSwapGiB']*1024**3)]
+        '--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap)]
     for mount in [f'type=volume,source={VOLUME},target=/src',
                   f'type=volume,source={REFERENCE},target=/reference,readonly',
                   f'type=volume,source={PREVIOUS},target=/previous,readonly',
@@ -846,7 +1215,7 @@ def google_apps_preview(candidate,telephony=False):
                   f"type=bind,source={google['path']},target=/src/vendor/gapps,readonly",
                   f"type=bind,source={apps['path']},target=/src/vendor/taku-google-apps,readonly"]:
         command+=['--mount',mount]
-    command += [IMAGE,'bash','/taku/image/build.sh','--telephony-only' if telephony else '--google-apps-only']
+    command += [*env_args,IMAGE,'bash','/taku/image/build.sh','--telephony-only' if telephony else '--google-apps-only']
     with (results/'build.log').open('xb') as log:
         completed=subprocess.run(command,stdout=log,stderr=subprocess.STDOUT)
     if completed.returncode!=0:
@@ -877,17 +1246,27 @@ def google_apps_preview(candidate,telephony=False):
 
 
 def rebuild(base=None,overlays=(),integration=None,snapshot_input=None):
+    build_variant=check_build_variant(None,False)
+    release_hardened=check_release_variant(None,False,build_variant=build_variant)  # a new candidate; reject an invalid switch before export/archive/rename
+    tryon_preinstall=check_tryon_preinstall(None,False,build_variant)
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     status=json.loads((OUT/'status.json').read_text())
     if info['State']['Running']:
         raise SystemExit('Builder is still running; never replace its immutable inputs')
-    # Preserve and verify the previous delivery before reusing its source/output volume.
+    # Validate inherited resource limits and candidate inputs before export, archive or rename.
+    container_resources(info['HostConfig'])
     completed=info['State']['ExitCode']==0 and status.get('romBuilt')
-    if completed:export()
-    elif not all((OUT/name).is_file() for name in ['kernel-artifacts.json','resolved-manifest.xml','resolved-kernel-manifest.xml']):
+    if not completed and not all((OUT/name).is_file() for name in ['kernel-artifacts.json','resolved-manifest.xml','resolved-kernel-manifest.xml']):
         raise SystemExit('No source/kernel checkpoint available for incremental integration')
-    candidate=snapshot_input or (integration_snapshot(base,integration) if integration else repair_snapshot(base,overlays) if base else snapshot())
-    validate_carrier_candidate(candidate[0])
+    precheck_source=snapshot_input[0] if snapshot_input else (OUT/'snapshots'/base if base else ROOT)
+    check_camera_variant(precheck_source,build_variant,release_hardened)
+    candidate=snapshot_input or (integration_snapshot(base,integration) if integration else repair_snapshot(base,overlays) if base else (snapshot(preinstall_tryon=True) if tryon_preinstall else snapshot()))
+    check_camera_variant(candidate[0],build_variant,release_hardened)
+    if tryon_preinstall:
+        verify_tryon_snapshot(candidate[0])
+    validate_carrier_candidate(candidate[0],preinstall_tryon=tryon_preinstall)
+    # Preserve and verify the previous delivery before reusing its source/output volume.
+    if completed:export()
     label='completed-' if completed else 'failed-'
     archive_run_evidence(info,OUT/'attempts'/(label+info['Id'][:12]),new_candidate=True)
     run('docker','rename',NAME,NAME+'-'+label+info['Id'][:12])
@@ -896,20 +1275,39 @@ def retry(resume=False,verify=False):
     info=json.loads(subprocess.check_output(['docker','inspect',NAME]))[0]
     if info['State']['Running']:raise SystemExit('Builder is still running; inspect it rather than interrupting it.')
     if info['State']['ExitCode']==0:raise SystemExit('Successful builder retained; export/inspect its artifacts first.')
-    candidate=None
     inputs=json.loads((OUT/'run-input.json').read_text())
+    camera_snapshot=recorded_camera_snapshot(inputs) if resume or verify else None
+    candidate=camera_snapshot
+    if camera_snapshot:
+        build_variant=pixel_build_variant(camera_snapshot[0],inputs)
+    else:
+        build_variant=check_build_variant(inputs,True)
+    release_hardened=check_release_variant(inputs,True,build_variant=build_variant)  # before archive_run_evidence and docker rename
+    tryon_preinstall=check_tryon_preinstall(inputs,True,build_variant)
+    container_resources(info['HostConfig'])
     if inputs.get('carrierDefaults'):
         snap=pathlib.Path(inputs['snapshotPath'])
         manifest=json.loads((snap/'input-manifest.json').read_text())
         if manifest.get('digest')!=inputs['snapshotDigest']:
             raise SystemExit('Carrier retry must keep the recorded immutable snapshot')
-        if validate_carrier_candidate(snap)!=inputs['carrierDefaults']:
+        try:
+            carrier = validate_carrier_candidate(snap,preinstall_tryon=tryon_preinstall)
+        except SystemExit as error:
+            if not camera_snapshot:
+                raise
+            raise SystemExit(f'{error}. Restore the recorded clean checkout and staged Pixel camera runtime.') from error
+        if carrier!=inputs['carrierDefaults']:
             raise SystemExit('Carrier retry declaration differs')
         candidate=(snap,inputs['snapshotDigest'])
+    target=candidate[0] if candidate else ROOT
+    legacy_recorded=_allows_legacy_camera_receipt(target,inputs,reuse_frozen_snapshot=bool(candidate))
+    check_camera_variant(target,build_variant,release_hardened,legacy_recorded=legacy_recorded)
+    if tryon_preinstall:
+        verify_tryon_snapshot(target)
     # Preserve the failed container and immutable input snapshot for diagnosis.
     archive_run_evidence(info,OUT/'attempts'/info['Id'][:12],new_candidate=not (resume or verify))
     run('docker','rename',NAME,NAME+'-failed-'+info['Id'][:12])
-    start(resume=resume,verify=verify,resources=info['HostConfig'],snapshot_input=candidate)
+    start(resume=resume,verify=verify,resources=info['HostConfig'],snapshot_input=candidate,retry_candidate=True)
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('action',choices=['start','derive','prepare-runtime','derive-runtime','rebuild-runtime','derive-runtime-repair','rebuild-runtime-repair','updater-preview','google-apps-preview','telephony-preview','rebuild','retry','resume','verify','status','logs','export'])
     parser.add_argument('--from-snapshot',help='Derive a repair from an existing immutable snapshot, excluding current WIP')
@@ -922,7 +1320,10 @@ def main():
     parser.add_argument('--runtime-contract',type=pathlib.Path,help='Explicit reviewed binding for a new runtime handoff')
     parser.add_argument('--runtime-contract-sha256',help='Independently reviewed exact runtime contract hash')
     parser.add_argument('--minimum-runtime-versions',type=json.loads,help='Reviewed JSON version floors for explicit source repair only')
+    parser.add_argument('--kernel-cache-dir',type=pathlib.Path,help='Opt-in persistent host kernel prebuilt cache for start')
     args=parser.parse_args()
+    if args.kernel_cache_dir is not None and args.action!='start':
+        parser.error('--kernel-cache-dir requires start')
     runtime=(args.runtime_handoff,args.runtime_manifest_sha256,args.runtime_packet,args.runtime_packet_sha256)
     repair_actions=('derive-runtime-repair','rebuild-runtime-repair')
     runtime_actions=('prepare-runtime','derive-runtime','rebuild-runtime',*repair_actions)
@@ -944,7 +1345,7 @@ def main():
     else:dispatch(args)
 
 def dispatch(args):
-    if args.action=='start':start()
+    if args.action=='start':start(kernel_cache_dir=args.kernel_cache_dir)
     elif args.action=='prepare-runtime':
         from image_runtime_snapshot import prepare
         path,key=prepare(OUT,args.from_snapshot,args.runtime_handoff,args.runtime_manifest_sha256,

@@ -5,7 +5,7 @@
  * both read "In progress", because both are drawn from the same status board, and only "View
  * task" remains. The card never invents a question, an option or a result.
  */
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 import * as Haptics from 'expo-haptics';
 import {chatColors, chatMotion, chatType, themedStyles} from './chatTheme';
@@ -30,10 +30,13 @@ export interface TaskCardProps {
   /** Sends the choice to the Task; resolves false when the gateway did not accept it. */
   onChoose: (option: TaskDecisionOption) => Promise<boolean>;
   onView: () => void;
+  /** Long press: the chat's Quote / Copy / Select menu over this card. */
+  onLongPress?: (card: React.ComponentRef<typeof View>) => void;
 }
 
-export function TaskCard({language, threadId, title, status, askedKey, prompt, options, answer, onChoose, onView}: TaskCardProps) {
+export function TaskCard({language, threadId, title, status, askedKey, prompt, options, answer, onChoose, onView, onLongPress}: TaskCardProps) {
   const t = chatText(language);
+  const self = useRef<React.ComponentRef<typeof View>>(null);
   const label = taskStatusLabel(status, language);
   // The choice being delivered (its position), and the request whose last delivery was refused:
   // the note belongs to that request and leaves with it.
@@ -54,10 +57,16 @@ export function TaskCard({language, threadId, title, status, askedKey, prompt, o
     void onChoose(option).then(accepted => { if (!accepted) setRefused(askedKey); }, () => setRefused(askedKey)).finally(() => setSending(null));
   };
   const body = status === 'inProgress' ? t('taskAnswered').replace('{choice}', answer) : prompt || t('taskWaiting');
-  return <View testID={`task-card-${threadId}`} style={styles.card}>
+  const openMenu = () => { if (self.current) onLongPress?.(self.current); };
+  // Not one accessibility element: TalkBack must still reach each choice and View task inside. The
+  // long-press menu is offered as an action on the card's title instead.
+  return <Pressable ref={self} testID={`task-card-${threadId}`} style={styles.card} disabled={!onLongPress}
+    accessible={false} onLongPress={openMenu}>
     <Animated.View style={[styles.text, {opacity: settle}]}>
       <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.status, {color: label.color}]}>{label.text}</Text>
-      <Text accessibilityRole="header" numberOfLines={2} style={[chatType.bodyXlMedium(containsChinese(title)), styles.title]}>{title}</Text>
+      <Text accessibilityRole="header" numberOfLines={2} style={[chatType.bodyXlMedium(containsChinese(title)), styles.title]}
+        accessibilityActions={onLongPress ? [{name: 'longpress', label: t('quote')}] : undefined}
+        onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') openMenu(); }}>{title}</Text>
       <Text numberOfLines={6} style={[chatType.bodyLg(containsChinese(body)), styles.body]}>{body}</Text>
       {failed && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.failed]}>{t('taskAnswerFailed')}</Text>}
     </Animated.View>
@@ -75,10 +84,33 @@ export function TaskCard({language, threadId, title, status, askedKey, prompt, o
         <Text numberOfLines={1} style={[chatType.bodyMdMedium(language === 'zh'), styles.pillText]}>{t('viewTask')}</Text>
       </Pressable>
     </View>
-  </View>;
+  </Pressable>;
+}
+
+/**
+ * A Task that finished while the user was elsewhere ("Single Chat Flow" 2-1 1725:2396): its name
+ * and the opening of its reply, on Surface/100 glass with Rounded/3xl corners. Tapping it opens the
+ * Task, which reads it and takes the card away. It shows only the Task's own reply.
+ */
+export function TaskDoneCard({language, threadId, title, summary, onView, onLongPress}: {
+  language: 'en' | 'zh'; threadId: string; title: string;
+  /** The opening of the Task's latest reply ('' when the list has none yet). */
+  summary: string;
+  onView: () => void;
+  onLongPress?: (card: React.ComponentRef<typeof View>) => void;
+}) {
+  const t = chatText(language);
+  const self = useRef<React.ComponentRef<typeof View>>(null);
+  return <Pressable ref={self} testID={`task-done-${threadId}`} onLongPress={() => { if (self.current) onLongPress?.(self.current); }} accessibilityRole="button" accessibilityLabel={`${t('viewTask')}: ${title}${summary ? `. ${summary}` : ''}`}
+    onPress={onView} style={({pressed}) => [styles.done, pressed && styles.pressed]}>
+    <Text numberOfLines={1} style={[chatType.bodyLgMedium(containsChinese(title)), styles.title]}>{title}</Text>
+    {!!summary && <Text numberOfLines={2} style={[chatType.bodyMd(containsChinese(summary)), styles.body]}>{summary}</Text>}
+  </Pressable>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({
+  // 2-1: Surface/100, Rounded/3xl, 12 dp padding; Body/Medium/lg name over a Body/md Surface/800 line.
+  done: {borderRadius: 24, backgroundColor: chatColors.assistantBubble, padding: 12, gap: 4},
   // Wireframe: a 24 dp rounded card across the stream, one hairline outline, 20 dp padding.
   card: {borderRadius: 24, borderWidth: StyleSheet.hairlineWidth * 2, borderColor: chatColors.cardOutline,
     backgroundColor: chatColors.assistantBubble, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 22, gap: 18},

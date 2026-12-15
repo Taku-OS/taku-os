@@ -9,7 +9,9 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import java.io.FileNotFoundException
 import org.json.JSONObject
 
 class AudioOpenAccessProvider : ContentProvider() {
@@ -44,11 +46,20 @@ class AudioOpenAccessProvider : ContentProvider() {
             ?: return envelope(JSONObject().put("ok", false).put("code", "CONFIG_UNAVAILABLE").put("message", "Voice configuration is temporarily unavailable"))
         val identity = Binder.clearCallingIdentity()
         try {
-            if (method != "settings") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
+            if (method != "settings" && method != "capabilities") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
             if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
+            if (method == "capabilities") {
+                // Read-only hardware facts (no settings, keys or session data); same gate as settings reads.
+                if (!arg.isNullOrEmpty()) throw AudioSettings.failure("INVALID_ARGUMENT")
+                if (!isTrustedCaller(appContext, callerUid) && !isControlGranted(appContext, callerUid))
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
+                return envelope(JSONObject().put("ok", true).put("result", AudioCapabilities.json()))
+            }
             val command = AudioSettings.decode(arg)
             if (!isTrustedCaller(appContext, callerUid)) {
-                if (command is AudioSettingsCommand.SaveFalKey || command is AudioSettingsCommand.RemoveFalKey) {
+                // A key replaced by an app would route the user's dictation or Live Talk audio
+                // to that app's provider account, so Fal and Gemini keys stay with trusted callers.
+                if (command.isCredential) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice credential changes require Taku Audio settings"))
                 }
                 if (!isControlGranted(appContext, callerUid)) {
@@ -62,6 +73,24 @@ class AudioOpenAccessProvider : ContentProvider() {
         } catch (_: Exception) {
             val error = AudioSettings.failure("CONFIG_UNAVAILABLE")
             return envelope(JSONObject().put("ok", false).put("code", error.code).put("message", error.message))
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (uri.path != "/cli/attach" || mode != "rw") {
+            throw FileNotFoundException("Unsupported audio URI")
+        }
+        val callerUid = Binder.getCallingUid()
+        if (!AudioSocket.isCallerAuthorized(callerUid)) {
+            throw SecurityException("PERMISSION_DENIED")
+        }
+        val appContext = context?.applicationContext
+            ?: throw FileNotFoundException("Audio service unavailable")
+        val identity = Binder.clearCallingIdentity()
+        try {
+            return AudioCliHost.attachPipe(appContext, callerUid)
         } finally {
             Binder.restoreCallingIdentity(identity)
         }

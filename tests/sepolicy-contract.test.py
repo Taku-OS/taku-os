@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Static contract checks for enforcing Taku SELinux policies (Android 17 / API 37)."""
+import os
+import pathlib
+import re
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SEPOLICY_DIR = ROOT / 'image/sepolicy'
+
+
+class SepolicyContractTests(unittest.TestCase):
+    def test_broker_can_report_enforcement_without_changing_it(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('allow taku_broker selinuxfs:file r_file_perms;', broker)
+        self.assertNotRegex(broker, r'allow taku_broker\s+\S+:security[^;]*(?:setenforce|load_policy)')
+        self.assertNotRegex(broker, r'allow taku_broker selinuxfs:file[^;]*(?:write|w_file_perms)')
+
+    def test_broker_and_magpie_enforcing_probes_are_read_only(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('activity_task_service', broker)
+        self.assertIn('thermal_service', broker)
+        self.assertIn('get_prop(taku_broker, { custom_version_prop build_attestation_prop })', broker)
+        self.assertNotRegex(broker, r'set_prop\(taku_broker,[^)]*(?:custom_version_prop|build_attestation_prop)')
+        self.assertIn('r_dir_file(taku_broker, keychain_data_file)', broker)
+        self.assertNotRegex(broker, r'allow taku_broker keychain_data_file:[^;]*(?:write|create|w_file_perms)')
+        magpie = self.read_te('taku_magpie.te')
+        self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
+        self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
+
+    def read_te(self, name):
+        return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
+
+    def test_display_can_use_thermal_service_and_surfaceflinger_vsync_channel(self):
+        display = self.read_te('taku_display.te')
+        self.assertIn('thermal_service', display)
+        self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
+        self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
+
+    def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            text = path.read_text(encoding='utf-8')
+            self.assertNotRegex(text, r'(?m)^\s*permissive\b', path.name)
+            self.assertNotIn('u:r:su:s0', text, path.name)
+        for rc in (ROOT / 'image/runtime/taku-runtime.rc', ROOT / 'adapters/magpie-runtime/taku-magpie.rc'):
+            text = rc.read_text(encoding='utf-8')
+            self.assertNotIn('u:r:su:s0', text, rc.name)
+
+    def test_android17_platform_apps_use_platform_app_all(self):
+        """Android 17 splits targetSdk<=36 platform-signed apps into platform_app_36."""
+        bare_platform_app = re.compile(r'\bplatform_app\b')
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            lines = [line.split('#', 1)[0] for line in path.read_text(encoding='utf-8').splitlines()]
+            for index, line in enumerate(lines, 1):
+                self.assertIsNone(
+                    bare_platform_app.search(line),
+                    f'{path.name}:{index} uses bare platform_app instead of platform_app_all (misses platform_app_36)',
+                )
+        self.assertIn('allow platform_app_all taku_broker:unix_stream_socket connectto;', self.read_te('platform_app.te'))
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('platform_app_all', broker)
+        self.assertIn('mlstrustedsubject', broker)
+        display = self.read_te('taku_display.te')
+        self.assertIn('platform_app_all', display)
+        self.assertIn('mlstrustedsubject', display)
+        self.assertIn('mlstrustedobject', self.read_te('file.te'))
+
+    def test_filesystem_socket_and_netguard_rules_present(self):
+        self.assertIn('sock_file', self.read_te('taku_broker.te'))
+        self.assertIn('sock_file', self.read_te('taku_display.te'))
+        self.assertIn('sock_file', self.read_te('taku_system_app.te'))
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('allow taku_broker taku_system_app:unix_stream_socket connectto;', broker)
+        self.assertIn('allow taku_broker self:unix_stream_socket { create_stream_socket_perms connectto };', broker)
+        netguard = self.read_te('taku_netguard.te')
+        self.assertIn('allow taku_netguard taku_data_file:dir search;', netguard)
+        self.assertIn('allow taku_netguard taku_data_file:file { getattr open read };', netguard)
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        self.assertRegex(runtime_rc, r'service taku_netguard\b[\s\S]*?\bgroup root system shell\b')
+        self.assertRegex(runtime_rc, r'service taku_broker\b[\s\S]*?\bgroup system shell inet input graphics\b')
+        self.assertRegex(runtime_rc, r'service taku_display\b[\s\S]*?\bgroup system shell inet input graphics\b')
+
+    def test_generic_system_app_and_untrusted_app_have_no_broker_or_data_access(self):
+        """C2 (P1-5b) & C3 (P1-6): scope system_app to taku_system_app and block untrusted_app_all."""
+        self.assertFalse((SEPOLICY_DIR / 'system_app.te').exists(), 'generic system_app.te must be removed')
+        seapp = (SEPOLICY_DIR / 'seapp_contexts').read_text(encoding='utf-8')
+        self.assertRegex(
+            seapp,
+            r'user=system\s+seinfo=platform\s+isPrivApp=true\s+name=org\.agentos\.assistant\s+domain=taku_system_app\s+type=system_app_data_file',
+        )
+        bare_system_app = re.compile(r'\bsystem_app\b')
+        untrusted_rx = re.compile(r'\buntrusted_app(?:_all)?\b')
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            lines = [line.split('#', 1)[0] for line in path.read_text(encoding='utf-8').splitlines()]
+            for index, line in enumerate(lines, 1):
+                if line.lstrip().startswith('neverallow'):
+                    continue
+                # The one exception is the helper's accessibility result callback.
+                if path.name == 'taku_web_input.te' and line.strip() == 'allow untrusted_app_all taku_web_input:binder call;':
+                    continue
+                self.assertIsNone(
+                    bare_system_app.search(line),
+                    f'{path.name}:{index} grants rules to generic system_app instead of taku_system_app',
+                )
+                self.assertIsNone(
+                    untrusted_rx.search(line),
+                    f'{path.name}:{index} must not grant direct broker/data rules to untrusted_app',
+                )
+
+    def test_accessibility_callback_and_photo_boundary(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('neverallow untrusted_app_all taku_broker:binder call;', broker)
+        isolated = self.read_te('taku_web_input.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_web_input_exec, taku_web_input)', isolated)
+        self.assertIn('allow untrusted_app_all taku_web_input:binder call;', isolated)
+        self.assertIn('neverallow taku_web_input { taku_secret_file taku_data_file }:', isolated)
+        self.assertIn('neverallow taku_web_input { taku_broker taku_system_app }:unix_stream_socket connectto;', isolated)
+        self.assertNotIn('net_domain(taku_web_input)', isolated)
+        self.assertIn('taku-web-input', (ROOT / 'image/core/taku-core.mk').read_text())
+        worker = self.read_te('taku_agent_worker.te')
+        self.assertNotRegex(worker, r'(?m)^\s*(?:allow|binder_call)[^\n]*(?:mediaprovider|fuse|sdcard|media_rw)')
+        self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
+        self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
+        manifest = (ROOT / 'system/assistant/AndroidManifest.xml').read_text()
+        self.assertIn('android.permission.READ_CLIPBOARD_IN_BACKGROUND', manifest)
+        startup = (ROOT / 'image/runtime/start').read_text()
+        self.assertIn('pm grant org.agentos.assistant android.permission.READ_CLIPBOARD_IN_BACKGROUND', startup)
+        helper = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneTextInput.java').read_text()
+        self.assertIn('new ProcessBuilder("/system_ext/bin/taku-web-input")', helper)
+        self.assertIn('case Process.SYSTEM_UID -> "org.agentos.assistant";', helper)
+
+    def test_runtime_secret_isolation_and_agent_worker_domain(self):
+        """C1 (P1-5a): isolate plaintext secrets in taku_secret_file and Codex in taku_agent_worker."""
+        file_te = self.read_te('file.te')
+        self.assertRegex(file_te, r'(?m)^type taku_secret_file\b')
+        self.assertNotIn('mlstrustedobject', [l for l in file_te.splitlines() if 'taku_secret_file' in l][0])
+        self.assertRegex(file_te, r'(?m)^type taku_codex_exec\b')
+
+        fc = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
+        for secret_dir in (
+            r'/data/local/agentos/magpie(/.*)?',
+            r'/data/local/agentos/ai/credentials(/.*)?',
+            r'/data/local/agentos/private(/.*)?',
+        ):
+            self.assertRegex(fc, re.escape(secret_dir) + r'\s+u:object_r:taku_secret_file:s0')
+        for codex_bin in ('codex', 'codex-aarch64-unknown-linux-musl', 'codex-code-mode-host'):
+            self.assertRegex(
+                fc,
+                r'/\(system_ext\|system/system_ext\)/bin/' + re.escape(codex_bin) + r'\s+u:object_r:taku_codex_exec:s0',
+            )
+
+        worker = self.read_te('taku_agent_worker.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_codex_exec, taku_agent_worker)', worker)
+        self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
+        self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
+        # No allow rule in any non-broker/magpie policy may reference taku_secret_file. The one
+        # exception is the boot owner repair, which may list directories and change owners but
+        # never open a file.
+        for index, raw in enumerate(self.read_te('taku_data_owner.te').splitlines(), 1):
+            line = raw.split('#', 1)[0].strip()
+            if 'taku_secret_file' not in line:
+                continue
+            self.assertTrue(line.startswith('allow taku_data_owner '), f'taku_data_owner.te:{index}')
+            self.assertNotRegex(line, r'\b(write|create|unlink|rename|append|add_name|remove_name|execute|ioctl|map|r_file_perms|rw_file_perms)\b')
+            if ':dir' not in line:
+                self.assertNotRegex(line, r'\b(read|open)\b', f'taku_data_owner.te:{index} must not open secret files')
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            if path.name in ('file.te', 'taku_broker.te', 'taku_magpie.te', 'taku_data_owner.te'):
+                continue
+            for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                line = raw.split('#', 1)[0].strip()
+                if line.startswith('neverallow'):
+                    continue
+                self.assertNotIn(
+                    'taku_secret_file',
+                    line,
+                    f'{path.name}:{index} must not allow taku_secret_file outside taku_broker/taku_magpie',
+                )
+        # Broker must transition (not execute_no_trans) Codex binaries.
+        broker = self.read_te('taku_broker.te')
+        self.assertNotIn('taku_codex_exec', broker)
+        self.assertIn('r_dir_file(taku_broker, taku_agent_worker)', broker)
+        self.assertIn('allow taku_broker taku_agent_worker:process', broker)
+        self.assertIn('allow taku_broker taku_secret_file:dir create_dir_perms;', broker)
+        self.assertIn('allow taku_magpie taku_secret_file:dir create_dir_perms;', self.read_te('taku_magpie.te'))
+
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
+        for d in ('/data/local/agentos/magpie', '/data/local/agentos/ai/credentials', '/data/local/agentos/private'):
+            self.assertIn(f'mkdir {d} 0700 system system', runtime_rc[:restore_idx])
+
+        self.assertRegex(
+            fc,
+            r'/\(system_ext\|system/system_ext\)/bin/taku-magpie-gate\s+u:object_r:taku_magpie_exec:s0',
+        )
+        magpie_rc = (ROOT / 'adapters/magpie-runtime/taku-magpie.rc').read_text(encoding='utf-8')
+        self.assertRegex(magpie_rc, r'service taku_magpie\b[\s\S]*?\bgroup 2950 system inet\b')
+        self.assertIn('rm /data/local/agentos/magpie/gateway.key', magpie_rc)
+        self.assertIn('allow taku_magpie proc_net_tcp_udp:file r_file_perms;', self.read_te('taku_magpie.te'))
+
+        # P1-4: ADB shell direct display access while locked out of secrets and token socket.
+        display = self.read_te('taku_display.te')
+        self.assertIn('allow shell taku_data_file:dir create_dir_perms;', display)
+        self.assertIn('allow shell taku_data_file:{ file lnk_file sock_file } create_file_perms;', display)
+        self.assertIn('allow { taku_broker taku_agent_worker taku_system_app } shell:unix_stream_socket connectto;', display)
+        self.assertIn('neverallow shell taku_secret_file:', worker)
+        self.assertIn('neverallow shell taku_system_app:unix_stream_socket connectto;', worker)
+        for line in (
+            'mkdir /data/local/agentos 0750 system shell',
+            'mkdir /data/local/agentos/virtual-display 0770 system shell',
+            'mkdir /data/local/agentos/runtime 0750 system shell',
+            'mkdir /data/local/agentos/runtime/sockets 0770 system shell',
+            'chmod 3770 /data/local/agentos/runtime/sockets',
+            'chmod 0640 /data/local/agentos/network-proxy',
+        ):
+            self.assertIn(line, runtime_rc[:restore_idx])
+        display_host = (ROOT / 'system/display/src/org/agentos/lab/VirtualDisplayHost.java').read_text(encoding='utf-8')
+        self.assertIn('exec - root shell -- /system_ext/bin/taku-display-migrate', runtime_rc[restore_idx:])
+        self.assertNotRegex(runtime_rc, r'(?:chmod|chown)[^\n]*virtual-display/[^\n]*\.lock')
+        migration = self.read_te('taku_display_migrate.te')
+        self.assertNotIn('dac_override', migration)
+        self.assertIn('shareWithShell(DIR, 03770, 03770, 0700);', display_host)
+        self.assertIn('OsConstants.O_NOFOLLOW', display_host)
+        self.assertIn('Os.fchmod(hostLock, 0660)', display_host)
+        self.assertNotIn('OsConstants.O_TRUNC', display_host)
+        self.assertNotIn('shareWithShell(DIR, 0770,', display_host)
+
+        # P1-6: Broker strips TAKU_MAGPIE_KEY from Codex worker and routes via MagpieWorkerRelay.
+        codex_server = (ROOT / 'system/assistant/broker/org/agentos/lab/CodexAppServer.java').read_text(encoding='utf-8')
+        model_conn = (ROOT / 'system/assistant/broker/org/agentos/lab/ModelConnection.java').read_text(encoding='utf-8')
+        self.assertIn('builder.environment().remove("TAKU_MAGPIE_KEY")', codex_server)
+        self.assertIn('TAKU_MAGPIE_WORKER_TOKEN', codex_server)
+        self.assertIn('MagpieWorkerRelay.shared()', codex_server)
+        self.assertNotIn('MagpieGatewayAuth.waitForToken', codex_server)
+        self.assertIn('MagpieWorkerRelay.BASE_URL', model_conn)
+        self.assertIn('"TAKU_MAGPIE_WORKER_TOKEN"', model_conn)
+
+    def test_runtime_tmpdir_and_no_mksh_heredocs_in_device_sh_binaries(self):
+        """BUG-0076: non-root runtime services have writable TMPDIR and device sh_binary scripts avoid mksh heredocs."""
+        runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
+        self.assertIn('mkdir /data/local/agentos/tmp 0700 system system', runtime_rc[:restore_idx])
+        services = dict(re.findall(r'^service (\w+)[^\n]*\n((?:[ \t]+[^\n]*\n|\n)*)', runtime_rc, re.M))
+        for service in ('taku_broker', 'taku_display', 'taku_resolver'):
+            self.assertIn('setenv TMPDIR /data/local/agentos/tmp', services[service])
+            self.assertIn('user system', services[service])
+            policy = self.read_te(service + '.te')
+            if service == 'taku_resolver':
+                # The resolver is a loopback DNS bridge, not a runtime file consumer.
+                self.assertNotRegex(policy, r'allow\s+taku_resolver\s+[^:;]*\btaku_data_file\b')
+                continue
+            self.assertRegex(policy, rf'allow {service} taku_data_file:dir (?:create|rw)_dir_perms;')
+            self.assertRegex(
+                policy,
+                rf'allow {service} taku_data_file:(?:file|\{{ file lnk_file sock_file \}}) create_file_perms;',
+            )
+        contexts = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
+        self.assertRegex(contexts, re.escape('/data/local/agentos(/.*)?') + r'\s+u:object_r:taku_data_file:s0')
+
+        # Exercise all three exec paths, including the early broker/resolver returns,
+        # with an unset or unwritable inherited TMPDIR and no init environment.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            app_process = root / 'app_process'
+            app_process.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$2"\n', encoding='utf-8')
+            app_process.chmod(0o755)
+            am = root / 'am'
+            am.write_text('#!/bin/sh\necho RUNNING_UNLOCKED\n', encoding='utf-8')
+            am.chmod(0o755)
+            launcher = root / 'start'
+            launcher.write_text(
+                (ROOT / 'image/runtime/start').read_text(encoding='utf-8')
+                .replace('/system/bin/app_process', str(app_process))
+                .replace('/system/bin/am', str(am))
+                .replace('/data/local/agentos', str(root)),
+                encoding='utf-8',
+            )
+            for role, java_class in (('broker', 'TaskBroker'), ('display', 'VirtualDisplayHost'), ('resolver', 'ResolverBridge')):
+                for inherited in (None, '/nonexistent-ro-dir'):
+                    env = dict(os.environ)
+                    env.pop('TMPDIR', None)
+                    if inherited is not None:
+                        env['TMPDIR'] = inherited
+                    result = subprocess.run(
+                        ['/bin/sh', str(launcher), role],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        timeout=5,
+                        check=True,
+                    )
+                    self.assertEqual(result.stdout.splitlines(), [str(root / 'tmp'), 'org.agentos.lab.' + java_class])
+
+        bp_text = (ROOT / 'Android.bp').read_text(encoding='utf-8')
+        sh_srcs = re.findall(r'sh_binary\s*\{[^}]*?\bsrc:\s*"([^"]+)"', bp_text, re.DOTALL)
+        self.assertIn('system/display/phone-display', sh_srcs)
+        for rel in sh_srcs:
+            script = ROOT / rel
+            self.assertTrue(script.is_file(), f'missing sh_binary source: {rel}')
+            for lineno, line in enumerate(script.read_text(encoding='utf-8').splitlines(), 1):
+                code = line.split('#', 1)[0]
+                self.assertNotIn(
+                    '<<',
+                    code,
+                    f'{rel}:{lineno} uses heredoc/here-string, which fails in Android mksh when TMPDIR is unwritable',
+                )
+
+    def test_taku_vault_storage_isolation_and_neverallow(self):
+        """Taku Agent Vault: isolate taku_vault_file inside taku_vault_app and block worker/shell/untrusted apps."""
+        file_te = self.read_te('file.te')
+        vault_lines = [l for l in file_te.splitlines() if 'taku_vault_file' in l]
+        self.assertEqual(len(vault_lines), 1)
+        self.assertNotIn('mlstrustedobject', vault_lines[0])
+        seapp = (SEPOLICY_DIR / 'seapp_contexts').read_text(encoding='utf-8')
+        self.assertRegex(
+            seapp,
+            r'user=_app\s+seinfo=platform\s+name=org\.taku\.vault\s+domain=taku_vault_app\s+type=taku_vault_file',
+        )
+        # installd, zygote and the clear-data paths label and mount /data/user*/<pkg> through
+        # app_data_file_type, so the Vault's data type must carry it.
+        self.assertRegex(vault_lines[0], r'\bapp_data_file_type\b')
+        vault_te = self.read_te('taku_vault.te')
+        # Content access only: base policy may grant getattr/search on app_data_file_type.
+        self.assertIn(
+            'neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:dir ~{ getattr search };', vault_te)
+        self.assertIn(
+            'neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:{ file lnk_file sock_file fifo_file } ~getattr;',
+            vault_te)
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            if path.name in ('taku_vault.te', 'file.te'):
+                continue
+            for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                line = raw.split('#', 1)[0].strip()
+                if not line or line.startswith('neverallow'):
+                    continue
+                self.assertNotIn('taku_vault_file', line, f'{path.name}:{index} must not allow taku_vault_file')
+
+    def test_agent_worker_never_calls_the_vault_process(self):
+        """The Vault trusts UID 0 with internal/* (grants and plaintext resolve) and the Agent's
+        tools run as UID 0, so only taku_broker may call into taku_vault_app; the Agent uses the
+        Assistant's `vault/*` forwarding, which never forwards internal/*."""
+        vault_te = self.read_te('taku_vault.te')
+        self.assertIn('neverallow taku_agent_worker taku_vault_app:binder call;', vault_te)
+        self.assertIn('binder_call(shell, taku_vault_app)', vault_te)
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            text = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
+            for match in re.finditer(r'binder_call\(\s*([^,]+),\s*([^)]+)\)', text):
+                source, target = match.group(1), match.group(2)
+                if 'taku_agent_worker' in source:
+                    self.assertNotIn('taku_vault_app', target, f'{path.name}: the Agent must not call the Vault')
+                if 'taku_vault_app' in target and source.strip() not in ('taku_vault_app',):
+                    self.assertNotIn('taku_agent_worker', source, f'{path.name}: the Agent must not call the Vault')
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith('allow') and 'taku_agent_worker' in line.split()[1] and 'taku_vault_app' in line:
+                    self.fail(f'{path.name}: {line} lets the Agent reach the Vault process')
+
+
+if __name__ == '__main__':
+    unittest.main()

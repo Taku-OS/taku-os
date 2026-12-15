@@ -10,4 +10,4 @@ Contributions use the applicable repository license. Contributors must have the 
 
 Releases identify the full source commit and immutable versioned artifacts. Record source checks, component builds, device acceptance, publication and actual user upgrades separately. Passing CI does not substitute for device acceptance that has not been performed.
 
-Use the [private reporting route](SECURITY.md) for security issues. See [open-source readiness](docs/open-source-readiness.md) for publication progress and remaining boundaries.
+Use the [private reporting route](SECURITY.md) for security issues. See [open-source readiness](docs/archive/open-source-readiness.md) for publication progress and remaining boundaries.

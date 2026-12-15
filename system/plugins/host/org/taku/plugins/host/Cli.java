@@ -15,7 +15,7 @@ public final class Cli {
                 McpBridge.main(new String[] {socket});
                 return;
             }
-            if (args.length < 2 || args.length > 5 || !args[0].equals("godmode") || (args.length > 3 && !(args.length == 5 && (args[1].equals("call-tool") || args[1].equals("run-check"))) && !(args.length == 4 && args[1].equals("tool")))) throw new PluginException("USAGE", "taku-plugin godmode list|tools [TOOLSET]|tool ID NAME|checks [ID]|run-check ID NAME JSON|evidence [ID]|show ID|install PATH|install-url JSON|remove ID|enable ID|disable ID|reload ID|rollback ID|call-tool ID NAME JSON");
+            if (args.length < 2 || args.length > 5 || !args[0].equals("godmode") || (args.length > 3 && !(args.length == 5 && (args[1].equals("call-tool") || args[1].equals("run-check"))) && !(args.length == 4 && args[1].equals("tool")))) throw new PluginException("USAGE", "taku-plugin godmode list|market [refresh]|tools [TOOLSET]|tool ID NAME|checks [ID]|run-check ID NAME JSON|evidence [ID]|show ID|install PATH|install-url JSON|remove ID|enable ID|disable ID|reload ID|rollback ID|call-tool ID NAME JSON");
             String socket = System.getenv("TAKU_GODMODE_SOCKET");
             if (socket == null || socket.isEmpty()) throw new PluginException("USAGE", "TAKU_GODMODE_SOCKET is required");
             Map<String,Object> request = new LinkedHashMap<>();

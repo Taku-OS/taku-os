@@ -1,6 +1,6 @@
 # Widget design resources
 
-Source: [Taku Mobile OS, 4-1](https://www.figma.com/design/MdImIDNqePpNZ62C0GLArW/Taku-Mobile-OS?node-id=1-5326).
+Source: Taku Mobile OS design system, 4-1 (internal Figma frame `1-5326`).
 The SVG files are unchanged Figma MCP exports; `shared-res/drawable-nodpi` contains their
 3× PNG renders for ordinary Android RemoteViews. No Figma URL is loaded at runtime.
 

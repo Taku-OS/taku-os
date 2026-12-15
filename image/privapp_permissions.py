@@ -1,8 +1,15 @@
-"""Check the actual Memory policy installed by Soong beside its privileged APK."""
+"""Check installed Taku privileged APK permissions against the built framework."""
+import argparse
 import hashlib
+import json
+from pathlib import Path
 import re
+import shutil
 import stat
+import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 
 SOURCE = 'system/memory/org.agentos.memory.xml'
 TARGET = 'SYSTEM_EXT/etc/permissions/TakuMemory.xml'
@@ -10,6 +17,10 @@ PACKAGE = 'org.agentos.memory'
 PERMISSION = 'android.permission.DUMP'
 APK = 'SYSTEM_EXT/priv-app/TakuMemory/TakuMemory.apk'
 FRAMEWORK = 'SYSTEM/framework/framework-res.apk'
+ASSISTANT_APK = 'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk'
+# Taku's own privileged apps, and the system_ext allowlist Android checks them against.
+POLICY = re.compile(r'SYSTEM_EXT/etc/permissions/[^/]+\.xml')
+TAKU_APP = re.compile(r'SYSTEM_EXT/priv-app/Taku[^/]+/[^/]+\.apk')
 
 
 def permission_definitions(xmltree):
@@ -42,40 +53,45 @@ def requested_permissions(badging):
 
 
 def audit(archive, definitions, apk_badging):
-    """Every actual Taku privileged APK must have all requested privileged grants."""
+    """Every Taku privileged APK must have each privileged permission it requests allowlisted,
+    or system_server stops at boot. `archive` is a target-files ZipFile (or ProductTree) and
+    apk_badging(name) returns aapt2's badging of the APK stored under that name."""
+    names = sorted(set(archive.namelist()))
+    def single(name, kind):
+        if archive.namelist().count(name) != 1 or stat.S_ISLNK(archive.getinfo(name).external_attr >> 16):
+            raise ValueError(f'Duplicate or linked {kind}: {name}')
     grants, denies = {}, {}
-    for info in archive.infolist():
-        if not re.fullmatch(r'SYSTEM_EXT/etc/permissions/[^/]+\.xml', info.filename):
+    for name in names:
+        if not POLICY.fullmatch(name):
             continue
-        if archive.namelist().count(info.filename) != 1 or stat.S_ISLNK(info.external_attr >> 16):
-            raise ValueError('Duplicate or linked system_ext permission policy')
-        for node in ET.fromstring(archive.read(info)).iter('privapp-permissions'):
-            package = node.get('package')
-            grants.setdefault(package, set()).update(x.get('name') for x in node.findall('permission'))
-            denies.setdefault(package, set()).update(x.get('name') for x in node.findall('deny-permission'))
-    records, used = {}, set()
-    paths = sorted(n for n in archive.namelist() if re.fullmatch(r'SYSTEM_EXT/priv-app/Taku[^/]+/[^/]+\.apk', n))
-    if not {APK, 'SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk'} <= set(paths):
+        single(name, 'system_ext permission policy')
+        for node in ET.fromstring(archive.read(name)).iter('privapp-permissions'):
+            key = node.get('package')
+            grants.setdefault(key, set()).update(x.get('name') for x in node.findall('permission'))
+            denies.setdefault(key, set()).update(x.get('name') for x in node.findall('deny-permission'))
+    if not {APK, ASSISTANT_APK} <= set(names):
         raise ValueError('Missing Taku privileged application in permission audit')
-    for path in paths:
-        if archive.namelist().count(path) != 1 or stat.S_ISLNK(archive.getinfo(path).external_attr >> 16):
-            raise ValueError('Duplicate or linked Taku privileged APK')
-        raw = archive.read(path);text = apk_badging(raw)
+    records, used = {}, set()
+    for path in (n for n in names if TAKU_APP.fullmatch(n)):
+        single(path, 'Taku privileged APK')
+        text = apk_badging(path)
         package = re.search(r"^package: name='([^']+)'", text, re.M)
         if not package or package[1] in records:
-            raise ValueError('Missing or duplicate Taku package identity')
+            raise ValueError('Missing or duplicate Taku package identity: ' + path)
         package = package[1];requested = requested_permissions(text)
         platform = set(requested) & definitions.keys()
         if any(p.startswith('android.permission.') and p not in definitions for p in requested):
             raise ValueError('Unknown requested Android permission: ' + package)
         used.update(platform)
         privileged = sorted(p for p in platform if definitions[p]['protectionLevel'] & 0x10)
-        if not set(privileged) <= grants.get(package, set()) or set(privileged) & denies.get(package, set()):
-            raise ValueError('Taku privileged permissions not fully allowed: ' + package)
-        records[package] = {'path': path, 'apkSha256': sha(raw), 'requestedPermissions': requested,
+        # A Taku app requests only what it uses, so a deny is a broken feature, not a choice.
+        missing = set(privileged) - (grants.get(package, set()) - denies.get(package, set()))
+        if missing:
+            raise ValueError(f'Taku privileged permissions not fully allowed: {package} ({", ".join(sorted(missing))})')
+        records[package] = {'path': path, 'apkSha256': digest(archive, path), 'requestedPermissions': requested,
                             'aapt2BadgingProof': text, 'aapt2BadgingSha256': sha(text.encode()),
                             'requiredPrivilegedPermissions': privileged, 'allRequestedPrivilegedPermissionsAllowed': True}
-    return {'schema': 'taku.privapp-request-closure/1', 'frameworkApkSha256': sha(archive.read(FRAMEWORK)),
+    return {'schema': 'taku.privapp-request-closure/1', 'frameworkApkSha256': digest(archive, FRAMEWORK),
             'frameworkDefinitions': {p: definitions[p] for p in sorted(used)}, 'applications': records,
             'savedValidationScope': 'Recheck bound extraction proof and actual archive hashes/policy; APK manifest extraction is performed at build time.'}
 
@@ -85,15 +101,26 @@ def validate_audit(archive, report):
     parsed = permission_definitions('\n'.join(x['aapt2Proof'] for x in definitions.values()))
     if parsed != definitions:
         raise ValueError('Saved framework permission definitions differ')
-    by_hash = {item['apkSha256']: (package, item) for package, item in report.get('applications', {}).items()}
-    def badging(raw):
-        package, record = by_hash[sha(raw)]
+    by_hash = {item['apkSha256']: item for item in report.get('applications', {}).values()}
+    def badging(name):
+        record = by_hash.get(digest(archive, name))
+        if record is None:
+            raise ValueError('Saved Taku permission closure differs from actual archive: ' + name)
         text = record['aapt2BadgingProof']
         if sha(text.encode()) != record['aapt2BadgingSha256']:
             raise ValueError('Saved APK permission extraction proof changed')
         return text
     if audit(archive, definitions, badging) != report:
         raise ValueError('Saved Taku permission closure differs from actual archive')
+
+
+def digest(archive, name):
+    """SHA-256 of an archive member, streamed rather than read whole into memory."""
+    value = hashlib.sha256()
+    with archive.open(name) as stream:
+        while chunk := stream.read(1 << 20):
+            value.update(chunk)
+    return value.hexdigest()
 
 
 def sha(raw):
@@ -139,3 +166,70 @@ def verify(archive, source_sha, requested_permissions):
             'targetFile': TARGET, 'sourceFile': SOURCE, 'sourceSha256': source_sha,
             'sha256': sha(raw), 'bytes': len(raw), 'grantedPermissions': [PERMISSION],
             'requestedPermissions': requested_permissions, 'apkSha256': sha(archive.read(APK))}
+
+
+class ProductTree:
+    """A staged product directory (emulators have no target-files package), read in place
+    through the ZipFile calls audit() makes, under target-files names such as SYSTEM/..."""
+    def __init__(self, product):
+        self.paths = {}
+        found = [product / 'system/framework/framework-res.apk']
+        found += sorted(product.glob('system_ext/etc/permissions/*.xml'))
+        found += sorted(product.glob('system_ext/priv-app/Taku*/*.apk'))
+        for path in found:
+            relative = path.relative_to(product)
+            # Only installed components belong to the audit boundary. The host
+            # may place product under a symlink (for example macOS /var or out/).
+            component = product
+            for part in relative.parts:
+                component = component / part
+                if component.is_symlink():
+                    raise ValueError('Linked permission audit input: ' + str(relative))
+            self.paths[str(Path(relative.parts[0].upper(), *relative.parts[1:]))] = path
+
+    def namelist(self):
+        return list(self.paths)
+
+    def getinfo(self, name):
+        return zipfile.ZipInfo(name)
+
+    def read(self, name):
+        return self.paths[name].read_bytes()
+
+    def open(self, name):
+        return self.paths[name].open('rb')
+
+
+def audit_installed(archive, locate, aapt2):
+    """audit() with aapt2 reading each APK at the file path locate(name) returns."""
+    def dump(name, mode, *args):
+        return subprocess.check_output([str(aapt2), 'dump', mode, str(locate(name)), *args], text=True)
+    definitions = permission_definitions(dump(FRAMEWORK, 'xmltree', '--file', 'AndroidManifest.xml'))
+    return audit(archive, definitions, lambda name: dump(name, 'badging'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--product', type=Path, help='Staged emulator product directory')
+    inputs.add_argument('--target-files', type=Path, help='Target-files ZIP')
+    parser.add_argument('--aapt2', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    if args.product is not None:
+        tree = ProductTree(args.product)
+        report = audit_installed(tree, tree.paths.__getitem__, args.aapt2)
+    else:
+        with zipfile.ZipFile(args.target_files) as archive, tempfile.TemporaryDirectory(prefix='taku-privapp-') as folder:
+            def extract(name):
+                apk = Path(folder) / 'component.apk'
+                with archive.open(name) as source, apk.open('wb') as target:
+                    shutil.copyfileobj(source, target)
+                return apk
+            report = audit_installed(archive, extract, args.aapt2)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
+    print('Verified privileged permission closure for ' + ', '.join(report['applications']))
+
+
+if __name__ == '__main__':
+    main()

@@ -37,6 +37,9 @@ class PrivilegedPermissions(unittest.TestCase):
             for name, raw in [*self.contents.items(), *extra]:z.writestr(name, raw)
         return zipfile.ZipFile(data)
 
+    def badge(self, z):
+        return lambda name: self.badging[z.read(name)]
+
     def verify(self, extra=(), requested=None):
         with self.archive(extra) as z:
             return G['verify'](z, G['sha'](self.policy), requested if requested is not None else [G['PERMISSION']])
@@ -46,7 +49,7 @@ class PrivilegedPermissions(unittest.TestCase):
         self.assertEqual(proof['grantedPermissions'], ['android.permission.DUMP'])
         definitions = G['permission_definitions'](self.tree)
         with self.archive() as z:
-            report = G['audit'](z, definitions, self.badging.__getitem__)
+            report = G['audit'](z, definitions, self.badge(z))
             self.assertTrue(report['applications']['org.agentos.memory']['allRequestedPrivilegedPermissionsAllowed'])
             G['validate_audit'](z, report)
             broken = copy.deepcopy(report);broken['frameworkApkSha256'] = '0'*64
@@ -88,18 +91,18 @@ class PrivilegedPermissions(unittest.TestCase):
     def test_other_taku_app_new_privileged_request_cannot_silently_boot(self):
         self.badging[b'assistant-apk'] += "uses-permission: name='android.permission.DUMP'\n"
         with self.archive() as z, self.assertRaisesRegex(ValueError, 'not fully allowed: org.agentos.assistant'):
-            G['audit'](z, G['permission_definitions'](self.tree), self.badging.__getitem__)
+            G['audit'](z, G['permission_definitions'](self.tree), self.badge(z))
 
     def test_framework_privileged_permissions_with_non_android_prefix_are_audited(self):
         tree=self.tree+'E: permission (line=3)\n A: android:name(0x01010003)="com.android.permission.INSTALL_EXISTING_PACKAGES"\n A: android:protectionLevel(0x01010009)=0x04000012\n'
         self.badging[b'assistant-apk'] += "uses-permission: name='com.android.permission.INSTALL_EXISTING_PACKAGES'\n"
         with self.archive() as z, self.assertRaisesRegex(ValueError, 'not fully allowed: org.agentos.assistant'):
-            G['audit'](z, G['permission_definitions'](tree), self.badging.__getitem__)
+            G['audit'](z, G['permission_definitions'](tree), self.badge(z))
 
     def test_optional_surface_app_is_audited_only_when_actually_installed(self):
         self.contents.pop('SYSTEM_EXT/priv-app/TakuSurfaces/TakuSurfaces.apk')
         with self.archive() as z:
-            report=G['audit'](z,G['permission_definitions'](self.tree),self.badging.__getitem__)
+            report=G['audit'](z,G['permission_definitions'](self.tree),self.badge(z))
             self.assertEqual(set(report['applications']),{'org.agentos.assistant','org.agentos.memory'})
 
 

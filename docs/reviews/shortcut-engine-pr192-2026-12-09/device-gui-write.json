@@ -1,0 +1,140 @@
+{
+  "before": {
+    "shortcutId": "7a51b26b-5f66-4438-a01f-df656be36abb",
+    "revision": 1,
+    "schema": "taku.shortcut/1",
+    "title": "PR192 Double amount",
+    "appId": "",
+    "inputs": [
+      "amount"
+    ],
+    "outputs": [
+      "result"
+    ],
+    "effect": "read",
+    "modelAllowed": false,
+    "createdAtMs": 1796873683811,
+    "updatedAtMs": 1796873683811,
+    "definition": {
+      "schema": "taku.shortcut/1",
+      "title": "PR192 Double amount",
+      "inputs": {
+        "amount": {
+          "type": "number",
+          "label": "Amount",
+          "default": "21"
+        }
+      },
+      "steps": [
+        {
+          "id": "double",
+          "op": "setVar",
+          "output": "result",
+          "transform": "math",
+          "source": "{{amount}}",
+          "mathOp": "mul",
+          "operand": "2"
+        },
+        {
+          "id": "done",
+          "op": "return",
+          "outputs": {
+            "result": "{{result}}"
+          }
+        }
+      ]
+    }
+  },
+  "afterEnableInGui": {
+    "shortcutId": "7a51b26b-5f66-4438-a01f-df656be36abb",
+    "revision": 2,
+    "schema": "taku.shortcut/1",
+    "title": "PR192 Double amount",
+    "appId": "",
+    "inputs": [
+      "amount"
+    ],
+    "outputs": [
+      "result"
+    ],
+    "effect": "read",
+    "modelAllowed": true,
+    "createdAtMs": 1796873683811,
+    "updatedAtMs": 1796874224112,
+    "definition": {
+      "schema": "taku.shortcut/1",
+      "title": "PR192 Double amount",
+      "inputs": {
+        "amount": {
+          "type": "number",
+          "label": "Amount",
+          "default": "21"
+        }
+      },
+      "steps": [
+        {
+          "id": "double",
+          "op": "setVar",
+          "output": "result",
+          "transform": "math",
+          "source": "{{amount}}",
+          "mathOp": "mul",
+          "operand": "2"
+        },
+        {
+          "id": "done",
+          "op": "return",
+          "outputs": {
+            "result": "{{result}}"
+          }
+        }
+      ]
+    }
+  },
+  "afterDisableInGui": {
+    "shortcutId": "7a51b26b-5f66-4438-a01f-df656be36abb",
+    "revision": 3,
+    "schema": "taku.shortcut/1",
+    "title": "PR192 Double amount",
+    "appId": "",
+    "inputs": [
+      "amount"
+    ],
+    "outputs": [
+      "result"
+    ],
+    "effect": "read",
+    "modelAllowed": false,
+    "createdAtMs": 1796873683811,
+    "updatedAtMs": 1796874226488,
+    "definition": {
+      "schema": "taku.shortcut/1",
+      "title": "PR192 Double amount",
+      "inputs": {
+        "amount": {
+          "type": "number",
+          "label": "Amount",
+          "default": "21"
+        }
+      },
+      "steps": [
+        {
+          "id": "double",
+          "op": "setVar",
+          "output": "result",
+          "transform": "math",
+          "source": "{{amount}}",
+          "mathOp": "mul",
+          "operand": "2"
+        },
+        {
+          "id": "done",
+          "op": "return",
+          "outputs": {
+            "result": "{{result}}"
+          }
+        }
+      ]
+    }
+  }
+}

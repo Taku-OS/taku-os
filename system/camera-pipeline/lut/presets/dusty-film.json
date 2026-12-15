@@ -1,0 +1,82 @@
+{
+  "presetVersion": 1,
+  "id": "dusty-film",
+  "title": "尘封胶卷",
+  "category": "vintage",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "warm",
+      "intensity": 0.6,
+      "exposure": -0.12,
+      "saturation": 0.62
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.18,
+          0.14
+        ],
+        [
+          0.5,
+          0.49
+        ],
+        [
+          0.8,
+          0.83
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 195,
+        "amount": 0.03
+      },
+      "highlights": {
+        "hueDegrees": 45,
+        "amount": 0.06
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.08,
+    "grainSize": 2,
+    "vignette": 0.52,
+    "chromaticAberration": 0.001,
+    "softFocus": 0.05,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.scratch.01",
+      "sha256": "1bc6cf8fd6b41c8320db94fe23af8d1c6dd3629c7442d0fb1ee742a824b1b748",
+      "opacity": 0.75,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    },
+    {
+      "assetId": "builtin.dust.01",
+      "sha256": "1b32ad20a6bb9cbd5635e87b50e772441a526421f2cdfdefc6daba5afc2dac27",
+      "opacity": 0.4,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "ripped"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

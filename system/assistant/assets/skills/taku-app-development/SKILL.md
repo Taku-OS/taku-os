@@ -1,6 +1,6 @@
 ---
 name: taku-app-development
-description: Develop or modify applications on Taku Android. Use when the user wants a lightweight app, native APK, preview, upgrade or callable application API; choose a route from actual device tools and the requested app experience.
+description: Develop or modify applications on Taku Android, including an ordering app from a scanned or attached menu photo. Choose a route from the actual device tools and the requested app experience.
 ---
 
 Use the current Taku conversation and existing execution tools. Inspect the Harness environment and actual paths before choosing a route. Do not start another model process.
@@ -16,12 +16,32 @@ interruption, approval waiting and changing turns also suppress the capsule auto
 The marker affects presentation only; it never starts a build or changes task execution.
 If the current UI session is unavailable, continue the actual work without inventing a status.
 
-Choose based on the task:
-- Lightweight utility or interactive page: when the React app-kit host, esbuild and API service are actually installed, write real JSX and business code. Read the kit's generation-contract.txt and relevant seed interfaces before using them. UI and Agent calls share the business API.
-- Native Android components or standalone native APK: use the prepared on-device Java toolchain. Read [native.md](references/native.md) for its invocation and acceptance boundary.
-- Doric and HapJS are historical alternatives. Use them only when the required host/toolchain is present and they suit the user request; do not imply that they ship with every Taku image.
+Prefer an available lightweight Web or Mini-App shell for menus, forms and other small utilities.
+A content update can appear in seconds without recompiling Java. For the React app-kit host,
+check that the host, esbuild and API service are installed, then use the generation contract
+and seed interfaces. Keep UI and Agent calls on the same business API.
 
-Keep source, app data and build artifacts in the selected application's directory. Generate project-specific business logic rather than filling a fixed configuration. Preserve existing application data on requested updates. Distinguish build success, installation, UI interaction and actual system/API results. A generated ordinary APK does not inherit Agent root permissions.
+For a scanned or manually attached menu photo, follow [the Menu Scan workflow](references/menu-scan.md).
+A request such as "Build an app for me" qualifies when the turn includes a readable menu and
+the user gives no other purpose. Use the photo and any OCR rows. Choose the fixed native
+template when the requested experience needs a standalone APK or the native Chat launch action.
+If no lightweight shell is available, use the native menu template when the user has not
+ruled out a native app and on-device compilation and signing are ready. If either condition
+fails, show the menu in Chat and update the total as the user chooses dishes.
+Check `capabilities.nativeCompilerPrepared` and run the template's preflight in the build
+shell before native source lookup or input preparation. The worker uses verified compiler jars and executes native tools from the ROM. Use the available shell or Chat route when native setup is unavailable.
+After preflight succeeds, start source lookup once the branch and dishes are confirmed
+and prepare dish details in parallel.
+
+For other native Android components and platform APIs, read [native.md](references/native.md).
+Its first-use installer provisions the compiler. The system installer signs with the device key and presents an approval card.
+Doric and HapJS are historical alternatives. Use them only when their host is installed
+and suits the request.
+
+Keep source, app data and build artifacts in the selected application's directory. Generate
+project-specific business logic for general app development. Preserve existing application data
+on requested updates. Distinguish build success, installation, UI interaction and actual
+system/API results. A generated ordinary APK does not inherit Agent root permissions.
 
 When tools or dependencies are absent, identify the missing component explicitly and use an available route that still meets the request, or explain the required setup. Do not copy account state or personal signing material. Do not claim every Android API or arbitrary Gradle project is supported.
 

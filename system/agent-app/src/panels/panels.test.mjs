@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
+import {replaceModules} from '../testing/replaceModules.mjs';
 
 // The shared native bridge and AppState are the only device I/O these modules touch.
 const runtime = {
@@ -12,9 +12,10 @@ const runtime = {
     return {remove() { lease.closed = true; runtime.subscriptions.delete(subscriptionId); }};
   },
 };
+globalThis[Symbol.for('taku.panels.test')] = runtime;
 const access = "const runtime = globalThis[Symbol.for('taku.panels.test')];";
 const mock = source => `data:text/javascript,${encodeURIComponent(`${access}\n${source}`)}`;
-const mocks = new Map([
+await replaceModules(import.meta.url, [
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
     export const newRequestId = () => \`request-\${++runtime.sequence}\`;
     export const subscribeMatter = (...args) => runtime.subscribeMatter(...args);
@@ -22,12 +23,6 @@ const mocks = new Map([
   ['react-native', mock(`export const AppState = {currentState: 'active', addEventListener(_event, listener) {
     runtime.appState.add(listener); return {remove() { runtime.appState.delete(listener); }}; }};`)],
 ]);
-registerHooks({resolve(specifier, context, nextResolve) {
-  if (mocks.has(specifier)) return {url: mocks.get(specifier), shortCircuit: true};
-  if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
-  return nextResolve(specifier, context);
-}});
-globalThis[Symbol.for('taku.panels.test')] = runtime;
 
 const {openMatterSurface} = await import('./matterDemand.ts');
 const {listAllPanels, requirePanelContract} = await import('./client.ts');

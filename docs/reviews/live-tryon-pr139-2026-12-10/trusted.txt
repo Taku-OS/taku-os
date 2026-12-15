@@ -1,0 +1,2 @@
+INSTRUMENTATION_RESULT: result=passed=7, uid=10171, trusted=true
+INSTRUMENTATION_CODE: -1

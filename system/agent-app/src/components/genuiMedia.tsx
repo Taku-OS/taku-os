@@ -12,12 +12,13 @@ import {analyzeCameraPhoto} from '../model/genuiCameraAnalysis';
 import {applyCameraConfig, leasePlayback, ownVideoSurface, photoColorMatrix, reloadPlayback, seekPlayback, togglePlayback, updateCamera, useMediaStore} from '../model/genuiMediaStore';
 import {ProgressiveImage} from './genuiAssembly';
 import {FeedButton, FeedImage, FeedInset, FeedMediaFrame, FeedPlaceholder, FeedSlider, FeedStatus, FeedText} from '../feed/feedVisual';
+import {cardImageUri} from '../model/cardImage';
 
 export type MediaContentProps = {mediaType: 'image' | 'audio' | 'video' | 'camera'; image?: string; url?: string; language: Language; title?: string; config?: UiConfig};
 const sourceUrl = (value?: string) => value && /^(https?:\/\/|file:\/\/|content:\/\/|data:image\/)/.test(value) ? value : '';
 
 function PlaybackContent({mediaType, url, image, language, title}: MediaContentProps) {
-  const source = sourceUrl(url), poster = sourceUrl(image), id = useId(), zh = language === 'zh';
+  const source = sourceUrl(url), poster = cardImageUri(image) || sourceUrl(image), id = useId(), zh = language === 'zh';
   const entry = useMediaStore(s => s.playback[source]);
   useEffect(() => source ? leasePlayback(source, id, mediaType === 'video') : undefined, [source, id, mediaType]);
   if (!source) return <FeedText variant="body-sm" tone="secondary" text={zh ? '尚未提供可播放的媒体来源。' : 'No playable media source was supplied.'}/>;
@@ -44,7 +45,7 @@ function CameraContent({language, image, title, config}: MediaContentProps) {
   const zh = language === 'zh', id = useId(), filterId = `photo${id.replace(/[^a-zA-Z0-9]/g, '')}`;
   const session = useMediaStore(s => s.camera), [permission, requestPermission] = useCameraPermissions();
   const camera = useRef<CameraView>(null), processed = useRef<Svg>(null), [readyUri, setReadyUri] = useState<string | null>(null);
-  const {photo} = session, reference = sourceUrl(image), locked = session.busy || session.analyzing;
+  const {photo} = session, reference = cardImageUri(image) || sourceUrl(image), locked = session.busy || session.analyzing;
   const imageFilter = config?.imageFilter, filterStrength = config?.filterStrength, analysisPrompt = config?.analysisPrompt;
   useEffect(() => {
     applyCameraConfig({imageFilter, filterStrength, analysisPrompt});
@@ -184,7 +185,7 @@ function ThirdsGuide() {
   </Svg></View>;
 }
 function ImageContent({image, url, title, language}: MediaContentProps) {
-  const source = sourceUrl(image) || sourceUrl(url), [failedSource, setFailedSource] = useState<string | null>(null);
+  const source = cardImageUri(image) || sourceUrl(image) || sourceUrl(url), [failedSource, setFailedSource] = useState<string | null>(null);
   const error = failedSource === source;
   return source ? <View style={styles.content}>{error ? <FeedStatus state="error" text={language === 'zh' ? '图片暂时无法加载。' : 'The image could not be loaded.'}/> :
     <ProgressiveImage src={source} height={190} fit="contain" label={title} onError={() => setFailedSource(source)}/>}</View>

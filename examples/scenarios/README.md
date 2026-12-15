@@ -1,6 +1,6 @@
 # Candidate scenarios: engineering validation inputs
 
-These are minimal engineering candidates for Ricky/product evaluation. `product_selection=pending`; they do not establish first-release scope, product interaction decisions, or formal acceptance.
+These are minimal engineering candidates for product evaluation. `product_selection=pending`; they do not establish first-release scope, product interaction decisions, or formal acceptance.
 
 - C1: Phone Codex calls the on-device SDK and records Android/ABI/SELinux, displays, and task metadata.
 - C2: Phone Codex writes the complete React and business modules for a two-team scoreboard, previews it, builds and installs a standalone APK on-device, and changes scores and undoes actions through its public API.

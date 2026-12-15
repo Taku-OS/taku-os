@@ -42,7 +42,7 @@ The `AudioHostActivity` developer voice window supplies a visible host for autho
 
 ## Git tracking and publication scope
 
-Checked at commit `8506bd2dfda09fd4087bda506badf798e1af9cc1` on 2026-11-06: this directory already contains **18 Git-tracked files (17 PNGs and this README)** and synchronizes with the repository; the [root .gitignore](../.gitignore) has no `/screenshots/` rule. Adding an ignore rule later would not automatically untrack existing files. Run `git ls-files -- screenshots` at the repository root for the actual inventory, which also includes [13-controller-overlay.png](13-controller-overlay.png).
+Checked on 2026-11-06: this directory contains **18 Git-tracked files (17 PNGs and this README)** from an earlier audio-engine UI review. Although [root `.gitignore`](../.gitignore) now ignores `/screenshots/` for new local captures, Git continues tracking files that were already committed. Run `git ls-files -- screenshots` at the repository root for the actual inventory, which also includes [13-controller-overlay.png](13-controller-overlay.png).
 
 These views retain their historical environments and acceptance scopes; they do not establish that current-version or launch materials passed public-release review. Before publication, inspect each image for accounts, test data, third-party content, and brand-use scope; see the [third-party and materials inventory](../docs/third-party-materials.md). This round corrects descriptions only, without deleting images, changing tracking, or claiming all views passed review.
 

@@ -28,10 +28,10 @@ class OnboardingProvider : ContentProvider() {
   override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
     val out = Bundle()
     val callerUid = Binder.getCallingUid()
-    val app = context?.applicationContext
+    val app = context?.applicationContext ?: context
     // Both checks need the caller's identity, so they run before it is cleared.
     val trusted = app != null && TakuCallerAccess.isTrusted(app, callerUid)
-    if (app != null && !trusted && !TakuCallerAccess.isAllowed(app, callerUid)) {
+    if (app == null || (!trusted && !TakuCallerAccess.isAllowed(app, callerUid))) {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED")
         .put("message", "Onboarding access denied by App Permission Center").toString())
       return out
@@ -91,7 +91,9 @@ class OnboardingProvider : ContentProvider() {
           if (service == OnboardingService.CHATGPT && p.has("key")) throw OnboardingException("UNSUPPORTED_PARAMETER", "chatgpt signs in through the official page; no key")
           repo.connect(service, if (p.isNull("key")) null else p.optString("key"))
         }
-        "onboarding/cancel-sign-in" -> { only(); repo.cancelSignIn() }
+        // Cancelling a sign-in is an account change; the Agent gateway keeps account/login/* to
+        // root as well.
+        "onboarding/cancel-sign-in" -> { only(); credentials(); repo.cancelSignIn() }
         "onboarding/finish" -> { only(); repo.perform(OnboardingAction.FINISH) }
         "onboarding/dismiss" -> { only(); repo.dismiss() }
         "onboarding/explore" -> { only(); repo.perform(OnboardingAction.EXPLORE) }

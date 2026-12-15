@@ -25,6 +25,7 @@ credentials*
 userdata*
 *.log
 *.zip
+!image/bootanimation/bootanimation.zip
 *.tar.gz
 *.tgz
 *.mp4
@@ -40,6 +41,8 @@ userdata*
 /tooling/app-kit/runtime/esbuild
 /adapters/codex-runtime/downloads/
 /adapters/magpie-runtime/downloads/
+/adapters/network-client/downloads/
+/adapters/network-client/prebuilt/
 /system/call-translation/downloads/
 /system/inputmethod/jni/prebuilt/
 /system/audio-engine/prebuilt/
@@ -47,5 +50,8 @@ userdata*
 # Raw model event streams are local diagnostic data, not curated acceptance proof.
 evidence/**/*.jsonl
 /system/memory/downloads/
+/system/taku-surf/downloads/
 # Local UI review screenshots; never synced by Git.
 /screenshots/
+
+/system/localapp-installer/prebuilt/

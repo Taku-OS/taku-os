@@ -10,12 +10,23 @@ public final class AgentOpenAccessPolicy {
             // Gate the entire multiplexed endpoint, including future inner operations.
             "manageAssistant", "manageSystemAi", "setSystemAi", "bindSystemAi",
             "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
-            "interrupt", "cancelQueued", "readTaskDetail");
+            "panels/continue", "matter/dispatch", "sessions/removals",
+            "interrupt", "cancelQueued", "readTaskDetail",
+            // Lists every conversation's screen, task title and apps; inspectUi needs one of its leases.
+            "workspaces/list",
+            // Reads another App's visible controls, as capture/ reads screen content.
+            "workspaces/inspectUi");
     private static final Set<String> CONTROL_READS = Set.of(
             "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
+            "taku_account/status", "taku_account_status",
+            "taku_relay/status", "taku_relay/regions", "taku_relay/quota", "taku_relay/machines", "taku_relay/client-keys",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
+
+    // A frame shows everything inspectUi reads and more, including fields the Vault masks.
+    private static final Set<String> TRUSTED_WORKSPACES = Set.of(
+            "workspaces/list", "workspaces/inspectUi", "workspaces/frame", "workspaces/configure", "workspaces/release");
 
     private AgentOpenAccessPolicy() {}
 
@@ -24,12 +35,42 @@ public final class AgentOpenAccessPolicy {
         boolean sensitiveFamily = method.startsWith("requests/") || method.startsWith("accounts/")
                 || method.startsWith("composer/") || method.startsWith("skills/")
                 || method.startsWith("capture/") || method.startsWith("jev/")
-                || method.startsWith("account/login/");
+                || method.startsWith("account/login/") || method.startsWith("dining/poll/")
+                || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
+                // Trusted callers only (see denial).
+                || method.startsWith("connectors/") || method.startsWith("events/")
+                || method.startsWith("shortcuts/") || method.startsWith("recordings/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
 
     public static String denial(String method, Predicate<String> allowed) {
+        return denial(method, false, allowed);
+    }
+
+    public static String denial(String method, boolean trusted, Predicate<String> allowed) {
+        // Workspace leases and shared conversation stores have no third-party UID ownership.
+        if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
+        if (method.startsWith("panels/") || method.startsWith("card-view/") ||
+                method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/")) {
+            return trusted ? null : "PERMISSION_DENIED";
+        }
+        // A frame is a picture of whatever app is on the owner's BScreen, like workspaces/inspectUi.
+        if (method.equals("workspaces/frame")) return trusted ? null : "PERMISSION_DENIED";
+        // Connectors reach the phone owner's accounts in other services: their mail, files and
+        // calendar, and which accounts are connected. No app's grant extends to them.
+        if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
+        // A reply or composer change represents the user, even when an app has a root scope.
+        if ((method.startsWith("requests/") || method.startsWith("composer/")) && !CONTROL_READS.contains(method))
+            return trusted ? null : "PERMISSION_DENIED";
+        // Taku Vault's provider methods forwarded for the Agent (VaultOpenAccess). An app calls the
+        // Vault under its own UID instead, where it sees only its own packages' items.
+        if (method.startsWith("vault/")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
+    }
+
+    public static String managementDenial(String operation, boolean trusted) {
+        // The native MCP call uses the phone owner's shared credentials and conversation.
+        return !trusted && operation.equals("mcpServer/tool/call") ? "PERMISSION_DENIED" : null;
     }
 }

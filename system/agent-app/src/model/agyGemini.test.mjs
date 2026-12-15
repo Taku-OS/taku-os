@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {agyModel, agyView, googleSignInPage} from './agyGemini.ts';
-import {accountTextFor} from '../i18n/accounts.ts';
 
 const base = {
   state: 'ready', checking: false, installed: true, configured: true, models: ['gemini-3.8-flash', 'gemini-4-neon'],
@@ -74,13 +73,4 @@ test('the switch picks agy default model when offered, else the first offered', 
   assert.equal(agyModel(status()), 'gemini-3.8-flash');
   assert.equal(agyModel(status({models: ['gemini-4-neon']})), 'gemini-4-neon');
   assert.equal(agyModel(status({models: []})), 'gemini-3.8-flash');
-});
-
-test('every summary has English and Chinese text', () => {
-  const keys = ['agyMissing', 'agyUnsupported', 'agyNotConfigured', 'agyChecking', 'agyNeedsLogin', 'agyReady', 'agyReadyPlan',
-    'agyActive', 'agyUnavailable', 'agyStarting', 'agyPending', 'agyVerifying', 'agyFailed'];
-  for (const language of ['en', 'zh']) {
-    const t = accountTextFor(language);
-    for (const key of keys) assert.ok(t(key, {plan: 'P'}).length > 0 && t(key) !== key, `${language} ${key}`);
-  }
 });

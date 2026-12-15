@@ -121,6 +121,37 @@ final class PhoneExecutionScreens {
                 throw new IOException("SCREEN_GENERATION_CHANGED");
         }
     }
+    record Frame(JSONObject metadata, byte[] image) {
+        static Frame decode(byte[] payload, Screen screen, int pid, int uid, String mode,
+                            long beforeSequence, long dispatchEndNanos) throws Exception {
+            if (payload.length == 0) throw new IOException("INVALID_SCREEN_RESPONSE");
+            if (payload[0] == 'e') {
+                String error = new String(payload, java.nio.charset.StandardCharsets.UTF_8);
+                if (beforeSequence >= 0 && error.equals("error: NO_NEW_FRAME")) return null;
+                throw captureFailure(new IOException(error));
+            }
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload));
+            int length = in.readInt();
+            if (length < 1 || length > 65536 || length >= in.available())
+                throw new IOException("INVALID_FRAME_METADATA");
+            byte[] header = new byte[length];
+            in.readFully(header);
+            JSONObject info = new JSONObject(new String(header, java.nio.charset.StandardCharsets.UTF_8));
+            screen.validateLive(info, pid, uid);
+            screen.validateCapture(info);
+            String mime = mode.equals("compact") ? "image/jpeg" : "image/png";
+            if (!mime.equals(info.getString("mime")) || info.getInt("width") != 720 || info.getInt("height") != 1280
+                    || info.getInt("bytes") != in.available() || in.available() > 3_000_000
+                    || info.getString("captureRequestId").isEmpty() || info.getLong("frameElapsedMs") < 0
+                    || info.getLong("frameSequence") <= beforeSequence
+                    || (beforeSequence >= 0 && info.getLong("frameTimestampNanos") <= dispatchEndNanos))
+                throw new IOException("INVALID_MODEL_FRAME");
+            byte[] image = new byte[in.available()];
+            in.readFully(image);
+            return new Frame(info, image);
+        }
+    }
+
     /** phone-display on the device. */
     static final Host DEVICE_HOST = new Host() {
         public JSONObject start(String key)throws Exception{return new JSONObject(TaskBroker.command("/system_ext/bin/phone-display","start",key));}

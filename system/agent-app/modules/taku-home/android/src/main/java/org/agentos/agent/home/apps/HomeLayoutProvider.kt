@@ -22,22 +22,33 @@ class HomeLayoutProvider : ContentProvider() {
     val out = Bundle()
     val callerUid = Binder.getCallingUid()
     val appCtx = context
-    if (appCtx != null && !org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)) {
-      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Home layout access denied by App Permission Center").toString())
+    val surfPlacement = method == "webapps/place" || method == "webapps/unplace"
+    val allowed = if (surfPlacement) {
+      appCtx != null && HomeWebApps.isSurfCaller(appCtx, callingPackage, callerUid)
+    } else appCtx != null && org.agentos.agent.home.TakuCallerAccess.isAllowed(appCtx, callerUid)
+    if (!allowed) {
+      val message = if (surfPlacement) "Web app placement requires the signed Surf package" else "Home layout access denied by App Permission Center"
+      out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", message).toString())
       return out
     }
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw FeedException("UNAVAILABLE", "provider not attached")
+      val music by lazy { org.agentos.agent.home.widgets.MusicWidgetClient(ctx, org.agentos.agent.home.TakuCallerAccess.isTrusted(ctx, callerUid)) }
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       if (method == "gestures/get") {
         val result = onMain { org.agentos.agent.home.ui.HomeGestureSession.snapshot() }
         out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
         return out
       }
+      val layout = HomeLayoutRepository.get(ctx)
+      if (method == "webapps/unplace") {
+        val result = layout.unplaceWebApp(HomeWebApps.id(p))
+        out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
+        return out
+      }
       val catalog = AppCatalog.get(ctx)
       awaitApps(catalog)
-      val layout = HomeLayoutRepository.get(ctx)
       // The pages follow the installed apps even while the home screen is not running.
       layout.sync(catalog.apps.value)
       val result: Any = when (method) {
@@ -68,9 +79,10 @@ class HomeLayoutProvider : ContentProvider() {
           catalog.uninstall(app.packageName); JSONObject().put("effect", "uninstall-confirmation-shown")
         }
         "layout/get" -> layout.toJson()
+        "webapps/place" -> layout.placeWebApp(HomeWebApps.slot(p))
         "layout/move" -> {
           val folderId = p.optString("folderId").ifBlank { null }
-          val key = if (p.has("key")) key(p, catalog) else null
+          val key = if (p.has("key")) key(p, catalog, allowWebApp = true) else null
           if (!p.has("page")) throw FeedException("INVALID_ARGUMENT", "page is required (layout/get; the page count = a new page)")
           layout.move(key, folderId, p.getInt("page"), if (p.has("index")) p.getInt("index") else null, p.optBoolean("into"), ORIGIN)
         }
@@ -82,13 +94,14 @@ class HomeLayoutProvider : ContentProvider() {
         "widgets/content" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).content(p.getInt("appWidgetId")) }
         "widgets/action" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).action(p.getInt("appWidgetId"), p.getString("path")) }
         "widgets/list" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).instancesJson() }
-        "widgets/add" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).add(p.getString("provider"), p.optInt("page", 0), if (p.has("index")) p.getInt("index") else null, if (p.has("spanX")) p.getInt("spanX") else null, if (p.has("spanY")) p.getInt("spanY") else null) }
+        "widgets/add" -> music.execute { it.add(p.getString("provider"), p.optInt("page", 0), if (p.has("index")) p.getInt("index") else null, if (p.has("spanX")) p.getInt("spanX") else null, if (p.has("spanY")) p.getInt("spanY") else null, music, p) }
         "widgets/move" -> layout.move(null, null, p.getInt("page"), if (p.has("index")) p.getInt("index") else null, false, ORIGIN, p.getInt("appWidgetId"))
         "widgets/resize" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).resize(p.getInt("appWidgetId"), p.getInt("spanX"), p.getInt("spanY")) }
         "widgets/remove" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).remove(p.getInt("appWidgetId")) }
-        "widgets/configure" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).configure(p.getInt("appWidgetId")) }
+        "widgets/configure" -> music.execute { it.configure(p.getInt("appWidgetId"), music, p) }
+        "widgets/link-mv" -> music.call("link-mv", p)
         "widgets/cancel" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).cancel(p.getInt("appWidgetId")) }
-        "widgets/resume" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).resume(p.getInt("appWidgetId")) }
+        "widgets/resume" -> music.execute { it.resume(p.getInt("appWidgetId"), music) }
         "widgets/get" -> onMain { org.agentos.agent.home.widgets.HomeWidgetHost.get(ctx).instancesJson() }
         "widgets/media" -> clockCommand(ctx, p.optString("command"))
         "widgets/alarms" -> clockCommand(ctx, "alarms")
@@ -113,10 +126,12 @@ class HomeLayoutProvider : ContentProvider() {
     return result.getJSONObject("result")
   }
 
-  private fun key(p: JSONObject, catalog: AppCatalog): String {
+  private fun key(p: JSONObject, catalog: AppCatalog, allowWebApp: Boolean = false): String {
     val key = p.optString("key")
-    if (key.isBlank()) throw FeedException("INVALID_ARGUMENT", "key is required (from apps/list)")
-    if (catalog.app(key) == null) throw FeedException("APP_NOT_FOUND", "$key is not an installed launchable app")
+    if (key.isBlank()) throw FeedException("INVALID_ARGUMENT", "key is required (see apps/list or layout/get)")
+    if (!(allowWebApp && Slot.WebApp.isKey(key)) && catalog.app(key) == null) {
+      throw FeedException("APP_NOT_FOUND", "$key is not an installed launchable app")
+    }
     return key
   }
 
@@ -126,7 +141,7 @@ class HomeLayoutProvider : ContentProvider() {
   }
 
   private fun onMain(block: () -> JSONObject): JSONObject =
-    org.agentos.agent.home.MainThread.call(onTimeout = { FeedException("TIMEOUT", "main thread busy") }, block = block)
+    org.agentos.agent.home.MainThread.mutate(block = block)
 
   override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
     throw UnsupportedOperationException("Use content call; see apps/list")

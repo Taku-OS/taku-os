@@ -36,7 +36,9 @@ All 462 tracked bitmap images were processed with English OCR, with no OCR execu
 
 An internal conversation identifier, a private Workspace Portal route, a private build-host address, and incidental personal configuration details were removed from authored prose. Synthetic network addresses, emulator networking, public source identifiers, and checksum-bound evidence were retained where meaningful.
 
-## Dependency advisory still open
+## Dependency advisory at the time of review
+
+Update, 2026-11-26: GitHub has withdrawn GHSA-fc5q-39xc-vjpf, and a complete official-registry audit of the Expo 58.1 alignment reports zero findings. The temporary policy below is retired and retained only as a historical record; current CI rejects any vulnerability at any severity. The following paragraphs describe the original 2026-11-18 review.
 
 The user authorized queries to the official npm registry and dependency installation for validation. Installation used lockfiles with install scripts disabled; downloads and caches stayed in ignored local directories. Reviewed repository preparation scripts were run separately for validation.
 
@@ -59,7 +61,7 @@ This npm check does not audit every Maven, native, model, kernel, vendor, downlo
 - The root God Mode service uses an abstract local socket without a peer-UID check in the reviewed server. Actual ordinary-app reachability depends on device/SELinux behavior and was not tested here. The project's trusted Agent/plugin model and privileges are documented in [SECURITY.md](../../SECURITY.md). No Agent access was removed or represented as a security fix.
 - App Kit exposes a JavaScript bridge in its WebView. Navigation/frame-origin reachability needs a dedicated review; bridge presence alone does not prove exploitability. Assistant cleartext networking is limited to loopback, and the App Kit API binds loopback.
 - The imported design-system [notice](../../system/assistant/design-system/THIRD_PARTY_NOTICES.md) explicitly describes private team use without an overall open-source grant. Taku/Figma branding, internal-marked generated assets, and other imported materials need distribution-rights resolution. Font/icon licenses do not license the entire design package. The two upstream reference screenshots mentioned in that notice were not included in the Android import; this review does not infer their presence merely from the notice.
-- Google/vendor components and complete ROMs have separate distribution restrictions. See the [third-party inventory](../third-party-materials.md) and [source scope](../open-source-scope.md). An Apache-2.0 root license does not override third-party terms.
+- Google/vendor components and complete ROMs have separate distribution restrictions. See the [third-party inventory](../third-party-materials.md) and [source scope](../archive/open-source-scope.md). An Apache-2.0 root license does not override third-party terms.
 - Cloud-builder control remains pinned to the original repository ID. It will not automatically operate infrastructure from the destination repository.
 
 ## Validation and remaining build work

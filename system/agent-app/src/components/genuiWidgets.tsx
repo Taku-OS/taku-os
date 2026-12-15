@@ -6,6 +6,7 @@ import {radii, spacing} from '../feed/feedTokens';
 import {FeedCornerTag, FeedIcon, FeedInset, FeedItem, FeedMediaFrame, FeedPlaceholder, FeedPressable, FeedProgress, FeedText, FeedValue} from '../feed/feedVisual';
 import type {Language} from '../i18n';
 import type {UiConfig, UiItem, UiValue} from '../model/genui';
+import {cardImageUri} from '../model/cardImage';
 import {compareUiMoney, formatUiValue} from './genuiFormat';
 import {MediaContent} from './genuiMedia';
 import {AudioCapture} from './genuiCapture';
@@ -75,7 +76,7 @@ function SourceLabel({url}: {url: string}) {
   return <FeedText text={`${language === 'zh' ? '打开来源' : 'Open source'} · ${url.replace(/^https?:\/\//, '').split('/')[0]}`} variant="body-sm" tone="link"/>;
 }
 function CollectionRow({item, index, config, role, tiled, best}: {item?: UiItem; index: number; config?: UiConfig; role: 'collection' | 'timeline' | 'sources'; tiled: boolean; best?: boolean}) {
-  const language = useContext(CardLanguage), pending = useItemRegions(item), sized = !!config?.size, image = safeUrl(item?.image), target = safeUrl(item?.url);
+  const language = useContext(CardLanguage), pending = useItemRegions(item), sized = !!config?.size, image = cardImageUri(item?.image), target = safeUrl(item?.url);
   const narrative = item?.value.type === 'text' || item?.value.type === 'instant', valueKnown = item && item.value.value !== null && item.value.value !== '';
   const labelWaiting = !item || pending.includes('label'), detailWaiting = !item || pending.includes('detail');
   const label = item?.label ? <FeedText text={item.label} variant={sized ? 'body-sm' : 'body-md-medium'}/> : labelWaiting ? <FeedPlaceholder kind="text"/> : null;
@@ -92,7 +93,7 @@ function CollectionRow({item, index, config, role, tiled, best}: {item?: UiItem;
   return <View style={tiled ? {width: sized ? 100 : 176} : undefined}>{target ? <FeedPressable label={item?.label ?? target} role="link" onPress={() => openSafeUrl(target)}>{body}</FeedPressable> : body}</View>;
 }
 export function RouteView({title, text, value, items, image, url, config}: Content & {items: UiItem[]; image?: string; url?: string}) {
-  const src = safeUrl(image), language = useContext(CardLanguage);
+  const src = cardImageUri(image), language = useContext(CardLanguage);
   return <Caption title={title} text={text}>{src && <ProgressiveImage src={src} height={170} label={title}/>}
     {value && value.value !== null && <FeedText text={formatUiValue(value, language)} variant="body-sm"/>}
     <Collection items={items} role="timeline" config={config}/>{!!safeUrl(url) && <FeedPressable label={url!} role="link" onPress={() => openSafeUrl(url)}><FeedText text={url!} variant="body-sm" tone="link"/></FeedPressable>}
@@ -109,7 +110,7 @@ export function MediaSurface({title, text, value, image, url, config}: Content &
   </Caption>;
 }
 export function Overlay({title, text, value, image, config, children}: Content & {image?: string; children?: ReactNode}) {
-  const src = safeUrl(image);
+  const src = cardImageUri(image);
   return <FeedMediaFrame kind="image"><View style={styles.overlay}>
     {src && <View style={StyleSheet.absoluteFill}><ProgressiveImage src={src} height="100%" fit="cover" label={title}/></View>}
     <FeedInset fill="surface-900"><View style={styles.caption}><Caption title={title} text={text}/>{value && value.value !== null && <Metric value={value} config={config}/>}{children}</View></FeedInset>

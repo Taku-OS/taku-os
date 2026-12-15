@@ -15,6 +15,7 @@ type AgentNativeModule = {
   unsubscribeMatter(subscriptionId: string): void;
   launchThreadId(): string;
   selectConversation(threadId: string | null): void;
+  setHandoffCandidate(threadId: string, turnId: string, taskId: string, knownTurnIds: string, sending: boolean): void;
   isLaunchCurrent(generation: string): boolean;
   launchDraft(): string;
   requestId(): string;
@@ -25,6 +26,8 @@ type AgentNativeModule = {
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
   collapseToIsland(threadId: string): Promise<void>;
   showKeyboard(): Promise<void>;
+  readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
+  openMenuApp(packageName: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
   addListener(event: 'onOpenConversation', listener: () => void): {remove(): void};
@@ -42,13 +45,14 @@ type AgentNativeModule = {
 
 /** Where a desktop Continue came from. Only navigation context: the send still asks the gateway. */
 export interface PanelTarget {panelId: string; sourceVersion: number; originThreadId: string; launchId: string}
+export interface MenuAppInfo {title: string; coverUri?: string}
 
 const nativeModule = requireOptionalNativeModule<AgentNativeModule>('TakuAgent');
 
 export type AgentAction =
-  | 'listThreads' | 'readSession' | 'createThread' | 'resumeThread'
+  | 'listThreads' | 'markThreadRead' | 'readMainThread' | 'setMainThread' | 'readSession' | 'createThread' | 'resumeThread'
   | 'composer/read' | 'composer/write' | 'composer/import' | 'composer/move' | 'composer/receipt'
-  | 'composer/removeAttachment' | 'composer/options/read' | 'composer/options/write'
+  | 'composer/removeAttachment' | 'composer/plugin/add' | 'composer/plugin/remove' | 'composer/quote/set' | 'composer/quote/clear' | 'composer/options/read' | 'composer/options/write'
   | 'composer/submit' | 'composer/settle' | 'composer/release'
   | 'composer/handoff' | 'composer/restore' | 'composer/restoreTask' | 'composer/preserveDraft'
   | 'sendMessage' | 'steer' | 'interrupt' | 'cancelQueued' | 'answer'
@@ -65,7 +69,12 @@ export type AgentAction =
   | 'mainReply' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
   | 'audioCapabilities' | 'audioCommand'
   | 'readSystemAi' | 'setSystemAi' | 'bindSystemAi' | 'bindSystemAiModel' | 'reorderSystemAi' | 'restoreSystemAi' | 'deleteSystemAiGroup' | 'openMagpieManagement' | 'pluginManager'
-  | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission';
+  // Connector page: `{operation: 'list' | 'connect' | 'disconnect', id?}`, see connectors/repository.
+  | 'connectors'
+  | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
+  | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
+  // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
+  | 'events';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
@@ -175,6 +184,29 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
   });
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
+
+export async function readMenuApp(packageName: string): Promise<MenuAppInfo | null> {
+  return (await requireAgentNative().readMenuApp(packageName)) ?? null;
+}
+
+export async function openMenuApp(packageName: string): Promise<boolean> {
+  return requireAgentNative().openMenuApp(packageName);
+}
+
+/**
+ * The conversation whose turn is still running ("" for none). Leaving the chat hands it to the
+ * Home island, which opens its card once the turn has a result (BUG-0027). Off-device a no-op.
+ */
+export interface HandoffReport {
+  /** "" when no conversation is running (or it has no thread yet). */
+  threadId: string; turnId: string; taskId: string;
+  /** JSON array of the conversation's turns before the send, or "" when not reported. */
+  knownTurnIds: string;
+  /** The chat's own message is still on its way; a leave during it waits for the conversation. */
+  sending: boolean;
+}
+export const setHandoffCandidate = (report: HandoffReport) =>
+  nativeModule?.setHandoffCandidate(report.threadId, report.turnId, report.taskId, report.knownTurnIds, report.sending);
 
 /** Opens the panel's original conversation with its native target extras. It never sends a task. */
 export async function openPanelConversation(panelId: string): Promise<void> {

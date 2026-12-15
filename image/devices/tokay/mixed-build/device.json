@@ -1,0 +1,50 @@
+{
+  "schema": "taku.mixed-device/1",
+  "productLine": "tokay",
+  "systemPartitions": [
+    "system",
+    "system_ext",
+    "product"
+  ],
+  "dynamicPartitions": [
+    "system",
+    "system_ext",
+    "product",
+    "system_dlkm",
+    "vendor",
+    "vendor_dlkm"
+  ],
+  "vendorProtectedPartitions": [
+    "pvmfw",
+    "system_dlkm"
+  ],
+  "avb": {
+    "chains": {
+      "vbmeta_system": [
+        "system",
+        "system_ext",
+        "product",
+        "system_dlkm"
+      ],
+      "vbmeta_vendor": [
+        "vendor"
+      ]
+    },
+    "rootChains": [
+      "boot",
+      "init_boot",
+      "vbmeta_system",
+      "vbmeta_vendor"
+    ],
+    "rootHashes": [
+      "dtbo",
+      "pvmfw",
+      "vendor_boot",
+      "vendor_kernel_boot"
+    ],
+    "rootHashtrees": [
+      "vendor_dlkm"
+    ]
+  },
+  "dynamicErrorLimitBytes": 8006926336
+}

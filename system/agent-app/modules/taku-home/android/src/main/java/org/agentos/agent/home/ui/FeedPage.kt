@@ -24,6 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+import org.agentos.agent.home.steward.StewardComputers
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +98,8 @@ fun feedIndex(cards: List<FeedCard>, cardId: String): Int? = rows(cards).indexOf
 /** Feed page (0, 0-0…0-5): date header, pinned row and the infinite card list. */
 @Composable
 fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, listState: LazyListState, topInset: Dp, bottomInset: Dp) {
+  val context = LocalContext.current.applicationContext
+  val paired by remember(context) { StewardComputers.paired(context) }.collectAsState(initial = false)
   val feedRows = remember(state.cards) { rows(state.cards) }
   var pinnedBounds by remember { mutableStateOf(Rect.Zero) }
   LaunchedEffect(listState, feedRows.size, state.loading, state.endReached, state.error) {
@@ -126,6 +131,10 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
       item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.openProfile() } }
       item(key = "pins", contentType = "pins") {
         PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
+      }
+      // Home's own My projects card (not a published FeedCard): Open Panel slides to its page.
+      if (paired) item(key = "my-projects", contentType = "my-projects") {
+        org.agentos.agent.home.steward.MyProjectsFeedCard(controller.pool, backdrop, Modifier.padding(horizontal = TakuSpacing.gutter))
       }
       items(feedRows, key = { it.key }, contentType = { if (it.cards.size == 2) "pair" else it.cards[0].surface.name }) { row ->
         Row(

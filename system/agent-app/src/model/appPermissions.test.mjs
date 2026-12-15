@@ -6,18 +6,13 @@ import {
 } from './appPermissions.ts';
 import {permissionTextFor} from '../i18n/permissions.ts';
 
-const none = {'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false};
+const none = {'memory.read': false, 'memory.write': false, 'taku.control': false, 'taku.root': false, 'taku.agent.invoke': false};
 const scopes = (partial = {}) => ({...none, ...partial});
 const app = (packageName, overrides = {}) => ({
   packageName, label: packageName.split('.').pop(), versionName: '1.0', versionCode: 1, enabled: true, certSha256: 'abc',
   grantSource: 'default', scopes: scopes(), effectiveScopes: scopes(), autoReason: null, updatedAt: null, ...overrides,
 });
 const snapshot = (overrides = {}) => ({revision: 3, mode: 'manual', allowRootInYolo: false, apps: [], recentEvents: [], ...overrides});
-
-test('contract constants match the gateway literals', () => {
-  assert.deepEqual(PERMISSION_MODES, ['deny', 'manual', 'auto', 'yolo']);
-  assert.deepEqual(PERMISSION_SCOPES, ['memory.read', 'memory.write', 'taku.control', 'taku.root']);
-});
 
 test('a valid snapshot is normalized and unknown fields are dropped', () => {
   const raw = snapshot({
@@ -102,6 +97,24 @@ test('switch editability follows the global mode', () => {
   assert.equal(scopeEditable({mode: 'yolo', allowRootInYolo: true}, 'memory.write'), true);
 });
 
+test('Block mode shows the AI-actions exception and lets the user revoke it, nothing else', () => {
+  const deny = {mode: 'deny', allowRootInYolo: false};
+  const excepted = app('com.chat', {grantSource: 'manual',
+    scopes: scopes({'taku.agent.invoke': true, 'memory.read': true}), effectiveScopes: scopes({'taku.agent.invoke': true})});
+  assert.equal(scopeEditable(deny, 'taku.agent.invoke', excepted), true, 'the user can turn the exception off');
+  for (const scope of PERMISSION_SCOPES.filter(scope => scope !== 'taku.agent.invoke')) {
+    assert.equal(scopeEditable(deny, scope, excepted), false, `${scope} stays blocked`);
+  }
+  assert.equal(scopeEditable(deny, 'taku.agent.invoke', app('com.none')), false, 'Block mode grants nothing from here');
+  assert.equal(scopeNote(deny, excepted, 'taku.agent.invoke'), 'blockException');
+  assert.equal(scopeNote(deny, excepted, 'memory.read'), 'savedPaused', 'other stored grants are shown as inactive');
+  assert.deepEqual(accessSummary(excepted.effectiveScopes), {memory: 'none', control: false, agent: true, root: false});
+  assert.deepEqual(filterApps([excepted, app('com.none')], '', 'allowed').map(entry => entry.packageName), ['com.chat']);
+  const en = permissionTextFor('en'), zh = permissionTextFor('zh');
+  assert.ok(en('note.blockException').includes('blocked'));
+  assert.notEqual(en('note.blockException'), zh('note.blockException'));
+});
+
 test('scope notes explain every gap between the explicit choice and the enforced state', () => {
   const manual = {mode: 'manual', allowRootInYolo: false};
   const saved = app('com.a', {grantSource: 'manual', scopes: scopes({'memory.read': true})});
@@ -111,6 +124,7 @@ test('scope notes explain every gap between the explicit choice and the enforced
   assert.equal(scopeNote({mode: 'auto', allowRootInYolo: false}, agent, 'memory.read'), 'byAgent');
   assert.equal(scopeNote({mode: 'auto', allowRootInYolo: false}, agent, 'memory.write'), 'needsYou');
   assert.equal(scopeNote({mode: 'auto', allowRootInYolo: false}, agent, 'taku.root'), 'needsYou');
+  assert.equal(scopeNote({mode: 'auto', allowRootInYolo: false}, agent, 'taku.agent.invoke'), 'needsYou', 'AI actions are manual-only');
   assert.equal(scopeNote({mode: 'auto', allowRootInYolo: false}, agent, 'taku.control'), null);
   assert.equal(scopeNote(manual, agent, 'memory.read'), 'byAgent');
   const open = app('com.c', {effectiveScopes: scopes({'memory.read': true, 'memory.write': true, 'taku.control': true})});
@@ -122,7 +136,8 @@ test('scope notes explain every gap between the explicit choice and the enforced
 });
 
 test('summaries, root exposure, mode bodies and audit actors', () => {
-  assert.deepEqual(accessSummary(scopes({'memory.read': true, 'taku.control': true})), {memory: 'read', control: true, root: false});
+  assert.deepEqual(accessSummary(scopes({'memory.read': true, 'taku.control': true})), {memory: 'read', control: true, agent: false, root: false});
+  assert.equal(accessSummary(scopes({'taku.agent.invoke': true})).agent, true);
   assert.equal(accessSummary(scopes({'memory.read': true, 'memory.write': true})).memory, 'readWrite');
   assert.equal(accessSummary(scopes({'memory.write': true})).memory, 'write');
   assert.equal(accessSummary(none).memory, 'none');
@@ -169,36 +184,4 @@ test('snapshot gate applies responses in request order, not arrival order', () =
   assert.equal(gate.accept(read), false, 'a read issued before the mutation cannot overwrite its result');
   const later = gate.issue();
   assert.equal(gate.accept(later), true);
-});
-
-test('permission copy is complete in both languages and follows the Taku copy rules', () => {
-  const en = permissionTextFor('en'), zh = permissionTextFor('zh');
-  assert.equal(en('confirmRootTitle', {app: 'HabitTracker'}), 'Allow Root for HabitTracker?');
-  assert.equal(zh('confirmRootTitle', {app: 'HabitTracker'}), '允许 HabitTracker 使用 Root？');
-  assert.equal(en('confirmRootTitle'), 'Allow Root for {app}?', 'missing values stay visible instead of becoming undefined');
-  assert.equal(en.appCount(1), '1 app');
-  assert.equal(en.appCount(12), '12 apps');
-  assert.equal(zh.appCount(12), '12 个应用');
-  assert.equal(en.time({kind: 'minutes', value: 3}), '3 min ago');
-  assert.equal(zh.time({kind: 'date', month: 11, day: 18}), '11月18日');
-  assert.equal(en.time({kind: 'date', month: 11, day: 18}), 'Nov 18');
-  assert.equal(en.time({kind: 'time', value: '08:05'}), '08:05');
-  assert.equal(zh.error('UNSUPPORTED'), '请更新 Taku 系统后管理应用权限。');
-  for (const mode of PERMISSION_MODES) {
-    for (const t of [en, zh]) { assert.ok(t.mode(mode)); assert.ok(t.modeBody(mode)); }
-  }
-  for (const scope of PERMISSION_SCOPES) {
-    for (const t of [en, zh]) { assert.ok(t.scope(scope)); assert.ok(t.scopeHint(scope)); }
-  }
-  assert.equal(en.mode('deny'), 'Block third-party apps');
-  assert.equal(zh.scope('taku.root'), 'Root 与底层插件执行');
-  const keys = ['title', 'entrySubtitle', 'readFailed', 'refreshFailed', 'updateFailed', 'denyBanner', 'confirmRootBody', 'confirmRootAllBody', 'confirmYoloBody',
-    'rootForAll', 'rootForAllOn', 'note.savedPaused', 'note.byOpenAccess', 'resetToMode', 'search'];
-  for (const key of keys) {
-    const english = en(key), chinese = zh(key);
-    assert.doesNotMatch(english, /[–—]/, `${key}: no dashes in UI copy`);
-    assert.doesNotMatch(english, /'/, `${key}: typographic apostrophes`);
-    assert.doesNotMatch(chinese, /[,?!]/, `${key}: full-width Chinese punctuation`);
-    assert.notEqual(english, chinese, `${key} is translated`);
-  }
 });

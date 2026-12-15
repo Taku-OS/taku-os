@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "date-film",
+  "title": "日付胶片",
+  "category": "film",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "warm",
+      "intensity": 0.8,
+      "exposure": 0.02,
+      "saturation": 0.95
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.18,
+          0.14
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.8,
+          0.87
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 210,
+        "amount": 0.04
+      },
+      "highlights": {
+        "hueDegrees": 35,
+        "amount": 0.05
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.055,
+    "grainSize": 2,
+    "vignette": 0.38,
+    "chromaticAberration": 0.002,
+    "softFocus": 0.04,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.dust.01",
+      "sha256": "1b32ad20a6bb9cbd5635e87b50e772441a526421f2cdfdefc6daba5afc2dac27",
+      "opacity": 0.5,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "white"
+  },
+  "dateStamp": {
+    "enabled": true,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

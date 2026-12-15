@@ -1,0 +1,2 @@
+INSTRUMENTATION_RESULT: result={"passed":true,"mode":"manual","explicitRootGrant":true,"untrustedUid":10204,"bothGrantsVerified":true}
+INSTRUMENTATION_CODE: -1

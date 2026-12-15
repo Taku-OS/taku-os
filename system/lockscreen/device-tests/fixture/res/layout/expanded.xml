@@ -1,0 +1,5 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="12dp" android:background="#E4E9ED">
+ <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="App-owned expanded card" android:textColor="#162C40" android:textSize="18sp" android:textStyle="bold"/>
+ <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="Design review · Thursday 10:00\nRemoteViews layout supplied by Notification Demo." android:textColor="#344955" android:textSize="14sp"/>
+ <Button android:id="@+id/local_action" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="Mark reviewed (local test)"/>
+</LinearLayout>

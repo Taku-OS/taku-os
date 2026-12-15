@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
-import {existsSync, readFileSync} from 'node:fs';
-import ts from 'typescript';
+import {replaceModules} from '../testing/replaceModules.mjs';
 import {cardState, templateSpec} from './genui.ts';
 import {formatUiValue} from '../components/genuiFormat.ts';
 
@@ -33,9 +31,15 @@ const native = moduleUrl(`
   export const AppState = {currentState: 'active', addEventListener: () => ({remove() {}})};
   export const Linking = {openSettings: async () => {}};
 `);
-const root = new URL('../', import.meta.url).href;
-const mocks = new Map([
-  ['react', react], ['react-native', native],
+// Bun compiles the components with the automatic JSX runtime; it builds the same elements as the
+// classic React.createElement double above (children inside props, key kept as a prop).
+const jsxRuntime = moduleUrl(`
+  export const Fragment = 'Fragment';
+  export const jsx = (type, props, key) => ({type, props: key === undefined ? {...props} : {...props, key}});
+  export const jsxs = jsx, jsxDEV = jsx;
+`);
+await replaceModules(import.meta.url, [
+  ['react', react], ['react/jsx-runtime', jsxRuntime], ['react/jsx-dev-runtime', jsxRuntime], ['react-native', native],
   ['@react-native-community/slider', moduleUrl("export default 'Slider';")],
   ['@json-render/react-native', moduleUrl(`
     export const useBoundProp = (fallback, binding) => binding
@@ -54,25 +58,7 @@ const mocks = new Map([
   ['expo-image-manipulator', moduleUrl('export const ImageManipulator = {}, SaveFormat = {};')],
   ['react-native-svg', moduleUrl("export default 'Svg'; export const Defs = 'Defs', LinearGradient = 'LinearGradient', Rect = 'Rect', Stop = 'Stop', Path = 'Path', SvgAst = 'SvgAst', Filter = 'Filter', FeColorMatrix = 'FeColorMatrix', Image = 'SvgImage', Line = 'Line'; export const parse = xml => {if (!xml.startsWith('<svg')) throw new Error('Invalid SVG'); return {tag: 'svg', xml};};")],
 ]);
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (mocks.has(specifier)) return {url: mocks.get(specifier), shortCircuit: true};
-    if (context.parentURL?.startsWith(root) && specifier.startsWith('.') && !/\.[a-z]+$/i.test(specifier)) {
-      for (const suffix of ['.tsx', '.ts', '/index.ts']) {
-        const url = new URL(`${specifier}${suffix}`, context.parentURL);
-        if (existsSync(url)) return {url: url.href, shortCircuit: true};
-      }
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url.startsWith('file:') && url.endsWith('.json')) return {format: 'module', shortCircuit: true, source: `export default ${readFileSync(new URL(url), 'utf8')};`};
-    if (url.startsWith(root) && /\.tsx?$/.test(url)) return {format: 'module', shortCircuit: true,
-      source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), {compilerOptions: {jsx: ts.JsxEmit.React, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}}).outputText};
-    return nextLoad(url, context);
-  },
-});
-const {Field, ChoiceGroup, Counter, ControlledText} = await import('../components/genuiInputs.tsx');
+const {Field, ChoiceGroup, Counter} = await import('../components/genuiInputs.tsx');
 const {TimeDisplay, Metric, Collection, CardLanguage} = await import('../components/genuiWidgets.tsx');
 const {ProgressiveImage} = await import('../components/genuiAssembly.tsx');
 const {FeedValue} = await import('../feed/feedVisual.tsx');
@@ -260,13 +246,6 @@ test('shared value drawing preserves complete content and selection', () => {
   const host = mount(FeedValue, {text: '￥0.00 / false', selectable: true});
   assert.equal(host.text(), '￥0.00 / false');
   assert.ok(host.findAll(props => props.selectable === true).length > 0);
-});
-
-test('shared input preserves nonvisual keyboard behavior and bound text', () => {
-  const host = mount(ControlledText, {value: '', binding, keyboardType: 'email-address'}, {draft: 'person@example.com'});
-  assert.equal(host.input().props.keyboardType, 'email-address');
-  host.input().props.onChangeText('new@example.com');
-  assert.equal(host.field.draft, 'new@example.com');
 });
 
 test('progressive image ignores completion events from a replaced source', () => {

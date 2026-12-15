@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -16,6 +17,12 @@ import org.json.JSONObject;
 public final class CodexTaskOwnershipTest {
     private static final String THREAD="10000000-0000-4000-8000-000000000001";
     private static final String OTHER="20000000-0000-4000-8000-000000000002";
+    private static final String IMAGE_HISTORY_THREAD = "30000000-0000-4000-8000-000000000003";
+    private static final String INLINE_IMAGE = "data:image/jpeg;base64,AAAA";
+    private static final String EXTERNAL_IMAGE = "https://example.test/image.jpg?ref=data:image/jpeg;base64,AAAA";
+    private static final String NON_IMAGE_DATA = "data:text/plain;base64,SGk=";
+    private static final String HISTORY_TEXT = "帧 \"imageUrl\": \"" + INLINE_IMAGE + "\"\n原始路径 C:\\notebook";
+    private static final String COMPOSER_REQUEST = "40000000-0000-4000-8000-000000000004";
     private static int checks;
     private static void check(boolean value,String message) {checks++;if(!value)throw new AssertionError(message);}
     private static JSONObject result(JSONObject request,JSONObject value) {return new JSONObject().put("id",request.getInt("id")).put("result",value);}
@@ -28,6 +35,30 @@ public final class CodexTaskOwnershipTest {
         emit(new JSONObject().put("method",method).put("params",params));
     }
     private static JSONObject message(String id) {return new JSONObject().put("id",id).put("type","agentMessage").put("text",id);}
+    private static JSONObject imageHistory() {
+        String sheet = INLINE_IMAGE + "A".repeat(2_250_000);
+        JSONArray items = new JSONArray();
+        for (int i = 0; i < 2; i++) {
+            JSONObject receipt = new JSONObject().put("schema", "taku.notebook.video/1").put("postId", "700" + i);
+            JSONArray content = new JSONArray()
+                    .put(new JSONObject().put("type", "inputText").put("text", receipt.toString()));
+            for (int j = 0; j < 2; j++) {
+                content.put(new JSONObject().put("type", "inputImage").put("imageUrl", sheet));
+            }
+            items.put(new JSONObject().put("id", "notebook-" + i).put("type", "dynamicToolCall")
+                    .put("namespace", "taku_phone").put("tool", "notebook_read_video")
+                    .put("success", true).put("contentItems", content));
+        }
+        items.put(message("history-reply").put("text", HISTORY_TEXT));
+        JSONObject thread = new JSONObject().put("id", IMAGE_HISTORY_THREAD).put("turns",
+                new JSONArray().put(turn("image-turn", "completed").put("items", items)));
+        return new JSONObject().put("thread", thread).put("model", "host-model")
+                .put("wireExamples", new JSONArray()
+                        .put(new JSONObject().put("image_url", INLINE_IMAGE))
+                        .put(new JSONObject().put("image_url", new JSONObject().put("url", INLINE_IMAGE)))
+                        .put(new JSONObject().put("imageUrl", EXTERNAL_IMAGE).put("url", NON_IMAGE_DATA))
+                        .put(new JSONObject().put("text", INLINE_IMAGE)));
+    }
     private static void runtime() throws Exception {
         JSONObject owner=null;List<JSONObject> nativeStarts=new ArrayList<>();
         JSONObject goal = new JSONObject().put("goal", JSONObject.NULL);
@@ -45,6 +76,13 @@ public final class CodexTaskOwnershipTest {
                     if (text.equals("owned:live")) {
                         emit(result(request, new JSONObject().put("turn", turn("live-turn", "inProgress"))));
                         event("turn/started", THREAD, "live-turn", null);
+                        continue;
+                    }
+                    if (text.equals("owned:budget")) {
+                        emit(result(request, new JSONObject().put("turn", turn("budget-turn", "inProgress"))));
+                        event("turn/started", THREAD, "budget-turn", null);
+                        event("item/completed", THREAD, "budget-turn", message("mid-budget-progress"));
+                        event("item/completed", THREAD, "budget-turn", message("deadline-progress"));
                         continue;
                     }
                     if (text.equals("owned:starting")) { starting = request; continue; }
@@ -75,6 +113,8 @@ public final class CodexTaskOwnershipTest {
                     event("turn/completed",THREAD,"owned-turn",null);
                 } else if(method.equals("account/read"))emit(result(request,new JSONObject().put("account",new JSONObject().put("type","host"))));
                 else if(method.equals("model/list"))emit(result(request,new JSONObject().put("data",new JSONArray().put(new JSONObject().put("model","host-model").put("isDefault",true)))));
+                else if (method.equals("thread/read") && params.optBoolean("includeTurns")
+                        && IMAGE_HISTORY_THREAD.equals(params.optString("threadId"))) emit(result(request, imageHistory()));
                 else if(method.equals("thread/resume")||method.equals("thread/read"))emit(result(request,new JSONObject().put("model","host-model").put("thread",new JSONObject().put("id",params.getString("threadId")).put("turns",new JSONArray()))));
                 else if (method.equals("thread/goal/get")) {
                     emit(result(request, goal));
@@ -332,16 +372,140 @@ public final class CodexTaskOwnershipTest {
             NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
         }
     }
+    private static void readingImageHistoryKeepsTheStdioConnection() throws Exception {
+        try (CodexAppServer server = new CodexAppServer(new File("/dev/null"), event -> {})) {
+            JSONObject response = server.call("thread/read", new JSONObject()
+                    .put("threadId", IMAGE_HISTORY_THREAD).put("includeTurns", true));
+            JSONObject thread = response.getJSONObject("thread");
+            JSONObject turn = thread.getJSONArray("turns").getJSONObject(0);
+            check(thread.getString("id").equals(IMAGE_HISTORY_THREAD) && turn.getString("id").equals("image-turn")
+                    && turn.getString("status").equals("completed"), "large history retains thread and turn metadata");
+            JSONArray items = turn.getJSONArray("items");
+            check(items.length() == 3, "large history retains all item positions");
+            for (int i = 0; i < 2; i++) {
+                JSONObject item = items.getJSONObject(i);
+                check(item.getString("type").equals("dynamicToolCall") && item.getString("id").equals("notebook-" + i)
+                        && item.getString("namespace").equals("taku_phone")
+                        && item.getString("tool").equals("notebook_read_video") && item.getBoolean("success"),
+                        "large history retains notebook call identity");
+                JSONArray content = item.getJSONArray("contentItems");
+                JSONObject receipt = new JSONObject(content.getJSONObject(0).getString("text"));
+                check(content.getJSONObject(0).getString("type").equals("inputText")
+                        && receipt.getString("schema").equals("taku.notebook.video/1")
+                        && receipt.getString("postId").equals("700" + i), "large history retains notebook receipt text");
+                check(content.length() == 3, "large history retains the position of both contact sheets");
+                for (int j = 1; j < 3; j++) {
+                    JSONObject image = content.getJSONObject(j);
+                    check(image.getString("type").equals("inputImage") && image.getString("imageUrl").isEmpty(),
+                            "image payload is omitted without removing the native image block");
+                }
+            }
+            check(items.getJSONObject(2).getString("text").equals(HISTORY_TEXT),
+                    "quoted field names inside text, line escapes and ordinary Unicode survive unchanged");
+            JSONArray examples = response.getJSONArray("wireExamples");
+            check(examples.getJSONObject(0).getString("image_url").isEmpty()
+                    && examples.getJSONObject(1).getJSONObject("image_url").getString("url").isEmpty(),
+                    "inline image URL aliases also omit image data");
+            check(examples.getJSONObject(2).getString("imageUrl").equals(EXTERNAL_IMAGE)
+                    && examples.getJSONObject(2).getString("url").equals(NON_IMAGE_DATA)
+                    && examples.getJSONObject(3).getString("text").equals(INLINE_IMAGE),
+                    "external URLs, non-image URLs and literal data-shaped text stay intact");
+            JSONObject next = server.call("model/list", new JSONObject());
+            check(next.getJSONArray("data").getJSONObject(0).getString("model").equals("host-model"),
+                    "the same app-server connection handles the next RPC");
+        }
+    }
+    private static void executionBudgetPolicy() {
+        long shortBudget = TimeUnit.MINUTES.toNanos(15);
+        long chatBudget = TimeUnit.MINUTES.toNanos(90);
+        JSONObject chat = new JSONObject().put("conversationId", THREAD).put("composerRequestId", COMPOSER_REQUEST);
+        check(CodexAppServer.executionLimitNanos(chat) == chatBudget, "Composer user send gets the 90-minute budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject().put("conversationId", THREAD)) == shortBudget,
+                "Legacy chat / realtime send gets the 15-minute budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject(chat.toString()).put("panelUpdate", new JSONObject())) == shortBudget,
+                "Bound panel work keeps the 15-minute budget even when sent from the composer");
+        check(CodexAppServer.executionLimitNanos(new JSONObject(chat.toString()).put("kind", "agent_control")) == shortBudget,
+                "Control records do not get the chat budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject(chat.toString()).put("composerRequestId", "bogus")) == shortBudget,
+                "Malformed composer receipt does not get the chat budget");
+        check(CodexAppServer.executionLimitNanos(new JSONObject().put("composerRequestId", COMPOSER_REQUEST)) == shortBudget,
+                "A request without a valid chat binding keeps the 15-minute budget");
+    }
+
+    private static void fixedExecutionBudget(boolean composer, boolean cancel) throws Exception {
+        fixedExecutionBudget(composer, cancel, false);
+    }
+    private static void fixedExecutionBudget(boolean composer, boolean cancel, boolean eventWake) throws Exception {
+        TaskBroker.ROOT = Files.createTempDirectory("codex-task-budget-").toFile();
+        File directory = new File(TaskBroker.ROOT, "301");
+        directory.mkdirs();
+        JSONObject request = new JSONObject().put("id", "301").put("conversationId", THREAD).put("prompt", "owned:budget");
+        if (composer) request.put("composerRequestId", COMPOSER_REQUEST);
+        if (eventWake) request.put("eventWake", new JSONObject().put("kind", "proposal").put("source", "album_photo"))
+                .put("confirmedAt", 1).put("permissionMode", "ask");
+        long latest = TimeUnit.MINUTES.toNanos(composer ? 90 : 15);
+        long[] now = {TimeUnit.MINUTES.toNanos(2)};
+        long deadline = now[0] + latest;
+        int[] reads = {0};
+        List<String> progress = new ArrayList<>();
+        AgentViews.eventHook = event -> {
+            if (!event.optString("method").equals("item/completed")) return;
+            JSONObject params = event.getJSONObject("params");
+            if (!params.getString("turnId").equals("budget-turn")) return;
+            String item = params.getJSONObject("item").getString("id");
+            if (item.equals("mid-budget-progress")) {
+                progress.add(item);
+                if (cancel) TaskBroker.write(new File(directory, "cancel"), "1");
+                else now[0] = deadline;
+            } else if (item.equals("deadline-progress") && !cancel) {
+                progress.add(item);
+                now[0] = deadline + 1;
+            }
+        };
+        try {
+            CodexAppServer.run(directory, request, () -> {
+                if (++reads[0] == 1) return now[0]; // Actual start time, after the native turn response.
+                if (reads[0] == 2) now[0] += TimeUnit.MINUTES.toNanos(composer ? 20 : 14);
+                if (reads[0] > 30) throw new AssertionError("Fixed deadline failed to interrupt the turn");
+                return now[0];
+            });
+            JSONObject state = new JSONObject(TaskBroker.read(new File(directory, "state.json")));
+            check(state.getString("state").equals(cancel ? "cancelled" : "failed"), "Correct cancellation/timeout terminal state");
+            check(state.getString("message").startsWith(cancel ? "Stopped." : "Execution timed out."), "Correct terminal reason");
+            check(progress.equals(cancel ? List.of("mid-budget-progress") : List.of("mid-budget-progress", "deadline-progress")),
+                    "The task processed progress up to its fixed deadline");
+            JSONArray calls = CodexAppServer.shared().call("test/observed", new JSONObject()).getJSONArray("interruptions");
+            check(calls.length() == 1 && calls.getJSONObject(0).getString("threadId").equals(THREAD)
+                    && calls.getJSONObject(0).getString("turnId").equals("budget-turn"), "Exactly one correctly bound interruption");
+        } finally {
+            AgentViews.eventHook = null;
+            if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
+            try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
         ownership("success");ownership("conflict");ownership("reject");
         liveTaskControl("replace");
         liveTaskControl("cancel");
+        readingImageHistoryKeepsTheStdioConnection();
+        executionBudgetPolicy();
+        fixedExecutionBudget(false, false);
+        fixedExecutionBudget(false, false, true);
+        fixedExecutionBudget(true, false);
+        fixedExecutionBudget(true, true);
         System.out.println("CodexTaskOwnershipTest: "+checks+" ownership assertions passed");
     }
 }
 
 final class TaskBroker {
+    static final String HISTORY_UNSYNCED = " History has not fully synchronized. Reopen the conversation to refresh.";
+    static final String HARNESS_INCOMPLETE = " Some Harness receipts have not been saved; native execution results are unchanged.";
     static File ROOT=new File(System.getProperty("java.io.tmpdir"),"unused-task-broker");
     static String read(File file) throws IOException {return Files.readString(file.toPath());}
     static void write(File file,String value) throws IOException {
@@ -349,7 +513,9 @@ final class TaskBroker {
         Files.writeString(temporary.toPath(),value);
         Files.move(temporary.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
     }
-    static void state(File directory,JSONObject request,String state,String message) throws IOException {write(new File(directory,"state.json"),new JSONObject().put("id",request.getString("id")).put("state",state).toString());}
+    static void state(File directory,JSONObject request,String state,String message) throws IOException {write(new File(directory,"state.json"),new JSONObject().put("id",request.getString("id")).put("state",state).put("message",message).toString());}
+    /** Production also publishes a `subagent` event; the bus is outside this test. */
+    static void finish(File directory,String outcome) throws IOException {write(new File(directory,"done"),outcome);}
     static String command(String... command) {throw new AssertionError("Device commands are outside this host test");}
     static void controls() {}
 }

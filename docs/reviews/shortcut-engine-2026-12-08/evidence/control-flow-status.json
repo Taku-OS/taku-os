@@ -1,0 +1,152 @@
+{
+  "ok": true,
+  "result": {
+    "runId": "c45bbcf9-08e8-4d1c-85c3-d6a6816ef500",
+    "requestId": "50fcfd02-51b5-402d-a7cd-7440db3e65a4",
+    "kind": "saved",
+    "title": "QA Control flow",
+    "appId": "",
+    "effect": "read",
+    "status": "succeeded",
+    "createdAtMs": 1796723246492,
+    "startedAtMs": 1796723246497,
+    "finishedAtMs": 1796723250574,
+    "lastCompletedStepId": "return",
+    "failedStepId": null,
+    "errorCode": null,
+    "interactionStatus": "none",
+    "cleanupState": "released",
+    "outputState": "available",
+    "shortcutId": "bb8abecf-a172-439a-881a-63015b1ed9e8",
+    "revision": 1,
+    "trace": [
+      {
+        "stepId": "double",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 1,
+        "detail": "math"
+      },
+      {
+        "stepId": "sub",
+        "op": "callShortcut",
+        "status": "ok",
+        "durationMs": 250,
+        "detail": "QA Double number"
+      },
+      {
+        "stepId": "yes",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "template"
+      },
+      {
+        "stepId": "branch",
+        "op": "if",
+        "status": "ok",
+        "durationMs": 253,
+        "detail": "then"
+      },
+      {
+        "stepId": "upper",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "uppercase"
+      },
+      {
+        "stepId": "upper",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "uppercase"
+      },
+      {
+        "stepId": "upper",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "uppercase"
+      },
+      {
+        "stepId": "loop",
+        "op": "repeat",
+        "status": "ok",
+        "durationMs": 750,
+        "detail": "3x"
+      },
+      {
+        "stepId": "b",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "template"
+      },
+      {
+        "stepId": "a",
+        "op": "setVar",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "template"
+      },
+      {
+        "stepId": "par",
+        "op": "parallel",
+        "status": "ok",
+        "durationMs": 261,
+        "detail": "2 branches"
+      },
+      {
+        "stepId": "write",
+        "op": "kvSet",
+        "status": "ok",
+        "durationMs": 6,
+        "detail": "shortcut:qa_result"
+      },
+      {
+        "stepId": "read",
+        "op": "kvGet",
+        "status": "ok",
+        "durationMs": 0,
+        "detail": "hit"
+      },
+      {
+        "stepId": "return",
+        "op": "return",
+        "status": "returned",
+        "durationMs": 0
+      }
+    ],
+    "outputs": {
+      "sub_double": {
+        "value": 50,
+        "capturedAtMs": 1796723247256
+      },
+      "tier": {
+        "value": "HIGH",
+        "capturedAtMs": 1796723247747
+      },
+      "last": {
+        "value": "GAMMA",
+        "capturedAtMs": 1796723248746
+      },
+      "right": {
+        "value": "B",
+        "capturedAtMs": 1796723249250
+      },
+      "left": {
+        "value": "A",
+        "capturedAtMs": 1796723249251
+      },
+      "stored": {
+        "value": "HIGH:GAMMA",
+        "capturedAtMs": 1796723249803
+      },
+      "summary": {
+        "value": "HIGH:GAMMA:AB",
+        "capturedAtMs": 1796723250060
+      }
+    }
+  }
+}

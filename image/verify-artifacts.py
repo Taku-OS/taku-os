@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
-"""Verify a completed Pixel 9 build; never equate archive presence with boot."""
+"""Verify a completed Pixel 9 build; never equate archive presence with boot.
+
+Runs the two verifier layers: image/core/verify-core-artifacts.py (Core modules,
+platform signatures, 16 KB alignment, no device leakage, sizes) and
+image/devices/tokay/verify-device-artifacts.py (tokay identity, partitions, OTA
+device), then binds the build identity and OTA baseline into the receipt.
+"""
 import datetime,hashlib,io,json,pathlib,runpy,ssl,struct,sys,tempfile,zipfile
+REPOSITORY=pathlib.Path(__file__).resolve().parents[1]
+device_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/verify-device-artifacts.py'),run_name='tokay_device_gate')
+core_gate=runpy.run_path(str(REPOSITORY/'image/core/verify-core-artifacts.py'),run_name='core_gate')
 EXPECTED_ANDROID_RELEASE='17'
 EXPECTED_ANDROID_SDK='37'
 product=pathlib.Path(sys.argv[1]);results=pathlib.Path(sys.argv[2])
@@ -21,6 +30,9 @@ google_services_integration=None
 google_apps_integration=None
 carrier_defaults_integration=None
 agent_ui_integration=None
+release_variant_evidence=None
+core_integration=None
+device_integration=None
 with zipfile.ZipFile(packages[0]) as archive:
     names=set(archive.namelist())
     audio_root=pathlib.Path(__file__).resolve().parents[1]/'system/audio-engine'
@@ -29,6 +41,11 @@ with zipfile.ZipFile(packages[0]) as archive:
             raise SystemExit('Audio release lock differs from build input')
         audio=runpy.run_path(str(audio_root/'verify-rom.py'))
         audio['verify'](archive.read,archive.namelist(),json.loads((audio_root/'rom-input-lock.json').read_text()))
+    flclash_root=pathlib.Path(__file__).resolve().parents[1]/'adapters/network-client'
+    if 'SYSTEM_EXT/app/TakuPersonalProxy/TakuPersonalProxy.apk' in names:
+        # A system app is never extracted; without these Android 17 crashes FlClash on launch.
+        flclash=runpy.run_path(str(flclash_root/'prepare-rom.py'))
+        flclash['verify_target_files'](archive,json.loads((flclash_root/'rom-jni-lock.json').read_text()))
     if not run_input.get('googleApps') and any('/TakuInternal' in name for name in names):
         raise SystemExit('Undeclared internal Google app content in an unscoped image')
     if archive.testzip():raise SystemExit('target-files archive failed CRC')
@@ -37,14 +54,20 @@ with zipfile.ZipFile(packages[0]) as archive:
     system=properties('SYSTEM/build.prop')
     product_props=properties('PRODUCT/etc/build.prop')
     vendor=properties('VENDOR/build.prop')
-    # Lineage's reusable system partition identifies itself as generic. Device
-    # identity is defined by the product/vendor partitions and OTA pre-device.
-    if (system.get('ro.product.system.device') not in ('generic','tokay')
-            or product_props.get('ro.product.product.device')!='tokay'
-            or vendor.get('ro.product.vendor.device')!='tokay'):
-        raise SystemExit('Wrong target device')
-    if system.get('ro.build.type')!='userdebug' or product_props.get('ro.product.build.type')!='userdebug':
+    device_gate['verify_identity'](system,product_props,vendor)
+    build_type=system.get('ro.build.type')
+    expected_variant=run_input.get('buildVariant')
+    if build_type not in ('user','userdebug') or product_props.get('ro.product.build.type')!=build_type:
         raise SystemExit('Wrong target build variant')
+    if expected_variant and build_type!=expected_variant:
+        raise SystemExit(f'Target-files build variant {build_type} differs from requested {expected_variant}')
+    for prop_name, prop_map in [('SYSTEM/build.prop', system), ('PRODUCT/etc/build.prop', product_props), ('VENDOR/build.prop', vendor)]:
+        debuggable_val = prop_map.get('ro.debuggable')
+        if build_type == 'user' and debuggable_val not in (None, '0'):
+            raise SystemExit(f'Hardened user build must not set ro.debuggable={debuggable_val} ({prop_name})')
+        adb_secure_val = prop_map.get('ro.adb.secure')
+        if adb_secure_val == '0':
+            raise SystemExit(f'Hardened build must not set ro.adb.secure={adb_secure_val} ({prop_name})')
     # This is the ROM platform contract, independent of the Agent APK's targetSdk.
     release=system.get('ro.build.version.release')
     sdk=system.get('ro.build.version.sdk')
@@ -96,9 +119,7 @@ with zipfile.ZipFile(packages[0]) as archive:
                         'archive':entry,'certificate':certificate,'derSha256':hashlib.sha256(der).hexdigest()})
         except (zipfile.BadZipFile,UnicodeError,ValueError) as error:
             raise SystemExit('Invalid target-files OTA certificate evidence: '+str(error))
-    required=['IMAGES/'+p+'.img' for p in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']]
-    missing=[p for p in required if p not in names]
-    if missing:raise SystemExit('Missing images: '+str(missing))
+    device_integration=device_gate['verify_archive'](archive)
     with archive.open('IMAGES/vbmeta.img') as image:vbmeta_header=image.read(256)
     if len(vbmeta_header)!=256 or vbmeta_header[:4]!=b'AVB0':
         raise SystemExit('Invalid root vbmeta header')
@@ -106,16 +127,44 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
-    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/taku-device','/device-probe.sh','/taku-runtime-start','/codex/codex.tar.gz','/bin/magpie','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
-        if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
-    # Gesture navigation (one bottom handle) is the default mode; TakuGestureOverlay moves the
-    # assistant from the corner swipe to the handle's double tap (image/taku.mk).
-    if 'com.android.internal.systemui.navbar.gestural' not in product_props.get('ro.boot.vendor.overlay.theme','').split(';'):
-        raise SystemExit('Gesture navigation is not the default navigation mode')
-    for suffix in ['/NavigationBarModeGesturalOverlay.apk','/TakuGestureOverlay.apk']:
-        if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing navigation integration: '+suffix)
+    # dev / release-preview / user (image/release_variant.py). Candidates recorded before
+    # the switch existed carry no releaseHardened and keep hardened defaults from main.
+    is_hardened=True if build_type=='user' else run_input.get('releaseHardened',True)
+    if 'releaseHardened' in run_input:
+        if not isinstance(run_input['releaseHardened'],bool):
+            raise SystemExit('Invalid run-input releaseHardened')
+        import release_variant
+        try:
+            release_variant_evidence=release_variant.verify_target_files(
+                archive.read,names,run_input['releaseHardened'],misc_info,vbmeta_flags,build_variant=build_type)
+        except ValueError as error:
+            raise SystemExit(str(error))
+    if is_hardened:
+        forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz','taku-camera-effect')
+        dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]
+        if dev_leaks:raise SystemExit('Hardened build must not include dev/RE artifacts: '+str(dev_leaks))
+    for init_rc in sorted(n for n in names if n.startswith('SYSTEM_EXT/etc/init/') and n.endswith('.rc')):
+        if not is_hardened and init_rc.endswith('/taku-godmode.rc'):
+            continue
+        rc_text=archive.read(init_rc).decode('utf-8',errors='replace')
+        if 'u:r:su:s0' in rc_text or 'seclabel u:r:su:' in rc_text:
+            raise SystemExit('Hardened init rc must not reference u:r:su:s0: '+init_rc)
+    # Core modules (including gesture navigation as the default mode), platform
+    # signer consistency, 16 KB alignment, device leakage and sizes. The platform
+    # key is the one in this build tree; release keys are bound per product line
+    # by image/core/signing_keys.py after signing.
+    platform_certificate=pathlib.Path.cwd()/'build/make/target/product/security/platform.x509.pem'
+    expected_platform=None
+    if platform_certificate.is_file():
+        expected_platform=hashlib.sha256(ssl.PEM_cert_to_DER_cert(platform_certificate.read_text())).hexdigest()
+    try:
+        core_integration=core_gate['verify_archive'](
+            archive,expected_platform_sha256=expected_platform,
+            tryon_preinstall=bool(run_input.get('tryonPreinstall')))
+    except core_gate['CoreViolation'] as error:
+        raise SystemExit(str(error))
     # Package presence alone does not prove that this source snapshot's Agent was built.
-    repository=pathlib.Path(__file__).resolve().parents[1]
+    repository=REPOSITORY
     # Historical baselines did not contain the independent Home APK. New frozen
     # inputs declare it explicitly; omission from either the image or run-input
     # must not silently fall back to the old native home.
@@ -123,6 +172,15 @@ with zipfile.ZipFile(packages[0]) as archive:
     agent_ui_declared=(input_manifest.is_file() and any(
         item['path']=='system/agent-app/out/TakuAgent.apk'
         for item in json.loads(input_manifest.read_text())['files']))
+    surf_entries=('SYSTEM_EXT/app/TakuSurf/TakuSurf.apk',
+                  'SYSTEM_EXT/overlay/TakuSurfBrowserOverlay.apk')
+    surf_declared=input_manifest.is_file() and any(
+        item['path']=='system/taku-surf/Android.bp'
+        for item in json.loads(input_manifest.read_text())['files'])
+    if surf_declared or any(entry in names for entry in surf_entries):
+        for entry in surf_entries:
+            if entry not in names or not archive.getinfo(entry).file_size:
+                raise SystemExit('Missing Taku Surf integration: '+entry)
     if agent_ui_declared or run_input.get('agentUi') or 'SYSTEM_EXT/app/TakuAgent/TakuAgent.apk' in names:
         ui_gate=runpy.run_path(str(repository/'image/agent_ui.py'))
         agent_ui_integration=ui_gate['verify_archive'](
@@ -130,17 +188,37 @@ with zipfile.ZipFile(packages[0]) as archive:
         if run_input.get('agentUi')!=ui_gate['input_identity'](ui_gate['load_lock'](repository)):
             raise SystemExit('New Home APK run-input differs from frozen input lock')
     expected_root=repository/'system/assistant'
+    skill_root = 'assets/skills/taku-app-development/'
+    assistant_assets = ['assets/native/protocol.json', skill_root + 'SKILL.md',
+                        skill_root + 'references/native.md', 'res/raw/taku_harness.json']
+    music_skill = 'assets/skills/taku-music-widgets/SKILL.md'
+    if (expected_root / music_skill).is_file():
+        assistant_assets.append(music_skill)
+    # Historical input snapshots predate the ROM menu kit.
+    kit_manifest = repository / 'image/app-kit-files.txt'
+    if kit_manifest.is_file():
+        assistant_assets.append(skill_root + 'references/menu-scan.md')
+        for name in kit_manifest.read_text().splitlines():
+            entry = 'SYSTEM_EXT/etc/taku/app-kit/' + name
+            if entry not in names or archive.read(entry) != (repository / 'tooling/app-kit' / name).read_bytes():
+                raise SystemExit('Missing or stale Menu App image file: ' + entry)
     asset_hashes={}
     apk_name=next(n for n in names if n.endswith('/TakuAssistant.apk'))
     try:
         with zipfile.ZipFile(io.BytesIO(archive.read(apk_name))) as apk:
-            for source,entry in [
-                ('assets/native/protocol.json','assets/native/protocol.json'),
-                ('assets/skills/taku-app-development/SKILL.md','assets/skills/taku-app-development/SKILL.md'),
-                ('assets/skills/taku-app-development/references/native.md','assets/skills/taku-app-development/references/native.md'),
-                ('res/raw/taku_harness.json','res/raw/taku_harness.json')]:
+            manifest_bytes=apk.read('AndroidManifest.xml')
+            if b'JevTestTrigger' in manifest_bytes or 'JevTestTrigger'.encode('utf-16le') in manifest_bytes:
+                raise SystemExit('Hardened TakuAssistant.apk must not export JevTestTrigger')
+            aapt2=pathlib.Path.cwd()/'out/host/linux-x86/bin/aapt2'
+            if aapt2.is_file():
+                with tempfile.NamedTemporaryFile(suffix='.apk',dir=results) as tmp_apk:
+                    tmp_apk.write(archive.read(apk_name));tmp_apk.flush()
+                    xmltree=__import__('subprocess').check_output([str(aapt2),'dump','xmltree',tmp_apk.name,'--file','AndroidManifest.xml'],text=True,errors='replace')
+                    if 'JevTestTrigger' in xmltree:
+                        raise SystemExit('Hardened TakuAssistant.apk must not declare JevTestTrigger')
+            for entry in assistant_assets:
                 actual=apk.read(entry)
-                if actual!=(expected_root/source).read_bytes():raise SystemExit('Agent asset differs from immutable source: '+entry)
+                if actual!=(expected_root/entry).read_bytes():raise SystemExit('Agent asset differs from immutable source: '+entry)
                 asset_hashes[entry]=hashlib.sha256(actual).hexdigest()
         broker_name=next(n for n in names if n.endswith('/agentos-task-broker.jar'))
         with zipfile.ZipFile(io.BytesIO(archive.read(broker_name))) as broker:
@@ -149,7 +227,10 @@ with zipfile.ZipFile(packages[0]) as archive:
                 if ('Lorg/agentos/lab/'+runtime_class+';').encode() not in dex:
                     raise SystemExit('Missing current Agent runtime class: '+runtime_class)
     except (zipfile.BadZipFile,KeyError) as error:raise SystemExit('Current Agent package contents missing: '+str(error))
-    if b'nameserver 127.0.0.1' not in archive.read('SYSTEM/etc/resolv.conf'):
+    if 'SYSTEM/etc/resolv.conf' in names:
+        raise SystemExit('Core resolver configuration must not be installed in system')
+    if ('SYSTEM_EXT/etc/resolv.conf' not in names
+            or b'nameserver 127.0.0.1' not in archive.read('SYSTEM_EXT/etc/resolv.conf')):
         raise SystemExit('Missing loopback resolver configuration')
     if run_input.get('integrationProfile') in ('updater-canary','taku-branding-v1'):
         branded=run_input['integrationProfile']=='taku-branding-v1'
@@ -209,7 +290,7 @@ for p in ota:
     with zipfile.ZipFile(p) as archive:
         if archive.testzip():raise SystemExit('OTA archive failed CRC')
         metadata=dict(line.split('=',1) for line in archive.read('META-INF/com/android/metadata').decode().splitlines() if '=' in line)
-        if metadata.get('pre-device')!='tokay':raise SystemExit('Wrong OTA device')
+        device_gate['verify_ota_metadata'](metadata)
         if metadata.get('post-sdk-level')!=EXPECTED_ANDROID_SDK:
             raise SystemExit('Wrong OTA Android platform: expected post-sdk-level='+EXPECTED_ANDROID_SDK+
                              ', got '+str(metadata.get('post-sdk-level')))
@@ -234,7 +315,7 @@ for p in dict.fromkeys(files):
     with p.open('rb') as f:
         for chunk in iter(lambda:f.read(8*1024*1024),b''):h.update(chunk)
     records.append({'path':str(p),'bytes':p.stat().st_size,'sha256':h.hexdigest()})
-state={'phase':'artifact-verified','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':True,'target':'tokay','variant':'userdebug','artifacts':records,'firmwareEntries':firmware,'physicalDeviceVerified':False,'coldBootVerified':False,'safeToFlashWithoutDeviceFirmwareAssessment':False,'signing':'development build; certificate evidence in baseline receipt; OTA/payload/AVB signatures not verified','security':'upstream userdebug su domain is permissive; not a production enforcing agent domain'}
+state={'phase':'artifact-verified','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':True,'target':'tokay','variant':build_type,'artifacts':records,'firmwareEntries':firmware,'physicalDeviceVerified':False,'coldBootVerified':False,'safeToFlashWithoutDeviceFirmwareAssessment':False,'signing':'development build; certificate evidence in baseline receipt; OTA/payload/AVB signatures not verified','security':'enforcing taku sepolicy domains (no u:r:su:s0 persistent services)'}
 state['identity']=identity
 state['agentAssetsSha256']=asset_hashes
 receipt={
@@ -258,6 +339,11 @@ if google_services_integration:receipt['googleServicesIntegration']=google_servi
 if google_apps_integration:receipt['googleAppsIntegration']=google_apps_integration
 if carrier_defaults_integration:receipt['carrierDefaultsIntegration']=carrier_defaults_integration
 if agent_ui_integration:receipt['agentUiIntegration']=agent_ui_integration
+if release_variant_evidence:
+    receipt['releaseVariant']=release_variant_evidence
+    state['releaseVariant']=release_variant_evidence['variant']
+receipt['coreVerification']=core_integration
+receipt['deviceVerification']=device_integration
 receipt_path=results/'baseline-receipt.json'
 receipt_bytes=(json.dumps(receipt,indent=2)+'\n').encode()
 temporary=receipt_path.with_suffix('.tmp');temporary.write_bytes(receipt_bytes);temporary.replace(receipt_path)

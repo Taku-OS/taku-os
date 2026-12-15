@@ -1,0 +1,5 @@
+{
+  "device-cards-setup.log": "INSTRUMENTATION_RESULT: result={\"passed\":true,\"mode\":\"yolo\",\"allowRootInYolo\":true,\"untrustedUid\":10204,\"bothGrantsVerified\":true}\nINSTRUMENTATION_CODE: -1\n",
+  "device-cards-untrusted.log": "INSTRUMENTATION_RESULT: result={\"passed\":true,\"checks\":30,\"uid\":10204,\"trusted\":false}\nINSTRUMENTATION_CODE: -1\n",
+  "device-cards-trusted.log": "INSTRUMENTATION_RESULT: result={\"passed\":true,\"checks\":29,\"uid\":10171,\"trusted\":true}\nINSTRUMENTATION_CODE: -1\n"
+}

@@ -18,7 +18,134 @@ public final class AgentViewProjectionTest {
         pagedHistoryMergesNativeIdsWithoutReplacingKnownItems();
         metadataIdentityMismatchFailsClearly();
         omissionCountsDoNotGrowWhenReplayingBoundedPages();
-        System.out.println("PASS AgentViewProjectionTest: 8 cases");
+        reasoningSummaryIsKeptWithinItsOwnBudget();
+        notebookReceiptsShareTheConversationBudget();
+        oversizedAndIncompleteNotebookReceiptsAreOmittedWhole();
+        notebookIdentitySurvivesExhaustedTextBudget();
+        System.out.println("PASS AgentViewProjectionTest: 12 cases");
+    }
+
+    private static void notebookReceiptsShareTheConversationBudget() throws Exception {
+        String olderText = "Earlier reply remains readable. ".repeat(35);
+        JSONArray items = new JSONArray().put(new JSONObject().put("id", "answer").put("type", "agentMessage")
+                .put("text", olderText));
+        String receipt = new JSONObject().put("schema", "taku.notebook.references/1")
+                .put("items", new JSONArray().put(new JSONObject().put("title", "Notebook saved reference ".repeat(350))))
+                .toString();
+        for (int i = 0; i < 7; i++) items.put(notebookItem("recall-" + i, receipt));
+        JSONObject view = projectItems(items);
+        JSONArray projected = view.getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        int kept = 0;
+        for (int i = 1; i < projected.length(); i++) {
+            JSONArray blocks = projected.getJSONObject(i).getJSONArray("contentItems");
+            if (blocks.length() == 0) continue;
+            String text = blocks.getJSONObject(0).getString("text");
+            check(receipt.equals(text), "a retained Notebook receipt is exact and complete");
+            check(new JSONObject(text).getJSONArray("items").length() == 1, "the retained receipt is parseable");
+            kept += text.length();
+        }
+        check(kept == 6 * receipt.length() && kept < 60_000, "Notebook receipts share the thread's text budget");
+        check(projected.getJSONObject(1).getJSONArray("contentItems").length() == 0,
+                "the oldest receipt gives way first");
+        check(projected.getJSONObject(0).getString("text").equals(olderText),
+                "an omitted receipt does not consume budget for other history");
+        check(view.getInt("historyOmittedText") == 1, "one receipt omission is reported");
+    }
+
+    private static void oversizedAndIncompleteNotebookReceiptsAreOmittedWhole() throws Exception {
+        String oversized = new JSONObject().put("schema", "taku.notebook.video/1")
+                .put("caption", "Motion evidence description ".repeat(500)).toString();
+        String truncated = "{\"schema\":\"taku.notebook.references/1\",\"items\":[";
+        JSONObject largeItem = notebookItem("large", oversized).put("tool", "taku_phone/notebook_read_video");
+        String dataUri = "data:image/jpeg;base64,QUJDREVGRw==";
+        largeItem.getJSONArray("contentItems").put(new JSONObject().put("type", "inputImage").put("imageUrl", dataUri));
+        JSONObject view = projectItems(new JSONArray().put(notebookItem("incomplete", truncated)).put(largeItem));
+        JSONArray projected = view.getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        check(projected.getJSONObject(0).getJSONArray("contentItems").length() == 0,
+                "an already incomplete receipt is omitted");
+        JSONArray retained = projected.getJSONObject(1).getJSONArray("contentItems");
+        check(retained.length() == 1 && "inputImage".equals(retained.getJSONObject(0).getString("type")),
+                "an oversized receipt is omitted whole while the image placeholder stays");
+        check(!view.toString().contains(dataUri) && view.getInt("historyOmittedPayloads") == 1,
+                "the image bytes are omitted once");
+        check(view.getInt("historyOmittedText") == 2, "both whole receipt omissions are reported");
+        check(AgentViewProjection.project(view).getInt("historyOmittedText") == 2,
+                "a second projection does not recount omitted receipt blocks");
+        check(oversized.equals(largeItem.getJSONArray("contentItems").getJSONObject(0).getString("text")),
+                "the native receipt is preserved for callers outside display projection");
+    }
+
+    private static void notebookIdentitySurvivesExhaustedTextBudget() throws Exception {
+        String receipt = "{\"schema\":\"taku.notebook.references/1\",\"items\":[]}";
+        JSONArray items = new JSONArray()
+                .put(notebookItem("native-notebook-1", receipt).put("namespace", "taku_phone")
+                        .put("tool", "notebook_recall").put("status", "completed"))
+                .put(notebookItem("native-notebook-2", receipt).put("tool", "taku_phone/notebook_read_video"));
+        for (int i = 0; i < 5; i++) {
+            items.put(new JSONObject().put("id", "reply-" + i).put("type", "agentMessage")
+                    .put("text", "Plain assistant text. ".repeat(600)));
+        }
+        JSONArray projected = projectItems(items).getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        for (int i = 0; i < 2; i++) {
+            JSONObject item = projected.getJSONObject(i), nativeItem = items.getJSONObject(i);
+            for (String key : new String[]{"id", "type", "namespace", "tool", "status"}) {
+                if (nativeItem.has(key)) check(nativeItem.getString(key).equals(item.getString(key)),
+                        "Notebook history keeps its routing field " + key + " after newer text uses the budget");
+            }
+            check(item.getJSONArray("contentItems").length() == 0,
+                    "Notebook identity stays visible without an over-budget receipt");
+        }
+    }
+
+    private static JSONObject notebookItem(String id, String receipt) throws Exception {
+        return new JSONObject().put("id", id).put("type", "dynamicToolCall")
+                .put("tool", "taku_phone.notebook_recall").put("success", true)
+                .put("contentItems", new JSONArray().put(new JSONObject().put("type", "inputText").put("text", receipt)));
+    }
+
+    private static JSONObject projectItems(JSONArray items) throws Exception {
+        return AgentViewProjection.project(new JSONObject().put("id", THREAD)
+                .put("turns", new JSONArray().put(new JSONObject().put("id", "turn").put("items", items))));
+    }
+
+    private static void reasoningSummaryIsKeptWithinItsOwnBudget() throws Exception {
+        String thought = repeat("先比较两条路线。Weigh both routes. ", 400), answer = repeat("建议走第一条。Take the first. ", 400);
+        check(thought.length() > 8_000 && answer.length() < 12_000, "fixture exceeds one summary part but not one answer");
+        JSONArray turns = new JSONArray();
+        for (int i = 0; i < 5; i++) turns.put(new JSONObject().put("id", "turn-" + i).put("status", "completed").put("items", new JSONArray()
+                .put(new JSONObject().put("id", "thought-" + i).put("type", "reasoning").put("content", new JSONArray().put("raw private content"))
+                        .put("summary", new JSONArray().put("**标题 Title**").put(thought)).put("startedAtMs", 1_000L).put("durationMs", 21_500L)
+                        .put("encrypted_content", "sealed"))
+                .put(new JSONObject().put("id", "answer-" + i).put("type", "agentMessage").put("text", answer))));
+        JSONObject projection = AgentViewProjection.project(new JSONObject().put("id", THREAD).put("turns", turns));
+        int kept = 0;
+        for (int i = 0; i < 5; i++) {
+            JSONArray items = projection.getJSONArray("turns").getJSONObject(i).getJSONArray("items");
+            JSONObject item = items.getJSONObject(0);
+            check(items.getJSONObject(1).getString("text").equals(answer), "reasoning never folds the answer beside it");
+            check(item.getString("type").equals("reasoning") && item.getLong("durationMs") == 21_500L && item.getLong("startedAtMs") == 1_000L,
+                    "a reasoning item keeps its place and timing");
+            check(!item.has("encrypted_content"), "sealed reasoning is not a display field");
+            JSONArray summary = item.optJSONArray("summary");
+            if (summary == null) continue;
+            for (int j = 0; j < summary.length(); j++) {
+                check(summary.getString(j).length() <= 8_000, "one summary part is bounded");
+                kept += summary.getString(j).length();
+            }
+        }
+        check(kept > 8_000 && kept <= 24_000, "all reasoning summaries share one bounded budget");
+        JSONArray newest = projection.getJSONArray("turns").getJSONObject(4).getJSONArray("items").getJSONObject(0).getJSONArray("summary");
+        check(newest.getString(0).equals("**标题 Title**") && newest.getString(1).startsWith("先比较两条路线。") && newest.getString(1).endsWith("Weigh both routes. "),
+                "the newest summary keeps its parts, folded in the middle");
+        check(!projection.getJSONArray("turns").getJSONObject(0).getJSONArray("items").getJSONObject(0).has("summary"),
+                "the oldest summary gives way first, without a made-up empty one");
+        check(projection.optInt("historyOmittedText") == 0, "bounding reasoning is not reported as omitted conversation text");
+        JSONObject again = AgentViewProjection.project(projection);
+        check(again.getJSONArray("turns").toString().equals(projection.getJSONArray("turns").toString()), "projecting a projection changes nothing");
+        JSONObject empty = AgentViewProjection.project(new JSONObject().put("id", THREAD).put("turns", new JSONArray().put(new JSONObject()
+                .put("id", "turn").put("items", new JSONArray().put(new JSONObject().put("id", "thought").put("type", "reasoning").put("summary", new JSONArray()))))));
+        check(empty.getJSONArray("turns").getJSONObject(0).getJSONArray("items").getJSONObject(0).getJSONArray("summary").length() == 0,
+                "a known empty summary stays an empty summary");
     }
 
     private static void oversizedHistoryIsBoundedWithoutChangingCanonicalInput() throws Exception {

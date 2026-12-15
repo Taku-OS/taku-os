@@ -99,3 +99,54 @@ test('frozen, live and final chunks show web links as short labels and drop unsa
   assert.equal(final.raw, next.raw);
   assert.equal(final.tail.text, `参考 [example.com/docs/…](<${url}>)\n\n坏链接 与 [标题](<https://a.com/x%20y>)\n\nMore`);
 });
+
+/** The visual-acceptance reply ("视觉验收 · Markdown 与长文本"): every block kind, CJK and Latin, long lines. */
+const acceptance = [
+  '# 排版验收 Typography', '## 中英文混排', '这是一段中文，English words，标点：“你好！” 🙂🚀。',
+  '**粗体 Bold**，*斜体 Italic*，~~删除线~~，`inline_code()`。', '', '> 引用文字：中文和 English quote。', '',
+  '- 无序列表一', '- 无序列表二', '  - 嵌套子项 Nested', '', '1. First ordered item', '2. 第二项', '',
+  '- [x] 已完成', '- [ ] 待完成', '', '---', '',
+  '| 名称 | Status | 说明 |', '| --- | --- | --- |', '| 京都 | Ready | 中文内容 |', '| Tokyo | Pending | English text |', '',
+  '```javascript', 'const message = "Hello 世界";',
+  'function exceptionallyLongFunctionNameForHorizontalOverflowVerification() { return "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"; }',
+  'console.log(message);', '```', '',
+  '[打开示例页面](https://example.org/)', 'https://example.org/visual-acceptance/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789', '',
+  `换行与长段落：${'中英文混排需要自然换行、保持间距和正确显示标点。'.repeat(12)}`, '',
+  `Long English paragraph: ${'A readable reply should wrap naturally within the chat bubble without hiding words beyond the right edge. '.repeat(10).trim()}`,
+].join('\n');
+
+test('a long reply of every Markdown kind streams without splitting a code block or a table, and rebuilds exactly', () => {
+  const lines = acceptance.split('\n');
+  const [open, close] = lines.flatMap((line, index) => line.startsWith('```') ? [index] : []);
+  const tableRows = lines.flatMap((line, index) => line.startsWith('|') ? [index] : []);
+  const lineAt = offset => acceptance.slice(0, offset).split('\n').length - 1;
+  let stream;
+  for (let end = 1; end <= acceptance.length; end += 7) {
+    stream = advanceMarkdown(stream, acceptance.slice(0, end), true);
+    // Every frozen boundary is a line start outside the fence and outside the table.
+    const starts = [...stream.frozen.map(chunk => Number(chunk.id.split('/')[1])), stream.offset].filter(at => at > 0);
+    for (const at of starts) {
+      assert.equal(acceptance[at - 1], '\n', `boundary ${at} starts a line`);
+      const line = lineAt(at);
+      assert.ok(!(line > open && line <= close), `boundary inside the code block at line ${line}`);
+      assert.ok(!(line > tableRows[0] && line <= tableRows.at(-1)), `boundary inside the table at line ${line}`);
+    }
+    assert.ok(stream.offset <= stream.raw.length && stream.frozen.every(chunk => chunk.text.length > 0));
+  }
+  // Complete: one final view of the whole reply, text untouched apart from link presentation.
+  const done = advanceMarkdown(stream, acceptance, false);
+  assert.deepEqual(done.frozen, []);
+  assert.ok(done.tail.text.includes('```javascript') && done.tail.text.includes('| Tokyo | Pending | English text |'));
+  assert.ok(done.tail.text.includes('exceptionallyLongFunctionNameForHorizontalOverflowVerification'));
+  assert.equal(done.tail.text.split('\n').length, lines.length);
+});
+
+test('short replies render whole: one word, one line, and a lone list item', () => {
+  for (const text of ['OK', '能。你可以直接看这几行：', '- 这是列表第一项']) {
+    const done = advanceMarkdown(undefined, text, false);
+    assert.deepEqual(done.frozen, []);
+    assert.equal(done.tail.text, text);
+    const live = advanceMarkdown(undefined, text, true);
+    assert.equal(live.frozen.map(chunk => chunk.text).join('') + live.tail.text, text);
+  }
+});

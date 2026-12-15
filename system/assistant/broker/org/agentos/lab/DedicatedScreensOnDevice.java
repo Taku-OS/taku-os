@@ -18,7 +18,7 @@ final class DedicatedScreensOnDevice {
     private static DedicatedScreens shared;
 
     static synchronized DedicatedScreens shared() {
-        if (shared == null)
+        if (shared == null) {
             shared =
                     new DedicatedScreens(
                             PhoneExecutionScreens.DEVICE_HOST,
@@ -27,6 +27,18 @@ final class DedicatedScreensOnDevice {
                             NativeBridge::askCodex,
                             DedicatedScreensOnDevice::systemLanguage,
                             message -> Log.w(LOG_TAG, message));
+            shared.appRelease(new DedicatedScreens.AppRelease() {
+                @Override
+                public void release(String allocationId, int userId, long controlRevision, java.util.Collection<String> packages) throws Exception {
+                    PhoneSurf.releaseAllocation(allocationId, userId, controlRevision, packages);
+                }
+
+                @Override
+                public void release(String allocationId, int userId, long controlRevision, java.util.Collection<String> packages, int displayId) throws Exception {
+                    PhoneSurf.releaseAllocation(allocationId, userId, controlRevision, packages, displayId);
+                }
+            });
+        }
         return shared;
     }
 

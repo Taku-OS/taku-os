@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise private release download and fail-closed size/hash checks."""
+"""Exercise GitHub release fallback download and fail-closed size/hash checks."""
 import hashlib
 import json
 import os

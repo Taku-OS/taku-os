@@ -78,6 +78,22 @@ When built or distributed with local TTS/ASR resources (sherpa-onnx, Zipformer,
 Kokoro, and espeak-ng phoneme data/libraries), sherpa-onnx retains Apache-2.0
 and espeak-ng retains GPL-3.0-or-later; see system/audio-engine/models/notices.lock.json.
 
+Taku Surf packages AndroidX WebKit 1.16.0, Core 1.1.0, Annotation 1.8.1,
+Annotation Experimental 1.3.0, and JSpecify 1.0.0 under Apache-2.0.
+The Maven artifact URLs and hashes are recorded in image/runtime-assets.lock.json.
+AndroidX source: https://android.googlesource.com/platform/frameworks/support/
+JSpecify source: https://github.com/jspecify/jspecify/tree/v1.0.0
+
+Native AI try-on (system/tryon) uses checksum-pinned WebRTC, Java-WebSocket,
+SLF4J and Agora dependencies. Their original licenses, sources and redistribution
+notices are retained in system/tryon/app/third-party/ and included in the APK.
+The XMax protocol adapter retains its upstream MIT notice there. No provider
+model weights, credentials, TikTok assets or user images are included in source.
+
+Taku Local Apps uses the unmodified Android apksig 8.10.1 library (AOSP, Apache-2.0).
+The native app-kit compiler inputs and their licenses are listed in tooling/app-kit/toolchain.lock.json.
+The ARM64 image includes the locked notices in /system_ext/etc/taku/app-kit/notices.
+
 Go2 Robot Panel (tooling/go2-lab) imports a standalone Pixel development app.
 Original code follows Apache-2.0. The WebRTC driver, MediaPipe runtime/model,
 Python dependencies, audio and supplied design assets retain their own provenance

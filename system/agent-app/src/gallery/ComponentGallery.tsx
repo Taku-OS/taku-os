@@ -7,9 +7,10 @@ import {CardLanguage} from '../components/genuiWidgets';
 import {FeedButton, FeedStatus, FeedSurface, FeedText, FeedTextInput} from '../feed/feedVisual';
 import {content, main, radii, spacing, surface} from '../feed/feedTokens';
 import {setFeedAssetBase} from '../feed/assets';
+import {setGalleryImageBase} from '../model/cardImage';
 import {catalog} from '../model/genuiCatalog';
 import {assemblySpec} from '../model/genuiAssembly';
-import {UI_KINDS, compositionCandidates, type UiRequest} from '../model/genui';
+import {GENERIC_KINDS, compositionCandidates, type UiRequest} from '../model/genui';
 import {componentExamples, type GalleryCategory, type GalleryExample} from './examples';
 import {FEED_ASSETS, FeedGallery} from './FeedGallery';
 
@@ -28,7 +29,7 @@ function candidateTypes(assetBase: string): Set<string> {
   const image = new URL('/gallery/landscape.svg', assetBase).href;
   const request: UiRequest = {
     version: 2, key: 'gallery-candidates', mode: 'card', title: 'Gallery', summary: 'Component coverage',
-    blocks: UI_KINDS.map(kind => ({
+    blocks: GENERIC_KINDS.map(kind => ({
       id: kind, kind, title: 'Section', text: 'Description', value: {type: 'text', value: '25:00'}, image, url: image, config: {},
       items: [
         {id: 'first', label: 'First', value: {type: 'number', value: 10}, detail: 'Detail', url: image, image, icon: 'sun'},
@@ -137,6 +138,7 @@ export default function ComponentGallery({assetBase}: {assetBase: string}) {
   const [contentWidth, setContentWidth] = useState(0);
   const examples = useMemo(() => {
     setFeedAssetBase(new URL(FEED_ASSETS, assetBase).href);
+    setGalleryImageBase(new URL('/gallery/', assetBase).href);
     return componentExamples(assetBase);
   }, [assetBase]);
   const scopes = useMemo(() => {

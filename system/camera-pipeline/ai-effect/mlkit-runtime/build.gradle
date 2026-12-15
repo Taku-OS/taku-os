@@ -1,0 +1,44 @@
+import groovy.json.JsonSlurper
+
+plugins { id 'com.android.application' version '8.13.2' }
+
+def pinned = new JsonSlurper().parse(file('../mlkit-dependencies.lock.json'))
+def dependencyDirectory = file(providers.gradleProperty('takuMlkitDeps').get())
+layout.buildDirectory.set(file(providers.gradleProperty('takuMlkitBuild').get()))
+android {
+    namespace 'org.taku.camera.effect.runtime'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'org.taku.camera.effect.runtime'
+        minSdk 36
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0-development'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets.main {
+        java.srcDirs = ['../java', '../../lut/java']
+        java.exclude '**/MediaPipeEngine.java'
+        java.exclude '**/LutCli.java'
+        java.exclude '**/RecipeLutCli.java'
+        jniLibs.srcDirs = [file(providers.gradleProperty('takuLutNativeDirectory').get())]
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    androidResources { noCompress += ['tflite', 'binarypb'] }
+    buildTypes.release { minifyEnabled false }
+    packaging {
+        jniLibs { useLegacyPackaging true }
+        resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] }
+    }
+}
+dependencies {
+    // Entire resolved closure is local and hash-verified by build-service.py.
+    // No Maven runtime dependency or transitive resolution occurs in this module.
+    pinned.artifacts.findAll { it.role == 'runtime' }.each {
+        implementation files(new File(dependencyDirectory, it.file))
+    }
+}

@@ -36,6 +36,16 @@ final class WorkspaceControl {
 
     static JSONObject control(JSONObject request)throws Exception {
         String action=request.getString("action");
+        if (action.equals("previewUser"))
+            return new JSONObject().put("userId", PhoneExecutionScreens.DEVICE_HOST.currentUser());
+        if (action.equals("frame")) {
+            String thread = request.getString("threadId"), key = request.getString("screenKey"), generation = request.getString("generation");
+            String allocation = request.has("allocationId") ? request.getString("allocationId") : null;
+            DedicatedScreens registry = DedicatedScreensOnDevice.shared();
+            PhoneExecutionScreens.Lease frameLease = registry.exact(thread, key, generation, allocation);
+            return frame(frameLease.screenHandle());
+        }
+        if(action.equals("inspectUi"))return WorkspaceInspection.workspace(request);
         if(action.equals("list"))return request.has("threadId")?list(request.getString("threadId")):list();
         if(action.equals("configure"))return configure(request.getJSONObject("patch"));
         if(action.equals("returnAndResume")||action.equals("addRequirement")||action.equals("executionStatus"))
@@ -45,12 +55,22 @@ final class WorkspaceControl {
         PhoneExecutionScreens.Lease binding=registry.exact(thread,key,generation);
         if(!binding.controlLock().tryLock())throw new IOException("WORKSPACE_CONTROL_BUSY");
         try{switch(action){
-            case "pause":case "takeControl":
-                pause(thread,key,generation,action.equals("takeControl"));
+            case "pause":case "takeControl":case "release": {
+                boolean close = action.equals("release");
+                String allocation = request.has("allocationId") ? request.getString("allocationId") : null;
+                long revision = request.has("controlRevision") ? request.getLong("controlRevision") : -1;
+                String taskTitle = close ? registry.describe(thread).optString("taskTitle") : "";
+                String selected = registry.beginControl(thread, key, generation, allocation, revision, close);
+                if (close) {
+                    // Always confirm the host stopped before the workspace leaves the ledger: an
+                    // unconfirmed stop must stay listed (paused, with its error) so it can be retried,
+                    // whichever surface asked and whether or not it named the allocation.
+                    stopAndClose(registry, thread, key, generation, selected, taskTitle, true);
+                    return list();
+                }
+                finishPause(registry, thread, key, generation, selected, action.equals("takeControl"));
                 return result(thread,false);
-            case "release":
-                close(thread, key, generation);
-                return list();
+            }
             case "input":
                 requireQuiescent(thread);
                 Object revision=request.get("controlRevision");
@@ -74,46 +94,35 @@ final class WorkspaceControl {
         JSONObject proof=CodexAppServer.workspaceProcessProof(thread);
         if(!proof.optBoolean("verified")||!proof.optBoolean("complete"))throw new IOException("WORKSPACE_PROCESS_STOP_UNCONFIRMED");
     }
-    static void pause(String thread,String key,String generation,boolean takeControl)throws Exception {
-        DedicatedScreens registry=DedicatedScreensOnDevice.shared();
-        PhoneExecutionScreens.Lease controlled=registry.exact(thread,key,generation);
-        if(!controlled.controlLock().tryLock())throw new IOException("WORKSPACE_CONTROL_BUSY");
-        try{registry.beginPause(thread,key,generation);
+    private static void finishPause(DedicatedScreens registry, String thread, String key,
+            String generation, String allocation, boolean takeControl) throws Exception {
         try{
-            stopExecution(thread,key,generation);
-            registry.finishControl(thread,key,generation,takeControl?"user":"paused");
+            stopExecution(thread, key, generation, allocation);
+            registry.finishControl(thread, key, generation, allocation, takeControl ? "user" : "paused");
         }catch(Exception error){
-            try{registry.controlFailed(thread,key,generation,NativeBridge.publicError(error));}catch(Exception saveError){error.addSuppressed(saveError);}
+            try {
+                registry.controlFailed(thread, key, generation, allocation, NativeBridge.publicError(error));
+            } catch (Exception saveError) {
+                error.addSuppressed(saveError);
+            }
             throw error;
-        }}finally{controlled.controlLock().unlock();}
-    }
-    /**
-     * When Codex cannot tell whether the session is a sub-agent (it was deleted with its main
-     * session, say), the screen still closes: closing is how the user clears such a screen.
-     */
-    static void close(String thread, String key, String generation) throws Exception {
-        DedicatedScreens screens = DedicatedScreensOnDevice.shared();
-        String taskTitle = screens.describe(thread).optString("taskTitle");
-        screens.beginClose(thread, key, generation);
-        stopAndClose(screens, thread, key, generation, taskTitle, List.of());
+        }
     }
 
     private static void stopAndClose(DedicatedScreens screens, String thread, String key,
-            String generation, String taskTitle, List<String> revoked) throws Exception {
+            String generation, String allocation, String taskTitle, boolean confirmHostStopped) throws Exception {
         DedicatedScreens.ParentNote note = null;
         try {
-            stopExecution(thread, key, generation);
-            JSONObject sub = WorkspaceExecutionRuntime.subAgent(thread, !revoked.isEmpty());
+            stopExecution(thread, key, generation, allocation);
+            JSONObject sub = WorkspaceExecutionRuntime.subAgent(thread, false);
             if (sub != null) {
                 String text = PhoneSubAgents.closedText(sub.getString("path"), taskTitle);
-                if (!revoked.isEmpty())
-                    text = "The user revoked Agent access to " + String.join(", ", revoked) + ". " + text;
                 note = new DedicatedScreens.ParentNote(sub.getString("parent"), text);
             }
-            screens.close(thread, key, generation, note, !revoked.isEmpty());
+            screens.close(thread, key, generation, allocation, note, confirmHostStopped);
         } catch (Exception error) {
             try {
-                screens.controlFailed(thread, key, generation, NativeBridge.publicError(error));
+                screens.controlFailed(thread, key, generation, allocation, NativeBridge.publicError(error));
             } catch (Exception saveError) {
                 error.addSuppressed(saveError);
             }
@@ -123,9 +132,15 @@ final class WorkspaceControl {
     }
 
     static void stopExecution(String thread,String key,String generation)throws Exception {
+        stopExecution(thread, key, generation, null);
+    }
+
+    private static void stopExecution(String thread, String key, String generation, String allocation) throws Exception {
+        DedicatedScreens registry = DedicatedScreensOnDevice.shared();
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
         Set<String> interrupted=new HashSet<>();boolean realtimeStopSent=false;
         while(true){
+            if (allocation != null) registry.exact(thread, key, generation, allocation);
             JSONObject observed=runtime(thread);String turn=observed.optString("activeTurnId");
             String method="";JSONObject params=new JSONObject().put("threadId",thread);
             if(observed.optBoolean("realtimeActive")&&!realtimeStopSent){method="thread/realtime/stop";realtimeStopSent=true;}
@@ -142,8 +157,9 @@ final class WorkspaceControl {
             if(System.nanoTime()>=deadline)throw new IOException("WORKSPACE_EXECUTION_STOP_UNCONFIRMED");
             Thread.sleep(50);
         }
+        PhoneExecutionScreens.Screen screen = registry.exact(thread, key, generation, allocation).screenHandle();
+        PhoneSurf.pauseAllocation(registry.browserFence(thread));
         PhoneGestures.cancelThread(thread);
-        PhoneExecutionScreens.Screen screen = DedicatedScreensOnDevice.shared().exact(thread, key, generation).screenHandle();
         PhoneGestures.prepare(screen);PhoneGestures.requireIdle(screen.displayId);
         requireQuiescent(thread);
     }
@@ -287,20 +303,40 @@ final class WorkspaceControl {
         Channel(PhoneExecutionScreens.Screen screen)throws Exception {
             this.screen=screen;
             try{
-                socket.connect(new LocalSocketAddress("taku-mirror-"+screen.screenKey,LocalSocketAddress.Namespace.ABSTRACT));
+                socket.connect(new LocalSocketAddress("/data/local/agentos/runtime/sockets/taku-mirror-"+screen.screenKey,LocalSocketAddress.Namespace.FILESYSTEM));
                 socket.setSoTimeout(5000);input=new DataInputStream(socket.getInputStream());output=socket.getOutputStream();status();
             }catch(Exception error){socket.close();throw error;}
         }
         byte[] call(String command)throws Exception {
+            return call(command, 65536);
+        }
+        byte[] call(String command, int maxSize)throws Exception {
             output.write((command+"\n").getBytes(StandardCharsets.UTF_8));output.flush();int size=input.readInt();
-            if(size<1||size>65536)throw new IOException("INVALID_WORKSPACE_RESPONSE");
+            if(size<0||size>maxSize)throw new IOException("INVALID_WORKSPACE_RESPONSE");
             byte[] data=new byte[size];input.readFully(data);return data;
         }
         JSONObject status()throws Exception {
-            JSONObject meta=new JSONObject(new String(call("status"),StandardCharsets.UTF_8));
+            byte[] raw = call("status", 65536);
+            if (raw.length == 0) throw new IOException("INVALID_WORKSPACE_RESPONSE");
+            JSONObject meta=new JSONObject(new String(raw,StandardCharsets.UTF_8));
             Credentials peer=socket.getPeerCredentials();screen.validateLive(meta,peer.getPid(),peer.getUid());return meta;
         }
         public void close()throws IOException{socket.close();}
+    }
+    static JSONObject frame(PhoneExecutionScreens.Screen screen) throws Exception {
+        try (Channel channel = new Channel(screen)) {
+            JSONObject meta = channel.status();
+            // The same masks observe_background applies: a Vault fill on this screen stays covered.
+            byte[] jpeg = VaultSecretScrubber.redactImage(meta.getInt("displayId"), "image/jpeg",
+                    channel.call("frame", 4_000_000));
+            String encoded = jpeg.length == 0 ? "" : java.util.Base64.getEncoder().encodeToString(jpeg);
+            return new JSONObject()
+                    .put("width", meta.getInt("width"))
+                    .put("height", meta.getInt("height"))
+                    .put("displayId", meta.getInt("displayId"))
+                    .put("frameSequence", meta.optLong("frameSequence", -1L))
+                    .put("frameBase64", encoded);
+        }
     }
     static int coordinate(JSONObject input,String field,int limit)throws Exception {
         Object v=input.get(field);if(!(v instanceof Integer)||((Integer)v)<0||((Integer)v)>=limit)throw new IOException("INVALID_WORKSPACE_COORDINATE");return (Integer)v;

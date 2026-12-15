@@ -35,6 +35,9 @@ const en = {
   appearanceLight: 'Light',
   appearanceLightSubtitle: 'A light, translucent background over what is behind the chat',
   appearanceFailed: 'Could not change the chat appearance. Try again.',
+  cardPhotos: 'Photos in cards',
+  cardPhotosSubtitle: "Taku may take a public hotel, place or product's photo from that entity's own page and keep it for 30 days",
+  cardPhotosFailed: 'Could not change photos in cards. Try again.',
   manageSubtitle: 'Configure models, providers, and model groups in Magpie',
   manageLink: 'Manage models and providers  ›',
   updated: 'Updated',
@@ -52,6 +55,16 @@ const en = {
   noModels: 'No models',
   noAvailableGroupsTitle: 'No available model groups',
   noAvailableGroupsBody: 'Configure a model group supporting this feature in Magpie.',
+  takuCreditsTitle: 'Taku Credits',
+  takuCreditsSignedIn: 'Signed in',
+  takuCreditsBalance: '{balance} Credits',
+  takuCreditsAvailable: 'Available',
+  takuCreditsOffline: 'Offline',
+  takuCreditsConnecting: 'Connecting',
+  takuCreditsSigningIn: 'Finishing Google sign-in',
+  takuCreditsExpired: 'Session expired. Sign in again',
+  takuCreditsLocked: 'Unlock the phone to use',
+  takuCreditsSignedOut: 'Not signed in',
 } as const;
 
 export type SystemAiTextKey = keyof typeof en;
@@ -91,6 +104,9 @@ const zh: Record<SystemAiTextKey, string> = {
   appearanceLight: '浅色',
   appearanceLightSubtitle: '聊天背后的内容透过浅色半透明背景显示',
   appearanceFailed: '无法更改聊天外观，请重试。',
+  cardPhotos: '卡片中的照片',
+  cardPhotosSubtitle: 'Taku 可以从公开的酒店、地点或商品自己的页面获取照片，并保留 30 天',
+  cardPhotosFailed: '无法更改卡片中的照片设置，请重试。',
   manageSubtitle: '在 Magpie 中配置模型、服务商与模型组',
   manageLink: '管理模型与服务商  ›',
   updated: '已更新',
@@ -108,6 +124,16 @@ const zh: Record<SystemAiTextKey, string> = {
   noModels: '暂无模型',
   noAvailableGroupsTitle: '暂无可用模型组',
   noAvailableGroupsBody: '请在 Magpie 中配置支持此功能的模型组。',
+  takuCreditsTitle: 'Taku Credits',
+  takuCreditsSignedIn: '已登录',
+  takuCreditsBalance: '{balance} Credits',
+  takuCreditsAvailable: '可用',
+  takuCreditsOffline: '离线',
+  takuCreditsConnecting: '连接中',
+  takuCreditsSigningIn: '正在完成 Google 登录',
+  takuCreditsExpired: '登录已过期，请重新登录',
+  takuCreditsLocked: '解锁手机后可用',
+  takuCreditsSignedOut: '未登录',
 };
 
 export type SystemAiScene =

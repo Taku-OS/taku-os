@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "night-flash",
+  "title": "夜闪光斑",
+  "category": "night",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "cool",
+      "intensity": 0.7,
+      "exposure": 0.1,
+      "saturation": 1.08
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.18,
+          0.12
+        ],
+        [
+          0.5,
+          0.49
+        ],
+        [
+          0.8,
+          0.9
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 225,
+        "amount": 0.045
+      },
+      "highlights": {
+        "hueDegrees": 30,
+        "amount": 0.05
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.065,
+    "grainSize": 2,
+    "vignette": 0.6,
+    "chromaticAberration": 0.003,
+    "softFocus": 0.1,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.bokeh.01",
+      "sha256": "617c0868c932e89a406984f8c80e326326f7375ae89d6575e5dffa545fcd2875",
+      "opacity": 0.65,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "none"
+  },
+  "dateStamp": {
+    "enabled": true,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

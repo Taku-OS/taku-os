@@ -10,6 +10,7 @@ final class CodexAppServer {
     static boolean booting;
     static CodexAppServer shared;
     static JSONObject currentRequest;
+    static String activeThread = "", activeTurn = "";
     final Map<Object,JSONObject> replies=new ConcurrentHashMap<>();
     volatile ReplyHook replyHook;
     volatile Object failBeforeReply,failAfterReply;

@@ -37,7 +37,7 @@ public record SurfaceSpec(String id, long revision, String kind, String placemen
     public SurfaceSpec {
         identifier(id);
         if (revision < 1 || revision > 9007199254740991L) throw new IllegalArgumentException("Revision out of range");
-        if (!Set.of("hint", "choice", "result").contains(kind)) throw new IllegalArgumentException("Unsupported kind");
+        if (!Set.of("hint", "choice", "install-approval", "result").contains(kind)) throw new IllegalArgumentException("Unsupported kind");
         if (!Set.of("top", "bottom").contains(placement)) throw new IllegalArgumentException("Unsupported placement");
         title = bounded(title, 160, false); summary = bounded(summary, 500, true);
         blocks = List.copyOf(blocks); actions = List.copyOf(actions);
@@ -53,7 +53,7 @@ public record SurfaceSpec(String id, long revision, String kind, String placemen
         if (tapActionId==null) throw new IllegalArgumentException("tapActionId required");
         if (!tapActionId.isEmpty()) {
             identifier(tapActionId);
-            if (kind.equals("choice") || !ids.contains(tapActionId))
+            if (kind.equals("choice") || kind.equals("install-approval") || !ids.contains(tapActionId))
                 throw new IllegalArgumentException("Tap action must reference a hint/result action");
         }
         if (artifact!=null && !kind.equals("result")) throw new IllegalArgumentException("Artifact requires result kind");
@@ -68,6 +68,12 @@ public record SurfaceSpec(String id, long revision, String kind, String placemen
         return new SurfaceSpec(id,revision,"choice","bottom",title,summary,List.of(),options,DEFAULT_TTL_MS,
                 "expanded","",null);
     }
+    public static SurfaceSpec installApproval(String id, String title, String summary, List<Action> actions) {
+        return new SurfaceSpec(id, 1, "install-approval", "bottom", title, summary, List.of(), actions,
+                180000, "expanded", "", null);
+    }
+    public boolean isInstallApproval() { return kind.equals("install-approval"); }
+    public boolean isChoice() { return kind.equals("choice") || isInstallApproval(); }
     public static SurfaceSpec result(String id,long revision,String title,String summary,ArtifactRef artifact) {
         Objects.requireNonNull(artifact,"Result artifact required");
         return new SurfaceSpec(id,revision,"result","bottom",title,summary,List.of(),

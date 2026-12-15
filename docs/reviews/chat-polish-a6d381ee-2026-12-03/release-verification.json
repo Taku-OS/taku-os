@@ -1,0 +1,12 @@
+{
+  "release": {
+    "repo": "Taku-OS/taku-os",
+    "tag": "agent-ui-0.5.20-code32-ac242317",
+    "asset": "TakuAgent-0.5.20-code32-arm64.apk"
+  },
+  "sourceCommit": "ac24231724952cd0938dfb624ab401dfb3e16503",
+  "sha256": "5347b8e85f89709cd84c48574533fc00599aadaa5e9705b7f23ef525e24eb579",
+  "bytes": 65569379,
+  "cleanDownloadVerified": true,
+  "installedHashMatches": true
+}

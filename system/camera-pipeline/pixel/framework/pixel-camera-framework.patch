@@ -1,0 +1,334 @@
+--- a/services/camera/libcameraservice/Android.bp
++++ b/services/camera/libcameraservice/Android.bp
+@@ -134,6 +134,8 @@
+     defaults: [
+         "libcameraservice_deps",
+     ],
++    whole_static_libs: ["libtaku_pixel_camera_bridge"],
++
+     // Camera service source
+ 
+     srcs: [
+@@ -204,6 +206,7 @@
+         "utils/AttributionAndPermissionUtils.cpp",
+         "utils/CameraServiceProxyWrapper.cpp",
+         "utils/CameraTraces.cpp",
++        "utils/TakuPixelCamera.cpp",
+         "utils/AutoConditionLock.cpp",
+         "utils/SchedulingPolicyUtils.cpp",
+         "utils/SessionConfigurationUtils.cpp",
+@@ -342,3 +345,19 @@
+         "statslog_framework.cpp",
+     ],
+ }
++
++
++// Pixel framework bridge only. Keep the enclosing camera service warning policy unchanged.
++cc_library_static {
++    name: "libtaku_pixel_camera_bridge",
++    srcs: ["utils/TakuAiBridge.cpp"],
++    shared_libs: ["libbinder_ndk", "libcutils", "liblog", "libyuv"],
++    cpp_std: "c++17",
++    cppflags: ["-fexceptions"], // native bridge catches bounded allocation failures
++    cflags: [
++        "-Wall", "-Wextra", "-Werror",
++        "-DTAKU_AI_PROPERTY_NAME=\"sys.taku.camera.ai\"",
++        // Legacy weak-API availability checks are constant on this fixed API 37 platform.
++        "-Wno-pointer-bool-conversion",
++    ],
++}
+--- a/services/camera/libcameraservice/CameraService.cpp
++++ b/services/camera/libcameraservice/CameraService.cpp
+@@ -38,6 +38,7 @@
+ #include <aidl/AidlCameraService.h>
+ #include <android-base/macros.h>
+ #include <android-base/parseint.h>
++#include "utils/TakuPixelCamera.h"
+ #include <android-base/strings.h>
+ #include <android/companion/virtualnative/IVirtualDeviceManagerNative.h>
+ #include <binder/ActivityManager.h>
+@@ -229,6 +230,9 @@
+ 
+     BnCameraService::onFirstRef();
+ 
++    // Attach to this exact media.camera Binder before publish registers it.
++    taku_pixel::attachBridge(IInterface::asBinder(this));
++
+     // Update battery life tracking if service is restarting
+     BatteryNotifier& notifier(BatteryNotifier::getInstance());
+     notifier.noteResetCamera();
+@@ -6274,6 +6278,13 @@
+ 
+ // NOTE: This is a remote API - make sure all args are validated
+ status_t CameraService::shellCommand(int in, int out, int err, const Vector<String16>& args) {
++    if (args.size() > 0 && args[0] == toString16("taku-pixel")) {
++        const uid_t caller = IPCThreadState::self()->getCallingUid();
++        if (caller != 0 && caller != 2000) return PERMISSION_DENIED;
++        if (out < 0 || args.size() != 2 || args[1] != toString16("status")) return BAD_VALUE;
++        taku_pixel::writeStatus(out); // fixed metadata only; no camera or model request
++        return OK;
++    }
+     if (!checkCallingPermission(toString16(sManageCameraPermission), nullptr, nullptr)) {
+         return PERMISSION_DENIED;
+     }
+--- a/services/camera/libcameraservice/common/Camera2ClientBase.cpp
++++ b/services/camera/libcameraservice/common/Camera2ClientBase.cpp
+@@ -129,12 +129,16 @@
+                             TClientBase::mCompatInfo, mIsVendorClient,
+                             mLegacyClient);
+             } else {
+-                mDevice =
++                sp<AidlCamera3Device> device =
+                     new AidlCamera3Device(mCameraServiceProxyWrapper,
+                             TClientBase::mAttributionAndPermissionUtils,
+                             TClientBase::mCameraIdStr, mOverrideForPerfClass,
+                             TClientBase::mCompatInfo, mIsVendorClient,
+                             mLegacyClient);
++                // CameraService has verified client attribution and camera permission.
++                device->setTakuPixelClientIdentity(TClientBase::getClientUid(),
++                        TClientBase::getPackageName());
++                mDevice = device;
+             }
+             break;
+         default:
+--- a/services/camera/libcameraservice/device3/Camera3Device.cpp
++++ b/services/camera/libcameraservice/device3/Camera3Device.cpp
+@@ -70,6 +70,7 @@
+ #include "aidl/android/hardware/graphics/common/Dataspace.h"
+ #include "aidl/AidlUtils.h"
+ #include "device3/Camera3Device.h"
++#include "utils/TakuPixelCamera.h"
+ #include "device3/Camera3FakeStream.h"
+ #include "device3/Camera3InputStream.h"
+ #include "device3/Camera3OutputStream.h"
+@@ -149,6 +150,16 @@
+     mIsNativeClient = isCalledByNativeService || isVendorClient;
+ }
+ 
++void Camera3Device::setTakuPixelClientIdentity(uid_t uid, const std::string& packageName) {
++    Mutex::Autolock lock(mLock);
++    if (mStatus != STATUS_UNINITIALIZED || mTakuPixelIdentitySet) return;
++    mTakuPixelIdentitySet = true;
++    if (uid >= 10000 && taku::camera::pixel::trustedClient(packageName)) {
++        mTakuPixelPackage = packageName;
++        mTakuPixelSession = std::make_shared<taku_pixel::Session>();
++    }
++}
++
+ Camera3Device::~Camera3Device()
+ {
+     ATRACE_CALL();
+@@ -301,6 +312,7 @@
+ }
+ 
+ status_t Camera3Device::disconnectImpl() {
++    if (mTakuPixelSession) mTakuPixelSession->configure(false);
+     ATRACE_CALL();
+     Mutex::Autolock il(mInterfaceLock);
+ 
+@@ -1248,6 +1260,19 @@
+                 mTimestampOffset, physicalCameraId, sensorPixelModesUsed, transport, streamSetId,
+                 multiResMode, dynamicRangeProfile, streamUseCase, mDeviceTimeBaseIsRealtime,
+                 timestampBase, consumers[0].mMirrorMode, colorSpace, useReadoutTimestamp);
++    }
++
++    if (mTakuPixelSession && !isShared && !hasDeferredConsumer && consumers.size() == 1 &&
++            physicalCameraId.empty() && multiResMode == OutputConfiguration::MULTI_RES_OFF &&
++            streamSetId == CAMERA3_STREAM_SET_ID_INVALID) {
++        auto facing = mDeviceInfo.find(ANDROID_LENS_FACING);
++        const bool internal = facing.count == 1 && (facing.data.u8[0] == ANDROID_LENS_FACING_FRONT ||
++                facing.data.u8[0] == ANDROID_LENS_FACING_BACK);
++        taku::camera::pixel::StreamPolicy policy{
++                width, height, format, consumerUsage, true, false,
++                dynamicRangeProfile == ANDROID_REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES_MAP_STANDARD,
++                internal};
++        newStream->setTakuPixelClient(mTakuPixelPackage, mId, policy, mTakuPixelSession);
+     }
+ 
+     size_t consumerCount = consumers.size();
+@@ -2627,6 +2652,11 @@
+         return OK;
+     }
+ 
++    // Publish actual session mode before allocation/HAL negotiation. Every real
++    // reconfiguration rotates producer IDs, including reused framework stream IDs.
++    if (mTakuPixelSession) mTakuPixelSession->configure(
++            operatingMode == CAMERA_STREAM_CONFIGURATION_NORMAL_MODE && mInputStream == nullptr);
++
+     // Workaround for device HALv3.2 or older spec bug - zero streams requires
+     // adding a fake stream instead.
+     // TODO(b/17321404): Fix the HAL spec and remove this workaround.
+@@ -2856,6 +2886,7 @@
+     }
+ 
+     mNeedConfig = false;
++    if (mTakuPixelSession) mTakuPixelSession->complete();
+ 
+     internalUpdateStatusLocked((mFakeStreamId == NO_STREAM) ?
+             STATUS_CONFIGURED : STATUS_UNCONFIGURED);
+--- a/services/camera/libcameraservice/device3/Camera3Device.h
++++ b/services/camera/libcameraservice/device3/Camera3Device.h
+@@ -69,6 +69,7 @@
+ using android::content::res::CameraCompatibilityInfo;
+ 
+ namespace android {
++namespace taku_pixel { class Session; }
+ 
+ namespace camera3 {
+ 
+@@ -99,6 +100,7 @@
+             bool isVendorClient, bool legacyClient = false);
+ 
+     virtual ~Camera3Device();
++    void setTakuPixelClientIdentity(uid_t uid, const std::string& packageName);
+     // Delete and optionally close native handles and clear the input vector afterward
+     static void cleanupNativeHandles(
+             std::vector<native_handle_t*> *handles, bool closeFd = false);
+@@ -467,6 +469,9 @@
+ 
+     // Camera device ID
+     const std::string          mId;
++    bool mTakuPixelIdentitySet = false;
++    std::string mTakuPixelPackage;
++    std::shared_ptr<taku_pixel::Session> mTakuPixelSession;
+ 
+     // Legacy camera client flag
+     bool                       mLegacyClient;
+--- a/services/camera/libcameraservice/device3/Camera3OutputStream.h
++++ b/services/camera/libcameraservice/device3/Camera3OutputStream.h
+@@ -31,6 +31,7 @@
+ #include "Camera3OutputStreamInterface.h"
+ #include "Camera3BufferManager.h"
+ #include "PreviewFrameSpacer.h"
++#include "utils/TakuPixelCamera.h"
+ 
+ namespace android {
+ 
+@@ -304,6 +305,9 @@
+     static void applyZSLUsageQuirk(int format, uint64_t *consumerUsage /*inout*/);
+ 
+     void setImageDumpMask(int mask) { mImageDumpMask = mask; }
++    void setTakuPixelClient(const std::string& package, const std::string& cameraId,
++            const taku::camera::pixel::StreamPolicy& policy,
++            const std::shared_ptr<taku_pixel::Session>& session);
+     bool shouldLogError(status_t res);
+     void onCachedBufferQueued();
+ 
+@@ -355,6 +359,7 @@
+ 
+   private:
+ 
++    std::unique_ptr<taku_pixel::Stream> mTakuPixelStream;
+     int               mTransform;
+ 
+     bool mTraceFirstBuffer;
+--- a/services/camera/libcameraservice/device3/Camera3OutputStream.cpp
++++ b/services/camera/libcameraservice/device3/Camera3OutputStream.cpp
+@@ -31,6 +31,7 @@
+ #include <com_android_internal_camera_flags.h>
+ #include <cutils/properties.h>
+ #include <ui/GraphicBuffer.h>
++#include "utils/TakuPixelCamera.h"
+ #include <utils/Log.h>
+ #include <utils/Trace.h>
+ #include <camera/StringUtils.h>
+@@ -218,6 +219,14 @@
+ }
+ 
+ 
++void Camera3OutputStream::setTakuPixelClient(const std::string& package,
++        const std::string& cameraId, const taku::camera::pixel::StreamPolicy& policy,
++        const std::shared_ptr<taku_pixel::Session>& session) {
++    Mutex::Autolock lock(mLock);
++    if (mState != STATE_CONSTRUCTED || mTakuPixelStream) return;
++    mTakuPixelStream = std::make_unique<taku_pixel::Stream>(package, cameraId, mId, policy, session);
++}
++
+ Camera3OutputStream::~Camera3OutputStream() {
+     disconnectLocked();
+     if (flags::seamless_transitions()) {
+@@ -466,6 +475,39 @@
+ 
+     ANativeWindowBuffer *anwBuffer = container_of(buffer.buffer, ANativeWindowBuffer, handle);
+     bool bufferDeferred = false;
++    if (mTakuPixelStream && !wrongSurfaceId && bufferStatus == CAMERA_BUFFER_STATUS_OK &&
++            !mDropBuffers && timestamp != 0) {
++        sp<Fence> originalFence = releaseFence;
++        const bool compatible = flags::return_buffers_outside_locks() && !mIsShared &&
++                !mUseBufferManager && mPreviewFrameSpacer == nullptr;
++        if (!mTakuPixelStream->process(anwBuffer, releaseFence, &releaseFence, compatible))
++            bufferStatus = CAMERA_BUFFER_STATUS_ERROR;
++        if (releaseFence != originalFence) {
++            // Replace only our duplicate. Original HAL FD remains owned by Fence.
++            if (anwReleaseFence >= 0) close(anwReleaseFence);
++            anwReleaseFence = releaseFence->dup();
++            if (releaseFence->get() >= 0 && anwReleaseFence < 0) {
++                // Sending a fence to a remote window also needs a spare FD.
++                // Wait outside mLock, bounded by Android's slow-fence interval.
++                constexpr int kCpuFenceTimeoutMs = 3000;
++                const status_t waitStatus = releaseFence->wait(kCpuFenceTimeoutMs);
++                if (waitStatus != OK) {
++                    ALOGE("%s: Stream %d: Couldn't complete CPU access: %d",
++                            __FUNCTION__, mId, waitStatus);
++                    // Without confirmed completion, keep the slot dequeued until
++                    // disconnect and stop requesting buffers on this connection.
++                    mLock.lock();
++                    if (mState == STATE_CONFIGURED && mConsumer == currentConsumer) {
++                        mState = STATE_ABANDONED;
++                    }
++                    *releaseFenceOut = releaseFence;
++                    return NO_INIT;
++                }
++                // Drop the frame through the regular cancel and release-notification path.
++                bufferStatus = CAMERA_BUFFER_STATUS_ERROR;
++            }
++        }
++    }
+     /**
+      * Return buffer back to ANativeWindow
+      */
+@@ -672,6 +714,7 @@
+         mConsumer->setDequeueTimeout(kDequeueBufferTimeout);
+     }
+ 
++    if (mTakuPixelStream) mTakuPixelStream->resume();
+     return OK;
+ }
+ 
+@@ -693,10 +736,18 @@
+         return res;
+     }
+ 
+-    res = native_window_set_usage(mConsumer.get(), mUsage);
++    // Advertising CPU access to the HAL does not set the real BufferQueue usage.
++    // Query the connected consumer directly: old policy/cached usage can be stale.
++    uint64_t allocationUsage = mUsage;
++    uint64_t actualConsumerUsage = 0;
++    if (mTakuPixelStream &&
++            native_window_get_consumer_usage(mConsumer.get(), &actualConsumerUsage) == OK) {
++        allocationUsage = mTakuPixelStream->allocationUsage(mUsage, actualConsumerUsage);
++    }
++    res = native_window_set_usage(mConsumer.get(), allocationUsage);
+     if (res != OK) {
+         ALOGE("%s: Unable to configure usage %" PRIu64 " for stream %d",
+-                __FUNCTION__, mUsage, mId);
++                __FUNCTION__, allocationUsage, mId);
+         return res;
+     }
+ 
+@@ -1027,6 +1078,7 @@
+ }
+ 
+ status_t Camera3OutputStream::disconnectLocked(bool force) {
++    if (mTakuPixelStream) mTakuPixelStream->close();
+     status_t res;
+ 
+     if ((res = Camera3IOStreamBase::disconnectLocked(force)) != OK) {
+@@ -1107,6 +1159,7 @@
+     }
+ 
+     res = getEndpointUsageForSurface(usage, mConsumer);
++    if (res == OK && mTakuPixelStream) *usage = mTakuPixelStream->consumerUsage(*usage);
+ 
+     return res;
+ }

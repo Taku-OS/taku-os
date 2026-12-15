@@ -14,7 +14,7 @@ final class HarnessCatalog {
             JSONObject manifest=new JSONObject(asset("assets/native/reply-contract.json"));
             if(!"taku.reply-contract/1".equals(manifest.optString("schema"))||!"taku.reply/1".equals(manifest.optString("protocol")))
                 throw new IOException("Unsupported reply contract");
-            JSONObject hashed=new JSONObject(manifest.toString());hashed.remove("contractHash");hashed.remove("prompt");
+            JSONObject hashed=new JSONObject(manifest.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
             if(!MainReplyStream.manifestHash(hashed).equals(manifest.getString("contractHash")))throw new IOException("Reply contract integrity failure");
             JSONObject components=manifest.getJSONObject("components");
             for(java.util.Iterator<String> names=components.keys();names.hasNext();) {
@@ -26,12 +26,12 @@ final class HarnessCatalog {
             for(java.util.Iterator<String> names=actions.keys();names.hasNext();) {
                 String name=names.next();schema(actions.getJSONObject(name).getJSONObject("params"),name.equals("setState"));
             }
-            manifest.getString("prompt");replyContract=manifest;
+            manifest.getString("prompt");manifest.getString("layoutGuide");replyContract=manifest;
         }
         return replyContract;
     }
     private static void schema(JSONObject rule,boolean stateValue) throws Exception {
-        java.util.Set<String> supported=java.util.Set.of("$schema","type","properties","required","additionalProperties","anyOf","const","enum","items","maxLength","maximum","minimum","exclusiveMinimum","pattern");
+        java.util.Set<String> supported=java.util.Set.of("$schema","type","properties","required","additionalProperties","anyOf","const","enum","items","maxItems","minItems","maxLength","minLength","maximum","minimum","exclusiveMinimum","pattern");
         if(rule.length()==0)throw new IOException("Undeclared unconstrained reply schema");
         for(java.util.Iterator<String> keys=rule.keys();keys.hasNext();)if(!supported.contains(keys.next()))throw new IOException("Unsupported reply schema keyword");
         JSONObject properties=rule.optJSONObject("properties");
@@ -50,7 +50,9 @@ final class HarnessCatalog {
         throw new IOException("Assistant package unavailable");
     }
     static String asset(String path) throws Exception {
-        int limit = path.startsWith("assets/skills/") ? 256 * 1024 : 128 * 1024;
+        // The preset schemas and prompt share one contract; its packaged size exceeds 128 KiB.
+        int limit = path.equals("assets/native/reply-contract.json") || path.startsWith("assets/skills/")
+                ? 256 * 1024 : 128 * 1024;
         try(ZipFile apk=new ZipFile(apk())) {
             ZipEntry entry=apk.getEntry(path);
             if(entry==null)throw new IOException("Harness asset missing: "+path);

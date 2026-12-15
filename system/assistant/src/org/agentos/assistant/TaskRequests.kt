@@ -1,6 +1,7 @@
 package org.agentos.assistant
 
 import android.graphics.Bitmap
+import org.agentos.lab.ComposerInput
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -142,8 +143,26 @@ internal object TaskRequests {
             if (options.has(key)) request.put(key, options.opt(key))
         }
         if (options.has("attachments")) request.put("attachments", options.getJSONArray("attachments"))
+        options.optJSONArray("plugins")?.takeIf { it.length() > 0 }?.let { request.put("plugins", it) }
+        options.optJSONObject("quote")?.let { request.put("quote", ComposerQuote.resolve(it)) }
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
+        }
+        // The Agent UI sent this message (ComposerDelivery.call / AgentGatewayProvider): Taku Memory may keep it.
+        if (options.optBoolean("userWords")) request.put("userWords", true)
+        if (options.has("diningBookingKey")) {
+            val key = options.opt("diningBookingKey") as? String ?: throw IOException("BOOKING_RECEIPT_TARGET_CHANGED")
+            if (!key.matches(Regex("booking:[a-f0-9]{40}"))) throw IOException("BOOKING_RECEIPT_TARGET_CHANGED")
+            request.put("diningBookingKey", key)
+        }
+        if (options.has("pollSendIntentId")) {
+            request.put("pollSendIntentId", PanelProtocol.uuid(options, "pollSendIntentId"))
+        }
+        if (options.has("diningRideKey")) {
+            val rideKey = PanelProtocol.uuid(options, "diningRideKey")
+            if (rideKey != request.optString("composerRequestId")) throw IOException("DINING_RIDE_REQUEST_CHANGED")
+            request.put("diningRideKey", rideKey)
+            request.put("displayPrompt", "Prepare a ride to dinner")
         }
         if (options.has("panelUpdate")) {
             val target = options.getJSONObject("panelUpdate")
@@ -157,6 +176,7 @@ internal object TaskRequests {
             if (conversation != origin || !matterId.startsWith("$conversation/")) throw IOException("INVALID_ARGUMENT")
             request.put("panelUpdate", JSONObject(target.toString()))
         }
+        ComposerInput.copyPanelContext(options, request)
     }
 
     @JvmStatic

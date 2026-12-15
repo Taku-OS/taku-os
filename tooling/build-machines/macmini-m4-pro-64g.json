@@ -1,0 +1,11 @@
+{
+  "schema": "taku.build-machine/1",
+  "description": "Home M4 Pro Mac mini (14 cores, 64 GiB) running the amd64 builder under Docker Desktop + Rosetta. Values are the validated Android 17 build limits from docs/android17-baseline-2026-10-20.md.",
+  "cpuQuota": 8,
+  "memoryGiB": 36,
+  "memoryAndSwapGiB": 40,
+  "ninjaJobs": 8,
+  "soongGoMemoryLimitGiB": 24,
+  "soongGoMaxProcs": 4,
+  "r8SerialGc": true
+}

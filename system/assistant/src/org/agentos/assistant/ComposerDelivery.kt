@@ -31,28 +31,62 @@ internal object ComposerDelivery {
         val request = try { SourceAdapters.readObject(File(directory, "request.json")) }
             catch (_: Exception) { throw IOException("TASK_FAILURE_CHANGED") }
         if (request.optString("conversationId") != thread || thread.isEmpty()) throw IOException("TASK_FAILURE_CHANGED")
+        if (request.has("diningRideKey")) throw IOException("WORKFLOW_MANAGED_TASK")
         val state = try { SourceAdapters.readObject(File(directory, "state.json")) }
             catch (_: Exception) { throw IOException("TASK_FAILURE_CHANGED") }
         val status = state.optString("state")
         if (status != "failed" && status != "needs_user") throw IOException("TASK_FAILURE_CHANGED")
-        return ComposerState.restoreTask(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE), thread, input.getString("expectedRevision"), request)
+        val draftThread = if (input.optBoolean("afresh")) "" else thread
+        return ComposerState.restoreTask(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE), draftThread, input.getString("expectedRevision"), request)
+    }
+
+    /**
+     * Adds a plugin to the draft after God Mode, the Plugin Market's own source, confirms it is
+     * installed and enabled. `show` reads the same records `list` does, with their registered tools.
+     */
+    @JvmStatic
+    fun addPlugin(context: Context, input: JSONObject): JSONObject {
+        val id = input.getString("pluginId")
+        val record = PluginManagerBridge.execute(JSONObject().put("operation", "show").put("argument", id))
+        return ComposerState.addPlugin(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE),
+            input.getString("threadId"), input.getString("expectedRevision"), ComposerPlugins.resolve(record, id))
     }
 
     @JvmStatic
+    fun setQuote(context: Context, input: JSONObject): JSONObject =
+        ComposerState.setQuote(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE),
+            input.getString("threadId"), input.getString("expectedRevision"), ComposerQuote.resolve(input.opt("quote")))
+
+    /**
+     * @param userWords the request came from the signed Agent UI (AgentGatewayProvider), so its text is the user's own
+     * words. The mark is a system-built submission option (callers cannot set it), carried to the steer and the chat
+     * task, where Taku Memory's recorder honours it. Open-access callers (agents, ADB, apps with taku.root) pass false.
+     */
+    @JvmStatic
     @JvmOverloads
-    fun call(context: Context, method: String, input: JSONObject, allowAutoScreenshot: Boolean = false): JSONObject {
+    fun call(context: Context, method: String, input: JSONObject, userWords: Boolean = false): JSONObject {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val runtime = MatterRuntime.get(context)
         val id = input.getString("requestId")
         val thread = input.getString("threadId")
         if (method == AgentGatewayProtocol.COMPOSER_SUBMIT) {
             val existing = ComposerState.submission(prefs, id)
-            val options = if (existing == null) ComposerOptions.prepareSubmission() else null
-            val (request, created) = try {
+            val pollSendIntent = input.optString("pollSendIntentId")
+            if (existing == null && pollSendIntent.isNotEmpty()) DiningPollSend.checkSubmission(context, pollSendIntent, thread)
+            val reserve = { options: ComposerOptions.SubmissionOptions? ->
                 ComposerState.reserveSubmission(prefs, input) { target, output ->
                     checkNotNull(options).apply(prefs, target, output)
-                    AssistantInvocationCapture.reserve(context, id, output, allowAutoScreenshot)
+                    if (userWords) output.put("userWords", true)
+                    if (pollSendIntent.isEmpty()) {
+                        AssistantInvocationCapture.reserve(context, id, output,
+                            input.optString("invocationId").ifEmpty { null })
+                    }
                 }
+            }
+            val (request, created) = try {
+                // A replay needs no options; a new request is reserved with options prepared
+                // again if the model connection changes meanwhile (apply runs before any effect).
+                if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, reserve)
             } catch (failure: Exception) {
                 synchronized(ComposerPreferences::class.java) {
                     if (ComposerState.submission(prefs, id) == null) AssistantInvocationCapture.discard(context, id)
@@ -63,7 +97,7 @@ internal object ComposerDelivery {
             val services = runtime.services
             val receipt = when (request.getString("action")) {
                 "continue" -> runtime.panels.continueComposer(request)
-                "steer" -> steer(services, request)
+                "steer" -> steer(context, services, request)
                 else -> services.submit(request)
             }
             finish(context, prefs, request, receipt)
@@ -94,19 +128,31 @@ internal object ComposerDelivery {
         try { ComposerAttachments.sweep(context) } catch (_: Exception) { }
     }
 
-    private fun steer(services: PanelNativeServices, request: JSONObject): JSONObject {
+    private fun steer(context: Context, services: PanelNativeServices, request: JSONObject): JSONObject {
         val thread = request.getString("threadId")
         val turn = request.getString("expectedTurnId")
         val text = request.getString("text")
-        val input = ComposerInput.text(text)
-        ComposerInput.appendAttachments(input, request.getJSONObject("options").getJSONArray("attachments"))
+        fun turnParams(): JSONObject {
+            val options = request.getJSONObject("options")
+            val input = ComposerInput.text(text)
+            ComposerInput.appendQuote(input, options.optJSONObject("quote"))
+            ComposerInput.appendPlugins(input, options.optJSONArray("plugins"))
+            val attachmentsRoot = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
+            return ComposerInput.turnParams(attachmentsRoot, thread, text, input, options.getJSONArray("attachments"))
+                .put("expectedTurnId", turn)
+        }
+        lateinit var params: JSONObject
         return services.submissions.steer(request.getString("requestId"), thread, turn, text, {
             if (turn != NativeClient.state(thread).optString("activeTurnId")) throw IOException("TURN_CHANGED")
-            services.appendScreenshot(request, input)
+            params = turnParams()
+            services.appendScreenshot(request, params.getJSONArray("input"))
         }, {
-            NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread).put("expectedTurnId", turn).put("input", input))
+            // Only the Agent UI's own submissions carry the mark (see call); an open-access steer is not the user's words.
+            if (request.getJSONObject("options").optBoolean("userWords")) NativeClient.rpcSyncUserWords("turn/steer", params)
+            else NativeClient.rpcSync("turn/steer", params)
         }, object : AgentGatewaySubmissions.Fallback {
             override fun check() {
+                turnParams()
                 services.checkScreenshot(request)
                 repeat(20) { attempt ->
                     try { services.checkSubmit(thread); return }

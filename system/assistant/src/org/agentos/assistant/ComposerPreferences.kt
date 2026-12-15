@@ -16,6 +16,17 @@ internal object ComposerPreferences {
     fun attachments(prefs: SharedPreferences, thread: String): JSONArray =
         readList(prefs, key(thread, "attachments"))
 
+    /** Plugins attached to the next message, as `{id, name, tools}`; a missing key is none. */
+    fun plugins(prefs: SharedPreferences, thread: String): JSONArray =
+        readList(prefs, key(thread, "plugins"))
+
+    /** The earlier item the next message quotes (`{id, kind, text, title?}`, [ComposerQuote]); a missing key is none. */
+    fun quote(prefs: SharedPreferences, thread: String): JSONObject? = try {
+        prefs.getString(key(thread, "quote"), null)?.let(::JSONObject)
+    } catch (_: JSONException) {
+        null
+    }
+
     fun draftTextKey(thread: String) = "draft-$thread"
     fun draftRevisionKey(thread: String) = key(thread, "draftRevision")
     fun draftText(prefs: SharedPreferences, thread: String) = prefs.getString(draftTextKey(thread), "").orEmpty()
@@ -26,13 +37,16 @@ internal object ComposerPreferences {
     }
 
     fun draft(prefs: SharedPreferences, thread: String) = ComposerDraft(
-        thread, draftRevision(prefs, thread), draftText(prefs, thread), attachments(prefs, thread).toString()
+        thread, draftRevision(prefs, thread), draftText(prefs, thread), attachments(prefs, thread).toString(),
+        plugins(prefs, thread).toString(), quote(prefs, thread)?.toString().orEmpty()
     )
 
     fun stashDraft(prefs: SharedPreferences, editor: SharedPreferences.Editor, draft: ComposerDraft) {
         val recovery = key(draft.thread, "failedDeliveries")
         val record = JSONObject().put("token", UUID.randomUUID().toString()).put("revision", draft.revision)
             .put("text", draft.text).put("attachments", JSONArray(draft.attachments)).put("status", "saved-draft")
+        if (draft.plugins != "[]") record.put("plugins", JSONArray(draft.plugins))
+        if (draft.quote.isNotEmpty()) record.put("quote", JSONObject(draft.quote))
         editor.putString(recovery, readList(prefs, recovery).put(record).toString())
     }
 
@@ -43,6 +57,9 @@ internal object ComposerPreferences {
     }
 }
 
-internal data class ComposerDraft(val thread: String, val revision: String, val text: String, val attachments: String) {
-    val isEmpty: Boolean get() = text.isBlank() && attachments == "[]"
+internal data class ComposerDraft(val thread: String, val revision: String, val text: String, val attachments: String, val plugins: String = "[]",
+                                   val quote: String = "") {
+    val isEmpty: Boolean get() = text.isBlank() && attachments == "[]" && plugins == "[]" && quote.isEmpty()
+    /** Nothing beyond the text: no attachment, plugin or quote. */
+    val bare: Boolean get() = attachments == "[]" && plugins == "[]" && quote.isEmpty()
 }

@@ -39,6 +39,57 @@ public final class SystemAiSettingsTest {
   JSONObject uiScenes=new JSONObject(existingUi.get(SystemAiSettings.SCENES));check(uiScenes.getString("agent-ui.text").equals("group/custom-ui"));check(uiScenes.getString("org.agentos.audio.text").equals("group/main"));
   uiScenes.remove("agent-ui.text");existingUi.put(SystemAiSettings.SCENES,uiScenes.toString());SystemAiSettings.ensurePresentationRoutes(existingUi);check(!new JSONObject(existingUi.get(SystemAiSettings.SCENES)).has("agent-ui.text"));
   JSONObject uiOff=AiPolicy.update(AiPolicy.defaults(),new JSONObject().put("apps",new JSONObject().put("agent-ui",false)),new JSONArray());SystemAiSettings.writePatch(presentation,new JSONObject().put("apps",uiOff.getJSONObject("apps")));check(!SystemAiSettings.read(presentation).getJSONObject("apps").getBoolean("agent-ui"));
-  System.out.println("PASS SystemAiSettingsTest: slot migration preserves existing bindings and discards keys");
+  notebookPolicy();
+  assistantTextRoute();
+  System.out.println("PASS SystemAiSettingsTest: slot migration, Notebook AI defaults, assistant text route");
+ }
+
+ /** The assistant text scene needs a route after upgrade or first boot even if its app toggle was never persisted. */
+ static void assistantTextRoute()throws Exception{
+  String scene="org.agentos.assistant.text";
+  // Upgrade: slots already migrated, main assistant route chosen, text scene never bound.
+  Store upgraded=new Store();upgraded.put(SystemAiSettings.SLOTS_MIGRATED,"1");
+  upgraded.put(SystemAiSettings.GROUPS,"[{\"id\":\"main\",\"members\":[\"model/main\"],\"routing\":\"order\"}]");
+  upgraded.put(SystemAiSettings.SCENES,"{\"assistant\":\"group/main\",\"agent-ui.text\":\"group/ui\"}");
+  String groupsBefore=upgraded.get(SystemAiSettings.GROUPS);
+  SystemAiSettings.migrateSlots(upgraded);SystemAiSettings.ensureAssistantTextRoute(upgraded);
+  check(new JSONObject(upgraded.get(SystemAiSettings.SCENES)).getString(scene).equals("group/main"));check(new JSONArray(groupsBefore).similar(new JSONArray(upgraded.get(SystemAiSettings.GROUPS))));
+  // First boot: nothing persisted, so the scene falls back to the built-in default through its own group.
+  Store fresh=new Store();SystemAiSettings.migrateSlots(fresh);SystemAiSettings.ensureAssistantTextRoute(fresh);
+  String route=new JSONObject(fresh.get(SystemAiSettings.SCENES)).getString(scene);check(route.equals("group/route-assistant"));
+  JSONArray groups=new JSONArray(fresh.get(SystemAiSettings.GROUPS));boolean found=false;
+  for(int i=0;i<groups.length();i++){JSONObject g=groups.getJSONObject(i);if(g.getString("id").equals("route-assistant"))found=g.getJSONArray("members").getString(0).equals("codex/gpt-6-luna");}check(found);
+  // A binding the user already has is never replaced.
+  Store explicit=new Store();explicit.put(SystemAiSettings.SCENES,"{\"assistant\":\"group/main\",\""+scene+"\":\"group/custom\"}");
+  SystemAiSettings.ensureAssistantTextRoute(explicit);check(new JSONObject(explicit.get(SystemAiSettings.SCENES)).getString(scene).equals("group/custom"));
+  // Runs once: a later deliberate unbind is respected, and a repeat call writes nothing.
+  JSONObject cleared=new JSONObject(upgraded.get(SystemAiSettings.SCENES));cleared.remove(scene);upgraded.put(SystemAiSettings.SCENES,cleared.toString());
+  SystemAiSettings.ensureAssistantTextRoute(upgraded);check(!new JSONObject(upgraded.get(SystemAiSettings.SCENES)).has(scene));
+  // An unmigrated device that persisted the assistant toggle keeps the binding migrateSlots already chose.
+  Store persisted=new Store();persisted.put(SystemAiSettings.APP+"org.agentos.assistant","1");persisted.put(SystemAiSettings.TEXT,"legacy/text");
+  SystemAiSettings.migrateSlots(persisted);String chosen=new JSONObject(persisted.get(SystemAiSettings.SCENES)).getString(scene);
+  SystemAiSettings.ensureAssistantTextRoute(persisted);check(chosen.equals(new JSONObject(persisted.get(SystemAiSettings.SCENES)).getString(scene)));
+ }
+
+ static void notebookPolicy()throws Exception{
+  String notebook="org.agentos.notebook";
+  Store store=new Store();
+  check(SystemAiSettings.read(store).getJSONObject("apps").getBoolean(notebook));
+  AiPolicy.allowed(SystemAiSettings.read(store),notebook);
+
+  SystemAiSettings.writePatch(store,new JSONObject().put("enabled",false));
+  check(!SystemAiSettings.read(store).getBoolean("enabled"));
+  rejectsNotebook(store,notebook);
+
+  SystemAiSettings.writePatch(store,new JSONObject().put("enabled",true)
+    .put("apps",new JSONObject().put(notebook,false)));
+  check(!SystemAiSettings.read(store).getJSONObject("apps").getBoolean(notebook));
+  rejectsNotebook(store,notebook);
+ }
+
+ static void rejectsNotebook(Store store,String notebook)throws Exception{
+  JSONObject settings=SystemAiSettings.read(store);
+  try{AiPolicy.allowed(settings,notebook);}catch(SecurityException expected){return;}
+  throw new AssertionError("Notebook AI should be paused");
  }
 }

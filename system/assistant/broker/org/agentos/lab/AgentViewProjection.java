@@ -3,6 +3,7 @@ package org.agentos.lab;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,8 @@ import java.util.List;
 /** Bounded, display-only copy of a native thread. The app-server keeps the canonical history. */
 final class AgentViewProjection {
     static final int MAX_BYTES = 1024 * 1024;
+    static final List<String> METADATA_FIELDS = List.of(
+            "id", "name", "preview", "createdAt", "updatedAt", "status", "model", "modelProvider", "source");
     private static final int MAX_TURNS = 80;
     private static final int MAX_ITEMS = 240;
     private static final int MAX_TEXT_UNITS = 60_000;
@@ -22,11 +25,16 @@ final class AgentViewProjection {
     private static final int MAX_DEPTH = 8;
     private static final int MAX_ARRAY_ITEMS = 40;
     private static final int MAX_OBJECT_FIELDS = 48;
+    // Reasoning summaries have a budget of their own, so a long train of thought never folds an answer.
+    private static final int MAX_REASONING_UNITS = 24_000;
+    private static final int MAX_REASONING_FIELD_UNITS = 8_000;
+    private static final int MAX_REASONING_PARTS = 64;
     private static final String TRUNCATED = "…(Middle content collapsed; the native conversation retains the complete content)…";
     private static final String OMITTED_IMAGE = "[Image data omitted; the native conversation retains the complete content]";
 
     private static final class Budget {
         int text = MAX_TEXT_UNITS;
+        int reasoning = MAX_REASONING_UNITS;
         int nodes = MAX_NODES;
         int omittedText;
         int omittedPayloads;
@@ -43,7 +51,7 @@ final class AgentViewProjection {
         if (previous != null && !metadata.getString("id").equals(previous.optString("id")))
             throw new IOException("Conversation metadata does not match the existing history identifier");
         JSONObject merged = previous == null ? new JSONObject() : new JSONObject(previous.toString());
-        for (String key : new String[] {"id", "name", "preview", "createdAt", "updatedAt", "status", "model", "modelProvider", "source"})
+        for (String key : METADATA_FIELDS)
             if (metadata.has(key)) merged.put(key, metadata.opt(key));
         if (previous == null) merged.put("historyNotLoaded", true);
         return project(merged);
@@ -237,6 +245,8 @@ final class AgentViewProjection {
     private static JSONObject projectItem(JSONObject source, Budget budget) throws JSONException {
         JSONObject item = new JSONObject();
         budget.nodes--;
+        boolean notebookTool = "dynamicToolCall".equals(source.optString("type"))
+                && source.optBoolean("success") && isNotebookReferenceTool(source);
         String[] fields = {
             "id", "type", "status", "success", "exitCode", "phase", "text", "command",
             "server", "tool", "namespace", "arguments", "aggregatedOutput", "contentItems",
@@ -245,10 +255,79 @@ final class AgentViewProjection {
         for (String key : fields) {
             if (!source.has(key) || budget.nodes <= 0) continue;
             Object value = source.opt(key);
-            Object bounded = boundedValue(value, key, budget, 0);
+            if (notebookTool && value instanceof String text && isNotebookRoutingField(key, text)) {
+                // Keep native identifiers usable for history merging even when display text is exhausted.
+                budget.nodes--;
+                budget.text = Math.max(0, budget.text - text.length());
+                item.put(key, text);
+                continue;
+            }
+            Object bounded = boundedValue(value, key, budget, 0,
+                    notebookTool && "contentItems".equals(key) && value instanceof JSONArray);
             if (bounded != null) item.put(key, bounded);
         }
+        if ("reasoning".equals(source.optString("type"))) {
+            JSONArray summary = reasoningSummary(source.optJSONArray("summary"), budget);
+            if (summary != null) item.put("summary", summary);
+            for (String key : new String[] {"startedAtMs", "durationMs"})
+                if (source.opt(key) instanceof Number) item.put(key, source.get(key));
+        }
         return item;
+    }
+
+    /** Applies the display budget to the current indexed view without replacing its items. */
+    static void boundReasoningSummaries(JSONObject view) throws JSONException {
+        JSONArray turns = view.getJSONArray("turns");
+        Budget budget = new Budget();
+        for (int i = turns.length() - 1; i >= 0; i--) {
+            JSONArray items = turns.getJSONObject(i).getJSONArray("items");
+            for (int j = items.length() - 1; j >= 0; j--) {
+                JSONObject item = items.getJSONObject(j);
+                if (!"reasoning".equals(item.optString("type"))) continue;
+                item.put("summary", reasoningSummary(item.optJSONArray("summary"), budget));
+            }
+        }
+    }
+
+    /**
+     * The model's public reasoning summary, newest turns first within its own budget. Null once that
+     * budget is spent: the item stays, without the text. Raw reasoning content is not a display field.
+     */
+    private static JSONArray reasoningSummary(JSONArray source, Budget budget) throws JSONException {
+        if (source == null) return null;
+        JSONArray summary = new JSONArray();
+        for (int i = 0; i < source.length() && i < MAX_REASONING_PARTS && budget.nodes > 0; i++) {
+            if (!(source.opt(i) instanceof String)) continue;
+            budget.nodes--;
+            String part = (String) source.opt(i);
+            int allowance = Math.min(MAX_REASONING_FIELD_UNITS, budget.reasoning);
+            if (part.length() > allowance) {
+                if (allowance <= TRUNCATED.length()) return summary.length() > 0 ? summary : null;
+                int keep = allowance - TRUNCATED.length(), head = keep / 2;
+                part = part.substring(0, head) + TRUNCATED + part.substring(part.length() - (keep - head));
+            }
+            budget.reasoning -= part.length();
+            summary.put(part);
+        }
+        return summary;
+    }
+
+    private static boolean isNotebookReferenceTool(JSONObject item) {
+        String tool = item.optString("tool");
+        if (tool.startsWith("taku_phone/") || tool.startsWith("taku_phone.")) {
+            tool = tool.substring("taku_phone/".length());
+        } else if (!"taku_phone".equals(item.optString("namespace"))) {
+            return false;
+        }
+        return "notebook_recall".equals(tool) || "notebook_read_video".equals(tool);
+    }
+
+    private static boolean isNotebookRoutingField(String key, String text) {
+        return switch (key) {
+            case "id" -> text.length() <= 128;
+            case "type", "status", "namespace", "tool" -> text.length() <= 64;
+            default -> false;
+        };
     }
 
     private static Object boundedScalar(Object value, String key, Budget budget, int depth)
@@ -258,6 +337,11 @@ final class AgentViewProjection {
 
     private static Object boundedValue(Object value, String key, Budget budget, int depth)
             throws JSONException {
+        return boundedValue(value, key, budget, depth, false);
+    }
+
+    private static Object boundedValue(Object value, String key, Budget budget, int depth,
+            boolean notebookContent) throws JSONException {
         if (budget.nodes <= 0) return null;
         budget.nodes--;
         if (value == null || value == JSONObject.NULL) return JSONObject.NULL;
@@ -268,6 +352,10 @@ final class AgentViewProjection {
         if (value instanceof JSONObject) {
             JSONObject source = (JSONObject) value;
             String type = source.optString("type", "");
+            if (notebookContent && "inputText".equals(type) && source.opt("text") instanceof String text
+                    && text.stripLeading().startsWith("{")) {
+                return boundedNotebookReceipt(text, budget);
+            }
             if (type.equals("image") || type.equals("inputImage")) {
                 String text = source.optString("text", "");
                 if (!(text.startsWith("[Image data omitted") || text.startsWith("[图片数据已省略"))) budget.omittedPayloads++;
@@ -315,12 +403,34 @@ final class AgentViewProjection {
             int start = Math.max(0, source.length() - MAX_ARRAY_ITEMS);
             if (start > 0) budget.omittedItems += start;
             for (int i = start; i < source.length() && budget.nodes > 0; i++) {
-                Object bounded = boundedValue(source.opt(i), key, budget, depth + 1);
+                Object bounded = boundedValue(source.opt(i), key, budget, depth + 1, notebookContent && depth == 0);
                 if (bounded != null) copy.put(bounded);
             }
             return copy;
         }
         return null;
+    }
+
+    private static JSONObject boundedNotebookReceipt(String text, Budget budget) throws JSONException {
+        int units = "type".length() + "inputText".length() + "text".length() + text.length();
+        if (text.length() > MAX_FIELD_UNITS || units > budget.text || budget.nodes < 2 || !isCompleteReceipt(text)) {
+            budget.omittedText++;
+            return null;
+        }
+        // Count the two fields in the same budget used for ordinary content blocks.
+        budget.nodes -= 2;
+        budget.text -= units;
+        return new JSONObject().put("type", "inputText").put("text", text);
+    }
+
+    private static boolean isCompleteReceipt(String text) {
+        if (text.contains(TRUNCATED)) return false;
+        try {
+            JSONTokener parser = new JSONTokener(text);
+            return parser.nextValue() instanceof JSONObject && parser.nextClean() == '\0';
+        } catch (JSONException invalid) {
+            return false;
+        }
     }
 
     private static Object boundedText(String value, String key, Budget budget) {

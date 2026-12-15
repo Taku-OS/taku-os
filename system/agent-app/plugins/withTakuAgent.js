@@ -102,6 +102,13 @@ module.exports = function withTakuAgent(config) {
   }]);
   config = withAndroidManifest(config, (result) => {
     const manifest = result.modResults.manifest;
+    // QR scanning is optional. Relay pairing also works with a typed code.
+    manifest['uses-feature'] ??= [];
+    for (const name of ['android.hardware.camera', 'android.hardware.camera.autofocus']) {
+      const feature = manifest['uses-feature'].find((item) => item.$?.['android:name'] === name);
+      if (feature) feature.$['android:required'] = 'false';
+      else manifest['uses-feature'].push({ $: { 'android:name': name, 'android:required': 'false' } });
+    }
     manifest.queries ??= [];
     if (!manifest.queries.length) manifest.queries.push({});
     manifest.queries[0].package ??= [];

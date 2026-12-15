@@ -8,16 +8,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Background
 import com.android.systemui.dagger.qualifiers.Main
+import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.settings.UserTracker
 import com.android.systemui.statusbar.NotificationLockscreenUserManager
 import com.android.systemui.statusbar.notification.collection.NotifPipeline
 import com.android.systemui.statusbar.notification.collection.NotificationEntry
 import com.android.systemui.statusbar.notification.collection.notifcollection.NotifCollectionListener
+import com.android.systemui.statusbar.policy.KeyguardStateController
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import org.json.JSONArray
@@ -27,8 +30,10 @@ interface IslandPresentation {
     fun render(activities: List<IslandStore.Entry<IslandActivity>>)
     fun expand(key: String): Boolean
     fun select(key: String): Boolean
-    fun choose(): Boolean
+    fun next(): Boolean
     fun collapse(reason: String)
+    /** Key of the activity whose expanded card is open, or null. */
+    fun expandedKey(): String?
     fun state(): JSONObject
 }
 
@@ -41,6 +46,8 @@ class IslandEngine @Inject constructor(
     val policy: IslandPolicy,
     private val users: UserTracker,
     private val lockscreenUsers: NotificationLockscreenUserManager,
+    private val keyguard: KeyguardStateController,
+    private val activityStarter: dagger.Lazy<ActivityStarter>,
     @Main private val handler: Handler,
     @Main private val mainExecutor: Executor,
     @Background private val worker: Executor,
@@ -51,6 +58,8 @@ class IslandEngine @Inject constructor(
     private var presentation: IslandPresentation? = null
     @Volatile var snapshot = "{}"
         private set
+    /** Every key the store has extracted (including hidden and rejected); safe to read off-main. */
+    @Volatile private var trackedKeys: Set<String> = emptySet()
 
     private val tick = Runnable { changed() }
     private val publishPresentation = Runnable { publishSnapshot() }
@@ -85,8 +94,37 @@ class IslandEngine @Inject constructor(
                 changed()
             }
         })
+        // What the lock screen may show follows the lock-screen notification settings, public mode
+        // and per-notification sensitivity, none of which is an island event of its own.
+        lockscreenUsers.addNotificationStateChangedListener(
+            NotificationLockscreenUserManager.NotificationStateChangedListener { if (keyguard.isShowing) changed() })
+        // Coalesced: no recompute without notification-backed activities, never a second one while one
+        // waits, and no render unless their exposure changed ([IslandLockScreenRefresh]).
+        pipeline.addOnAfterRenderListListener {
+            if (lockScreenGate.request(keyguard.isShowing, hasNotificationActivities())) handler.post(lockScreenRefresh)
+        }
         refresh()
+    }
 
+    private val lockScreenGate = IslandLockScreenRefresh()
+    private val lockScreenRefresh = Runnable {
+        val signature = lockScreenSignature()
+        if (lockScreenGate.run(signature)) {
+            changed()
+            lockScreenGate.rendered(signature)
+        }
+    }
+
+    /** Visible activities that come from a posted notification (SystemUI's own sources have none). */
+    private fun notificationActivities() = visible().filter { pipeline.getEntry(it.key) != null }
+
+    private fun hasNotificationActivities() = visible().any { pipeline.getEntry(it.key) != null }
+
+    /** The lock-screen exposure of every notification-backed activity: what a pipeline render can change. */
+    private fun lockScreenSignature(): String = buildString {
+        if (!keyguard.isShowing) return@buildString
+        append(keyguard.canDismissLockScreen()).append('|')
+        for (item in notificationActivities()) append(item.key).append('=').append(lockScreenExposure(item.data)).append(';')
     }
 
     fun attachPresentation(value: IslandPresentation) {
@@ -106,7 +144,9 @@ class IslandEngine @Inject constructor(
             changed()
             return
         }
-        val candidate = sbn.notification.isPromotedOngoing || sbn.notification.extras.containsKey("taku.island.v1") || IslandSystemNotifications.candidate(sbn.notification)
+        val extras = sbn.notification.extras
+        val candidate = sbn.notification.isPromotedOngoing || extras.containsKey(IslandExtractor.EXTRA_V2) ||
+            IslandSystemNotifications.candidate(sbn.notification) || IslandSystemNotifications.media(sbn.notification)
         if (!candidate) {
             store.remove(entry.key)
             changed()
@@ -114,7 +154,7 @@ class IslandEngine @Inject constructor(
         }
         val revision = store.begin(entry.key)
         if (revision < 0) { diagnose("capacity_limit:${sbn.packageName}"); return }
-        val allowed = policy.canPost(sbn.packageName)
+        val allowed = policy.canPost(sbn.packageName, sbn.userId)
         worker.execute {
             val result = extractor.extract(sbn, allowed)
             handler.post {
@@ -125,11 +165,12 @@ class IslandEngine @Inject constructor(
                 else {
                     val payload = activity.payload
                     val now = SystemClock.elapsedRealtime()
-                    val lifetime = minOf(payload.optInt("islandTimeoutS", 3600),
-                        prefs.getInt("lifetime|${sbn.key}", 28800))
+                    // Without a declared end the island leaves 1 h after the first post (owner decision).
+                    val lifetime = minOf(payload.optInt("timeoutS", IslandStore.DEFAULT_LIFETIME_S),
+                        prefs.getInt("lifetime|${sbn.key}", IslandStore.MAX_LIFETIME_S))
                     if (store.put(sbn.key, revision, now, firstSeen(sbn.key, now),
                             lifetime, payload.optInt("staleAfterS", 0),
-                            activity.priority, payload.optDouble("relevance", .5), payload.optBoolean("alert"), activity)) {
+                            activity.tier, payload.optBoolean("alert"), activity)) {
                         prefs.edit().putInt("lifetime|${sbn.key}", lifetime).apply()
                         if (prefs.getBoolean("dismissed|${sbn.key}", false)) store.dismiss(sbn.key)
                     }
@@ -141,7 +182,7 @@ class IslandEngine @Inject constructor(
 
     fun putSystem(activity: IslandActivity, now: Long) {
         store.put(activity.key, store.begin(activity.key), now, firstSeen(activity.key, now),
-            28800, 0, activity.priority, .5, false, activity)
+            IslandStore.MAX_LIFETIME_S, 0, activity.tier, false, activity)
         if (prefs.getBoolean("dismissed|${activity.key}", false)) store.dismiss(activity.key)
         changed()
     }
@@ -174,9 +215,58 @@ class IslandEngine @Inject constructor(
         diagnostics.addLast(message.take(512))
     }
 
+    /** The phone shows the keyguard and it cannot be dismissed without a credential. */
+    private fun locked() = keyguard.isShowing && !keyguard.canDismissLockScreen()
+
+    /**
+     * What the lock screen may show of [activity] right now ([IslandLockScreenPolicy]). SystemUI's
+     * own sources have no notification and no privacy setting; everything else follows the
+     * notification's visibility and the user's lock-screen notification settings.
+     */
+    fun lockScreenExposure(activity: IslandActivity): Int {
+        val entry = pipeline.getEntry(activity.key)
+        val authenticated = keyguard.canDismissLockScreen()
+        val redaction = entry != null &&
+            lockscreenUsers.getRedactionType(entry) != NotificationLockscreenUserManager.REDACTION_TYPE_NONE
+        // Only asked when it matters: a separate work challenge outlives the device's authentication.
+        val profileLocked = redaction && authenticated && activity.userId != lockscreenUsers.currentUserId &&
+            lockscreenUsers.needsSeparateWorkChallenge(activity.userId) &&
+            context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked(activity.userId) != false
+        return IslandLockScreenPolicy.exposure(policy.lockScreen, activity.tier, activity.nativeAssistant, authenticated,
+            entry?.sbn?.notification?.visibility == android.app.Notification.VISIBILITY_SECRET,
+            entry == null || lockscreenUsers.userAllowsNotificationsInPublic(activity.userId),
+            redaction, profileLocked)
+    }
+
     private fun visible() = if (policy.enabled) store.active(SystemClock.elapsedRealtime()) else emptyList()
 
+    /** Not extracted yet: a brand-new post whose heads-up decision precedes asynchronous extraction. */
+    fun isUnknown(key: String) = key !in trackedKeys
+
+    /**
+     * Synchronous pre-check for a brand-new post: would it become an ordinary Taku-format island
+     * activity, whose `alert` replaces the heads-up? It runs the real extraction (same user, publisher,
+     * payload, icon, action and content-service checks), so a notification the island will reject
+     * always keeps Android's heads-up. Calls, alarms and plain Live Updates are excluded.
+     *
+     * The store must also admit it: with every slot taken the island turns the post away
+     * (`capacity_limit`), so its heads-up stays. The slot is reserved here, last, so nothing posted
+     * between this decision and the post's own [update] can take it.
+     */
+    fun headsUpCandidate(sbn: android.service.notification.StatusBarNotification): Boolean = try {
+        val n = sbn.notification
+        lockscreenUsers.isCurrentProfile(sbn.userId) && lockscreenUsers.isProfileAvailable(sbn.userId) &&
+            !IslandSystemNotifications.candidate(n) && n.extras.containsKey(IslandExtractor.EXTRA_V2) &&
+            extractor.extract(sbn, policy.canPost(sbn.packageName, sbn.userId)).activity?.source == IslandActivity.SOURCE_CUSTOM &&
+            admitted(sbn.key)
+    } catch (unreadable: Exception) { false }
+
+    /** The store is main-thread state; any other thread gets no reservation and keeps the heads-up. */
+    private fun admitted(key: String) = Looper.myLooper() == handler.looper && store.admit(key)
+
     private fun changed() {
+        lockScreenGate.invalidate()
+        trackedKeys = store.keys()
         val active = visible()
         presentation?.render(active)
         publishSnapshot()
@@ -184,11 +274,7 @@ class IslandEngine @Inject constructor(
         val now = SystemClock.elapsedRealtime()
         val deadlines = active.flatMap { listOf(it.expiresAt, it.staleAt, it.alertUntil) }.filter { it > now }
         var next = deadlines.minOrNull()
-        val timed = active.any { entry ->
-            val slots = entry.data.payload.optJSONObject("bigIsland")
-            listOf("leading", "trailing").any { slots?.optJSONObject(it)?.optString("type") in listOf("timer", "countdown") }
-        }
-        if (timed) next = minOf(next ?: Long.MAX_VALUE, now + 1000)
+        if (active.any { it.data.timed }) next = minOf(next ?: Long.MAX_VALUE, now + 1000)
         next?.let { handler.postDelayed(tick, (it - now).coerceAtLeast(1)) }
     }
 
@@ -207,57 +293,138 @@ class IslandEngine @Inject constructor(
         .put("revision", entry.revision).put("firstSeenElapsedMs", entry.firstSeen)
         .put("expiresElapsedMs", entry.expiresAt).put("stale", entry.stale(SystemClock.elapsedRealtime()))
         .put("dismissed", entry.dismissed).put("active", entry.active(SystemClock.elapsedRealtime()))
+        .put("triggeredAtElapsedMs", entry.triggeredAt).put("source", entry.data.source).put("tier", entry.data.tier)
+        .put("category", entry.data.category ?: JSONObject.NULL)
+        .put("timeoutKind", timeoutKind(entry))
         .put("availableActions", JSONArray((entry.data.actions.map { (id, action) -> JSONObject().put("id", id).put("title", action.title) } +
             entry.data.nativeActions.map { (id, action) -> JSONObject().put("id", id).put("title", action.title) })))
         .put("payload", entry.data.payload).put("fallback", entry.data.fallback ?: JSONObject.NULL)
 
-    private fun list(): JSONArray = JSONArray().apply {
-        store.active(SystemClock.elapsedRealtime()).forEach { put(item(it)) }
+    /** Which rule ends this island: the publisher's own timeout, the 1 h default, or the 12 h cap. */
+    private fun timeoutKind(entry: IslandStore.Entry<IslandActivity>): String {
+        val requested = entry.data.payload.optInt("timeoutS", 0)
+        return when {
+            // SystemUI's own sources (putSystem) last as long as their source, up to the cap.
+            entry.key.startsWith("taku:system:") || entry.key == IslandTakuAi.KEY || requested >= IslandStore.MAX_LIFETIME_S -> "cap"
+            requested > 0 -> "explicit"
+            else -> "default"
+        }
     }
 
-    fun command(method: String, arg: String?, extra: String?): JSONObject {
+    /** Active activities within [scope]: all of them, or only those the calling UID published. */
+    private fun list(scope: Int = IslandAccessPolicy.ALL_ACTIVITIES): JSONArray = JSONArray().apply {
+        store.active(SystemClock.elapsedRealtime())
+            .filter { IslandAccessPolicy.owns(scope, it.data.uid) }.forEach { put(item(it)) }
+    }
+
+    /**
+     * What a scoped (third-party) caller may read: whether the island is on, the protocol, and its
+     * own activities. The publisher allow-list, other apps' activities, the presentation (which
+     * names whichever activity is selected or in front) and diagnostics are left out.
+     */
+    private fun scopedSettings() = JSONObject().put("enabled", policy.enabled).put("protocol", IslandPolicy.PROTOCOL_VERSION)
+
+    private fun state(scope: Int): JSONObject =
+        if (scope == IslandAccessPolicy.ALL_ACTIVITIES) JSONObject().put("settings", policy.snapshot())
+            .put("activities", list()).put("presentation", presentation?.state() ?: JSONObject.NULL)
+        else JSONObject().put("settings", scopedSettings()).put("activities", list(scope))
+
+    /** The entry [key] names when it is within [scope]; another app's activity is absent, like a missing one. */
+    private fun owned(key: String?, scope: Int): IslandStore.Entry<IslandActivity>? =
+        store.get(key)?.takeIf { IslandAccessPolicy.target(scope, it.data.uid) == null }
+
+    /**
+     * [scope] is [IslandAccessPolicy.ALL_ACTIVITIES] for SystemUI's own gestures, `cmd` and trusted
+     * provider callers, else the calling UID: such a caller reads and operates only the activities
+     * that UID published, folds the open card only when it is one of them, and never moves between
+     * other apps' activities.
+     */
+    fun command(method: String, arg: String?, extra: String?,
+        scope: Int = IslandAccessPolicy.ALL_ACTIVITIES, fromUi: Boolean = false): JSONObject {
+        val scoped = scope != IslandAccessPolicy.ALL_ACTIVITIES
+        if (scoped && IslandAccessPolicy.tier(method).let { it == IslandAccessPolicy.Tier.GLOBAL || it == IslandAccessPolicy.Tier.ADMIN })
+            return IslandRuntime.error(IslandAccessPolicy.DENIED)
+        if (scoped && IslandAccessPolicy.targeted(method) && owned(arg, scope) == null)
+            return IslandRuntime.error(IslandAccessPolicy.NOT_FOUND)
+        if (scoped && method == "collapse") {
+            val cardOwner = presentation?.expandedKey()?.let { store.get(it)?.data?.uid }
+            IslandAccessPolicy.collapse(scope, cardOwner)?.let { return IslandRuntime.error(it) }
+        }
         return when (method) {
-            "capabilities" -> JSONObject().put("ok", true).put("protocol", 1)
+            "capabilities" -> JSONObject().put("ok", true).put("protocol", IslandPolicy.PROTOCOL_VERSION)
                 .put("enabled", policy.enabled).put("presentationAttached", presentation != null)
+                .put("characterConfirmFromUiOnly", true)
                 .put("takuProducer", IslandRuntime.producerStatus)
                 .put("compiledAndDeviceVerified", false)
-                .put("operations", JSONArray(listOf("list", "get", "select", "choose", "expand", "collapse", "dismiss", "action", "open", "settings", "setEnabled", "setAllowed")))
+                .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed", "setLockScreen")))
             "canShowIsland" -> JSONObject().put("ok", true).put("enabled", policy.enabled)
                 .put("package", arg ?: JSONObject.NULL).put("customAllowed", arg != null && policy.canPost(arg))
+                .put("platformSigned", arg != null && policy.platformSigned(arg))
                 .put("liveUpdates", true)
-            "list" -> JSONObject().put("ok", true).put("activities", list())
-            "state" -> JSONObject().put("ok", true).put("settings", policy.snapshot())
-                .put("activities", list()).put("presentation", presentation?.state() ?: JSONObject.NULL)
-            "get" -> store.get(arg)?.let { JSONObject().put("ok", true).put("activity", item(it)) }
+            "list" -> JSONObject().put("ok", true).put("activities", list(scope))
+            "state" -> state(scope).put("ok", true)
+            "get" -> owned(arg, scope)?.let { JSONObject().put("ok", true).put("activity", item(it)) }
                 ?: IslandRuntime.error("not_found")
-            "settings" -> JSONObject().put("ok", true).put("settings", policy.snapshot())
+            "settings" -> JSONObject().put("ok", true).put("settings", if (scoped) scopedSettings() else policy.snapshot())
             "setEnabled" -> mutate { policy.setEnabled(requireNotNull(arg) { "missing_value" }) }
             "setAllowed" -> mutate { policy.setAllowed(arg.orEmpty()) }
+            "setLockScreen" -> mutate { policy.setLockScreen(requireNotNull(arg) { "missing_value" }) }
             "setProtocol" -> IslandRuntime.error("read_only_protocol")
-            "expand" -> mutate {
+            "expand" -> mutate(scope) {
                 require(policy.enabled) { "island_disabled" }
                 require(store.get(arg)?.active(SystemClock.elapsedRealtime()) == true) { "not_found" }
-                require(presentation?.expand(requireNotNull(arg)) == true) { "presentation_unavailable" }
+                require(store.get(arg)?.data?.capsuleOnly != true) { NO_CARD }
+                require(presentation?.expand(requireNotNull(arg)) == true) { unavailable() }
             }
-            "collapse" -> mutate { presentation?.collapse("agent") }
-            "select" -> mutate { require(presentation?.select(requireNotNull(arg) { "missing_key" }) == true) { "not_found" } }
-            "choose" -> mutate { require(presentation?.choose() == true) { "presentation_unavailable" } }
-            "dismiss" -> mutate {
+            "collapse" -> mutate(scope) { presentation?.collapse("agent") }
+            "select" -> mutate(scope) { require(presentation?.select(requireNotNull(arg) { "missing_key" }) == true) { "not_found" } }
+            "next" -> mutate { require(presentation?.next() == true) { "no_other_activity" } }
+            // The capsule's own tap: open the app when the publisher chose `open`, else expand.
+            "tap" -> mutate(scope) {
+                // A capsule tap exists only while the island is on, whichever way the tap resolves.
+                require(policy.enabled) { "island_disabled" }
+                val activity = requireActivity(arg)
+                // Taku AI work has no card or app: its capsule's tap does nothing.
+                require(!activity.capsuleOnly) { NO_CARD }
+                val intent = activity.openIntent
+                if (activity.tap == "open" && intent != null) {
+                    require(!locked() || IslandLockScreenPolicy.openWhileLocked(activity.tier)) { LOCKED }
+                    opened(activity.key, intent)
+                } else require(presentation?.expand(activity.key) == true) { unavailable() }
+            }
+            "dismiss", "hide" -> mutate(scope) {
                 require(arg != null && store.dismiss(arg)) { "not_found" }
                 prefs.edit().putBoolean("dismissed|$arg", true).apply()
             }
-            "open" -> mutate { send(requireActivity(arg).openIntent ?: throw IllegalArgumentException("action_unavailable")) }
-            "action" -> mutate {
+            "open" -> mutate(scope) {
+                val activity = requireActivity(arg)
+                val intent = activity.openIntent ?: throw IllegalArgumentException("action_unavailable")
+                // Opening the app needs the user (the GUI asks for the credential, an Agent cannot),
+                // except call and alarm screens, which show over the keyguard.
+                require(!locked() || IslandLockScreenPolicy.openWhileLocked(activity.tier)) { LOCKED }
+                opened(activity.key, intent)
+            }
+            "action" -> mutate(scope) {
                 val activity = requireActivity(arg)
                 val request = JSONObject(extra ?: throw IllegalArgumentException("missing_action"))
                 val id = request.getString("id")
+                val token = activity.expanded.optJSONObject("assistant")?.optString("token")
+                require(IslandAccessPolicy.allowsAction(fromUi, activity.packageName == IslandPayload.TAKU_PACKAGE, token, id)) {
+                    "user_confirmation_required"
+                }
                 val native = activity.nativeActions[id]
+                val app = if (native == null) activity.actions[id] else null
+                // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
+                require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category,
+                    app?.isAuthenticationRequired == true)) { LOCKED }
+                // The lock screen's card takes no keyboard focus; a reply waits for the unlocked card.
+                require(!request.has("reply") || !keyguard.isShowing) { "reply_unavailable_on_lock_screen" }
                 if (native != null) {
                     require(!request.has("reply")) { "reply_unavailable" }
                     native.run()
                     return@mutate
                 }
-                val action = activity.actions[id] ?: throw IllegalArgumentException("action_unavailable")
+                val action = app ?: throw IllegalArgumentException("action_unavailable")
                 val fill = Intent()
                 if (request.has("reply")) {
                     val reply = request.getString("reply")
@@ -268,7 +435,7 @@ class IslandEngine @Inject constructor(
                     require(!values.isEmpty) { "reply_unavailable" }
                     RemoteInput.addResultsToIntent(inputs, fill, values)
                 }
-                send(action.actionIntent, fill)
+                if (action.actionIntent.isActivity) opened(activity.key, action.actionIntent, fill) else send(action.actionIntent, fill)
             }
             else -> IslandRuntime.error("unknown_operation")
         }
@@ -280,15 +447,42 @@ class IslandEngine @Inject constructor(
         return entry.data
     }
 
+    /**
+     * Launches the publisher's screen and folds the card: the app now shows that content, so the
+     * card neither covers it nor lingers when the user comes back to the home screen.
+     */
+    private fun opened(key: String, intent: android.app.PendingIntent, fill: Intent = Intent()) {
+        send(intent, fill)
+        presentation?.collapse("opened:$key")
+    }
+
+    /** An operation the lock screen cannot present: locked content needs the user, anything else is the surface. */
+    private fun unavailable() = if (locked()) LOCKED else "presentation_unavailable"
+
     private fun send(intent: android.app.PendingIntent, fill: Intent = Intent()) {
+        // Authenticated but still on the lock screen: an activity only shows once the keyguard has
+        // gone. While locked, only call and alarm screens get here, and they show over the keyguard.
+        if (intent.isActivity && keyguard.isShowing && keyguard.canDismissLockScreen()) {
+            activityStarter.get().startPendingIntentDismissingKeyguard(intent)
+            return
+        }
         val options = ActivityOptions.makeBasic()
             .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
         intent.send(context, 0, fill, null, handler, null, options.toBundle())
     }
 
-    private fun mutate(action: () -> Unit): JSONObject = try {
+    /** The returned state is cut to [scope] like every read. */
+    private fun mutate(scope: Int = IslandAccessPolicy.ALL_ACTIVITIES, action: () -> Unit): JSONObject = try {
         action()
         changed()
-        JSONObject().put("ok", true).put("state", JSONObject(snapshot))
+        JSONObject().put("ok", true).put("state",
+            if (scope == IslandAccessPolicy.ALL_ACTIVITIES) JSONObject(snapshot) else state(scope))
     } catch (failure: Exception) { IslandRuntime.error(failure.message ?: "operation_failed") }
+
+    companion object {
+        /** The operation needs the user to authenticate; an Agent can never do that for them. */
+        const val LOCKED = "locked"
+        /** `expand` or `tap` on an activity that has a capsule only ([IslandActivity.capsuleOnly]). */
+        const val NO_CARD = "no_card"
+    }
 }

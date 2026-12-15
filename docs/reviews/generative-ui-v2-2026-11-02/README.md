@@ -1,6 +1,6 @@
 # Generative UI V2: implementation and acceptance record
 
-2026-11-02. Corresponds to the [implementation SPEC](../../generative-ui-composition-state-spec.md) and [issue #2](https://github.com/QuantVela/taku-os-goose/issues/2).
+2026-11-02. Corresponds to the [implementation SPEC](../../generative-ui-composition-state-spec.md) (historical issue #2).
 
 **Emulator evidence exists for three weather sizes, real-source updates, native reminder controls, and the interactions below; all 21 business scenarios have not passed.** Generic rendering is not connected business functionality. Visual/functional status is separate; designs, catalog examples, and mock merchant data do not replace actual results.
 

@@ -184,22 +184,105 @@ public final class WorkspaceExecutionTest {
             check(historic.getBoolean("accepted")&&!historic.has("targetThreadId")&&oldBackend.dispatches.get()==0,"legacy receipt keeps an unknown target and is never replayed");
         }
     }
+    private static JSONObject phoneTool(String name) throws Exception {
+        JSONObject namespace = PhoneNativeTools.definitions().getJSONObject(0);
+        check(namespace.getString("name").equals("taku_phone"), "inspect the actual model-visible phone tool namespace");
+        JSONArray tools = namespace.getJSONArray("tools");
+        for (int i = 0; i < tools.length(); i++) {
+            JSONObject tool = tools.getJSONObject(i);
+            if (tool.optString("name").equals(name)) return tool;
+        }
+        throw new AssertionError(name + " is not registered");
+    }
     static void requestAppsContract()throws Exception {
-        JSONArray namespaces=PhoneNativeTools.definitions();JSONObject namespace=namespaces.getJSONObject(0);
-        check(namespace.getString("name").equals("taku_phone"),"inspect the actual model-visible phone tool namespace");
-        JSONObject request=null;JSONArray tools=namespace.getJSONArray("tools");
-        for(int i=0;i<tools.length();i++)if(tools.getJSONObject(i).optString("name").equals("request_apps"))request=tools.getJSONObject(i);
-        check(request!=null,"request_apps is still registered");
+        JSONObject request=phoneTool("request_apps");
         String description=request.getString("description");
-        check(description.contains("normally")&&description.contains("taken over")&&description.contains("paused")
-                &&description.contains("reserved")&&description.contains("turn ends"),"tool description distinguishes normal end from retained takeover/pause");
+        check(description.contains("normally releases your screen and Apps"),"tool description explains default cleanup");
+        check(description.contains("Opening an App without later screen actions")
+                &&description.contains("returning control to the Agent keeps the workspace ready")
+                &&description.contains("A successful read-only follow-up keeps that same screen")
+                &&description.contains("User takeover and pause retain the workspace"),"tool description lists the cases that retain a workspace");
         JSONObject schema=request.getJSONObject("inputSchema");JSONArray required=schema.getJSONArray("required");
         check(required.length()==2&&schema.getJSONObject("properties").has("packages")&&schema.getJSONObject("properties").has("taskTitle")
                 &&!schema.getBoolean("additionalProperties"),"description change preserves the existing request input contract");
     }
+    static void observationContract() throws Exception {
+        Map<String,List<String>> requiredFields=Map.of("tap",List.of("x","y"),
+                "swipe",List.of("fromX","fromY","toX","toY","durationMs"),"type_text",List.of("text"));
+        for(var entry:requiredFields.entrySet()) {
+            JSONObject schema=phoneTool(entry.getKey()).getJSONObject("inputSchema");
+            JSONObject properties=schema.getJSONObject("properties");
+            int optionalFields = entry.getKey().equals("type_text") ? 3 : 2;
+            check(schema.getJSONArray("required").toString().equals(new JSONArray(entry.getValue()).toString())
+                    && properties.length()==entry.getValue().size()+optionalFields,entry.getKey()+" preserves required arguments");
+            check(properties.getJSONObject("after").getJSONArray("enum").toString().equals("[\"observe\"]")
+                    && properties.getJSONObject("mode").getJSONArray("enum").toString().equals("[\"full\",\"compact\"]"),
+                    entry.getKey()+" observation options");
+        }
+        check(!phoneTool("touch").getJSONObject("inputSchema").getJSONObject("properties").has("after"),
+                "held touch remains independent");
+        for(String name:List.of("observe_background","show_background","notebook_query"))
+            check(phoneTool(name).getJSONObject("inputSchema").getJSONArray("required").length()==0, name+" remains callable without arguments");
+        JSONObject observe=phoneTool("observe_background").getJSONObject("inputSchema");
+        check(observe.getJSONObject("properties").getJSONObject("mode").getJSONArray("enum").toString()
+                .equals("[\"full\",\"compact\"]"), "observation formats");
+    }
+    static void notebookRecallContract() throws Exception {
+        JSONObject schema = phoneTool("notebook_recall").getJSONObject("inputSchema");
+        JSONObject properties = schema.getJSONObject("properties");
+        JSONObject aliases = properties.getJSONObject("queryAliases");
+        JSONObject purpose = properties.getJSONObject("purpose");
+        check(schema.getJSONArray("required").length() == 0 && aliases.getInt("maxItems") == 3
+                && purpose.getJSONArray("enum").getString(0).equals("pose_reference"),
+                "general and pose recall keep their optional inputs");
+        check(aliases.getString("description").contains("pose_reference")
+                && purpose.getString("description").contains("queryAliases"),
+                "model sees which inputs cannot be combined");
+        for (Object invalidAliases : List.of(new JSONArray().put("portrait"), new JSONArray(), JSONObject.NULL)) {
+            JSONObject args = new JSONObject().put("purpose", "pose_reference").put("query", "portrait")
+                    .put("queryAliases", invalidAliases);
+            JSONObject reply = PhoneNativeTools.execute(new JSONObject()
+                    .put("tool", "notebook_recall").put("arguments", args));
+            check(!reply.getBoolean("success") && reply.getJSONArray("contentItems").getJSONObject(0)
+                    .getString("text").equals("INVALID_ARGUMENT"),
+                    "pose recall rejects aliases before calling Android");
+        }
+    }
+    static void backgroundWebToolContracts()throws Exception {
+        JSONArray tools=PhoneNativeTools.definitions().getJSONObject(0).getJSONArray("tools");
+        Map<String,JSONObject> schemas=new HashMap<>();
+        for(int i=0;i<tools.length();i++){
+            JSONObject tool=tools.getJSONObject(i);
+            schemas.put(tool.getString("name"),tool.getJSONObject("inputSchema"));
+        }
+        JSONObject open=schemas.get("open_url");
+        check(open.getJSONArray("required").length()==2&&open.getJSONObject("properties").has("packageName")
+                &&open.getJSONObject("properties").has("url")&&!open.getJSONObject("properties").has("displayId"),
+                "link schema requires a browser and URL and leaves display selection to the runtime");
+        JSONArray keys=schemas.get("press_key").getJSONObject("properties").getJSONObject("key").getJSONArray("enum");
+        check(keys.length()==3&&keys.getString(0).equals("ENTER")&&keys.getString(1).equals("AT")&&
+                        keys.getString(2).equals("SELECT_ALL"),
+                "background key tool exposes Enter and an at-sign keystroke");
+        JSONObject typeText=schemas.get("type_text");
+        check(typeText.getJSONArray("required").length()==1&&typeText.getJSONArray("required").getString(0).equals("text")
+                &&typeText.getJSONObject("properties").getJSONObject("target").getJSONArray("enum").length()==2,
+                "web typing is opt-in and existing native calls still take only text");
+        check(PhoneAppLaunch.validatedWebAddress("HTTPS://www.liblib.tv/x?next=a%26b#shot")
+                        .equals("https://www.liblib.tv/x?next=a%26b#shot"),"normalizes scheme without altering URL data");
+        check(PhoneAppLaunch.validatedWebAddress("http://localhost:8787/测试").equals("http://localhost:8787/测试"),
+                "HTTP and Unicode paths are valid webpage targets");
+        for(String malformed:List.of("file:///tmp/a","intent://example.org/#Intent;end","javascript:alert(1)",
+                "https:example.org","//example.org/a","https://u@example.org/","https://example.org:99999/",
+                "https://example.org/\na","https://example.org/"+"a".repeat(4096))){
+            try{
+                PhoneAppLaunch.validatedWebAddress(malformed);
+                throw new AssertionError("invalid webpage target accepted");
+            }catch(IOException error){check(error.getMessage().equals("INVALID_WEB_URL"),"rejects invalid webpage targets");}
+        }
+    }
     public static void main(String[] args)throws Exception {
         duplicatesAndConcurrency();textIdentityAndSteer();utf8ReceiptRecovery();definiteFailures();uncertaintyAndRestart();lateAcknowledgement();imageEvidence();invalidRequests();
-        deliveryTargetIdentity();requestAppsContract();
+        deliveryTargetIdentity();requestAppsContract();observationContract();notebookRecallContract();backgroundWebToolContracts();
         System.out.println("WorkspaceExecutionTest: "+checks+" checks passed (host only; no device/model/business acceptance)");
     }
 }

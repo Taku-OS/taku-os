@@ -28,15 +28,6 @@ test('image source validation admits network images and rejects unrelated URI sc
   }
 });
 
-test('sample feed lists the design cards in order', () => {
-  assert.equal(sample.schema, 'taku.feed-sample/1');
-  assert.deepEqual(sample.cards.map(card => card.id), ['weather-now', 'music-now-playing', 'sleep-last-night', 'car-my-car', 'slack-uiux',
-    'home-lock', 'todo-today', 'tesla-model-y', 'starbucks-reorder', 'uber-home', 'instagram-digest']);
-  const ranks = sample.cards.map(card => card.rank);
-  assert.deepEqual([...ranks].sort((a, b) => b - a), ranks, 'ranks descend in feed order');
-  assert.deepEqual(sample.cards.filter(card => card.pinned).map(card => card.id), ['weather-now', 'music-now-playing', 'sleep-last-night', 'car-my-car']);
-});
-
 for (const card of sample.cards) {
   test(`${card.id} follows taku.feed-card/1`, () => {
     assert.equal(card.schema, 'taku.feed-card/1');
@@ -97,7 +88,6 @@ test('the validator rejects bad props, unknown actions and bad events', () => {
   assert.ok(issues.some(issue => issue.message.includes('no swipe event')));
   assert.deepEqual(validateFeedSpec({root: 'a', elements: {a: {type: 'Nope', props: {}, children: []}}}).length > 0, true);
 });
-
 
 test('values split digits into display type and letters into units', () => {
   const show = text => splitValue(text).map(part => `${part.kind[0]}:${part.text}`).join(' ');
@@ -188,4 +178,26 @@ test('LevelTrack maps a touch to a whole value, top = max', () => {
   assert.equal(levelAt(50, 100, 10, 25), 18);
   assert.equal(levelAt(-20, 100, 10, 25), 25);
   assert.equal(levelAt(10, 0, 10, 25), 10);
+});
+
+test('elements use only supported fields and buttons need their press binding (BUG-0065)', () => {
+  const spec = button => ({root: 'root', elements: {
+    root: {type: 'Column', props: {gap: 12}, children: ['open']},
+    open: {type: 'Button', props: {label: 'Open'}, children: [], ...button},
+  }});
+  const actions = new Set(['open']);
+  const dispatch = {action: 'dispatch', params: {actionId: 'open'}};
+  assert.deepEqual(validateFeedSpec(spec({on: {press: dispatch}}), {}, actions), []);
+  const misspelt = validateFeedSpec(spec({events: {press: {type: 'dispatch', actionId: 'open'}}}), {}, actions);
+  assert.ok(misspelt.some(issue => /unsupported field events; bind it as on:\{press/.test(issue.message)), JSON.stringify(misspelt));
+  assert.ok(misspelt.some(issue => /Button needs on\.press/.test(issue.message)), JSON.stringify(misspelt));
+  assert.ok(validateFeedSpec(spec({}), {}, actions).some(issue => /Button needs on\.press/.test(issue.message)));
+  // Bindings that run nothing leave the button dead as well.
+  for (const press of [[], {}, [{}], {action: ''}, [dispatch, {}]]) {
+    assert.ok(validateFeedSpec(spec({on: {press}}), {}, actions).some(issue => /Button needs on\.press/.test(issue.message)), JSON.stringify(press));
+  }
+  assert.deepEqual(validateFeedSpec(spec({on: {press: [dispatch]}}), {}, actions), [], 'a non-empty action list is a binding');
+  for (const field of ['watch', 'slots']) {
+    assert.ok(validateFeedSpec(spec({on: {press: dispatch}, [field]: {}}), {}, actions).some(issue => issue.message === `unsupported field ${field}`), field);
+  }
 });

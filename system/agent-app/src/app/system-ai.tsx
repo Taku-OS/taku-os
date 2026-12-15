@@ -27,6 +27,7 @@ import { callAgent, closeAgent } from "../native/agent";
 import { languageFor } from "../i18n";
 import { accountTextFor, type AccountText } from "../i18n/accounts";
 import { permissionTextFor } from "../i18n/permissions";
+import { proactiveTextFor } from "../i18n/proactive";
 import { routingTextFor } from "../i18n/routing";
 import {
   systemAiTextFor,
@@ -39,10 +40,14 @@ import {
   type AppPermissionsSnapshot,
 } from "../model/appPermissions";
 import { createNativeAppPermissionsRepository } from "../model/appPermissionsRepository";
+import { activeSources } from "../model/proactiveEvents";
+import { createEventsRepository } from "../native/proactive";
 import { AgyGeminiAccount, ChatGptAccount, OpenRouterKeys } from "../settings/AccountSettings";
+import { TakuCreditsAccount, type TakuAccountState } from "../settings/TakuCreditsAccount";
 import { ModelRouting } from "../settings/ModelRouting";
 import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
+import { readCardImageFetch, saveCardImageFetch } from "../native/cardImageFetch";
 import { useTakuFonts } from "../theme/useTakuFonts";
 import { colors } from "../theme";
 
@@ -68,6 +73,7 @@ type State = {
   usage: UsageRecord[];
   audioAvailable: boolean;
   providers: { name: string; configured: boolean }[];
+  takuAccount?: TakuAccountState;
 };
 type UsageRecord = {
   consumer: string;
@@ -234,6 +240,25 @@ function Label({
     </Text>
   );
 }
+/** One line for the Taku Credits row: who is signed in, the balance, and whether it can be used. */
+function takuCreditsSummary(account: TakuAccountState | undefined, t: SystemAiText): string {
+  switch (account?.authState) {
+    case "signed_in":
+    case "refreshing": {
+      const parts = [account.email || t("takuCreditsSignedIn")];
+      if (typeof account.creditsBalance === "number")
+        parts.push(t("takuCreditsBalance").replace("{balance}", account.creditsBalance.toFixed(2)));
+      parts.push(account.transientOffline ? t("takuCreditsOffline")
+        : account.providerRegistered ? t("takuCreditsAvailable") : t("takuCreditsConnecting"));
+      return parts.join(" · ");
+    }
+    case "oauth_pending": return t("takuCreditsSigningIn");
+    case "expired": return t("takuCreditsExpired");
+    case "locked_boot": return t("takuCreditsLocked");
+    default: return t("takuCreditsSignedOut");
+  }
+}
+
 function Row({
   title,
   sub,
@@ -294,6 +319,8 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
     text: <Path d="M4 5h16M12 5v14M8 19h8M5 9v-4M19 9v-4" />,
     manage: <><Rect x="4" y="4" width="16" height="16" rx="3" /><Path d="M8 9h8M8 13h8M8 17h5" /></>,
     shield: <><Path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" /><Path d="m9 12 2 2 4-4" /></>,
+    proactive: <Path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />,
+    account: <><Circle cx="12" cy="8.5" r="3.5" /><Path d="M5 20a7 7 0 0 1 14 0" /></>,
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
 }
@@ -400,6 +427,8 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <OpenRouterKeys palette={palette} t={accountText} onChanged={onUpdated} />
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
+      <TakuCreditsAccount palette={palette} t={accountText} onChanged={onUpdated} />
+      <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <Row palette={palette} title="Manage Magpie services" sub="Manage provider credentials and model routing in the Magpie console" onPress={onManagement} />
     </> : null}
     {details?.section === "usage" ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
@@ -445,7 +474,10 @@ export default function SystemAiScreen() {
   const t = systemAiTextFor(language);
   // The chat's background (Settings.Secure taku_chat_appearance); Dark is the default.
   const chatAppearance = useChatAppearance();
+  // Photos fetched from public pages for cards (Settings.Secure taku_card_image_fetch); on by default.
+  const [cardPhotos, setCardPhotos] = useState(readCardImageFetch);
   const permissionText = permissionTextFor(language);
+  const proactiveText = proactiveTextFor(language);
   const accountText = accountTextFor(language);
   // Sign-in and key entry are a page of this screen, not a sheet: a sheet is a separate window,
   // which the screenshot protection for one-time codes and key fields would not cover.
@@ -459,6 +491,8 @@ export default function SystemAiScreen() {
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
   );
+  const [proactivity, setProactivity] = useState<{ sources: number; waiting: number } | null>(null);
+  const [eventsRepository] = useState(createEventsRepository);
   const [data, setData] = useState<State | null>(null),
     [error, setError] = useState(false),
     [scene, setScene] = useState<SystemAiScene | null>(null),
@@ -509,6 +543,27 @@ export default function SystemAiScreen() {
   }, [refresh]);
   useEffect(() => {
     let active = true;
+    // Summary for the Proactivity entry: how many sources are on and how many proposals wait.
+    // Without an answer (older system, gateway offline) the entry keeps its static subtitle.
+    const readProactivity = () => {
+      void (async () => {
+        const bindings = await eventsRepository.bindings();
+        if (!bindings.ok) return;
+        const proposals = await eventsRepository.proposals();
+        if (active) setProactivity({ sources: activeSources(bindings.value), waiting: proposals.ok ? proposals.value.length : 0 });
+      })();
+    };
+    readProactivity();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") readProactivity();
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, [eventsRepository]);
+  useEffect(() => {
+    let active = true;
     // Summary for the App permissions entry. Without a snapshot (older system, gateway offline)
     // the entry falls back to its static subtitle; the permissions screen explains the failure.
     const readPermissions = () => {
@@ -537,6 +592,18 @@ export default function SystemAiScreen() {
         .filter(Boolean)
         .join(" · ")
     : permissionText("entrySubtitle");
+  const proactivitySummary = proactivity
+    ? [
+        proactivity.sources
+          ? proactiveText.plural("entrySourceOne", "entrySources", proactivity.sources)
+          : proactiveText("entryOff"),
+        proactivity.waiting
+          ? proactiveText.plural("entryWaitingOne", "entryWaiting", proactivity.waiting)
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : proactiveText("entrySubtitle");
   const permissionIssue =
     permissions && rootExposure(permissions) === "all"
       ? `${permissionText.mode(permissions.mode)} · ${permissionText("entryRootForAll")}`
@@ -709,6 +776,13 @@ export default function SystemAiScreen() {
                 icon="shield"
                 onPress={() => router.push("/app-permissions")}
               />
+              <Row
+                palette={palette}
+                title={proactiveText("title")}
+                sub={proactivitySummary}
+                icon="proactive"
+                onPress={() => router.push("/proactive-events")}
+              />
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>
@@ -769,6 +843,19 @@ export default function SystemAiScreen() {
                 onPress={() => {
                   if (option !== chatAppearance && !saveChatAppearance(option)) ToastAndroid.show(t("appearanceFailed"), ToastAndroid.SHORT);
                 }} />)}
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Label color={palette.ink} medium>{t("cardPhotos")}</Label>
+                  <Label color={palette.sub} size={13}>{t("cardPhotosSubtitle")}</Label>
+                </View>
+                <Switch accessibilityLabel={t("cardPhotos")} value={cardPhotos}
+                  onValueChange={(enabled) => {
+                    const saved = saveCardImageFetch(enabled);
+                    if (saved === null) ToastAndroid.show(t("cardPhotosFailed"), ToastAndroid.SHORT);
+                    else setCardPhotos(saved);
+                  }}
+                  trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
+              </View>
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>Account and connection</Label>
@@ -785,6 +872,16 @@ export default function SystemAiScreen() {
                 <Label color={palette.ink} size={14} style={{ flex: 1 }}>{provider.name}</Label>
                 <Label color={palette.sub} size={13}>{provider.configured ? "Credential configured" : "No credential"}</Label>
               </View>)}
+            </View>
+            <View style={[styles.card, { backgroundColor: palette.card, marginTop: 12 }]}>
+              <Row
+                palette={palette}
+                title={t("takuCreditsTitle")}
+                sub={takuCreditsSummary(data.takuAccount, t)}
+                issue={data.takuAccount?.authState === "expired" ? t("takuCreditsExpired") : undefined}
+                icon="account"
+                onPress={() => setSection("account")}
+              />
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>Apps and features</Label>

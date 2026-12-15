@@ -63,8 +63,14 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
    * its own projection and stops at `PANEL_NOT_FOUND` rather than inventing a page.
    */
   private var panelRequest by mutableStateOf<Pair<String, Int>?>(null)
+  /** `OPEN_MY_PROJECTS` (the Feed card's Open Panel): bumped per request so asking twice still scrolls. */
+  private var myProjectsRequest by mutableIntStateOf(0)
   private var openAttempt = 0
   private var resetOnResume = false
+  /** The pending home reset comes from resuming after screen-off, not from a Home press. */
+  private var resetAfterScreenOff = false
+  /** The session's card request when the screen went dark; a later one is not that reset's to dismiss. */
+  private var expansionAtScreenOff = 0L
   private val gestures = HomeGesturePolicy()
   private var gesturePointer = -1
   /**
@@ -93,7 +99,10 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   }
 
   private val screenOff = object : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) { resetOnResume = true }
+    override fun onReceive(context: Context, intent: Intent) {
+      resetOnResume = true
+      expansionAtScreenOff = org.agentos.agent.home.assistant.AssistantSession.get(context).state.value.expansionRequest
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,6 +116,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     val repo = FeedRepository.get(this)
     requestPanel(intent)
+    requestMyProjects(intent)
     if (savedInstanceState == null) requestAssistant(intent)
     HomeRole.claim(this)
     window.decorView.addOnLayoutChangeListener(edgeExclusion)
@@ -134,8 +144,14 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         controller.closeMenu(); controller.editingPins = false; controller.assistantExpanded = false
         // Home: close the AI input; a running task stays in the camera pill.
         controller.assistant.closeEntry()
-        if (controller.assistant.state.value.island != org.agentos.agent.home.assistant.IslandMode.Hidden) controller.assistant.dismiss()
+        // A handed-off reply waiting for unlock, or opened since the screen went dark, stays.
+        val assistant = controller.assistant.state.value
+        if (org.agentos.agent.home.assistant.IslandHandoff.homeResetDismisses(
+            islandRequested = assistant.island != org.agentos.agent.home.assistant.IslandMode.Hidden,
+            revealPending = assistant.revealPending, afterScreenOff = resetAfterScreenOff,
+            expansionAtScreenOff = expansionAtScreenOff, expansionRequest = assistant.expansionRequest)) controller.assistant.dismiss()
         controller.drag.menu = null; controller.openFolderId = null
+        controller.dismissWorkspaceTakeover()
         controller.setHomeEditing(false)
         // "You’re all set" keeps Home on the Feed until onboarding is done.
         val home = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME
@@ -145,6 +161,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         val request = panelRequest ?: return@LaunchedEffect
         if (!controller.panelsLoaded) return@LaunchedEffect
         controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
+        controller.dismissWorkspaceTakeover()
         val page = controller.panelPage(request.first)
         if (page != null) {
           pager.animateScrollToPage(page)
@@ -158,6 +175,13 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         }
         // The id was valid when navigation was accepted; our projection may just be behind.
         controller.refreshPanels()
+      }
+      LaunchedEffect(myProjectsRequest) {
+        if (myProjectsRequest == 0) return@LaunchedEffect
+        controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
+        controller.dismissWorkspaceTakeover()
+        controller.assistant.closeEntry()
+        pager.animateScrollToPage(controller.myProjectsPage)
       }
       // Selection is an ID: a directory change re-anchors the pager on the same Panel, or on a
       // surviving neighbour when it is gone. Nothing is reported until the pager settles on it.
@@ -248,7 +272,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       return
     }
     val assistantEntry = requestAssistant(intent)
-    if (!requestPanel(intent) && !assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) homeSignal++
+    if (requestMyProjects(intent)) { resetOnResume = false; return }
+    if (!requestPanel(intent) && !assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) { resetAfterScreenOff = false; homeSignal++ }
   }
 
   private fun requestAssistant(intent: Intent?): Boolean {
@@ -272,6 +297,13 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     return false
   }
 
+  private fun requestMyProjects(intent: Intent?): Boolean {
+    if (intent?.action != org.agentos.agent.home.steward.MyProjectsHome.ACTION_OPEN) return false
+    intent.action = null
+    myProjectsRequest++
+    return true
+  }
+
   private fun requestPanel(intent: Intent?): Boolean {
     if (intent == null) return false
     val opens = intent.action == PanelNavigation.ACTION_OPEN_PANEL || intent.hasExtra(PanelNavigation.EXTRA_PANEL_ID)
@@ -291,9 +323,12 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     PanelNavigation.setForeground(true)
     org.agentos.agent.home.widgets.HomeWidgetHost.get(this).start()
     PanelDirectory.get(this).start()
+    // The entry is on screen: a hold should only wait for the microphone, not the Engine connection.
+    org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
   }
   override fun onStop() {
     val session = org.agentos.agent.home.assistant.AssistantSession.get(this)
+    session.releaseVoicePrewarm()
     if (session.gesture.source == "desktop")
       session.onVoiceSurfaceStopped(session.gesture.id, isChangingConfigurations)
     PanelNavigation.setForeground(false)
@@ -307,7 +342,9 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)
     // Invalidation is only a hint; a resume reads the revision again.
     PanelDirectory.get(this).refresh()
-    if (resetOnResume) { resetOnResume = false; homeSignal++ }
+    // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
+    org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
+    if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }
   }
 
   override fun onPause() {

@@ -9,15 +9,76 @@ if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; 
 rm -rf "$task_out/classes"
 mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
+ system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
+ system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
+ system/assistant/src/org/agentos/assistant/AssistantAccounts.kt \
+ system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/src/org/agentos/assistant/AgentGatewayProtocol.kt \
+ system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
+ system/assistant/src/org/agentos/assistant/ComposerDelivery.kt \
+ system/assistant/src/org/agentos/assistant/PanelNativeServices.kt \
  system/assistant/src/org/agentos/assistant/ComposerState.kt \
+ system/assistant/src/org/agentos/assistant/InvocationGrant.kt \
  system/assistant/src/org/agentos/assistant/ComposerPreferences.kt \
+ system/assistant/src/org/agentos/assistant/ComposerPlugins.kt \
+ system/assistant/src/org/agentos/assistant/ComposerQuote.kt \
+ system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/src/org/agentos/assistant/AgentGatewaySubmissions.kt \
  system/assistant/src/org/agentos/assistant/PanelProtocol.kt \
  system/assistant/src/org/agentos/assistant/TaskDetails.kt \
+ system/assistant/src/org/agentos/assistant/ComposerOptions.kt \
+ system/assistant/src/org/agentos/assistant/NativeClient.kt \
+ system/assistant/src/org/agentos/assistant/SceneRoutes.java \
+ system/assistant/src/org/agentos/assistant/DiningPollGroupSearch.java \
+ system/assistant/src/org/agentos/assistant/DiningPollOperationLock.java \
+ system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/ConnectorsRequest.kt \
+ system/assistant/src/org/agentos/assistant/DiningPollSendState.java \
+ system/assistant/src/org/agentos/assistant/DiningPollSendJournal.java \
+ system/assistant/src/org/agentos/assistant/DiningPollSendSource.java \
+ system/assistant/src/org/agentos/assistant/DiningPollSendEvidence.java \
  system/assistant/tests/agent-gateway/org/agentos/assistant/*.java \
  system/assistant/tests/frontend-route/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentGatewayProtocolTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerStateTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationGrantTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentGatewaySubmissionTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.TaskDetailsTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerPanelContextTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerOptionsTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.DiningPollSendHostTest
+
+# Run the actual request handling (cards, approvals) with a recording broker transport.
+requests_classes="$task_out/requests-classes"
+rm -rf "$requests_classes"
+# A friend path lets the copy see the gateway module's internal protocol helpers.
+JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfriend-paths="$task_out/classes" \
+ -classpath "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$requests_classes" \
+ system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
+ system/assistant/tests/assistant-requests/org/agentos/assistant/*.kt
+"$JDK/bin/java" -cp "$requests_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AssistantRequestsTest
+
+# Run the actual ComposerOptions coordinator with a controllable broker transport.
+# Keep these stubs separate so the other gateway tests still compile NativeClient.
+connection_classes="$task_out/connection-classes"
+rm -rf "$connection_classes"
+mkdir -p "$connection_classes"
+"$JDK/bin/javac" --release 17 -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+ -d "$connection_classes" \
+ system/assistant/tests/workspace-ui-host/android/content/Context.java \
+ system/assistant/tests/composer-connection-host/android/os/*.java \
+ system/assistant/tests/composer-connection-host/org/agentos/assistant/*.java
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerConnectionTest
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AssistantRequestsTest
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RedditApprovalRequestsTest
+
+# Menu delivery needs a files directory in addition to the shared broker transport.
+delivery_classes="$task_out/delivery-classes"
+rm -rf "$delivery_classes"
+mkdir -p "$delivery_classes"
+"$JDK/bin/javac" --release 17 -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$delivery_classes" \
+ system/assistant/tests/matter-runtime/android/content/Context.java \
+ system/assistant/tests/matter-runtime/android/app/KeyguardManager.java \
+ system/assistant/tests/matter-runtime/android/os/UserManager.java \
+ system/assistant/tests/composer-delivery/org/agentos/assistant/ComposerDeliveryTest.java
+"$JDK/bin/java" -cp "$delivery_classes:$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerDeliveryTest

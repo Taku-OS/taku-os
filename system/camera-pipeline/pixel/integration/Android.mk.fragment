@@ -1,0 +1,10 @@
+LOCAL_PATH := $(call my-dir)
+
+# Preserve the source-built app_process payload bytes.
+include $(CLEAR_VARS)
+LOCAL_MODULE := TakuPixelCameraEffectPayload
+LOCAL_MODULE_CLASS := ETC
+LOCAL_SRC_FILES := taku-camera-effect.apk
+LOCAL_MODULE_STEM := taku-camera-effect.apk
+LOCAL_MODULE_PATH := $(TARGET_OUT_SYSTEM_EXT)/framework
+include $(BUILD_PREBUILT)

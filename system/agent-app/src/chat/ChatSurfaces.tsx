@@ -1,7 +1,8 @@
-import React, {useState, type ReactNode} from 'react';
+import React, {useMemo, useState, type ReactNode} from 'react';
 import {Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
-import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
+import Svg, {Defs, LinearGradient, Path, Rect, Stop} from 'react-native-svg';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
+import {RIM_BANDS, rimSegments} from './glassRim';
 import {chatText, type ChatTextKey} from './chatText';
 
 /** Figma 300:677 / 300:686: hug the reply, leaving 48dp at the opposite edge. */
@@ -29,21 +30,40 @@ export function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart
   </View>;
 }
 
-/** The composer's glass rim, lit from the upper left (Figma 300:666 GLASS effect). */
-export function ComposerGlassRim({multiline}: {multiline: boolean}) {
+/**
+ * The Figma GLASS edge over the translucent fill (glassRim.ts): an angled highlight, brightest where
+ * the outline faces the upper-left light and fainter where it faces away, in bands that fade
+ * within 1 dp of the edge; and the body's faint lower-right lift, the trace of its
+ * refraction. Composer, title-row buttons, menus, dialogs and fields share it; [radius] follows
+ * their corners. [ink] is the light the edge catches: white on the dark glass, and a dark ink
+ * where the surface under it is light, so the edge still reads.
+ */
+export function GlassRim({radius, ink = '#FFFFFF'}: {radius: number; ink?: string}) {
   const [size, setSize] = useState({width: 0, height: 0});
+  const {width, height} = size;
+  const bands = useMemo(() => width > 0 ? RIM_BANDS.flatMap(band =>
+    rimSegments(width, height, radius, band.inset, band.share).map(segment => ({...segment, width: band.width}))) : [],
+  [width, height, radius]);
+  const corner = Math.max(0, Math.min(radius, width / 2, height / 2));
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => setSize(e.nativeEvent.layout)}>
-    {size.width > 0 && <Svg width={size.width} height={size.height}>
-      <Defs><LinearGradient id="composer-rim" x1="0%" y1="0%" x2="100%" y2="100%">
-        <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.48}/>
-        <Stop offset="0.35" stopColor="#FFFFFF" stopOpacity={0.08}/>
-        <Stop offset="0.65" stopColor="#FFFFFF" stopOpacity={0.02}/>
-        <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0.24}/>
+    {width > 0 && <Svg width={width} height={height}>
+      <Defs><LinearGradient id="glass-body" x1="0%" y1="0%" x2="100%" y2="100%">
+        <Stop offset="0" stopColor={ink} stopOpacity={0}/>
+        <Stop offset="1" stopColor={ink} stopOpacity={GLASS_BODY_LIFT}/>
       </LinearGradient></Defs>
-      <Rect x={0.3} y={0.3} width={size.width - 0.6} height={size.height - 0.6}
-        rx={multiline ? 24 : 32} fill="none" stroke="url(#composer-rim)" strokeWidth={0.6}/>
+      <Rect width={width} height={height} rx={corner} fill="url(#glass-body)"/>
+      {bands.map((band, index) => <Path key={index} d={band.d} fill="none" stroke={ink} strokeOpacity={band.alpha}
+        strokeWidth={band.width} strokeLinecap="butt"/>)}
     </Svg>}
   </View>;
+}
+
+/** The lower-right corner of the glass body is this much whiter than the upper-left (12× render: ~5 levels on #202020). */
+const GLASS_BODY_LIFT = 0.025;
+
+/** The composer's rim: the one-line pill, or Rounded/3xl once it holds several lines. */
+export function ComposerGlassRim({multiline}: {multiline: boolean}) {
+  return <GlassRim radius={multiline ? 24 : 32}/>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({

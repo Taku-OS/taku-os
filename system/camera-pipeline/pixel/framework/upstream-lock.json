@@ -1,0 +1,61 @@
+{
+  "schema": "taku.pixel-camera-framework.upstream.v1",
+  "repository": "https://github.com/LineageOS/android_frameworks_av",
+  "commit": "937eb9047ec2f88620f1f6a4d9e407f6c869d91a",
+  "patchSha256": "9940bcbfaa59660cfe1d2a1acdfdec9ba81890e8f1f6538a358c9e0f970140ef",
+  "files": [
+    {
+      "path": "services/camera/libcameraservice/Android.bp",
+      "beforeSha256": "0cefe30c4a76dfd0e9a24092908ad22c4520b20281e8d6992149072309c9721a",
+      "afterSha256": "0c61c05a2c653a20edc3f94d5d8df7dce2924fce83265d12616a9ee9f9008d9a"
+    },
+    {
+      "path": "services/camera/libcameraservice/CameraService.cpp",
+      "beforeSha256": "0ccdba028e8d2e7d167d8da2c10b3d4cf0c3d8633fa1533f56992d156b84bd39",
+      "afterSha256": "c6ccb46fee22bade64c070b47a39510eed17fdecfdce17ec1a302ccf11f35f05"
+    },
+    {
+      "path": "services/camera/libcameraservice/common/Camera2ClientBase.cpp",
+      "beforeSha256": "e9b19d53d2f89c2a5ec209c7f880b53e743efb6ee070e87c60e68c099535d0b9",
+      "afterSha256": "3226dd013bdc9745b1d2f6a01a81c7fd59dd460dd60bed7dc8fdf9ec8fc9e66a"
+    },
+    {
+      "path": "services/camera/libcameraservice/device3/Camera3Device.cpp",
+      "beforeSha256": "b906ba849f06a1a004ee49a6063c32806b42d509fb0f6f03f2f17c0f4014e86a",
+      "afterSha256": "e6d751c403710e6172253c26603ae406d9f50dbc9aaf59fa768a410928401e20"
+    },
+    {
+      "path": "services/camera/libcameraservice/device3/Camera3Device.h",
+      "beforeSha256": "ee88e18d2a5d6b3ce341181bd3d80cbd85fc91c56b48f8256d40d65cbd9da4ab",
+      "afterSha256": "c066315371d6050e6c42a140e2499abdb1e603aaa21dcdadaa6643112918e7b7"
+    },
+    {
+      "path": "services/camera/libcameraservice/device3/Camera3OutputStream.h",
+      "beforeSha256": "a1c17478066f6d9c544400c8b79e32aa20352b4265040445408439a857ac6f21",
+      "afterSha256": "e1148fe2beeaeae23baa442f75d7ed1f0a2231fe3a8a0ce07ee7fdeb07811726"
+    },
+    {
+      "path": "services/camera/libcameraservice/device3/Camera3OutputStream.cpp",
+      "beforeSha256": "8ab8580991c53480df5f3602ae81e0a8bdeefae1014641b0f3af3dbc371dddbe",
+      "afterSha256": "9554cf9ee5312ca087546c192229142438d1e9f7ff2daef4ef79ced3e1def320"
+    }
+  ],
+  "binderApiReference": {
+    "repository": "https://github.com/LineageOS/android_frameworks_native",
+    "commit": "46018f54b42489de960c62c3db9de131abce43ea",
+    "headers": [
+      {
+        "path": "libs/binder/include/binder/Binder.h",
+        "sha256": "12f99306c16e6d3c620ee740e4ba7751ecb4062ea1818aab2579f29c7ce95781"
+      },
+      {
+        "path": "libs/binder/include/binder/IBinder.h",
+        "sha256": "c1dc372af7342da636b6a3e6b15ae2c0998d77fb17d61733012cf5f169fbe410"
+      },
+      {
+        "path": "libs/binder/ndk/include_platform/android/binder_libbinder.h",
+        "sha256": "4a9784bac4bfb857d2f1eeed529f62c158824a598a8518fecf49d3487a175d32"
+      }
+    ]
+  }
+}

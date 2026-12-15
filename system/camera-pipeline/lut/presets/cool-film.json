@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "cool-film",
+  "title": "冷影胶片",
+  "category": "film",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "cool",
+      "intensity": 1,
+      "exposure": 0,
+      "saturation": 0.78
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.2,
+          0.16
+        ],
+        [
+          0.5,
+          0.52
+        ],
+        [
+          0.8,
+          0.84
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 215,
+        "amount": 0.065
+      },
+      "highlights": {
+        "hueDegrees": 42,
+        "amount": 0.03
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.045,
+    "grainSize": 2,
+    "vignette": 0.38,
+    "chromaticAberration": 0.002,
+    "softFocus": 0,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.scratch.01",
+      "sha256": "1bc6cf8fd6b41c8320db94fe23af8d1c6dd3629c7442d0fb1ee742a824b1b748",
+      "opacity": 0.5,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "none"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

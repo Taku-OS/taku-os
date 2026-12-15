@@ -5,7 +5,7 @@ Version 0.1 · 2026-10-10 historical capability snapshot · for product evaluati
 This inventory contains 57 entries: 20 with specific emulator evidence, 37 research entry points, and 0 verified on a physical device. These counts are the **per-entry acceptance statistics for this inventory on 2026-10-10**, not the current project's total physical-device progress. Entries retain the status, versions and evidence scope recorded then.
 “Verified on an emulator” covers only the entry's verificationScope; it does not establish that related research variants, all apps or all versions passed.
 
-**Later progress (as of 2026-10-19):** A complete Pixel 9 development candidate was built on October 11. A package based on it was installed and booted on a physical phone on October 14. October 15 component acceptance covered real models, read-only Android tools and some recovery after cold boot; see [native client acceptance](native-codex-implementation-2026-10-15.md). That day also included [on-device native Java app generation, compilation, upgrades and business API acceptance](agent-system-app-acceptance-2026-10-15.md) on a dedicated emulator. This later evidence was not backfilled as per-item physical-device coverage for the 57 entries here and does not establish a successful build of the latest complete ROM. See [current progress](current-status.md) for consolidated status.
+**Later progress (as of 2026-10-19):** A complete Pixel 9 development candidate was built on October 11. A package based on it was installed and booted on a physical phone on October 14. October 15 component acceptance covered real models, read-only Android tools and some recovery after cold boot; see [native client acceptance](archive/native-codex-implementation-2026-10-15.md). That day also included [on-device native Java app generation, compilation, upgrades and business API acceptance](archive/agent-system-app-acceptance-2026-10-15.md) on a dedicated emulator. This later evidence was not backfilled as per-item physical-device coverage for the 57 entries here and does not establish a successful build of the latest complete ROM. See [current progress](current-status.md) for consolidated status.
 
 ## How to use this inventory
 
@@ -28,7 +28,7 @@ The emulator used here has uid 0 and system test signing. System-signed apps and
 
 ## Reproduction entry points
 
-Environment verification without side effects: `python3 examples/capabilities/probe_readonly.py`. It has an AVD/serial allowlist and reads only versions, services, resources and explicitly named packages. It does not start/stop apps, retrieve account data or inject input.
+Environment verification without side effects: `python3 examples/capabilities/probe_readonly.py`. It verifies the target AVD name against an allowlist and reads only versions, services, resources and explicitly named packages. It does not start/stop apps, retrieve account data or inject input.
 
 Choose commands for emulator-verified capabilities from [examples/capabilities/README.md](../examples/capabilities/README.md). The probe does not automatically run examples that write, notify, launch or install. Serialize GUI tests that would contend with another worker for the main screen.
 
@@ -42,7 +42,7 @@ Standalone APK verification: `evidence/api-inventory/apk-verification.json` cont
 - Independent displays share user/data/audio resources; there is no guarantee of automatic pausing, takeover arbitration, multi-touch/keyboard forwarding or two instances of the same app.
 - This October 10 inventory did not accept a complete ROM or physical device. Later older-candidate builds, Pixel 9 installation and component acceptance are described above. A complete ROM corresponding to current source still needs building and acceptance; partial results cannot establish that the entire system is releasable.
 
-This section preserves the compatibility scope at that time. Later individual features were verified separately, including [emulator background Unicode input](emulator-chinese-input-2026-10-14.md) and [child-process cleanup when the Agent stops](agent-cancellation-2026-10-15.md). They do not establish generic takeover arbitration, two instances of one app or complete app compatibility.
+This section preserves the compatibility scope at that time. Later individual features were verified separately, including [emulator background Unicode input](archive/emulator-chinese-input-2026-10-14.md) and [child-process cleanup when the Agent stops](archive/agent-cancellation-2026-10-15.md). They do not establish generic takeover arbitration, two instances of one app or complete app compatibility.
 
 ## All capabilities
 
@@ -1469,7 +1469,7 @@ cd /data/local/agentos/light-app-lab/free-app-kit
 **Status:** Verified on an emulator (within the cited evidence). This review's end-to-end SDK call read displayIds [0,11] and active background display 11; that ID must not be hard-coded.
 **Version/device:** Minimum declared API 36; Key method used by the example / project target version. This example starts at API 36. An API declaration is not a device guarantee; check targetSdk and the OEM branch.; Public APIs require corresponding hardware / OEM support; this inventory covers only AgentOS_ImageCheck ARM64, with no verified physical device
 **Entry point:** Taku SDK displays.status
-**Permissions/authorization:** Authorized ADB: SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist; root experimental phone-display state file: SDK adb transport reads display service/existing host state only, with an AVD/serial allowlist
+**Permissions/authorization:** Authorized ADB: SDK adb transport reads display service/existing host state only, with an AVD allowlist; root experimental phone-display state file: SDK adb transport reads display service/existing host state only, with an AVD allowlist
 
 **Example (Host terminal, explicitly targeting emulator-5582): **
 

@@ -43,12 +43,14 @@ test('active, failed, completed and inconsistent states are not treated as empty
   assert.deepEqual(chatPresentation(mismatched), mismatched);
 });
 
-test('presentation does not persist a stopped caption when later native history supplies output', () => {
-  const input = [request, reply];
-  assert.equal(chatPresentation(input)[0].requestStopped, true);
-  const refreshed = [request, {...reply, text: 'Partial response recovered'}];
-  const chat = chatPresentation(refreshed);
+test('a reply stopped while thinking keeps what it thought instead of folding into its request', () => {
+  const session = projectSession({thread: {id: 'clock', turns: [{id: 'turn', status: 'interrupted', items: [
+    {id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Check Clock'}]},
+    {id: 'r', type: 'reasoning', summary: ['Looking for the Clock app'], content: []},
+  ]}]}, native: {}, historyComplete: true});
+  const chat = chatPresentation(session.blocks);
   assert.equal(chat.length, 2);
   assert.equal(chat[0].requestStopped, undefined);
-  assert.deepEqual(input, [request, reply]);
+  assert.equal(chat[1].status, 'stopped');
+  assert.equal(chat[1].thinking.text, 'Looking for the Clock app');
 });

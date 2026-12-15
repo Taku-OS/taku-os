@@ -92,6 +92,7 @@ object SystemAssistantEntry {
   const val SERVICE = "org.agentos.agent.home.assistant.SystemAssistantService"
   const val TRIGGER = "org.agentos.assistant.extra.TRIGGER" // Existing gesture protocol stays compatible.
   const val GESTURE_ID = "org.agentos.assistant.extra.GESTURE_ID"
+  internal const val EXTRA_CHARACTER_TEXT_INVOCATION = "org.agentos.agent.extra.CHARACTER_TEXT_INVOCATION"
 
   fun home(context: Context): Intent = Intent(Intent.ACTION_MAIN)
     .addCategory(Intent.CATEGORY_HOME).setClassName(context.packageName, HOME)
@@ -104,9 +105,24 @@ object SystemAssistantEntry {
    * flags are deliberately not mapped to a hold: nothing would ever release that hold.
    */
   enum class Route(val mode: String, val navGesture: Boolean) {
-    NavHold("voice", true), NavDoubleTap("text", true), Hardware("text", false);
-    val autoScreenshot: Boolean get() = this == Hardware
+    NavHold("voice", true), NavDoubleTap("text", true), Hardware("text", false)
   }
+
+  /** `AssistUtils.INVOCATION_TYPE_KEY`: the system's own record of what invoked the assistant. */
+  const val INVOCATION_TYPE = "invocation_type"
+  /** `AssistUtils.INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS`. */
+  const val POWER_BUTTON_LONG_PRESS = 6
+
+  /**
+   * The first message after a long press of the power key carries that moment's screenshot. Only
+   * the system's power-button invocation type grants it: `cmd voiceinteraction show`, Agent and
+   * unknown launches also open the [Route.Hardware] overlay but carry no screenshot by themselves.
+   */
+  fun autoScreenshot(args: android.os.Bundle?): Boolean =
+    autoScreenshot(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1)
+
+  fun autoScreenshot(trigger: String?, invocationType: Int): Boolean =
+    trigger.isNullOrEmpty() && invocationType == POWER_BUTTON_LONG_PRESS
 
   fun routeFor(trigger: String?): Route = when (trigger) {
     "nav_handle_long_press" -> Route.NavHold

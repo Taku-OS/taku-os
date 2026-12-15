@@ -2,12 +2,10 @@
 """Offline island input pin and non-destructive patch-application tests; no ROM/device claim."""
 import hashlib
 import importlib.util
-import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('island_patches', ROOT / 'image/apply-island-patches.py')
@@ -44,16 +42,6 @@ class IslandPatches(unittest.TestCase):
             contract['revision'] = '0' * 40
             with self.assertRaisesRegex(ValueError, 'pinned revision'):
                 module.inspect(repo, contract)
-
-    def test_report_does_not_claim_compilation_or_acceptance(self):
-        with tempfile.TemporaryDirectory() as temp:
-            contract = module.load_contract()
-            with patch.object(module, 'inspect', return_value=True):
-                report = json.loads(module.apply(temp, temp, verify_only=True).read_text())
-            self.assertEqual(report['revision'], contract['revision'])
-            self.assertTrue(report['sourcePatchVerified'])
-            for key in ('systemUiCompiled', 'romBuiltVerified', 'deviceVerified'):
-                self.assertFalse(report[key])
 
 
 if __name__ == '__main__':

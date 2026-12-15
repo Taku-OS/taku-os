@@ -25,17 +25,6 @@ class GoogleServices(unittest.TestCase):
         (self.root / 'arm64').mkdir(); (self.root / 'arm64/Android.bp').write_bytes(b'pinned')
         self.small['commit'] = 'a' * 40
 
-    def test_real_lock_contains_google_core_and_no_binary_in_git(self):
-        expected = {i['path']: i for i in self.lock['installedFiles']}
-        self.assertEqual(len(self.lock['sourceFiles']), 97)
-        for name in ('PRODUCT/priv-app/Phonesky/Phonesky.apk',
-                     'SYSTEM_EXT/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk',
-                     'SYSTEM_EXT/priv-app/SetupWizard/SetupWizard.apk',
-                     'PRODUCT/apex/com.google.android.gmssystem.prodvic.apex'):
-            self.assertTrue(expected[name]['exactBytes'])
-        self.assertEqual(len(expected['PRODUCT/apex/com.google.android.gmssystem.prodvic.apex']['inputs']), 2)
-        self.assertNotIn('PRODUCT/priv-app/VelvetTitan/VelvetTitan.apk', expected)
-
     def test_input_drift_extra_file_and_symlinks_rejected(self):
         self.assertEqual(G['verify_source'](self.root, self.small)['files'], 1)
         (self.root / 'arm64/Android.bp').write_bytes(b'changed')

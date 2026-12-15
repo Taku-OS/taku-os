@@ -48,7 +48,8 @@ public final class DisplayControl {
             this.slot = slot;
             try {
                 slot.checkDirectory();
-                try { socket.connect(new LocalSocketAddress(slot.socket, LocalSocketAddress.Namespace.ABSTRACT)); }
+                slot.checkSocketDirectory();
+                try { socket.connect(new LocalSocketAddress(slot.socketFile.getPath(), LocalSocketAddress.Namespace.FILESYSTEM)); }
                 catch (IOException error) { if (absentSocket(error)) throw new HostUnavailable(error); throw error; }
                 // Android LocalSocket has no native fd until connect creates it.
                 socket.setSoTimeout(7000);
@@ -126,7 +127,10 @@ public final class DisplayControl {
                         throw new IOException("Host did not acknowledge this generation's stop");
                     File process = new File("/proc/" + connection.identity.getInt("pid"));
                     long deadline = SystemClock.elapsedRealtime() + 6000;
-                    while (process.exists()) {
+                    int displayId = connection.identity.getInt("displayId");
+                    while (true) {
+                        Display display = displayManager().getDisplay(displayId);
+                        if (!process.exists() && (display == null || !slot.name.equals(display.getName()))) break;
                         if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("Host stop timed out");
                         Thread.sleep(50);
                     }

@@ -14,6 +14,9 @@ final class Protocol {
             case "list": if (argument != null) throw new PluginException("USAGE", "list takes no argument"); result = manager.list(); break;
             case "tools": result = manager.tools(argument == null ? null : required(argument)); break;
             case "catalog": result = manager.catalog(); break;
+            case "market":
+                if (argument != null && !"refresh".equals(argument)) throw new PluginException("USAGE", "market takes no argument or refresh");
+                result = CommunityMarket.shared().list(argument != null); break;
             case "tool": result = manager.tool(required(argument), required(request.get("name"))); break;
             case "checks": result = manager.checks(argument == null ? null : required(argument)); break;
             case "evidence": result = manager.evidence(argument == null ? null : required(argument)); break;

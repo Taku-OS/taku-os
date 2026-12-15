@@ -12,9 +12,18 @@ final class AppPermissionUiBridge {
     private AppPermissionUiBridge() {}
 
     static JSONObject execute(Context context, String action, JSONObject input) throws Exception {
+        return execute(context, action, input, "ui");
+    }
+
+    /**
+     * The same requests with an explicit origin: `ui` for the user's own decision (this GUI, or the
+     * lock-screen card's Allow), `cli` for Agents, which the policy holds to the manual-mode locks.
+     */
+    static JSONObject execute(Context context, String action, JSONObject input, String origin) throws Exception {
+        if (!"ui".equals(origin) && !"cli".equals(origin)) throw new IOException("INVALID_ARGUMENT");
         JSONObject req = new JSONObject()
                 .put("op", "appPermissions")
-                .put("origin", "ui")
+                .put("origin", origin)
                 .put("installedApps", AppPermissionCatalog.collectExternalApps(context));
         switch (action) {
             case "readAppPermissions":

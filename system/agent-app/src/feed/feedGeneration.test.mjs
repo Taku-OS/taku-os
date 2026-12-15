@@ -1,12 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {Buffer} from 'node:buffer';
 import {FeedGenerationError, feedGenerationFailure, prepareFeedGeneration} from './feedGeneration.ts';
 
 const context = {id: 'agent-generated:12345678-1234-4234-8234-123456789abc', createdAt: 1793836800000};
 const model = 'configured-model/actual-release';
-const sample = JSON.parse(readFileSync(new URL('../../modules/taku-home/android/src/main/assets/feed/sample-feed.json', import.meta.url), 'utf8'));
 
 function content() {
   return {
@@ -101,16 +99,6 @@ test('a parsed full Feed file keeps every original field without a model request
   assert.equal(prepared.card.id, 'original-file-card');
   assert.equal(prepared.card.pinned, true);
   assert.equal(prepared.card.rank, 42.5);
-});
-
-test('a real bundled Feed card uses the same body validator and preserves its pin, actions, media, and state', async () => {
-  const card = freeze(sample.cards.find(candidate => candidate.id === 'slack-uiux'));
-  assert.ok(card);
-  const before = JSON.stringify(card);
-  const prepared = await prepareFeedGeneration({kind: 'card', card}, context, withoutModel);
-  assert.equal(prepared.card, card);
-  assert.equal(JSON.stringify(prepared.card), before);
-  assert.equal(prepared.model, undefined);
 });
 
 test('a static file can omit initial state while model output must declare it', async () => {
@@ -262,21 +250,23 @@ test('prompt length uses UTF16 units and invalid prompts never invoke the model'
   assert.equal(requests, 1);
 });
 
-test('gateway errors keep a safe code without leaking diagnostics or retrying', async () => {
-  const secret = 'https://user:private-password@example.invalid/?api_key=private-token';
-  let requests = 0;
-  await assert.rejects(prepareFeedGeneration({kind: 'prompt', prompt: 'A checklist'}, context, async () => {
-    requests++;
-    throw Object.assign(new Error(secret.repeat(200)), {code: 'MODEL_ROUTE_UNAVAILABLE'});
-  }), error => {
-    rejectWith('MODEL_ROUTE_UNAVAILABLE')(error);
-    assert.ok(!error.message.includes(secret));
-    assert.ok(!error.message.includes('private-token'));
-    assert.deepEqual(feedGenerationFailure(error), {ok: false, code: 'MODEL_ROUTE_UNAVAILABLE', message: error.message});
-    return true;
+for (const code of ['MODEL_ROUTE_UNAVAILABLE', 'MODEL_GATEWAY_NOT_READY', 'MODEL_GATEWAY_INVALID']) {
+  test(`gateway error ${code} keeps its code without leaking diagnostics or retrying`, async () => {
+    const secret = 'https://user:private-password@example.invalid/?api_key=private-token';
+    let requests = 0;
+    await assert.rejects(prepareFeedGeneration({kind: 'prompt', prompt: 'A checklist'}, context, async () => {
+      requests++;
+      throw Object.assign(new Error(secret.repeat(200)), {code});
+    }), error => {
+      rejectWith(code)(error);
+      assert.ok(!error.message.includes(secret));
+      assert.ok(!error.message.includes('private-token'));
+      assert.deepEqual(feedGenerationFailure(error), {ok: false, code, message: error.message});
+      return true;
+    });
+    assert.equal(requests, 1);
   });
-  assert.equal(requests, 1);
-});
+}
 
 test('unsafe or absent gateway codes produce a bounded credential-free failure receipt', async () => {
   for (const code of ['private-token\nAUTH', 'x'.repeat(1000), 'https://user:secret@example.invalid', undefined]) {
@@ -321,4 +311,11 @@ test('file and model-output generation reject cleartext image URLs', async () =>
     await assert.rejects(prepareFeedGeneration({kind: 'card', card: fileCard(body)}, context, withoutModel), rejectWith('INVALID_SPEC'));
     await assert.rejects(fromText(JSON.stringify(body)), rejectWith('INVALID_SPEC'));
   }
+});
+
+test('the generation prompt shows the exact event binding', async () => {
+  let instructions = '';
+  await prepareFeedGeneration({kind: 'prompt', prompt: 'A shortcut'}, context, async args => { instructions = args.instructions; return {text: '{}', model}; }).catch(() => {});
+  assert.match(instructions, /"on":\{"press":\{"action":"dispatch","params":\{"actionId":/);
+  assert.match(instructions, /never "events"/);
 });

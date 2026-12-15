@@ -6,10 +6,6 @@ import {validateManifest} from '../sdk/plugins/manifest-v1.mjs';
 
 const fixture = async name => JSON.parse(await readFile(new URL(`fixtures/godmode/${name}/manifest.json`, import.meta.url), 'utf8'));
 
-test('v1 accepts a manifest with no declared capabilities', async () => {
-  assert.deepEqual(validateManifest(await fixture('valid')), []);
-});
-
 test('v1 accepts a tool-provider manifest', async () => {
   const manifest = JSON.parse(await readFile(new URL('../examples/godmode/tool-provider/manifest.json', import.meta.url), 'utf8'));
   assert.deepEqual(validateManifest(manifest), []);

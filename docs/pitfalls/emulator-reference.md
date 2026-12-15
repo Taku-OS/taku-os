@@ -69,6 +69,34 @@ The [Android environment entry](../../scripts/android-env.sh), [build guide](../
 
 Each person logs in and generates their own development signing key. User data from a logged-in AVD and local debug keys should not be handed over with a directory.
 
+## Lock-screen flashlight preview on a development emulator
+
+The virtual-scene rear camera does not expose a flash unit. For lock-screen UI acceptance,
+opt into emulated front and rear cameras with `scripts/emulator-lockscreen-camera.py`.
+This uses a simulated camera image, not the virtual scene or a physical light.
+
+Pass a local startup JSON containing `avd`, `avd_home`, `port`, and `sdk`:
+
+```bash
+# Before launching the selected AVD:
+python3 scripts/emulator-lockscreen-camera.py --startup-config /absolute/path/startup-config.json --prepare-only
+# After Android and the Taku lock-screen profile are ready:
+python3 scripts/emulator-lockscreen-camera.py --startup-config /absolute/path/startup-config.json
+```
+
+A local `start-current.command` wrapper should call these from its Python startup script.
+The prepare step backs up `config.ini` before changing the camera modes. The running-device
+step verifies the AVD identity, enables `vendor.qemu.sf.fake_camera=both` when needed and
+refreshes the camera provider / SystemUI only if required. It restores the previous ADB
+root state and selects `bottom_start=flashlight`, `bottom_end=camera` through
+`cmd statusbar lockscreen shortcuts set`. It does not change PIN, wallpaper or notifications.
+Unavailable emulated flash support is an error, not a fake success. Repeated runs with
+the requested state do not restart SystemUI.
+
+To undo the preview, stop calling this helper, restore the camera values from
+`config.ini.before-lockscreen-camera`, and cold-start the AVD. Shortcut selections can
+be changed through the lock-screen picker or `cmd statusbar lockscreen shortcuts`.
+
 ## Sources
 
 ECJ packaging follows the [official Termux build](https://github.com/termux/termux-packages/blob/master/packages/ecj/build.sh). The added class is the [original SourceVersion at a pinned OpenJDK 12 commit](https://github.com/openjdk/jdk12u/blob/89c4c727007ec579d4183221954ed33f23b46bd5/src/java.compiler/share/classes/javax/lang/model/SourceVersion.java).

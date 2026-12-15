@@ -4,6 +4,7 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -13,6 +14,13 @@ import java.util.concurrent.Executors
 /** Interactive answers and authorization URLs never enter task files. */
 internal object NativeClient {
     private const val SOCKET_NAME = "taku-agent-native"
+    class Failure(
+        val code: String,
+        message: String,
+        val candidates: org.json.JSONArray? = null,
+        /** Why the call failed, when the service says (e.g. Shortcut `AI_UNAVAILABLE` reasons). */
+        val reason: String? = null,
+    ) : IOException(message)
 
     @JvmField val io: ExecutorService = Executors.newCachedThreadPool()
     @JvmField val main = Handler(Looper.getMainLooper())
@@ -24,10 +32,15 @@ internal object NativeClient {
 
     @JvmStatic
     @Throws(Exception::class)
-    fun exchange(request: JSONObject): JSONObject = LocalSocket().use { socket ->
+    fun exchange(request: JSONObject): JSONObject = exchange(request, 45_000)
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = LocalSocket().use { socket ->
         socket.connect(LocalSocketAddress(SOCKET_NAME))
-        if (socket.peerCredentials.uid != 0) throw IOException("Invalid native service identity")
-        socket.soTimeout = 45_000
+        val peerUid = socket.peerCredentials.uid
+        if (peerUid != 0 && peerUid != Process.SYSTEM_UID) throw IOException("Invalid native service identity")
+        socket.soTimeout = timeoutMs
         socket.send(request)
 
         val input = socket.inputStream
@@ -42,7 +55,12 @@ internal object NativeClient {
         val answer = JSONObject(output.toString("UTF-8"))
         if (!answer.optBoolean("ok")) {
             if (answer.optString("code") == "STEER_NOT_SUBMITTED") throw AgentGatewaySubmissions.SteerNotSubmitted()
-            throw IOException(answer.optString("message", "Native service returned no result"))
+            val message = answer.optString("message", "Native service returned no result")
+            val code = answer.optString("code")
+            if (code.isNotEmpty()) {
+                throw Failure(code, message, answer.optJSONArray("candidates"), answer.optString("reason").ifEmpty { null })
+            }
+            throw IOException(message)
         }
         answer.getJSONObject("result")
     }
@@ -54,7 +72,8 @@ internal object NativeClient {
         val socket = LocalSocket()
         try {
             socket.connect(LocalSocketAddress(SOCKET_NAME))
-            if (socket.peerCredentials.uid != 0) throw IOException("INVALID_RUNTIME_IDENTITY")
+            val peerUid = socket.peerCredentials.uid
+            if (peerUid != 0 && peerUid != Process.SYSTEM_UID) throw IOException("INVALID_RUNTIME_IDENTITY")
             socket.soTimeout = 15_000
             socket.send(JSONObject(request.toString()).put("op", "subscribeSession"))
             return socket
@@ -71,6 +90,14 @@ internal object NativeClient {
     @JvmStatic
     @Throws(Exception::class)
     fun rpcSync(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params))
+
+    /**
+     * An rpc whose text the user wrote (a message steered into a running turn from the composer or the Agent UI): the
+     * Broker records it as the user's words in Taku Memory, which it does for no other caller.
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun rpcSyncUserWords(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params).put("userWords", true))
 
     @JvmStatic
     fun async(request: JSONObject, callback: Callback) {

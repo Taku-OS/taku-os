@@ -78,6 +78,8 @@ pins/removals and preserves published cards and their management state.
 | `ask-taku` | `prompt` | Opens the Taku conversation with `prompt` as an editable draft. Never auto-sends. |
 | `open-app` | `package`, optional `uri` | Launches the app (or VIEW `uri` inside it). |
 | `open-url` | `url` (https) | Opens the URL. |
+| `share-text` | `package` (`com.whatsapp`), `text` | Opens WhatsApp's text share picker. The user chooses a recipient and sends from WhatsApp. |
+| `confirm-dining-share` | none | Home adds this action to OpenTable dining reservation cards. After sending to the original group, the user can confirm from the card or in a prompt opened by `feed/action`. |
 | `dismiss` | – | Removes the card (same path as long-press → Remove, including the dust animation). |
 | `none` | – | Accepted and recorded; used by sample cards whose real integration does not exist yet. |
 
@@ -148,6 +150,64 @@ state for shell callers; unknown methods answer `{ok:false,code:"UNKNOWN_METHOD"
 
 Long-pressing the desktop card opens the Unpin menu. Normal input, selection and action taps keep their existing behavior. The menu uses the shared card's native Unpin operation and displays its errors. A root runs one read at a time and coalesces invalidations received during that read into the latest pending read. Starting directory observation is idempotent. The initial directory replay is retained: it can include a commit that arrived while the root was starting, and the root coalesces it with its initial read.
 
+## My projects
+
+Home ships one built-in page and one Feed card for My projects (Codex and Claude Code sessions on
+the user's computers, served by each computer's Taku bridge). Neither is an Assistant Panel or a
+published FeedCard: they need no Assistant change, never appear in `panels/list`, the Panel
+navigation projection or `feed/list`, and cannot be unpinned or removed.
+
+* **Page.** `HomePagerOrder` places it after the app pages and before the Panel pages
+  (`builtins = 1`, key `builtin:my-projects`). Compose mounts the RN root **`TakuMyProjects`**
+  with props `{bottomInset}` while the page is on screen or one page away, like a Panel page.
+* **Feed card.** When at least one computer is paired, the first card under the pinned row is the shared glass frame around the RN root
+  **`TakuMyProjectsCard`**, sized by `TakuSteward.reportFeedCardHeight`. Its one action, Open Panel,
+  starts `HomeActivity` with action `org.agentos.agent.action.OPEN_MY_PROJECTS`, which scrolls the
+  pager to the page.
+* **Native module `TakuSteward`** (`steward/`): `notify(json)` posts one standard notification per
+  bridge `notification_trigger` of kind `approval_requested`, `question_asked`, `review_ready` or
+  `run_failed` (deduplicated by `eventId`; tag `steward:<computerId>:<sessionId>`), `cancelSession`,
+  `pairedComputers` (public pairing metadata), `openMyProjects`, `openSession`
+  (starts `StewardSessionActivity` with extras `computerId`, `sessionId`, `openDiff`),
+  `closeSession`, `pickImage`, `notificationsAllowed`, `requestNotifications`, `deviceName`.
+* **Session window.** `StewardSessionActivity` mounts the RN root **`TakuStewardSession`** (props
+  `{computerId, sessionId, openDiff}`) on the shared ReactHost with its own light theme
+  (`Theme.TakuStewardSession`, window `#C6D3E8`, dark status icons). It never starts `MainActivity`
+  or the Expo Router stack: from Home it stacks on Home's task, from a lock-screen card it starts
+  its own task, and one Back (header button or system edge swipe) finishes it. The Model and
+  Changes sheets are RN modals that take Back while open. Lock-screen Open session / Review diff
+  open the same activity.
+* **Lock-screen card.** Private visibility with a public version, the provider mark as large icon,
+  the computer as sub text and at most two authentication-required actions: `Open session` first,
+  then the primary (`Approve once`, `Reply`, `Review diff`). Approve once broadcasts to
+  `StewardActionReceiver`, which verifies the paired computer and submits the original approval ID.
+  Expired requests dismiss only their own card. An unreachable computer leaves Open session available.
+* **Network.** The taku-agent release network policy permits plain HTTP only to `127.0.0.1`, `localhost` and
+  `*.local` (the bridge over USB `adb reverse` or mDNS); other release destinations require HTTPS. Debug builds permit LAN IPs and Metro.
+  For a paired request, the phone verifies a fresh HMAC challenge for the paired origin and caches
+  the result for up to 60 seconds. USB pairing may also save a verified mDNS origin. The phone
+  signs the method, path and body of each request, including events, images and notification actions.
+  The paired secret is never used as an HTTP bearer on these paths. Local pairing and content
+  still need a trusted transport. A bridge without proof support must be updated.
+* **Relay.** `taku-relay://pair?code=XXXX-XXXX` opens My projects with a short-lived pairing code.
+  The same confirmation screen handles scanned and typed codes. Approval links the computer to
+  the Taku account. The app verifies an existing Steward pairing with a challenge, or asks for
+  the computer's separate six-digit Steward code. The native store deduplicates by `computerId`.
+  My projects pairs over Relay only: its setup prompt opens the bridge's pairing with a code from the
+  phone, which binds the computer once it appears on the account. Disconnect (`removeComputer`)
+  drops only this phone's LAN record or Relay binding; Unlink revokes the machine on the account.
+  `bridgeRequest`, `openBridgeStream` and private media handles are shared by LAN and Relay.
+  The stream resumes with `Last-Event-ID`. A failed write is checked on the original session
+  before a user retries it. Relay signs Gate requests with ES256 DPoP and sends the bridge
+  signature in `Steward-Authorization`. Session and pairing secrets stay in native code.
+* **Preview.** The `preview` target uses a private WebView process and data directory. The
+  activity consumes a one-use native handle for the same-origin attach URL. It requires a
+  preview CSP that restricts resources and connections to the same origin, with explicit
+  `object-src 'none'`, `base-uri 'none'`, and a restricted `form-action`. The preview serves
+  production or staging HTTPS targets only, with file and content URL access blocked.
+  Account changes and unlink close affected previews. Exiting clears the preview WebView state.
+  The target's deployed CSP and same-origin WebSocket behavior require live verification.
+
 ## Agent access
 
 `content call --uri content://org.agentos.agent.home-feed --method <method> --arg '<json>'`
@@ -165,6 +225,33 @@ animation item, and appears at most once in the GUI and `feed/list` snapshot.
 repository lock. This cursor is the boundary for reading changes after that
 snapshot. `recentActions` is removed from `feed/list`. Existing history consumers
 use the event stream below and own their durable processed cursors.
+
+## Yelp candidates and WhatsApp polls
+
+Call these methods on `content://org.agentos.agent.home-assistant`.
+`assistant/get` projects the completed primary reply as `options`, including the selected
+item and visibility, and the active poll editor as `share`. The Agent reads and changes the
+same Assistant session that the GUI renders.
+
+| Method | Arguments |
+| --- | --- |
+| `options/open`, `options/dismiss` | `replyId` |
+| `options/select` | `replyId`, `itemId` |
+| `options/share/open`, `options/share/pick-group`, `options/share/cancel` | `replyId` |
+| `options/share/set-poll` | `replyId`, `question` |
+| `options/share/send-poll` | `replyId`, with a group selected in WhatsApp's chooser |
+| `options/share/continue-poll`, `options/share/check-poll` | Empty object, current poll execution |
+
+The share methods require `taku.root`. Opening the editor, picking a group and editing
+the question do not send. The explicit send action registers the completed source
+reply, exact group name, question and choices in the native journal. The preview and
+`share.wireQuestion` include the reference suffix that WhatsApp displays. A separate execution
+thread carries out this one intent. Native code must verify a unique matching group and
+every single-choice poll field. A confirmed send requires a native message anchor.
+A poll with uncertain delivery can only be checked against its original attempt.
+
+Outdated replies or editors fail with `REQUEST_EXPIRED`. Invalid poll fields fail with
+`INVALID_POLL_TARGET`, `INVALID_POLL_QUESTION` or `INVALID_POLL_OPTIONS`.
 
 ## Event stream
 
@@ -226,7 +313,23 @@ Mutation events contain `detail`. New action events also contain `actionId`,
 `actionSource="declared"` or `"ask-about"`, `phase="accepted"`, `intentType`, and
 `values`. The reserved Ask Taku action uses `actionId="ask-taku"` with
 `actionSource="ask-about"`. `intentType` is `ask-taku`, `open-app`, `open-url`,
-`dismiss`, or `none`.
+`share-text`, `confirm-dining-share`, `dismiss`, or `none`. A successful `share-text` launch emits a
+second action event with `phase="dispatched"`, `acceptedCursor` and
+`intent:{package,textSha256}`. The digest is lowercase SHA-256 over UTF-8 shared
+text. The dispatch event records Android accepting the picker launch. WhatsApp
+does not report recipient selection or message delivery through this Intent.
+The `confirm-dining-share` button records a local GUI acceptance. Call
+`feed/action {"id":"…","actionId":"confirm-dining-share"}` to ask the user
+from the Agent API. The action takes no values. The reply includes
+`requiresUserConfirmation:true` and the `eventCursor` of the Agent event
+with `phase:"requested"`. A response in the prompt emits a GUI event with
+`phase:"accepted"` or `"declined"` and the original `requestedCursor`.
+An obsolete reservation card returns `CARD_CHANGED` or `NOT_FOUND`.
+Assistant requires a GUI acceptance after a matching picker launch on the
+same reservation card before offering to add the meal to Calendar.
+The `open-calendar` action on a dining calendar card also records a successful
+dispatch with `intent:{package,uri}` for its exact Calendar event. The ride
+handoff separately checks the event shown on the device.
 
 `values` preserves the selected state paths and JSON types. It can contain strings,
 numbers, booleans, arrays, objects, or null values. Paths are keys, not reconstructed
@@ -240,6 +343,8 @@ the repository lock. The existing intent executes from that accepted snapshot on
 after the durable commit. `accepted` records a user choice. It does not prove that
 an external app, model turn, or business operation succeeded. Existing local intent
 errors still return after acceptance. Successful action replies add `eventCursor`.
+The `share-text` action also returns `dispatchCursor` and `requiresUserConfirmation:true`.
+The dining calendar action returns `dispatchCursor` for its event launch.
 A failed acceptance write prevents intent execution. Replay does not execute the
 local intent again. An accepted dismiss can also produce a separate remove event.
 
@@ -421,7 +526,11 @@ or crashing spec (never a blank card).
   (`feedCatalog.prompt()`). Colors and type are tokens only (`tone`, `variant`, `fill`).
 * **Events**: Button/IconButton/OptionRow/MediaStack `press`, SlideToAct `complete` (after a confirm haptic;
   the thumb resets when `dispatchAction` settles), Segmented/Checklist/Pager `change`. Every binding must be
-  `{"action":"dispatch","params":{"actionId","select?"}}`. While a dispatch is pending the button shows a spinner;
+  `{"action":"dispatch","params":{"actionId","select?"}}` under the element field `on`, for example
+  `"on":{"press":{"action":"dispatch","params":{"actionId":"open"}}}`. Elements may only use `type`, `props`,
+  `children`, `visible`, `on` and `repeat`; any other field (such as `events`, which json-render ignores) and a
+  Button or IconButton without `on.press` are rejected (`INVALID_SPEC` for `feed/generate`; the summary at render).
+  While a dispatch is pending the button shows a spinner;
   a `{"ok":false}` result is shown under the body as text.
 * **Per-page actions**: a Pager cannot change an actionId, so a card with per-page actions renders one button row
   per page with `"visible": {"$state":"/ui/page","eq":<i>}` (see `slack-uiux`), and also selects `/ui/page`.
@@ -434,3 +543,23 @@ or crashing spec (never a blank card).
 * **Ask Taku handoff**. The Feed creates a conversation and saves the prompt as its editable draft.
   The Feed opens `org.agentos.agent/.MainActivity` with the saved `threadId` after the commit.
   A successful action returns the `threadId`, `draft`, and `eventCursor`. The handoff never submits a request.
+
+
+## TikTok character confirmation
+
+A real bottom navigation gesture on TikTok captures the current screen through
+Android's assistant. The reference is bound to that hold or text entry and is
+never returned as pixels through the Home provider. A matching outfit request
+opens the native card. Only the user's `Try on` action may hand the current
+reference to Try-On and open the front camera.
+
+Trusted Taku callers can read the current metadata with `assistant/get`.
+`assistant/character-request` opens the confirmation for the fresh invocation.
+`assistant/character-cancel` accepts the current request ID and returns
+`STALE_REQUEST` for a replaced request. Calling `assistant/character-confirm`
+returns `USER_CONFIRMATION_REQUIRED`. The SystemUI Island command likewise
+requires the user to confirm through the card. Home shows its own confirmation
+overlay on SystemUI versions without that protection.
+Run `scripts/test-character-tryon.sh` for host-side matching and invocation-admission checks.
+
+The Home Assistant provider is trusted-only because its session, draft and character reference are global. Ordinary applications remain denied even with `taku.root` or `taku.control`; authenticated system gesture delivery has its dedicated path.

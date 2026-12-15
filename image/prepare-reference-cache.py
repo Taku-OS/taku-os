@@ -118,7 +118,12 @@ def prepare(source_root, reference_root, empty_reference_parent=None):
                 continue
             target = recovery / lock.relative_to(root)
             target.parent.mkdir(parents=True, exist_ok=True)
-            lock.rename(target)
+            try:
+                lock.rename(target)
+            except FileNotFoundError:
+                # Its owner released it after the check (a detached `git maintenance run
+                # --auto` that a fetch started, for one): there is nothing left to recover.
+                continue
             recovered += 1
             if area == 'projects' and lock.name == 'index.lock':
                 index_recoveries.add(str(lock.parent.relative_to(base))[:-4])

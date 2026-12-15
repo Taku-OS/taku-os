@@ -43,7 +43,12 @@ public final class ProactivityClient implements AutoCloseable {
         if(!bound)throw new IllegalStateException("Proactivity host unavailable");
     }
     public String register(ObserverSpec spec) throws Exception {
-        return request("register",new JSONObject().put("spec",ProactivityWire.spec(spec)));
+        return register(spec, true);
+    }
+    public String register(ObserverSpec spec, boolean subscribe) throws Exception {
+        JSONObject arguments = new JSONObject().put("spec", ProactivityWire.spec(spec));
+        if (!subscribe) arguments.put("subscribe", false);
+        return request("register", arguments);
     }
     public String emit(String observerId,String eventId,String eventType,int pageRevision) throws Exception {
         return request("event",new JSONObject().put("observerId",observerId).put("eventId",eventId)

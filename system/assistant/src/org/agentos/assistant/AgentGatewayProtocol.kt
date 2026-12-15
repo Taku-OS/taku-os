@@ -25,6 +25,10 @@ internal class AgentGatewayProtocol private constructor() {
         const val COMPOSER_RECEIPT = "composer/receipt"
         const val COMPOSER_ATTACH = "composer/attach"
         const val COMPOSER_REMOVE = "composer/removeAttachment"
+        const val COMPOSER_PLUGIN_ADD = "composer/plugin/add"
+        const val COMPOSER_PLUGIN_REMOVE = "composer/plugin/remove"
+        const val COMPOSER_QUOTE_SET = "composer/quote/set"
+        const val COMPOSER_QUOTE_CLEAR = "composer/quote/clear"
         const val COMPOSER_OPTIONS_READ = "composer/options/read"
         const val COMPOSER_OPTIONS_WRITE = "composer/options/write"
         const val COMPOSER_SUBMIT = "composer/submit"
@@ -40,23 +44,31 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_CANCEL = "live/task-cancel"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
-        @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "readSession", "createThread",
+        @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readMainThread", "setMainThread", "readSession", "createThread",
             "resumeThread", "sendMessage", "steer", "interrupt", "answer", "getWorkspaces",
             "openWorkspace", "openSettings", "cancelQueued", "subscribeSession", "unsubscribeSession",
-            "readTaskDetail", "workspaces/list", "workspaces/apps", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi",
+            "readTaskDetail", "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi",
             "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus",
             "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation", "manageAssistant",
             "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
-            "decide", "generateUi", "mainReply", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
-            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
+            "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
+            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
+            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
-            COMPOSER_REMOVE, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
+            COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
+        /**
+         * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
+         * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
+         * a conversation stay with the Agent interface: the GUI does neither.
+         */
+        @JvmField val EVENT_OPERATIONS: Set<String> = java.util.Set.of("status", "list", "set", "delete",
+            "authorize", "proposals", "confirm", "decline", "log")
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
@@ -107,12 +119,32 @@ internal class AgentGatewayProtocol private constructor() {
             if (jsonText.length > limit(action)) throw IOException("REQUEST_TOO_LARGE")
             if (isDraftAction(action)) return draftRequest(action, jsonText)
             val input = JSONObject(jsonText)
+            if (action == "setMainThread") {
+                // "" is a value here: TAKU has no thread of its own yet.
+                PanelProtocol.exact(input, setOf("threadId"))
+                val thread = input.opt("threadId") as? String ?: throw IOException("INVALID_threadId")
+                if (thread.isNotEmpty() && !isUuid(thread)) throw IOException("INVALID_threadId")
+                return input
+            }
+            if (action == "diningPoll") {
+                PanelProtocol.exact(input, setOf("action", "args"))
+                val args = input.getJSONObject("args")
+                requireId(args, "intentId")
+                when (input.opt("action")) {
+                    "register" -> PanelProtocol.exact(args, setOf("intentId", "sourceThreadId", "sourceReply", "groupName", "question", "options"))
+                    "status" -> PanelProtocol.exact(args, setOf("intentId"))
+                    else -> throw IOException("UNSUPPORTED_DINING_ACTION")
+                }
+                return input
+            }
             if (action in setOf(COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE) || action == COMPOSER_RECEIPT && !input.has("action")) {
                 requireId(input, "threadId")
                 requireId(input, "requestId")
                 val fields = mutableSetOf("threadId", "requestId")
                 if (action == COMPOSER_SUBMIT) {
-                    fields.addAll(setOf("revision", "attachmentIds", "action"))
+                    fields.addAll(setOf("revision", "attachmentIds", "pluginIds", "quoteId", "action", "invocationId"))
+                    if (input.has("quoteId") && !ComposerQuote.isId(input.opt("quoteId") as? String ?: "")) throw IOException("INVALID_ARGUMENT")
+                    if (input.has("invocationId")) requireId(input, "invocationId")
                     val revision = input.opt("revision") as? String ?: throw IOException("INVALID_ARGUMENT")
                     if (revision.length > 128) throw IOException("INVALID_ARGUMENT")
                     val ids = input.getJSONArray("attachmentIds")
@@ -121,6 +153,15 @@ internal class AgentGatewayProtocol private constructor() {
                     for (index in 0 until ids.length()) {
                         val id = ids.get(index) as? String ?: throw IOException("INVALID_ARGUMENT")
                         if (!UUID_PATTERN.matcher(id).matches() || !unique.add(id)) throw IOException("INVALID_ARGUMENT")
+                    }
+                    if (input.has("pluginIds")) {
+                        val plugins = input.get("pluginIds") as? JSONArray ?: throw IOException("INVALID_ARGUMENT")
+                        if (plugins.length() > ComposerPlugins.LIMIT) throw IOException("PLUGIN_LIMIT")
+                        val seen = HashSet<String>()
+                        for (index in 0 until plugins.length()) {
+                            val id = plugins.get(index) as? String ?: throw IOException("INVALID_ARGUMENT")
+                            if (!ComposerPlugins.isId(id) || !seen.add(id)) throw IOException("INVALID_ARGUMENT")
+                        }
                     }
                     when (text(input, "action", 16)) {
                         "steer" -> { fields.add("expectedTurnId"); text(input, "expectedTurnId", 160) }
@@ -132,36 +173,54 @@ internal class AgentGatewayProtocol private constructor() {
                         "sendMessage" -> Unit
                         else -> throw IOException("INVALID_ARGUMENT")
                     }
+                    if (input.has("pollSendIntentId")) {
+                        if (input.getString("action") != "sendMessage" || ids.length() != 0 ||
+                            input.opt("includeInvocationScreenshot") != false) throw IOException("INVALID_ARGUMENT")
+                        fields.addAll(setOf("pollSendIntentId", "includeInvocationScreenshot"))
+                        requireId(input, "pollSendIntentId")
+                    }
                 }
                 PanelProtocol.exact(input, fields)
                 return input
             }
             when (action) {
-                COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT,
-                COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK -> {
+                COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR,
+                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK -> {
                     val fields = when (action) {
-                        COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri")
+                        COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri", "menuContext")
                         COMPOSER_REMOVE -> setOf("threadId", "expectedRevision", "attachmentId")
+                        COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE -> setOf("threadId", "expectedRevision", "pluginId")
+                        COMPOSER_QUOTE_SET -> setOf("threadId", "expectedRevision", "quote")
+                        COMPOSER_QUOTE_CLEAR -> setOf("threadId", "expectedRevision")
                         COMPOSER_OPTIONS_WRITE -> setOf("threadId", "options")
                         COMPOSER_HANDOFF -> setOf("threadId", "handoffId", "text")
                         COMPOSER_PRESERVE_DRAFT -> setOf("threadId", "recoveryId", "text")
                         COMPOSER_RESTORE -> setOf("threadId", "expectedRevision", "recoveryId")
-                        COMPOSER_RESTORE_TASK -> setOf("threadId", "expectedRevision", "taskId")
+                        COMPOSER_RESTORE_TASK -> setOf("threadId", "expectedRevision", "taskId", "afresh")
                         else -> setOf("threadId")
                     }
                     PanelProtocol.exact(input, fields)
                     val thread = input.opt("threadId") as? String ?: throw IOException("INVALID_ARGUMENT")
                     if (thread.isNotEmpty() && !UUID_PATTERN.matcher(thread).matches()) throw IOException("INVALID_ARGUMENT")
-                    if (action in setOf(COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK)) {
+                    if (action in setOf(COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR,
+                            COMPOSER_RESTORE, COMPOSER_RESTORE_TASK)) {
                         val revision = input.opt("expectedRevision") as? String ?: throw IOException("INVALID_ARGUMENT")
                         if (revision.length > 128) throw IOException("INVALID_ARGUMENT")
                     }
                     if (action == COMPOSER_ATTACH) {
                         if (text(input, "name", 255).any { it.isISOControl() } ||
                             !text(input, "mime", 128).matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+"))) throw IOException("INVALID_ARGUMENT")
+                        if (input.has("menuContext")) {
+                            val scan = input.optJSONObject("menuContext") ?: throw IOException("INVALID_ARGUMENT")
+                            if (!input.getString("mime").startsWith("image/") || scan.opt("menuText") !is String ||
+                                scan.optJSONArray("dishes") == null || scan.toString().length > 16_000) throw IOException("INVALID_ARGUMENT")
+                        }
                         if (input.has("uri")) text(input, "uri", 4096)
                     }
                     if (action == COMPOSER_REMOVE) requireId(input, "attachmentId")
+                    if ((action == COMPOSER_PLUGIN_ADD || action == COMPOSER_PLUGIN_REMOVE) &&
+                        !ComposerPlugins.isId(input.opt("pluginId") as? String ?: "")) throw IOException("INVALID_ARGUMENT")
+                    if (action == COMPOSER_QUOTE_SET) ComposerQuote.resolve(input.opt("quote"))
                     if (action == COMPOSER_OPTIONS_WRITE) input.getJSONObject("options")
                     if (action == COMPOSER_HANDOFF) { requireId(input, "handoffId"); text(input, "text", 16_000) }
                     if (action == COMPOSER_PRESERVE_DRAFT) {
@@ -169,7 +228,10 @@ internal class AgentGatewayProtocol private constructor() {
                         if ((input.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")).length > 16_000) throw IOException("INVALID_ARGUMENT")
                     }
                     if (action == COMPOSER_RESTORE) requireId(input, "recoveryId")
-                    if (action == COMPOSER_RESTORE_TASK && !text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
+                    if (action == COMPOSER_RESTORE_TASK) {
+                        if (!text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
+                        if (input.has("afresh") && input.opt("afresh") !is Boolean) throw IOException("INVALID_ARGUMENT")
+                    }
                     return input
                 }
             }
@@ -213,25 +275,26 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCapabilities" -> java.util.Set.of()
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
-                "resumeThread" -> java.util.Set.of("threadId")
+                "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
                 "sendMessage" -> java.util.Set.of("threadId", "text", "requestId")
                 "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
                 "cancelQueued" -> java.util.Set.of("threadId", "taskId")
                 "readTaskDetail" -> setOf("taskId")
                 "answer" -> java.util.Set.of("threadId", "key", "response")
-                "openWorkspace" -> java.util.Set.of("threadId", "screenKey", "generation", "source")
+                "openWorkspace" -> java.util.Set.of("threadId", "screenKey", "generation", "source", "allocationId", "takeControl")
                 "openSettings" -> java.util.Set.of("page")
-                "workspaces/list", "workspaces/apps", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi" -> return input
+                "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi" -> return input
                 "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus" -> return input
                 "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation",
                 "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
                 "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
+                "connectors" -> java.util.Set.of("operation", "id", "risk", "policy")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
@@ -243,12 +306,15 @@ internal class AgentGatewayProtocol private constructor() {
                 "setAppPermissionScope" -> java.util.Set.of("packageName", "scope", "allowed")
                 "resetAppPermission" -> java.util.Set.of("packageName")
                 "connectJev" -> java.util.Set.of("key")
+                // The password is the secret field's descriptor, never a JSON field.
+                "relayControl" -> setOf("operation", "args")
+                "takuAccountLogin" -> java.util.Set.of("email")
                 else -> java.util.Set.of()
             }
             val keys = input.keys()
             while (keys.hasNext()) if (!fields.contains(keys.next())) throw IOException("UNSUPPORTED_PARAMETER")
             if (fields.contains("threadId")) requireId(input, "threadId")
-            if (fields.contains("scope") && input.get("scope") != "home") throw IOException("INVALID_WORKSPACE_SCOPE")
+            if (action == "getWorkspaces" && input.has("scope") && input.get("scope") != "home") throw IOException("INVALID_WORKSPACE_SCOPE")
             if (fields.contains("text")) text(input, "text", 16000)
             if (fields.contains("requestId")) requireId(input, "requestId")
             if (fields.contains("subscriptionId")) requireId(input, "subscriptionId")
@@ -263,7 +329,12 @@ internal class AgentGatewayProtocol private constructor() {
                 if (!Pattern.matches("task-[a-f0-9]{20}", text(input, "screenKey", 64))) throw IOException("INVALID_SCREEN_KEY")
                 requireId(input, "generation")
                 if (input.has("source") && input.get("source") != "home") throw IOException("INVALID_WORKSPACE_SOURCE")
+                if (input.has("allocationId")) requireId(input, "allocationId")
+                if (input.has("takeControl") && (input.get("takeControl") != true ||
+                            input.optString("source") != "home" || !input.has("allocationId")))
+                    throw IOException("INVALID_WORKSPACE_ACTION")
             }
+            if (action == "takuAccountLogin") text(input, "email", 320)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
                 text(input, "instructions", 60_000)
@@ -279,6 +350,13 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "panels" || action == "cardView") {
                 text(input, "operation", 32)
                 input.getJSONObject("args")
+            }
+            if (action == "events") {
+                if (text(input, "operation", 16) !in EVENT_OPERATIONS) throw IOException("UNSUPPORTED_EVENT_OPERATION")
+                // The gateway names the native operation and its action; a request never does. The task
+                // service validates every other field of `args`, as it does for `events/<operation>`.
+                val args = input.getJSONObject("args")
+                if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")
@@ -324,9 +402,11 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "connectJev") text(input, "key", 4096)
             if (action == "openSettings" && !java.util.Set.of("models", "system", "workspaces", "account").contains(input.optString("page", "models")))
                 throw IOException("INVALID_SETTINGS_PAGE")
+            if (action == "connectors" && !ConnectorsRequest.PAGE_OPERATIONS.contains(text(input, "operation", 32)))
+                throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
             if (action == "pluginManager") {
                 val operation = text(input, "operation", 64)
-                if (!java.util.Set.of("ping", "list", "show", "install", "remove", "enable", "disable", "reload",
+                if (!java.util.Set.of("ping", "list", "market", "show", "install", "remove", "enable", "disable", "reload",
                         "tools", "tool", "checks", "run-check", "call-tool", "evidence", "local").contains(operation))
                     throw IOException("UNSUPPORTED_PLUGIN_OPERATION")
                 if (input.has("argument") && text(input, "argument", 4096).isEmpty()) throw IOException("INVALID_argument")
@@ -369,6 +449,8 @@ internal class AgentGatewayProtocol private constructor() {
                 "session/snapshot" -> java.util.Set.of("thread")
                 "session/reply" -> java.util.Set.of("turnId", "reply", "items")
                 "item/agentMessage/delta" -> java.util.Set.of("turnId", "itemId", "delta")
+                // The public reasoning summary only; raw reasoning content has no stream event.
+                "item/reasoning/summaryTextDelta" -> java.util.Set.of("turnId", "itemId", "summaryIndex", "delta")
                 "item/started", "item/completed" -> java.util.Set.of("turnId", "item")
                 "turn/started", "turn/completed" -> java.util.Set.of("turn")
                 "thread/name/updated" -> java.util.Set.of("threadName", "name")
@@ -389,6 +471,7 @@ internal class AgentGatewayProtocol private constructor() {
             for (key in fields) {
                 if (!params.has(key)) continue
                 val value = when {
+                    method == "thread/name/updated" && params.opt(key) is String -> LegacyMenuFrame.preview(params.getString(key))
                     method == "session/reply" && key == "reply" -> params.getJSONObject(key)
                     method == "session/snapshot" && key == "thread" -> threadView(params.getJSONObject(key))
                     key == "turn" && (method == "turn/started" || method == "turn/completed") -> {
@@ -522,7 +605,7 @@ internal class AgentGatewayProtocol private constructor() {
         @Throws(Exception::class)
         fun nativeView(source: JSONObject, thread: String): JSONObject {
             val result = JSONObject()
-            for (key in arrayOf("activeTurnId", "ready", "plan", "goal", "error", "diff", "usage", "outputs", "executionScreen", "completedTurn", "cancellationCleanup"))
+            for (key in arrayOf("activeTurnId", "ready", "plan", "goal", "error", "diff", "usage", "outputs", "executionScreen", "completedTurn", "cancellationCleanup", "step"))
                 if (source.has(key)) result.put(key, clean(source.get(key), 0))
             val requests = JSONArray()
             val pending = source.optJSONArray("requests")
@@ -574,6 +657,20 @@ internal class AgentGatewayProtocol private constructor() {
                 while (keys.hasNext()) {
                     val key = keys.next()
                     if (!SECRET_KEYS.contains(key.lowercase(Locale.ROOT).replace("_", "").replace("-", ""))) result.put(key, clean(value.get(key), depth + 1))
+                }
+                if (result.optString("type") == "userMessage") {
+                    val content = result.optJSONArray("content")
+                    for (index in 0 until (content?.length() ?: 0)) {
+                        val part = content?.optJSONObject(index) ?: continue
+                        if (part.optString("type") in setOf("text", "inputText") && part.opt("text") is String)
+                            part.put("text", LegacyMenuFrame.preview(part.getString("text")))
+                    }
+                    if (result.opt("text") is String) result.put("text", LegacyMenuFrame.preview(result.getString("text")))
+                }
+                if (result.has("id") && result.has("preview")) {
+                    for (field in arrayOf("preview", "name", "lastUserText")) (result.opt(field) as? String)?.let {
+                        result.put(field, LegacyMenuFrame.preview(it))
+                    }
                 }
                 return result
             }

@@ -1,0 +1,35 @@
+system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt:540:20: warning: 'static fun prepareMainLooper(): Unit' is deprecated. Deprecated in Java.
+            Looper.prepareMainLooper()
+                   ^^^^^^^^^^^^^^^^^
+system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt:1928:17: warning: 'fun getRealSize(p0: Point!): Unit' is deprecated. Deprecated in Java.
+        display.getRealSize(size)
+                ^^^^^^^^^^^
+system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt:2180:30: warning: 'var isChecked: Boolean' is deprecated. Deprecated in Java.
+                else -> node.isChecked
+                             ^^^^^^^^^
+Note: system/assistant/broker/org/agentos/lab/PhoneTextInput.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+  [PASS] Strict JSON & taku.shortcut/1 schema validation
+  [PASS] Deterministic selector matching, guards, and derivation
+  [PASS] Pointer hit-testing for click and scroll controls
+  [PASS] Store transactions, idempotency across edits, zero plaintext leakage
+  [PASS] Terminal receipts precede settled lease cleanup, including release failure
+  [PASS] Wallet read, balance update, and density/layout placement invariance
+  [PASS] Click + waitFor + read action count and confirmAppInput gate
+  [PASS] Cancel before dispatch (0 actions) and uncertain outcome (no retry)
+  [PASS] Broker restart recovery marks BROKER_RESTARTED, unknown dispatch, cleans abandoned host
+  [PASS] FLAG_SECURE protection and SIGN_IN_REQUIRED guard
+  [PASS] Recording lifecycle, 15s token TTL, Explore, setText sample omission, and repair
+  [PASS] Model tools (list_shortcuts, run_shortcut) and revocation
+  [PASS] DedicatedScreens standalone subjects survive codexGone & reject general inspection
+  [PASS] Heading selector disambiguation & live skipped-tap status
+  [PASS] taku.shortcut/1 control flow, transforms, loops, and callShortcut cycle guard
+  [PASS] taku.shortcut/1 multi-app switchApp chaining and cross-app setText.template piping
+  [PASS] taku.shortcut/1 fallbackSelectors, semantic self-healing, ambiguity safety, and applyHeal
+  [PASS] taku.shortcut/1 deviceEnv, settings allowlist, memorySearch, aiTransform, notify, templates, compileGoal & export/import
+  [PASS] taku.shortcut/1 autonomous triggers, edge detection, cooldown, safety gate, and cascade delete
+  [PASS] taku.shortcut/1 typed inputs, tryCatch, retry, onError, parallel, KV state, httpFetch, clipboard, media, return & execution trace
+  [PASS] Store keeps loading past bad records and never writes a file it cannot read back
+  [PASS] httpFetch URL parsing, linear-time regex, isolated parallel branches, safe retry, unknown signals, clipboard errors, multi-app eviction
+  [PASS] compileGoal reports why System AI failed and never returns an unrelated flow
+ALL 23 SHORTCUT ENGINE TESTS PASSED

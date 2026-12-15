@@ -1,0 +1,75 @@
+{
+  "presetVersion": 1,
+  "id": "lomo-contrast",
+  "title": "浓郁 Lomo",
+  "category": "lomo",
+  "recipe": {
+    "recipeVersion": 1,
+    "inputColorSpace": "srgb",
+    "basic": {
+      "filter": "cool",
+      "intensity": 0.55,
+      "exposure": -0.1,
+      "saturation": 1.35
+    },
+    "toneCurve": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0.2,
+          0.09
+        ],
+        [
+          0.5,
+          0.46
+        ],
+        [
+          0.8,
+          0.9
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    "splitToning": {
+      "shadows": {
+        "hueDegrees": 245,
+        "amount": 0.05
+      },
+      "highlights": {
+        "hueDegrees": 28,
+        "amount": 0.04
+      }
+    }
+  },
+  "spatial": {
+    "grainAmount": 0.045,
+    "grainSize": 2,
+    "vignette": 0.7,
+    "chromaticAberration": 0.005,
+    "softFocus": 0.05,
+    "sharpen": 0
+  },
+  "layers": [
+    {
+      "assetId": "builtin.leak.01",
+      "sha256": "911e663075a6ed74609b967f65d20673b024d32a023b19d1c0b510ae4ef623e5",
+      "opacity": 0.65,
+      "blend": "screen",
+      "seedPolicy": "fixed"
+    }
+  ],
+  "frame": {
+    "style": "none"
+  },
+  "dateStamp": {
+    "enabled": false,
+    "format": "yy.mm.dd",
+    "utcOffsetMinutes": 480
+  }
+}

@@ -156,7 +156,9 @@ public final class SessionRemovalsTest {
     static void boundedWorkers() throws Exception {
         Path path = Files.createTempDirectory("removal-workers"); Fake fake = new Fake(); AtomicLong clock = new AtomicLong(1_000);
         fake.blockFamily = true;
-        try (SessionRemovals store = store(path, fake, clock)) {
+        // Exercise real timeout/release, but allow durable checkpoints to finish under host load.
+        // A 70ms attempt can time out again after recovery and wait on the frozen retry clock.
+        try (SessionRemovals store = new SessionRemovals(path.toFile(), fake, message -> {}, clock::get, 2000, 30_000, false)) {
             for (int i = 10; i < 30; i++) store.submit(id(i), "delete");
             store.dispatch(); check(store.activeAttempts() == 3, "only three execution positions are claimed");
             until(() -> store.activeAttempts() == 0, "timed-out native waits really return and free all three positions");
@@ -164,7 +166,7 @@ public final class SessionRemovalsTest {
             check(store.list().getJSONArray("data").length() == 20, "claiming and failure never remove accepted rows");
             fake.blockFamily = false; clock.addAndGet(30_000);
             for (int round = 0; round < 10; round++) cycle(store);
-            for (int i = 10; i < 30; i++) check(store.query(id(i), "").getBoolean("completed"), "later work uses the released positions");
+            for (int i = 10; i < 30; i++) check(store.query(id(i), "").getBoolean("completed"), "later work uses the released positions: " + store.query(id(i), ""));
         }
     }
     static void locksAndCommands() throws Exception {

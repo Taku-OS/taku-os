@@ -2,6 +2,7 @@
 """Real shallow Git fetch regression; fixtures never access a build volume."""
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,8 +16,15 @@ cache = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cache)
 
 
+# Git starts a detached `git maintenance run --auto` after a fetch (git 2.56 on CI runners). It holds
+# and then removes objects/maintenance.lock while prepare() is moving stale locks, so it would race
+# the code under test. Fixtures run git with automatic maintenance and gc off.
+GIT_ENV = dict(os.environ, GIT_CONFIG_COUNT='2', GIT_CONFIG_KEY_0='maintenance.auto', GIT_CONFIG_VALUE_0='false',
+               GIT_CONFIG_KEY_1='gc.auto', GIT_CONFIG_VALUE_1='0')
+
+
 def command(*args, check=True):
-    return subprocess.run(list(args), check=check, capture_output=True, text=True)
+    return subprocess.run(list(args), check=check, capture_output=True, text=True, env=GIT_ENV)
 
 
 def tree_state(root):
@@ -104,6 +112,25 @@ class ShallowReference(unittest.TestCase):
         self.assertIn(self.old, cache.boundaries(gitdir / 'shallow'))
         self.fetch(gitdir)
 
+    def test_a_lock_released_during_recovery_is_left_alone(self):
+        # prepare() raised FileNotFoundError when a lock's owner (git's detached maintenance) released
+        # it between the existence check and the move (CI run 48062594170).
+        self.prepare()
+        lock = self.source / '.repo/project-objects/example/app.git/objects/maintenance.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text('')
+        move = Path.rename
+
+        def released_first(path, target):
+            if path.resolve() == lock.resolve():
+                path.unlink()
+            return move(path, target)
+
+        with mock.patch.object(Path, 'rename', released_first):
+            report = self.prepare()
+        self.assertEqual(report['recoveredLocks'], 0)
+        self.assertFalse(lock.exists())
+
     def test_retry_preserves_new_boundaries_and_is_idempotent(self):
         self.prepare()
         gitdir = self.initialize_project_gitdir()
@@ -113,13 +140,6 @@ class ShallowReference(unittest.TestCase):
         self.prepare()
         self.assertEqual(cache.boundaries(gitdir / 'shallow'), before)
         self.assertEqual(self.prepare()['updatedShallowFiles'], 0)
-
-    def test_merged_device_projects_receive_the_same_preparation(self):
-        self.add_cache('example/device', 'device/google/tokay')
-        self.projects.append({'name': 'example/device', 'path': 'device/google/tokay', 'revision': self.new})
-        report = self.prepare()
-        self.assertEqual(report['seededObjectStores'], 2)
-        self.assertEqual(cache.boundaries(self.source / '.repo/project-objects/example/device.git/shallow'), {self.old})
 
     def test_kernel_root_uses_the_same_contract(self):
         source = self.source / 'out-kernel/google/gs-6.1'

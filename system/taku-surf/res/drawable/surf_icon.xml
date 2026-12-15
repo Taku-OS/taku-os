@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Taku OS matte ink tile -->
+    <path
+        android:fillColor="#FF1B1B1B"
+        android:pathData="M20,0H88C99,0 108,9 108,20V88C108,99 99,108 88,108H20C9,108 0,99 0,88V20C0,9 9,0 20,0Z" />
+    <!-- Minimalist geometric browser ring in Taku cream -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFF3EFE4"
+        android:strokeWidth="5"
+        android:pathData="M54,25A29,29 0,1 1,54 83A29,29 0,1 1,54 25Z" />
+    <!-- Compass needle: southwest tail in Taku cream -->
+    <path
+        android:fillColor="#FFF3EFE4"
+        android:pathData="M48.5,48.5L38,70L59.5,59.5Z" />
+    <!-- Compass needle: northeast pointer in Taku Signal Orange -->
+    <path
+        android:fillColor="#FFFF5A1F"
+        android:pathData="M48.5,48.5L70,38L59.5,59.5Z" />
+    <!-- Center pivot -->
+    <path
+        android:fillColor="#FF1B1B1B"
+        android:pathData="M54,51A3,3 0,1 1,54 57A3,3 0,1 1,54 51Z" />
+</vector>

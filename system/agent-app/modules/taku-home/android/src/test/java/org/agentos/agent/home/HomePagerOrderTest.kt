@@ -30,4 +30,20 @@ class HomePagerOrderTest {
     assertEquals(0, order.panelAt(2))
     assertNull(order.homeAt(2))
   }
+
+  @Test fun myProjectsSitsBetweenAppPagesAndPanels() {
+    val order = HomePagerOrder(2, 3, builtins = 1)
+    assertEquals(3, order.builtinPage(0))
+    assertEquals(0, order.builtinAt(3))
+    assertNull(order.homeAt(3))
+    assertNull(order.panelAt(3))
+    assertEquals(4, order.panelPage(0))
+    for (panel in 0..2) assertEquals(panel, order.panelAt(order.panelPage(panel)))
+    assertEquals(7, order.pageCount)
+    // While dragging, the temporary drop page comes before My projects.
+    val dragging = HomePagerOrder(2, 3, extraDropPage = true, builtins = 1)
+    assertEquals(2, dragging.homeAt(3))
+    assertEquals(4, dragging.builtinPage(0))
+    assertNull(dragging.builtinAt(3))
+  }
 }

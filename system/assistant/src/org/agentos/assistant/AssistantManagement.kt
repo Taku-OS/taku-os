@@ -12,6 +12,11 @@ import org.json.JSONObject
 
 internal object AssistantManagement {
     private val fields = mapOf(
+        "threads/list" to emptySet(),
+        "mainThread/get" to emptySet(),
+        "mainThread/set" to setOf("threadId"),
+        "mainThread/clear" to emptySet(),
+        "thread/markRead" to setOf("threadId"),
         "thread/name/get" to setOf("threadId"),
         "thread/name/set" to setOf("threadId", "name"),
         "thread/goal/get" to setOf("threadId"),
@@ -86,6 +91,13 @@ internal object AssistantManagement {
 
         val result = when (operation) {
             "sessions/removals" -> NativeClient.exchange(params.put("op", "sessionRemovals"))
+            // The chat sidebar's own list and read mark (ThreadActivity), not a copy.
+            "threads/list" -> AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
+            // TAKU's conversation, the same record the chat, Home and the side-key overlay use.
+            "mainThread/get" -> MainThread.read(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE))
+            "mainThread/set" -> MainThread.write(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE), thread!!)
+            "mainThread/clear" -> MainThread.write(context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE), "")
+            "thread/markRead" -> TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread!!))
             "thread/name/get" -> readTitle(thread!!)
             "thread/name/set" -> {
                 val name = text(params, "name", AgentGatewayProtocol.MAX_REQUEST).trim()

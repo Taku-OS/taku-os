@@ -1,0 +1,3 @@
+system_internal_prop(taku_camera_ai_prop)
+system_internal_prop(taku_camera_bridge_prop)
+set_prop(init, taku_camera_ai_prop)

@@ -51,7 +51,7 @@ internal object ComposerState {
             val editor = prefs.edit().putString(marker, "1")
             when {
                 current.text == text -> persist(prefs, editor, marker)
-                current.text.isEmpty() && current.attachments == "[]" -> {
+                current.text.isEmpty() && current.bare -> {
                     ComposerPreferences.putDraftText(editor, thread, text)
                     persist(prefs, editor, marker, ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread))
                 }
@@ -82,9 +82,57 @@ internal object ComposerState {
         replaceAttachments(prefs, thread, items)
     }
 
-    private fun replaceAttachments(prefs: SharedPreferences, thread: String, items: JSONArray): JSONObject {
-        val key = ComposerPreferences.key(thread, "attachments")
+    private fun replaceAttachments(prefs: SharedPreferences, thread: String, items: JSONArray): JSONObject =
+        replaceList(prefs, thread, "attachments", items)
+
+    private fun replaceList(prefs: SharedPreferences, thread: String, name: String, items: JSONArray): JSONObject {
+        val key = ComposerPreferences.key(thread, name)
         val editor = prefs.edit().putString(key, items.toString())
+        ComposerPreferences.putDraftText(editor, thread, ComposerPreferences.draftText(prefs, thread))
+        persist(prefs, editor, key, ComposerPreferences.draftRevisionKey(thread))
+        return snapshot(prefs, thread)
+    }
+
+    /** Attaches a plugin [item] (`{id, name, tools}`) that God Mode reported enabled; repeating it changes nothing. */
+    @JvmStatic
+    fun addPlugin(prefs: SharedPreferences, thread: String, expected: String, item: JSONObject): JSONObject = synchronized(monitor) {
+        checkRevision(prefs, thread, expected)
+        val items = ComposerPreferences.plugins(prefs, thread)
+        val id = item.getString("id")
+        if ((0 until items.length()).any { items.optJSONObject(it)?.optString("id") == id }) return@synchronized snapshot(prefs, thread)
+        if (items.length() >= ComposerPlugins.LIMIT) throw IOException("PLUGIN_LIMIT")
+        replaceList(prefs, thread, "plugins", items.put(item))
+    }
+
+    @JvmStatic
+    fun removePlugin(prefs: SharedPreferences, thread: String, expected: String, id: String): JSONObject = synchronized(monitor) {
+        checkRevision(prefs, thread, expected)
+        val items = ComposerPreferences.plugins(prefs, thread)
+        val index = (0 until items.length()).firstOrNull { items.optJSONObject(it)?.optString("id") == id }
+            ?: throw IOException("PLUGIN_UNAVAILABLE")
+        items.remove(index)
+        replaceList(prefs, thread, "plugins", items)
+    }
+
+    /** Quotes [quote] (a [ComposerQuote.resolve]d item) in the next message, replacing any earlier quote. */
+    @JvmStatic
+    fun setQuote(prefs: SharedPreferences, thread: String, expected: String, quote: JSONObject): JSONObject = synchronized(monitor) {
+        checkRevision(prefs, thread, expected)
+        if (ComposerPreferences.quote(prefs, thread)?.toString() == quote.toString()) return@synchronized snapshot(prefs, thread)
+        replaceValue(prefs, thread, "quote", quote.toString())
+    }
+
+    @JvmStatic
+    fun clearQuote(prefs: SharedPreferences, thread: String, expected: String): JSONObject = synchronized(monitor) {
+        checkRevision(prefs, thread, expected)
+        if (ComposerPreferences.quote(prefs, thread) == null) throw IOException("QUOTE_UNAVAILABLE")
+        replaceValue(prefs, thread, "quote", null)
+    }
+
+    private fun replaceValue(prefs: SharedPreferences, thread: String, name: String, value: String?): JSONObject {
+        val key = ComposerPreferences.key(thread, name)
+        val editor = prefs.edit()
+        if (value == null) editor.remove(key) else editor.putString(key, value)
         ComposerPreferences.putDraftText(editor, thread, ComposerPreferences.draftText(prefs, thread))
         persist(prefs, editor, key, ComposerPreferences.draftRevisionKey(thread))
         return snapshot(prefs, thread)
@@ -104,6 +152,17 @@ internal object ComposerState {
             selected.put(item)
         }
         selected
+    }
+
+    private fun selectedPlugins(prefs: SharedPreferences, thread: String, ids: JSONArray): JSONArray {
+        val available = ComposerPreferences.plugins(prefs, thread)
+        val selected = JSONArray()
+        for (index in 0 until ids.length()) {
+            val id = ids.getString(index)
+            selected.put((0 until available.length()).asSequence().mapNotNull(available::optJSONObject).firstOrNull { it.optString("id") == id }
+                ?: throw IOException("PLUGIN_UNAVAILABLE"))
+        }
+        return selected
     }
 
     private val optionNames = arrayOf("model", "effort", "serviceTier", "multiAgentMode", "permissionMode", "responseStyle")
@@ -166,11 +225,20 @@ internal object ComposerState {
         if (prefs.contains(pending)) throw IOException("PENDING_DIFFERENT")
         val revision = input.getString("revision")
         val attachments = selectedAttachments(prefs, thread, revision, input.getJSONArray("attachmentIds"))
+        val plugins = selectedPlugins(prefs, thread, input.optJSONArray("pluginIds") ?: JSONArray())
+        // The quote the user saw in the composer: named by id, and only then sent.
+        val quote = input.optString("quoteId").takeIf { it.isNotEmpty() }?.let { id ->
+            ComposerPreferences.quote(prefs, thread)?.takeIf { it.optString("id") == id } ?: throw IOException("QUOTE_UNAVAILABLE")
+        }
         val text = ComposerPreferences.draftText(prefs, thread).trim()
         if (text.isEmpty() && attachments.length() == 0) throw IOException("INVALID_TEXT")
-        val options = JSONObject().put("includeScreenshot", prefs.getBoolean("includeScreenshot", false))
+        val pollSendIntent = input.optString("pollSendIntentId")
+        val options = JSONObject().put("includeScreenshot", pollSendIntent.isEmpty() && prefs.getBoolean("includeScreenshot", false))
         optionsFor(thread, options)
         options.put("attachments", attachments)
+        options.put("plugins", plugins)
+        if (quote != null) options.put("quote", quote)
+        if (pollSendIntent.isNotEmpty()) options.put("pollSendIntentId", pollSendIntent)
         val request = JSONObject(input.toString()).put("hash", hash).put("text", text).put("options", options)
         persist(prefs, prefs.edit().putString(key, request.toString()).putString(pending, id), key, pending)
         retire(prefs, REQUEST_LEDGER, key, arrayOf(REQUEST_PREFIX))
@@ -194,17 +262,34 @@ internal object ComposerState {
             val key = ComposerPreferences.key(thread, "attachments")
             ComposerPreferences.putDraftText(editor, thread, "")
             editor.putString(key, kept.toString())
-            persist(prefs, editor, pending, ComposerPreferences.draftRevisionKey(thread), ComposerPreferences.draftTextKey(thread), key)
+            val sentPlugins = request.optJSONArray("pluginIds") ?: JSONArray()
+            val pluginIds = (0 until sentPlugins.length()).map(sentPlugins::getString).toSet()
+            val plugins = ComposerPreferences.plugins(prefs, thread)
+            val keptPlugins = JSONArray()
+            for (index in 0 until plugins.length()) {
+                val item = plugins.optJSONObject(index) ?: continue
+                if (item.optString("id") !in pluginIds) keptPlugins.put(item)
+            }
+            val pluginKey = ComposerPreferences.key(thread, "plugins")
+            if (prefs.contains(pluginKey)) editor.putString(pluginKey, keptPlugins.toString())
+            val quoteKey = ComposerPreferences.key(thread, "quote")
+            val sentQuote = request.optString("quoteId")
+            if (sentQuote.isNotEmpty() && ComposerPreferences.quote(prefs, thread)?.optString("id") == sentQuote) editor.remove(quoteKey)
+            persist(prefs, editor, pending, ComposerPreferences.draftRevisionKey(thread), ComposerPreferences.draftTextKey(thread), key, pluginKey, quoteKey)
         } else persist(prefs, editor, pending)
     }
 
     fun releaseSubmission(prefs: SharedPreferences, thread: String, id: String): JSONObject = synchronized(monitor) {
+        migrateMenuDraft(prefs, thread)
         val request = submission(prefs, id) ?: throw IOException("REQUEST_UNAVAILABLE")
         if (request.getString("threadId") != thread) throw IOException("REQUEST_ID_REUSED")
         val pending = pendingKey(thread)
         if (id == prefs.getString(pending, null)) {
             val editor = prefs.edit().remove(pending)
-            val sent = ComposerDraft(thread, request.getString("revision"), request.getString("text"), request.getJSONObject("options").getJSONArray("attachments").toString())
+            val options = request.getJSONObject("options")
+            val items = options.getJSONArray("attachments")
+            val sent = ComposerDraft(thread, request.getString("revision"), LegacyMenuFrame.restore(request.getString("text"), items), items.toString(),
+                (options.optJSONArray("plugins") ?: JSONArray()).toString(), options.optJSONObject("quote")?.toString().orEmpty())
             // The request holds the trimmed text; surrounding whitespace alone is not a different draft.
             val current = ComposerPreferences.draft(prefs, thread)
             if (sent != current.copy(text = current.text.trim())) ComposerPreferences.stashDraft(prefs, editor, sent)
@@ -215,6 +300,7 @@ internal object ComposerState {
 
     @JvmStatic
     fun handoff(prefs: SharedPreferences, thread: String, id: String, text: String): JSONObject = synchronized(monitor) {
+        migrateMenuDraft(prefs, thread)
         val key = "composer-handoff-$id"
         val hash = PanelProtocol.hash("$thread\n$text")
         val previous = prefs.getString(key, null)
@@ -224,12 +310,14 @@ internal object ComposerState {
         }
         val draft = ComposerPreferences.draft(prefs, thread)
         val editor = prefs.edit().putString(key, hash)
-        if (draft.text != text || draft.attachments != "[]") {
+        if (draft.text != text || !draft.bare) {
             if (!draft.isEmpty) ComposerPreferences.stashDraft(prefs, editor, draft)
             ComposerPreferences.putDraftText(editor, thread, text)
             val attachments = ComposerPreferences.key(thread, "attachments")
-            editor.remove(attachments)
-            persist(prefs, editor, key, recoveryKey(thread), ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread), attachments)
+            val plugins = ComposerPreferences.key(thread, "plugins")
+            val quote = ComposerPreferences.key(thread, "quote")
+            editor.remove(attachments).remove(plugins).remove(quote)
+            persist(prefs, editor, key, recoveryKey(thread), ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread), attachments, plugins, quote)
         } else persist(prefs, editor, key)
         retire(prefs, MARKER_LEDGER, key, markerPrefixes)
         snapshot(prefs, thread)
@@ -261,22 +349,29 @@ internal object ComposerState {
         val entry = entries.getJSONObject(index)
         entries.remove(index)
         val editor = prefs.edit().putString(key, entries.toString())
-        restoreDraft(prefs, editor, thread, entry.getString("text"), entry.optJSONArray("attachments") ?: JSONArray(), key)
+        restoreDraft(prefs, editor, thread, entry.getString("text"), entry.optJSONArray("attachments") ?: JSONArray(),
+            entry.optJSONArray("plugins") ?: JSONArray(), entry.optJSONObject("quote"), key)
         snapshot(prefs, thread)
     }
 
     fun restoreTask(prefs: SharedPreferences, thread: String, expected: String, request: JSONObject): JSONObject = synchronized(monitor) {
         checkRevision(prefs, thread, expected)
-        restoreDraft(prefs, prefs.edit(), thread, request.getString("prompt"), request.optJSONArray("attachments") ?: JSONArray())
+        restoreDraft(prefs, prefs.edit(), thread, request.getString("prompt"), request.optJSONArray("attachments") ?: JSONArray(),
+            request.optJSONArray("plugins") ?: JSONArray(), request.optJSONObject("quote"))
         snapshot(prefs, thread)
     }
 
-    private fun restoreDraft(prefs: SharedPreferences, editor: SharedPreferences.Editor, thread: String, text: String, items: JSONArray, vararg extra: String) {
+    private fun restoreDraft(prefs: SharedPreferences, editor: SharedPreferences.Editor, thread: String, text: String, items: JSONArray,
+                             plugins: JSONArray, quote: JSONObject?, vararg extra: String) {
         if (!ComposerPreferences.draft(prefs, thread).isEmpty) throw IOException("DRAFT_NOT_EMPTY")
-        ComposerPreferences.putDraftText(editor, thread, text)
+        ComposerPreferences.putDraftText(editor, thread, LegacyMenuFrame.restore(text, items))
         val attachmentKey = ComposerPreferences.key(thread, "attachments")
+        val pluginKey = ComposerPreferences.key(thread, "plugins")
         editor.putString(attachmentKey, items.toString())
-        persist(prefs, editor, ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread), attachmentKey, *extra)
+        if (plugins.length() > 0) editor.putString(pluginKey, plugins.toString()) else editor.remove(pluginKey)
+        val quoteKey = ComposerPreferences.key(thread, "quote")
+        if (quote != null) editor.putString(quoteKey, quote.toString()) else editor.remove(quoteKey)
+        persist(prefs, editor, ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread), attachmentKey, pluginKey, quoteKey, *extra)
     }
 
     private fun recoveryMetadata(prefs: SharedPreferences, thread: String): JSONArray {
@@ -284,8 +379,10 @@ internal object ComposerState {
         val result = JSONArray()
         for (index in 0 until entries.length()) {
             val entry = entries.optJSONObject(index) ?: continue
-            result.put(JSONObject().put("id", entry.optString("token")).put("text", entry.optString("text"))
-                .put("status", entry.optString("status")).put("attachments", attachmentMetadata(entry.optJSONArray("attachments") ?: JSONArray())))
+            result.put(JSONObject().put("id", entry.optString("token")).put("text", LegacyMenuFrame.userText(entry.optString("text")))
+                .put("status", entry.optString("status")).put("attachments", attachmentMetadata(entry.optJSONArray("attachments") ?: JSONArray()))
+                .put("plugins", pluginMetadata(entry.optJSONArray("plugins") ?: JSONArray()))
+                .put("quote", entry.optJSONObject("quote") ?: JSONObject.NULL))
         }
         return result
     }
@@ -294,8 +391,9 @@ internal object ComposerState {
         val id = prefs.getString(pendingKey(thread), null) ?: return JSONArray()
         val request = submission(prefs, id) ?: return JSONArray()
         val entry = JSONObject()
-        for (key in arrayOf("requestId", "threadId", "text", "action", "revision", "attachmentIds", "expectedTurnId", "panelId", "expectedSourceVersion"))
+        for (key in arrayOf("requestId", "threadId", "text", "action", "revision", "attachmentIds", "pluginIds", "quoteId", "expectedTurnId", "panelId", "expectedSourceVersion"))
             if (request.has(key)) entry.put(key, request.get(key))
+        entry.put("text", LegacyMenuFrame.userText(entry.getString("text")))
         return JSONArray().put(entry)
     }
 
@@ -303,20 +401,20 @@ internal object ComposerState {
         val source = ""
         checkRevision(prefs, source, expected)
         val current = ComposerPreferences.draft(prefs, target)
-        if (current.revision.isNotEmpty() || current.text.isNotEmpty() || current.attachments != "[]" ||
+        if (current.revision.isNotEmpty() || current.text.isNotEmpty() || !current.bare ||
             prefs.getString(recoveryKey(target), "[]") != "[]") throw IOException("DRAFT_TARGET_OCCUPIED")
 
         val draft = ComposerPreferences.draft(prefs, source)
         val saved = prefs.getString(recoveryKey(source), "[]")
         val editor = prefs.edit()
         val changed = ArrayList<String>()
-        if (draft.text.isNotEmpty() || draft.attachments != "[]" || saved != "[]") {
+        if (draft.text.isNotEmpty() || !draft.bare || saved != "[]") {
             ComposerPreferences.putDraftText(editor, target, draft.text)
             ComposerPreferences.putDraftText(editor, source, "")
             changed.addAll(listOf(ComposerPreferences.draftTextKey(source), ComposerPreferences.draftRevisionKey(source),
                 ComposerPreferences.draftTextKey(target), ComposerPreferences.draftRevisionKey(target)))
         }
-        for (name in arrayOf("attachments", "failedDeliveries", *optionNames)) {
+        for (name in arrayOf("attachments", "plugins", "quote", "failedDeliveries", *optionNames)) {
             val from = ComposerPreferences.key(source, name)
             val to = ComposerPreferences.key(target, name)
             val value = prefs.getString(from, null) ?: continue
@@ -332,8 +430,20 @@ internal object ComposerState {
     private fun recoveryKey(thread: String) = ComposerPreferences.key(thread, "failedDeliveries")
 
     private fun checkRevision(prefs: SharedPreferences, thread: String, expected: String) {
+        migrateMenuDraft(prefs, thread)
         val actual = ComposerPreferences.draftRevision(prefs, thread)
         if (actual != expected) throw RevisionConflict(actual)
+    }
+
+    private fun migrateMenuDraft(prefs: SharedPreferences, thread: String) {
+        val textKey = ComposerPreferences.draftTextKey(thread)
+        val old = prefs.getString(textKey, "").orEmpty()
+        if (LegacyMenuFrame.userText(old) == old) return
+        val items = ComposerPreferences.attachments(prefs, thread)
+        val attachmentKey = ComposerPreferences.key(thread, "attachments")
+        val spoken = LegacyMenuFrame.restore(old, items)
+        // Preserve the revision: an in-flight receipt still owns this exact draft.
+        persist(prefs, prefs.edit().putString(textKey, spoken).putString(attachmentKey, items.toString()), textKey, attachmentKey)
     }
 
     private fun recoverLegacyDelivery(prefs: SharedPreferences, thread: String) {
@@ -370,12 +480,14 @@ internal object ComposerState {
         val already = (0 until receipts.length()).any { receipts.optString(it) == id }
         val editor = prefs.edit()
         val attachments = ComposerPreferences.key(thread, "attachments")
+        val plugins = ComposerPreferences.key(thread, "plugins")
+        val quote = ComposerPreferences.key(thread, "quote")
         if (!already && prefs.getString(ComposerPreferences.key(thread, "homeApplied"), null) != id) {
             val current = ComposerPreferences.draft(prefs, thread)
-            if (current.text != text || current.attachments != "[]") {
+            if (current.text != text || !current.bare) {
                 if (!current.isEmpty) ComposerPreferences.stashDraft(prefs, editor, current)
                 ComposerPreferences.putDraftText(editor, thread, text)
-                editor.remove(attachments)
+                editor.remove(attachments).remove(plugins).remove(quote)
             }
         }
         if (!already) {
@@ -386,15 +498,19 @@ internal object ComposerState {
         editor.remove("home-pending-id").remove("home-pending-text").remove("home-pending-thread")
         editor.putString(receiptsKey, receipts.toString())
         persist(prefs, editor, "home-pending-id", "home-pending-text", "home-pending-thread", receiptsKey,
-            ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread), attachments, recoveryKey(thread))
+            ComposerPreferences.draftTextKey(thread), ComposerPreferences.draftRevisionKey(thread), attachments, plugins, quote, recoveryKey(thread))
     }
 
-    private fun snapshot(prefs: SharedPreferences, thread: String): JSONObject = JSONObject()
-        .put("threadId", thread).put("revision", ComposerPreferences.draftRevision(prefs, thread))
-        .put("text", ComposerPreferences.draftText(prefs, thread))
-        .put("attachments", attachmentMetadata(ComposerPreferences.attachments(prefs, thread)))
-        .put("recovery", recoveryMetadata(prefs, thread))
-        .put("pendingReceipts", pendingMetadata(prefs, thread))
+    private fun snapshot(prefs: SharedPreferences, thread: String): JSONObject {
+        migrateMenuDraft(prefs, thread)
+        return JSONObject().put("threadId", thread).put("revision", ComposerPreferences.draftRevision(prefs, thread))
+            .put("text", ComposerPreferences.draftText(prefs, thread))
+            .put("attachments", attachmentMetadata(ComposerPreferences.attachments(prefs, thread)))
+            .put("plugins", pluginMetadata(ComposerPreferences.plugins(prefs, thread)))
+            .put("quote", ComposerPreferences.quote(prefs, thread) ?: JSONObject.NULL)
+            .put("recovery", recoveryMetadata(prefs, thread))
+            .put("pendingReceipts", pendingMetadata(prefs, thread))
+    }
 
     private fun attachmentMetadata(items: JSONArray): JSONArray {
         val result = JSONArray()
@@ -405,6 +521,16 @@ internal object ComposerState {
             result.put(JSONObject().put("id", file.name).put("name", item.optString("name"))
                 .put("mime", item.optString("mime", "application/octet-stream"))
                 .put("size", if (item.has("size")) item.getLong("size") else file.length()))
+        }
+        return result
+    }
+
+    private fun pluginMetadata(items: JSONArray): JSONArray {
+        val result = JSONArray()
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            val id = item.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            result.put(JSONObject().put("id", id).put("name", item.optString("name", id)))
         }
         return result
     }

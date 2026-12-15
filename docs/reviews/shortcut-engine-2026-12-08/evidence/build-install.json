@@ -1,0 +1,10 @@
+{
+  "commit": "4e43e4120a33df53edb2bf2f3606ba7dc1f4d52d",
+  "serial": "emulator-5596",
+  "artifacts": {
+    "system/assistant/out/AgentOSAssistant.apk": "2135bba8ea36df9a9f2f044dd5d653478df6704282214a6af56aed9b0d50e247",
+    "system/action-recorder/out/TakuActionRecorder.apk": "21757a9238c252a5209530f3366d80ddd8be66098cc927e8393302dfabfa1071",
+    "system/assistant/out/task-broker.jar": "080d76e6310fdc44a64ef81a22345222b8380f66db745bf4263ec93a0b907014"
+  },
+  "deviceBrokerHash": "080d76e6310fdc44a64ef81a22345222b8380f66db745bf4263ec93a0b907014  /system_ext/framework/agentos-task-broker.jar"
+}
