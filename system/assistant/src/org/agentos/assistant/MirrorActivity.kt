@@ -45,24 +45,48 @@ class MirrorActivity : Activity() {
 
     private companion object {
         const val OWNER_FRESHNESS_MS = 3000L
+        const val STAGE_BG = 0xFF131316.toInt()
+        const val STAGE_SURFACE = 0xFF1A1A1F.toInt()
+        const val STAGE_RIM_IDLE = 0x26FFFFFF
+        const val CARD_SURFACE = 0xFF1F1F25.toInt()
+        const val CARD_BORDER = 0x22FFFFFF
+        const val PILL_BG = 0x1AFFFFFF
+        const val PILL_BORDER = 0x24FFFFFF
+        const val STOP_BG = 0x28CC2A4A
+        const val STOP_BORDER = 0x45CC2A4A
+        const val STOP_FG = 0xFFFF7A91.toInt()
     }
 
     private lateinit var workspace: WorkspaceUi
     private val main = Handler(Looper.getMainLooper())
     private val commands = Executors.newSingleThreadExecutor()
     private lateinit var preview: ImageView
+    private lateinit var stageFrame: FrameLayout
+    private lateinit var stageOverlay: LinearLayout
+    private lateinit var stageOverlayIcon: ImageView
+    private lateinit var stageOverlayTitle: TextView
+    private lateinit var stageOverlaySubtitle: TextView
+    private lateinit var controlBadge: LinearLayout
+    private lateinit var touchRing: View
+    private lateinit var appIconWrap: FrameLayout
+    private lateinit var statePill: LinearLayout
+    private lateinit var resolutionBadge: TextView
+    private lateinit var backHeaderBtn: ImageButton
     private lateinit var state: TextView
     private lateinit var details: TextView
+    private lateinit var noteCard: LinearLayout
+    private lateinit var noteDot: View
     private lateinit var note: TextView
-    private var control: Button? = null
-    private var stop: Button? = null
+    private var control: ActionPill? = null
+    private var stop: ActionPill? = null
     private lateinit var appIcon: ImageView
     private lateinit var edit: ImageButton
     private lateinit var minimize: ImageButton
-    private lateinit var exitPreview: Button
-    private lateinit var backInApp: ImageButton
+    private lateinit var exitPreview: ActionPill
+    private lateinit var backInApp: LinearLayout
     private lateinit var activityToggle: ImageButton
     private lateinit var statusDot: View
+    private var hasFrame = false
     private var requirement: WorkspaceRequirementView? = null
     private var resumeRequest: WorkspaceExecutionRequest? = null
     private var activityRepository: AgentRepository? = null
@@ -205,11 +229,13 @@ class MirrorActivity : Activity() {
 
     private fun buildLayout() {
         window.setDecorFitsSystemWindows(false)
-        window.statusBarColor = color(R.color.workspace_viewer_background)
-        window.navigationBarColor = color(R.color.workspace_viewer_background)
+        window.statusBarColor = STAGE_BG
+        window.navigationBarColor = STAGE_BG
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = 0
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         val root = column()
-        root.setBackgroundColor(color(R.color.workspace_viewer_background))
+        root.setBackgroundColor(STAGE_BG)
         root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
             requirement?.setAvailableHeight(bottom - top - root.paddingTop - root.paddingBottom)
         }
@@ -231,41 +257,90 @@ class MirrorActivity : Activity() {
         }
         setContentView(root)
         root.requestApplyInsets()
+
+        val headingFont = resources.getFont(R.font.space_grotesk_regular)
+        val mediumFont = resources.getFont(R.font.hanken_grotesk_medium)
+        val bodyFont = resources.getFont(R.font.hanken_grotesk_regular)
+
+        // --- Studio Header Bar ---
         val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(8), dp(8))
+            setPaddingRelative(dp(12), dp(8), dp(12), dp(10))
         }
+        backHeaderBtn = headerPillIcon(R.drawable.ic_taku_arrow_left, R.string.workspace_back, ::returnToConversation)
+        header.addView(backHeaderBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
+
         appIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_tako_mark)
+            scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        header.addView(appIcon, LinearLayout.LayoutParams(dp(32), dp(32)))
+        appIconWrap = FrameLayout(this).apply {
+            background = pillDrawable(0xFF26262C.toInt(), 11, 0x26FFFFFF)
+            foreground = pillDrawable(Color.TRANSPARENT, 11, 0x26FFFFFF)
+            clipToOutline = true
+            addView(appIcon, FrameLayout.LayoutParams(-1, -1))
+        }
+        header.addView(appIconWrap, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
+
         val labels = column()
-        details = text(getString(R.string.workspace_interaction_title), ChatDesign.Role.CONTEXT).apply {
-            maxLines = 2
+        details = TextView(this).apply {
+            text = getString(R.string.workspace_interaction_title)
+            textSize = 16.5f
+            typeface = headingFont
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        state = text(getString(R.string.workspace_connecting), ChatDesign.Role.META_MEDIUM).apply {
-            maxLines = 2
+        state = TextView(this).apply {
+            text = getString(R.string.workspace_connecting)
+            textSize = 12f
+            typeface = mediumFont
             setTextColor(color(R.color.workspace_viewer_secondary))
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        val stateRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         statusDot = dot(R.color.workspace_viewer_secondary)
-        stateRow.addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) })
-        stateRow.addView(state, LinearLayout.LayoutParams(-1, -2))
-        labels.addView(details)
-        labels.addView(stateRow)
-        header.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        edit = icon(R.drawable.ic_taku_edit, R.string.workspace_interaction_edit) {
+        statePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) })
+            addView(state, LinearLayout.LayoutParams(-2, -2))
+        }
+        resolutionBadge = TextView(this).apply {
+            text = ""
+            textSize = 10.5f
+            typeface = mediumFont
+            setTextColor(0x99FFFFFF.toInt())
+            background = pillDrawable(0x16FFFFFF, 8)
+            setPaddingRelative(dp(6), dp(2), dp(6), dp(2))
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val titleLine = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(resolutionBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }
+        labels.addView(titleLine, LinearLayout.LayoutParams(-1, -2))
+        labels.addView(statePill, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+        header.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+
+        edit = headerPillIcon(R.drawable.ic_taku_edit, R.string.workspace_interaction_edit) {
             setEditingRequirement(!editingRequirement)
         }
-        header.addView(edit)
-        minimize = icon(R.drawable.ic_taku_fullscreen_exit, exitLabel()) {
+        header.addView(edit, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
+
+        minimize = headerPillIcon(R.drawable.ic_taku_fullscreen_exit, exitLabel()) {
             if (returnsHome()) {
                 returnToConversation()
-                return@icon
+                return@headerPillIcon
             }
-            if (connection != Connection.CONNECTED) return@icon
+            if (connection != Connection.CONNECTED) return@headerPillIcon
             minimizePending = WorkspaceFloatService.show(this, currentScreen) {
                 if (minimizePending && connection == Connection.CONNECTED && !isFinishing && !isDestroyed) {
                     minimizePending = false
@@ -274,16 +349,13 @@ class MirrorActivity : Activity() {
             }
             if (!minimizePending) showNote(getString(R.string.workspace_interaction_float_unavailable))
         }
-        header.addView(minimize)
+        header.addView(minimize, LinearLayout.LayoutParams(dp(40), dp(40)))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
-        exitPreview = button(getString(R.string.workspace_interaction_close), R.drawable.ic_taku_arrow_left, ::returnToConversation)
-        root.addView(exitPreview, LinearLayout.LayoutParams(-1, -2).apply {
-            marginStart = dp(16)
-            marginEnd = dp(16)
-            bottomMargin = dp(8)
-        })
-        val frame = FrameLayout(this).apply {
-            background = surface(R.color.workspace_viewer_control, 16)
+
+        // --- Hardware-Crafted Live Screen Stage ---
+        stageFrame = FrameLayout(this).apply {
+            background = pillDrawable(STAGE_SURFACE, 22)
+            foreground = pillDrawable(Color.TRANSPARENT, 22, STAGE_RIM_IDLE, strokeDp = 1)
             clipToOutline = true
         }
         preview = ImageView(this).apply {
@@ -291,21 +363,121 @@ class MirrorActivity : Activity() {
             contentDescription = getString(R.string.workspace_preview_description)
             setOnTouchListener { _, event -> gesture(event) }
         }
-        frame.addView(preview, FrameLayout.LayoutParams(-1, -1))
-        backInApp = icon(R.drawable.ic_taku_arrow_left, R.string.workspace_screen_back) {
-            try { input(JSONObject().put("type", "key").put("keyCode", 4)) }
-            catch (_: Exception) { showNote(getString(R.string.workspace_input_failed)) }
-        }.apply {
-            background = surface(R.color.workspace_viewer_background, 6)
+        stageFrame.addView(preview, FrameLayout.LayoutParams(-1, -1))
+
+        // Touch ripple indicator for interactive mode
+        touchRing = View(this).apply {
+            background = pillDrawable(0x44FF5A1F, 999, color(R.color.taku_brand), strokeDp = 2)
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        stageFrame.addView(touchRing, FrameLayout.LayoutParams(dp(34), dp(34)))
+
+        // Empty / Connecting / Disconnected Stage Placeholder
+        stageOverlayIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_taku_window)
+            setColorFilter(0xCCFFFFFF.toInt())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val overlayBadge = FrameLayout(this).apply {
+            background = pillDrawable(0x1AFFFFFF, 16, 0x22FFFFFF)
+            addView(stageOverlayIcon, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        }
+        stageOverlayTitle = TextView(this).apply {
+            text = getString(R.string.workspace_connecting)
+            textSize = 16f
+            typeface = headingFont
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        stageOverlaySubtitle = TextView(this).apply {
+            text = getString(R.string.workspace_view_only)
+            textSize = 13f
+            typeface = bodyFont
+            setTextColor(0x99FFFFFF.toInt())
+            gravity = Gravity.CENTER
+        }
+        exitPreview = button(getString(R.string.workspace_interaction_close), R.drawable.ic_taku_arrow_left, ::returnToConversation).apply {
+            view.visibility = View.GONE
+        }
+        stageOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            addView(overlayBadge, LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(stageOverlayTitle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) })
+            addView(stageOverlaySubtitle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+            addView(exitPreview.view, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
+        }
+        stageFrame.addView(stageOverlay, FrameLayout.LayoutParams(-1, -1))
+
+        // Floating "You have control" Pill at top of stage
+        controlBadge = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillDrawable(0xE6FF5A1F.toInt(), 16)
+            setPaddingRelative(dp(10), dp(5), dp(12), dp(5))
+            visibility = View.GONE
+            addView(View(this@MirrorActivity).apply {
+                background = pillDrawable(Color.WHITE, 4)
+            }, LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) })
+            addView(TextView(this@MirrorActivity).apply {
+                text = getString(R.string.workspace_status_user)
+                textSize = 11.5f
+                typeface = mediumFont
+                setTextColor(Color.WHITE)
+                includeFontPadding = false
+            })
+        }
+        stageFrame.addView(controlBadge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(12)
+        })
+
+        // Floating Dark-Glass "Back in app" Pill at bottom-left of stage when controlling
+        backInApp = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rippleDrawable(0xD91B1B1B.toInt(), 20, 0x33FFFFFF)
+            setPaddingRelative(dp(12), dp(8), dp(14), dp(8))
+            contentDescription = getString(R.string.workspace_screen_back)
+            tooltipText = contentDescription
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                try { input(JSONObject().put("type", "key").put("keyCode", 4)) }
+                catch (_: Exception) { showNote(getString(R.string.workspace_input_failed)) }
+            }
+            val iv = ImageView(this@MirrorActivity).apply {
+                setImageResource(R.drawable.ic_taku_arrow_left)
+                setColorFilter(Color.WHITE)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(iv, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
+            addView(TextView(this@MirrorActivity).apply {
+                text = getString(R.string.workspace_screen_back)
+                textSize = 12.5f
+                typeface = mediumFont
+                setTextColor(Color.WHITE)
+                includeFontPadding = false
+            })
+        }
+        stageFrame.addView(backInApp, FrameLayout.LayoutParams(-2, dp(38), Gravity.BOTTOM or Gravity.START).apply {
+            setMargins(dp(12), dp(12), dp(12), dp(12))
+        })
+
+        // --- Bottom Control & Telemetry Dock ---
+        val footer = column().apply { setPadding(dp(16), dp(10), dp(16), dp(14)) }
+        root.addView(WorkspaceFocusScrollView(this, stageFrame, footer), LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // Expandable Agent Activity Telemetry Card
+        stepsFrame = FrameLayout(this).apply {
+            background = pillDrawable(CARD_SURFACE, 16, CARD_BORDER)
+            setPaddingRelative(dp(14), dp(8), dp(6), dp(8))
+            minimumHeight = dp(48)
             visibility = View.GONE
         }
-        frame.addView(backInApp, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM or Gravity.START).apply {
-            setMargins(dp(8), dp(8), dp(8), dp(8))
-        })
-        val footer = column().apply { setPadding(dp(16), dp(8), dp(16), dp(12)) }
-        root.addView(WorkspaceFocusScrollView(this, frame, footer), LinearLayout.LayoutParams(-1, 0, 1f))
-        stepsFrame = FrameLayout(this).apply { minimumHeight = dp(48); visibility = View.GONE }
-        stepRows = column().apply { setPadding(0, 0, dp(48), 0) }
+        stepRows = column().apply { setPaddingRelative(0, 0, dp(42), 0) }
         stepsFrame.addView(stepRows, FrameLayout.LayoutParams(-1, -2))
         activityToggle = icon(R.drawable.ic_taku_chevron_down, R.string.chat_expand_activity) {
             activityOpen = !activityOpen
@@ -314,17 +486,41 @@ class MirrorActivity : Activity() {
             activityToggle.rotation = if (activityOpen) 0f else -90f
             activityToggle.contentDescription = getString(if (activityOpen) R.string.chat_collapse_activity else R.string.chat_expand_activity)
         }.apply { rotation = -90f }
-        stepsFrame.addView(activityToggle, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        stepsFrame.addView(activityToggle, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL))
         footer.addView(stepsFrame, LinearLayout.LayoutParams(-1, -2))
-        activityRows = column()
+
+        activityRows = column().apply {
+            background = pillDrawable(CARD_SURFACE, 14, CARD_BORDER)
+            setPaddingRelative(dp(14), dp(6), dp(14), dp(10))
+        }
         activityContent = activityRows
         activityContent.visibility = View.GONE
-        footer.addView(activityContent, LinearLayout.LayoutParams(-1, -2))
-        note = text("", ChatDesign.Role.META).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            visibility = View.GONE
+        footer.addView(activityContent, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        // Status Note Pill
+        noteDot = View(this).apply {
+            background = pillDrawable(color(R.color.taku_brand), 4)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        footer.addView(note)
+        note = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            typeface = mediumFont
+            setTextColor(0xEBFFFFFF.toInt())
+            includeFontPadding = false
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        noteCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillDrawable(CARD_SURFACE, 14, CARD_BORDER)
+            setPaddingRelative(dp(12), dp(9), dp(12), dp(9))
+            visibility = View.GONE
+            addView(noteDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) })
+            addView(note, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        footer.addView(noteCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
         val origin = lease
         if (origin == null) {
             renderConnection()
@@ -351,7 +547,8 @@ class MirrorActivity : Activity() {
         requirement = requirementView
         requirementView.visibility = View.GONE
         requirementView.setOnAttentionRequired { setEditingRequirement(true, false) }
-        footer.addView(requirementView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(8) })
+        footer.addView(requirementView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
         val stack = resources.configuration.fontScale > 1.3f
         val actions = LinearLayout(this).apply {
             isBaselineAligned = false
@@ -368,11 +565,11 @@ class MirrorActivity : Activity() {
         stop = button(getString(R.string.workspace_interaction_stop), R.drawable.ic_taku_stop) {
             change(if (currentScreen?.optString("controlOwner") == "user") "release" else "pause")
         }
-        actions.addView(control, LinearLayout.LayoutParams(if (stack) -1 else 0, if (stack) -2 else -1, if (stack) 0f else 1f))
-        actions.addView(stop, LinearLayout.LayoutParams(if (stack) -1 else 0, if (stack) -2 else -1, if (stack) 0f else 1f).apply {
-            if (stack) topMargin = dp(8) else marginStart = dp(8)
+        actions.addView(control!!.view, LinearLayout.LayoutParams(if (stack) -1 else 0, dp(48), if (stack) 0f else 1.35f))
+        actions.addView(stop!!.view, LinearLayout.LayoutParams(if (stack) -1 else 0, dp(48), if (stack) 0f else 1f).apply {
+            if (stack) topMargin = dp(8) else marginStart = dp(10)
         })
-        footer.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        footer.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         renderConnection()
     }
 
@@ -382,6 +579,7 @@ class MirrorActivity : Activity() {
         editingRequirement = value
         view.visibility = if (value) View.VISIBLE else View.GONE
         edit.setImageResource(if (value) R.drawable.ic_taku_check else R.drawable.ic_taku_edit)
+        edit.background = if (value) rippleDrawable(color(R.color.taku_brand), 20) else rippleDrawable(PILL_BG, 20, PILL_BORDER)
         edit.contentDescription = getString(if (value) R.string.workspace_interaction_done_editing else R.string.workspace_interaction_edit)
         if (value) {
             if (focusInput) { view.start(); view.focusInput() }
@@ -400,13 +598,36 @@ class MirrorActivity : Activity() {
         includeFontPadding = false
         ChatDesign.text(this, role)
     }
+    private fun pillDrawable(fill: Int, radius: Int, stroke: Int? = null, strokeDp: Int = 1) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(radius).toFloat()
+        if (stroke != null) setStroke(dp(strokeDp), stroke)
+    }
+    private fun rippleDrawable(fill: Int, radius: Int, stroke: Int? = null, strokeDp: Int = 1): android.graphics.drawable.RippleDrawable {
+        val highlight = if (fill == Color.WHITE) 0x261B1B1B else 0x33FFFFFF
+        return android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(highlight),
+            pillDrawable(fill, radius, stroke, strokeDp),
+            pillDrawable(Color.WHITE, radius),
+        )
+    }
+    private fun headerPillIcon(resource: Int, label: Int, action: () -> Unit) = ImageButton(this).apply {
+        setImageResource(resource)
+        setColorFilter(Color.WHITE)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        contentDescription = getString(label)
+        tooltipText = contentDescription
+        background = rippleDrawable(PILL_BG, 20, PILL_BORDER)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        setOnClickListener { action() }
+    }
     private fun icon(resource: Int, label: Int, action: () -> Unit) = ImageButton(this).apply {
         setImageResource(resource)
         setColorFilter(color(R.color.workspace_viewer_foreground))
         contentDescription = getString(label)
         setBackgroundColor(Color.TRANSPARENT)
-        setPadding(dp(14), dp(14), dp(14), dp(14))
-        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
         setOnClickListener { action() }
     }
     private fun surface(resource: Int, radius: Int) = GradientDrawable().apply {
@@ -417,35 +638,50 @@ class MirrorActivity : Activity() {
         background = surface(resource, 999)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private fun buttonIcon(view: Button, icon: Int) {
-        if (view.tag == icon) return
-        view.tag = icon
-        val drawable = ChatDesign.icon(this, icon, color(R.color.workspace_viewer_foreground))
-        drawable?.setBounds(0, 0, dp(20), dp(20))
-        view.setCompoundDrawablesRelative(drawable, null, null, null)
-        view.compoundDrawablePadding = dp(4)
+    private inner class ActionPill(initialLabel: String, initialIcon: Int, action: () -> Unit) {
+        val iconView = ImageView(this@MirrorActivity).apply {
+            setImageResource(initialIcon)
+            setColorFilter(Color.WHITE)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val labelView = TextView(this@MirrorActivity).apply {
+            text = initialLabel
+            textSize = 14.5f
+            typeface = resources.getFont(R.font.hanken_grotesk_medium)
+            setTextColor(Color.WHITE)
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val view = LinearLayout(this@MirrorActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = rippleDrawable(PILL_BG, 16, PILL_BORDER)
+            minimumHeight = dp(48)
+            setPaddingRelative(dp(16), dp(10), dp(16), dp(10))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+            addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+            addView(labelView, LinearLayout.LayoutParams(-2, -2))
+        }
+
+        fun style(bg: Int, fg: Int, iconRes: Int, labelRes: Int? = null, stroke: Int? = null) {
+            if (labelRes != null) labelView.setText(labelRes)
+            iconView.setImageResource(iconRes)
+            iconView.setColorFilter(fg)
+            labelView.setTextColor(fg)
+            view.background = rippleDrawable(bg, 16, stroke)
+        }
     }
-    private fun button(label: String, icon: Int, action: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        stateListAnimator = null
-        setTextColor(color(R.color.workspace_viewer_foreground))
-        ChatDesign.text(this, ChatDesign.Role.BODY)
-        background = surface(R.color.workspace_viewer_control, 6)
-        minHeight = dp(48)
-        minimumHeight = dp(48)
-        minWidth = 0
-        buttonIcon(this, icon)
-        setPadding(dp(16), dp(12), dp(16), dp(12))
-        setOnClickListener { action() }
-    }
+
+    private fun button(label: String, icon: Int, action: () -> Unit) = ActionPill(label, icon, action)
 
     private fun showNote(value: String) {
         if (!::note.isInitialized) return
         main.removeCallbacks(expireResumeNotice)
         note.text = value
-        ChatDesign.text(note, ChatDesign.Role.META)
-        note.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+        noteCard.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun returnNeeded(): Boolean = WorkspaceUi.returnNeeded(currentScreen)
@@ -612,6 +848,7 @@ class MirrorActivity : Activity() {
         requirement?.stop()
         if (editingRequirement) setEditingRequirement(false)
         if (::preview.isInitialized && !isFinishing && !isDestroyed) {
+            hasFrame = false
             preview.setImageDrawable(null)
             renderConnection()
         }
@@ -698,15 +935,20 @@ class MirrorActivity : Activity() {
 
     private fun watch(token: Int) {
         val socketName = lease?.let { "taku-mirror-${it.getString("screenKey")}" } ?: "taku-mirror"
+        // Whether this viewer has reached the screen's own socket. Once it has, an error is an
+        // interruption to reconnect from, not a reason to fetch every frame through the broker.
+        var direct = false
         while (watching(token)) {
             try {
                 var binding = verifyLease()
                 var checked = SystemClock.elapsedRealtime()
                 if (!watching(token)) return
+                owner(binding, token, checked)
                 Channel(socketName).use { channel ->
                     if (!watching(token)) return
                     frames = channel.socket
                     validateHost(channel, JSONObject(String(channel.call("status"), StandardCharsets.UTF_8)), binding)
+                    direct = true
                     main.post {
                         if (watching(token) && !isFinishing && !isDestroyed) updateConnection(Connection.WAITING_FOR_FRAME)
                     }
@@ -722,10 +964,8 @@ class MirrorActivity : Activity() {
                         if (jpeg.isNotEmpty()) {
                             val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                             if (bitmap != null) main.post {
-                                if (watching(token) && !isFinishing && !isDestroyed) {
-                                    preview.setImageBitmap(bitmap)
-                                    if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
-                                } else bitmap.recycle()
+                                if (watching(token) && !isFinishing && !isDestroyed) showFrame(bitmap)
+                                else bitmap.recycle()
                             }
                         }
                         Thread.sleep(200)
@@ -736,7 +976,21 @@ class MirrorActivity : Activity() {
                     if (!isDestroyed && !isFinishing) applyConnection()
                 }
                 return
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                android.util.Log.w("MirrorActivity", "watch stream interrupted: ${error.javaClass.simpleName}: ${error.message}")
+                if (lease != null && error is IOException && !direct && watching(token)) {
+                    try {
+                        watchViaBroker(token)
+                        return
+                    } catch (_: LeaseGone) {
+                        if (transitionConnection(Connection.LEASE_GONE)) main.post {
+                            if (!isDestroyed && !isFinishing) applyConnection()
+                        }
+                        return
+                    } catch (brokerError: Exception) {
+                        android.util.Log.w("MirrorActivity", "broker frame stream interrupted: ${brokerError.javaClass.simpleName}: ${brokerError.message}")
+                    }
+                }
                 main.post {
                     if (watching(token) && !isFinishing && !isDestroyed) updateConnection(Connection.INTERRUPTED)
                 }
@@ -745,6 +999,45 @@ class MirrorActivity : Activity() {
             } finally {
                 if (token == watchGeneration) frames = null
             }
+        }
+    }
+
+    private fun watchViaBroker(token: Int) {
+        val origin = lease ?: return
+        var binding = verifyLease()
+        var checked = SystemClock.elapsedRealtime()
+        if (!watching(token)) return
+        owner(binding, token, checked)
+        main.post {
+            if (watching(token) && !isFinishing && !isDestroyed && !hasFrame) {
+                updateConnection(Connection.WAITING_FOR_FRAME)
+            }
+        }
+        while (watching(token)) {
+            if (SystemClock.elapsedRealtime() - checked > 1500) {
+                binding = verifyLease()
+                checked = SystemClock.elapsedRealtime()
+                owner(binding, token, checked)
+            }
+            val request = JSONObject(origin.toString())
+            allocationId?.let { request.put("allocationId", it) }
+            val reply = WorkspaceCommands.call(this, "workspaces/frame", request, Process.myUid())
+            val x = reply.optInt("width", width)
+            val y = reply.optInt("height", height)
+            if (x in 1..4096 && y in 1..4096) {
+                width = x
+                height = y
+            }
+            val encoded = reply.optString("frameBase64", "")
+            if (encoded.isNotEmpty()) {
+                val jpeg = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                if (bitmap != null) main.post {
+                    if (watching(token) && !isFinishing && !isDestroyed) showFrame(bitmap)
+                    else bitmap.recycle()
+                }
+            }
+            Thread.sleep(200)
         }
     }
 
@@ -766,6 +1059,7 @@ class MirrorActivity : Activity() {
             userControl = false
             controlRevision = -1
             cancelGesture()
+            hasFrame = false
             preview.setImageDrawable(null)
             cancelMinimize()
             if (editingRequirement) setEditingRequirement(false)
@@ -805,8 +1099,7 @@ class MirrorActivity : Activity() {
             currentScreen = current
             if (current != null && current.optBoolean("admitted") && WorkspaceUi.same(lease, current)) admittedThread = current.getString("threadId")
             details.text = if (current == null) getString(R.string.workspace_interaction_title)
-                else getString(R.string.workspace_interaction_app, workspace.appLabel(current))
-            ChatDesign.text(details, ChatDesign.Role.CONTEXT)
+                else workspace.appLabel(current)
             if (current != null && current.optString("packageName") != currentPackage) {
                 currentPackage = current.optString("packageName")
                 try { appIcon.setImageDrawable(packageManager.getApplicationIcon(currentPackage)) }
@@ -839,7 +1132,6 @@ class MirrorActivity : Activity() {
         }
         if (state.text != label) {
             state.text = label
-            ChatDesign.text(state, ChatDesign.Role.META_MEDIUM)
         }
         val dotColor = when (connection) {
             Connection.INTERRUPTED, Connection.LEASE_GONE -> R.color.taku_status_error
@@ -847,7 +1139,75 @@ class MirrorActivity : Activity() {
             else -> R.color.workspace_viewer_secondary
         }
         (statusDot.background as GradientDrawable).setColor(color(dotColor))
+        renderStageChrome()
         controls()
+    }
+
+    private fun showFrame(bitmap: android.graphics.Bitmap) {
+        val first = !hasFrame
+        hasFrame = true
+        preview.setImageBitmap(bitmap)
+        if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
+        // Most frames change only the picture. What surrounds it is redrawn for the first frame
+        // and for a new size.
+        else if (first || resolutionBadge.text.toString() != "${width}×${height}") renderStageChrome()
+    }
+
+    private fun renderStageChrome() {
+        val connected = connection == Connection.CONNECTED
+        val interactive = connected && userControl
+        stageFrame.foreground = pillDrawable(
+            Color.TRANSPARENT,
+            22,
+            if (interactive) color(R.color.taku_brand) else STAGE_RIM_IDLE,
+            strokeDp = if (interactive) 2 else 1,
+        )
+        controlBadge.visibility = if (interactive) View.VISIBLE else View.GONE
+        if (connected && width > 0 && height > 0) {
+            resolutionBadge.text = "${width}×${height}"
+            resolutionBadge.visibility = View.VISIBLE
+        } else {
+            resolutionBadge.visibility = View.GONE
+        }
+
+        val showPlaceholder = !hasFrame || !connected
+        stageOverlay.visibility = if (showPlaceholder) View.VISIBLE else View.GONE
+        if (showPlaceholder) {
+            val isErr = connection == Connection.INTERRUPTED || connection == Connection.LEASE_GONE
+            stageOverlayIcon.setImageResource(if (isErr) R.drawable.ic_taku_info else R.drawable.ic_taku_window)
+            stageOverlayIcon.setColorFilter(if (isErr) STOP_FG else 0xCCFFFFFF.toInt())
+            stageOverlayTitle.text = when (connection) {
+                Connection.CONNECTING -> getString(R.string.workspace_connecting)
+                Connection.WAITING_FOR_FRAME -> getString(R.string.workspace_waiting_frame)
+                Connection.INTERRUPTED -> getString(R.string.workspace_interaction_reconnecting)
+                Connection.LEASE_GONE -> getString(R.string.workspace_connection_lost)
+                Connection.CONNECTED -> getString(R.string.workspace_waiting_frame)
+            }
+            stageOverlaySubtitle.text = when (connection) {
+                Connection.LEASE_GONE -> getString(R.string.workspace_error_changed)
+                Connection.INTERRUPTED -> getString(R.string.workspace_unavailable_copy)
+                else -> getString(R.string.workspace_view_only)
+            }
+        }
+    }
+
+    private fun showTouchRipple(viewX: Float, viewY: Float) {
+        if (!::touchRing.isInitialized) return
+        touchRing.animate().cancel()
+        val half = dp(17).toFloat()
+        touchRing.translationX = (viewX - half).coerceIn(0f, (stageFrame.width - dp(34)).coerceAtLeast(0).toFloat())
+        touchRing.translationY = (viewY - half).coerceIn(0f, (stageFrame.height - dp(34)).coerceAtLeast(0).toFloat())
+        touchRing.scaleX = 0.55f
+        touchRing.scaleY = 0.55f
+        touchRing.alpha = 0.95f
+        touchRing.visibility = View.VISIBLE
+        touchRing.animate()
+            .scaleX(1.35f)
+            .scaleY(1.35f)
+            .alpha(0f)
+            .setDuration(260L)
+            .withEndAction { touchRing.visibility = View.GONE }
+            .start()
     }
 
     private fun screenStatusColor(screen: JSONObject): Int {
@@ -872,30 +1232,40 @@ class MirrorActivity : Activity() {
         if (review && editingRequirement) setEditingRequirement(false)
         edit.visibility = if (connected && lease != null) View.VISIBLE else View.GONE
         minimize.visibility = if (connected && lease != null) View.VISIBLE else View.GONE
-        exitPreview.visibility = if (!connected || lease == null) View.VISIBLE else View.GONE
-        exitPreview.setText(when {
-            returnsHome() -> R.string.workspace_back
-            admittedThread != null -> R.string.workspace_interaction_back_to_conversation
-            else -> R.string.workspace_interaction_close
-        })
+        exitPreview.view.visibility = if (released || lease == null) View.VISIBLE else View.GONE
+        exitPreview.style(
+            bg = Color.WHITE,
+            fg = color(R.color.taku_ink),
+            iconRes = R.drawable.ic_taku_arrow_left,
+            labelRes = when {
+                returnsHome() -> R.string.workspace_back
+                admittedThread != null -> R.string.workspace_interaction_back_to_conversation
+                else -> R.string.workspace_interaction_close
+            },
+        )
+
         backInApp.visibility = if (connected && userControl) View.VISIBLE else View.GONE
         backInApp.setActionEnabled(connected && userControl && !changing && !pending && freshOwner())
         control?.apply {
-            visibility = if (released) View.GONE else View.VISIBLE
-            setText(controlLabel())
-            ChatDesign.text(this, ChatDesign.Role.BODY)
+            view.visibility = if (released) View.GONE else View.VISIBLE
+            val returning = returnNeeded() && !canCheckResume() && !review
             val icon = when {
                 canCheckResume() -> R.drawable.ic_taku_refresh
-                returnNeeded() -> R.drawable.ic_taku_play
+                returning -> R.drawable.ic_taku_play
                 else -> R.drawable.ic_taku_hand
             }
-            buttonIcon(this, icon)
-            setActionEnabled(!changing && (canCheckResume() || connected && (review || !pending)))
+            when {
+                canCheckResume() -> style(PILL_BG, Color.WHITE, icon, controlLabel(), PILL_BORDER)
+                returning -> style(color(R.color.taku_brand), Color.WHITE, icon, controlLabel())
+                else -> style(Color.WHITE, color(R.color.taku_ink), icon, controlLabel())
+            }
+            view.setActionEnabled(!changing && (canCheckResume() || connected && (review || !pending)))
         }
         stop?.apply {
-            visibility = if (released) View.GONE else View.VISIBLE
+            view.visibility = if (released) View.GONE else View.VISIBLE
+            style(STOP_BG, STOP_FG, R.drawable.ic_taku_stop, R.string.workspace_interaction_stop, STOP_BORDER)
             // An uncertain resume receipt cannot take away the user's exact-lease interrupt.
-            setActionEnabled(!changing && freshStopLease())
+            view.setActionEnabled(!changing && freshStopLease())
         }
     }
 
@@ -1015,8 +1385,10 @@ class MirrorActivity : Activity() {
             val distance = Math.hypot((x - downX).toDouble(), (y - downY).toDouble()).toFloat()
             try {
                 val command = JSONObject()
-                if (distance < 18 && duration < 500) command.put("type", "tap").put("x", Math.round(x)).put("y", Math.round(y))
-                else command.put("type", "swipe").put("fromX", Math.round(downX)).put("fromY", Math.round(downY))
+                if (distance < 18 && duration < 500) {
+                    showTouchRipple(event.x, event.y)
+                    command.put("type", "tap").put("x", Math.round(x)).put("y", Math.round(y))
+                } else command.put("type", "swipe").put("fromX", Math.round(downX)).put("fromY", Math.round(downY))
                     .put("toX", Math.round(x)).put("toY", Math.round(y)).put("durationMs", maxOf(150L, minOf(1200L, duration)))
                 input(command, downControlRevision, downControlGeneration)
                 preview.performClick()
