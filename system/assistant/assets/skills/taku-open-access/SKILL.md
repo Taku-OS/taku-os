@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -62,7 +62,7 @@ The family read exceptions remain `taku.control`: `requests/list`, `requests/rea
 `accounts/read`, `accounts/keys`, `composer/read`, `composer/receipt`,
 `composer/options/read`, `skills/read`, `skills/community/catalog`,
 `skills/community/detail`, `skills/community/check-update` and
-`skills/credentials/status`. `readSystemAi` also remains a control read. Existing
+`skills/credentials/status`. `readSystemAi` also remains a control read.
 `requests/read` of a secret request, phone card, question or approval still returns
 `SECURE_INPUT_REQUIRED` to a third-party app, whatever it was granted.
 
@@ -108,6 +108,49 @@ taku_call "$C" setEnabled '{"enabled":false}'
 
 Both operations require the ordinary `taku.control` permission. Errors are `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `UNKNOWN_METHOD` and `SETTINGS_UNAVAILABLE`. The separate capture trigger accepts a photo descriptor only from the installed system Aperture camera while the device is unlocked. The settings operations expose no photo, OCR data, or way to trigger a scan.
 
+### Photo library
+
+The read-only photo provider exposes published, non-trashed images from Android MediaStore, including the images shown by Gallery for that Android user. It covers images in the local published library. Cloud-only, unpublished and trashed items, videos and files outside that library are unavailable through this interface.
+
+Run on the device and replace the example filters and item ID with the user's actual selection. Quote each URI, and URL-encode individual filter values before constructing it.
+
+```sh
+P=content://org.agentos.assistant.photos
+android_user=$(am get-current-user)
+content query --user "$android_user" --uri "$P/images?album=NightLamp&limit=50"
+content query --user "$android_user" --uri "$P/images?album=NightLamp&limit=50&afterId=42"
+content query --user "$android_user" --uri "$P/images/42"
+```
+
+Query `/images` for a list or `/images/<id>` for metadata on one item. The columns are `_id`, `_display_name`, `datetaken`, `relative_path`, `mime_type`, `_size`, `bucket_display_name`, `width` and `height`. Results are ordered by ascending `_id`. For a next page keep the same filters and set `afterId` to the last returned ID. An empty query is valid and may mean no matching published images. The accepted URI parameters are:
+
+| Parameter | Value |
+| --- | --- |
+| `album`, `name` | Exact album display name and exact filename. Each is 1–255 characters. |
+| `from`, `before` | Capture time in Unix milliseconds. `from` is inclusive, `before` is exclusive, and `from` must be less than `before`. |
+| `afterId` | Nonnegative lower bound for the image ID, exclusive. |
+| `limit` | 1–100 rows, default 50. |
+
+`content read --user "$android_user" --uri "$P/images/42"` writes the original image bytes to stdout. Use the same filters on the item URI to ensure it still belongs to the intended selection. For an authorized workflow that needs a local file, redirect to a private task-specific temporary path, check stderr and verify the byte count against `_size`, and remove the temporary copy when finished. An item must have a published size greater than zero and at most 64 MiB. Close the read descriptor when done so its anonymous snapshot can be freed.
+
+Root, system, ADB shell (UID 0/1000/2000) and platform-signed callers may query or read. The provider has no third-party app grant or write operation. Its errors are:
+
+| Code | Meaning and action |
+| --- | --- |
+| `PHOTO_READ_BUSY` | Two snapshots are being prepared, or this calling process already has one in progress. Wait briefly and retry once. |
+| `PHOTO_CHANGED_DURING_READ` | The returned length differed from the selected published size. Re-query, confirm the same selection and retry once. |
+| `PHOTO_READ_TIMEOUT` | The snapshot could not be prepared within 30 seconds. Report that the read timed out. |
+| `PHOTO_NO_SPACE` | The staging filesystem cannot reserve the image bytes while keeping 64 MiB free. Report insufficient storage. |
+| `PHOTO_SIZE_LIMIT` | The reported size is missing, zero or over 64 MiB. Report the unsupported size. |
+| `PHOTO_SOURCE_UNAVAILABLE`, `PHOTO_READ_UNAVAILABLE` | The source query or byte read failed. Report that the library or item could not be read. |
+| `PHOTO_STAGE_UNAVAILABLE`, `PHOTO_STAGE_CHANGED` | Secure local staging could not be prepared or verified. Report that the read is unavailable. |
+| `PHOTO_NOT_FOUND` | The selected item no longer matches or no longer opens. Re-query for the current selection. |
+| `PHOTO_INVALID_URI`, `PHOTO_INVALID_FILTER`, `PHOTO_INVALID_NUMBER`, `PHOTO_INVALID_TIME_RANGE` | Correct the URI, duplicate or unsupported filters, ID or numeric value, or capture-time range. |
+| `PHOTO_USE_URI_FILTERS` | Use URI parameters with the fixed column set and ordering. |
+| `PHOTO_READ_ONLY`, `PHOTO_TRUSTED_CALLER_REQUIRED` | The operation or caller is outside this provider's access. |
+
+A provider lookup or reading failure does not establish an empty album. If the source is unavailable or absent on an older build, offer the system photo picker if the user can select the files there.
+
 ### Taku Surf
 
 Android Settings owns the default browser. Read `cmd role get-role-holders --user 0 android.app.role.BROWSER`. Open an HTTP or HTTPS link using `am start -a android.intent.action.VIEW -d 'https://example.org/'`. On an unlocked user, shell/root and designated Taku callers can control Surf via `$S`. Other apps go through the App Permission Center: `taku.control` allows `capabilities`, `settings/read` and `webapps/list`; every other method needs `taku.root`; `agent/execute` and `agent/revoke` are for the Broker only. Otherwise the call returns `PERMISSION_DENIED`.
@@ -116,9 +159,16 @@ Android Settings owns the default browser. Read `cmd role get-role-holders --use
 taku_call "$S" capabilities '{}'
 taku_call "$S" settings/read '{}'
 taku_call "$S" settings/set '{"userAgentOverride":"Taku Surf QA"}'
-taku_call "$S" settings/set '{"userAgentOverride":null}'
+taku_call "$S" settings/set '{"userAgentOverride":null,"searchEngine":"duckduckgo","desktopMode":true,"textZoom":110}'
+taku_call "$S" bookmarks/list '{}'
+taku_call "$S" bookmarks/add '{"url":"https://example.org/","title":"Example"}'
+taku_call "$S" bookmarks/remove '{"url":"https://example.org/"}'
+taku_call "$S" history/list '{"limit":20}'
+taku_call "$S" history/clear '{}'
+taku_call "$S" data/clear '{}'
 taku_call "$S" sessions/create '{"url":"https://example.org/"}'
 taku_call "$S" sessions/show '{"sessionId":"SESSION_ID"}'
+taku_call "$S" sessions/stop '{"sessionId":"SESSION_ID"}'
 taku_call "$S" sessions/list '{}'
 taku_call "$S" sessions/closeAll '{}'
 taku_call "$S" cdp/send '{"request":{"id":1,"method":"Target.getTargets"}}'
@@ -130,7 +180,11 @@ taku_call "$L" layout/get '{}'
 taku_call "$L" layout/move '{"key":"pwa:WEBAPP_ID","page":1,"index":0}'
 ```
 
-The **Tabs** sheet shows the sessions in `sessions/list` and their count. The current tab appears first if the browser window has a selected session. Tap a row to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Tab actions > Close all tabs** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
+`settings/read` returns `userAgentOverride`, `effectiveUserAgent`, `defaultUserAgent`, `searchEngine` (`google`, `duckduckgo`, `bing`, `kagi`), `desktopMode` (boolean), and `textZoom` (`75`..`175`). `settings/set` accepts any non-empty subset of those fields. `bookmarks/add` normalizes `url` and updates an existing entry if already bookmarked (returns `BOOKMARK_LIMIT` above 200); `bookmarks/remove` accepts `bookmarkId` or `url`. `history/list` accepts optional `query` and `limit`; `history/clear` clears all recorded visits and the stored site icons. `data/clear` is the settings page's **Clear cache & cookies**: it clears cached files, stored site icons, every site cookie and site storage (`localStorage`, IndexedDB, Web SQL), and returns `{status:"cleared"}`. An open page keeps what it already loaded and can store it again, so reload or close signed-in tabs afterwards. History, bookmarks, tabs and installed websites are kept. `sessions/stop` stops a loading page and leaves the session `ready` on the page that is on screen. `sessions/stop` requires `taku.root` for third-party callers. `bookmarks/*`, `history/*` and `data/clear` are for trusted callers only (ADB shell, system, root and Taku Assistant): any other app gets `PERMISSION_DENIED`, whatever it was granted. Any other app reaches only the sessions it created: `sessions/list`, `Target.getTargets` and `sessions/closeAll` cover only those, another session ID returns `SESSION_NOT_FOUND` and another target ID `TARGET_GONE`. Surf does not keep that link across a Surf restart, after which only trusted callers reach the session.
+
+A Surf window on another display, such as a BScreen, shows only the sessions opened on that display and those of its BScreen allocation. Its start page, suggestions and **Tabs** sheet leave out the owner's bookmarks, history and other tabs, and its menu and settings page have no bookmarks, history or clearing. Showing any other tab there returns `SESSION_NOT_FOUND`. To read or change the owner's data, call `$S` as a trusted caller.
+
+The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid and their count. The current tab appears first if the browser window has a selected session. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Close all** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
 
 The error card uses `sessions/reload`. Read `status` and `error` from the session after navigation. **More options > Developer tools > Diagnostics** shows `capabilities {}`. In a standalone web app, **Open in browser** uses `sessions/showBrowserChrome`.
 
@@ -205,7 +259,7 @@ taku_call "$D" manageAssistant '{"operation":"thread/goal/get","threadId":"THREA
 | `skills/credentials/status`, `skills/credentials/remove`, `skills/credentials/set` | `repo`; set adds `token` (8–1024 printable ASCII characters, else `INVALID_CREDENTIAL`) or a read-only regular FD in `extras["credential"]`. Returns `configured`, never the token. |
 | `harness/read`, `harness/refresh` | `threadId`; refresh uses current screenshot and response style preferences. |
 | `plugin/list`, `plugin/install`, `plugin/uninstall`, `plugin/set-enabled` | List takes no fields; install takes `pluginName,marketplacePath`; uninstall takes `pluginId`; enable adds boolean `enabled`. `mcpReloaded:false` requires a separate reload. |
-| `app/list`, `mcpServerStatus/list`, `mcpServer/tool/call`, `config/mcpServer/reload` | Lists take optional `cursor` (use returned `nextCursor`). Call takes `threadId,server,tool,arguments` (JSON object) and returns the result with `isError`. Use the conversation's catalog and policy. Reload takes no fields. |
+| `app/list`, `mcpServerStatus/list`, `mcpServer/tool/call`, `config/mcpServer/reload` | Lists take optional `cursor` (use returned `nextCursor`). Call takes `threadId,server,tool,arguments` (JSON object) and returns the result with `isError`. MCP tool calls require a trusted caller. Third-party apps get `PERMISSION_DENIED` even with `taku.root`. Direct Higgsfield calls also require Full mode for that thread and otherwise return `MCP_TOOL_PERMISSION_DENIED`. Ask mode uses the conversation's native tool approval. Reload takes no fields. |
 
 Workspace text files are UTF-8 `.txt/.md/.csv/.tsv/.log`; reads are bounded to 128 KiB and reject traversal and symlinks. Invalid title or non-object tool arguments return `INVALID_ARGUMENT`; missing tool/server returns `MCP_TOOL_UNAVAILABLE`. See [Panels](#panels) for large responses via `resultUri`.
 
@@ -294,7 +348,7 @@ For arrival reminders, `placeReminderStatus` takes `{}` and reports the saved sw
 
 ### Memory
 
-Use the `$M` calls above. `status` reports the saved policy; `browse` returns up to 100 records per page; `get` returns full text and optional revisions. Reads require `queryEnabled:true`. While off, `update` returns ID and revision only. `configure` accepts `enabled,takuChats,analysisEnabled,queryEnabled,proactive,model,followSystem,sources,retentionDays,userName,autoOrganize,organizeModel,agentBoard,agentProfile,nudges,feedCards,feedDescribe`. `takuChats` (default false; also needs `enabled`) keeps Taku conversation turns: the user's messages as ordinary records (`source` `org.agentos.agent`, `speaker:"user"`) and Taku's replies with `speaker:"assistant"`, which `search` reads only when the query asks what Taku said or `takuReplies:true`; the organizer and user card never read replies. `search` takes `limit` 1–50 (default 10), optional `from`/`to` (`YYYY-MM-DD`, device time zone, inclusive; evidence only, no graph nodes) and `takuReplies` (true/false; omitted decides from the query); items carry `seenAt` (local time) and, for conversation turns, `speaker`. `sources` is a package array; preserve existing selections and respect `neverObserved`. `retentionDays` is 0–30. `status.languages` (read-only) lists the languages Memory's privacy and reminder rules read (`en`, `zh`); text in other languages is still stored and searchable but kept out of the user card, agenda lists and reminder context. `status.vectorModel` names the on-device embedding model; search works across these languages (ask in one, find records in the other). Enable recommendations only when asked: `enabled,analysisEnabled,nudges,feedCards:true`, and selected `sources`; `feedDescribe` uses model calls for generated cards. Memory manages expiry/retraction of its own cards.
+Use the `$M` calls above. `status` reports the saved policy; `browse` returns up to 100 records per page; `get` returns full text and optional revisions. Reads require `queryEnabled:true`. While off, `update` returns ID and revision only. `configure` accepts `enabled,takuChats,analysisEnabled,queryEnabled,proactive,model,followSystem,sources,retentionDays,userName,autoOrganize,organizeModel,agentBoard,agentProfile,nudges,feedCards,feedDescribe`. `takuChats` (default false; also needs `enabled`) keeps Taku conversation turns: the user's messages as ordinary records (`source` `org.agentos.agent`, `speaker:"user"`) and Taku's replies with `speaker:"assistant"`, which `search` reads only when the query asks what Taku said or `takuReplies:true`; the organizer and user card never read replies. Only the user's own words count: messages typed or spoken in Taku, and messages Taku's composer steers into a running turn. Messages sent through this provider's `composer/*` calls or other open-access calls (by agents, ADB or apps), tasks Memory itself starts, screen suggestions, the dining steps Taku composes and `turn/steer` calls from agents or ADB are not kept (only the Agent UI's own messages carry the `userWords` mark, and the Broker honours it only from the assistant process), and neither is a message too short to say anything (under about 8 Latin letters or 4 Chinese characters). Taku Memory tells the Broker when the switch changes, so turning it on takes effect from the next message. `search` takes `limit` 1–50 (default 10), optional `from`/`to` (`YYYY-MM-DD`, device time zone, inclusive; evidence only, no graph nodes) and `takuReplies` (true/false; omitted decides from the query); items carry `seenAt` (local time) and, for conversation turns, `speaker`. `sources` is a package array; preserve existing selections and respect `neverObserved`. `retentionDays` is 0–30. `status.languages` (read-only) lists the languages Memory's privacy and reminder rules read (`en`, `zh`); text in other languages is still stored and searchable but kept out of the user card, agenda lists and reminder context. `status.vectorModel` names the on-device embedding model; search works across these languages (ask in one, find records in the other). Enable recommendations only when asked: `enabled,analysisEnabled,nudges,feedCards:true`, and selected `sources`; `feedDescribe` uses model calls for generated cards. Memory manages expiry/retraction of its own cards.
 
 Page capture requires `org.agentos.memory/.ObservationService` in `settings get secure enabled_accessibility_services` and `accessibility_enabled=1`; preserve other enabled services. Notification capture needs `cmd notification allow_listener org.agentos.memory/.NotificationTap 0`; verify `settings get secure enabled_notification_listeners`. `pm grant org.agentos.memory android.permission.POST_NOTIFICATIONS` allows fallback reminders. Require `observationConnected:true` and a valid `model` in status; model unavailability queues analysis. Use Taku AI for model settings.
 
@@ -319,7 +373,7 @@ The provider accepts HTTPS MP4, a stable ID (1–200 characters), and an optiona
 
 ### Proactive events
 
-The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. Use `$D` with `events/<action>`; every call is for trusted callers only (root, system, shell, platform-signed). A third-party app gets `PERMISSION_DENIED` even with a `taku.root` grant, because the bus acts as the user: confirming a proposal starts its turn, a binding lets an event start one, and `publish` speaks as the system producer. Unknown fields return `UNSUPPORTED_PARAMETER`.
+The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. On the unlocked owner profile, root, system, ADB shell (UID 0/1000/2000) and trusted platform-signed components can call `$D` with `events/<action>`. An untrusted caller receives `PERMISSION_DENIED`. A trusted caller on a different Android user or a locked device receives `USER_UNAVAILABLE` or `USER_LOCKED`, respectively. Unknown fields return `UNSUPPORTED_PARAMETER`.
 
 ```sh
 taku_call "$D" events/status '{}'
@@ -434,7 +488,24 @@ An `acp` provider object in `taku_system_ai_config` is projected to Magpie only 
 
 Pending requests use `/assistant-management?section=requests`. List returns `{threadId,key,method,secure,inline}`; `threadId:""` lists runtime-wide requests. Pass the exact listed thread and key. Inline questions are handled in chat. Read adds `kind,url,details,fields`. Kinds: attestation, accountAuthorization, mcp, questions, toolResult, permissionApproval, commandApproval, fileChangeApproval, action. Each field is `{id,label,secret,required,type,multiline,options}`; type is string, boolean, integer or number. `url` is an HTTPS MCP link or empty.
 
-`requests/submit.values` maps IDs to strings (including booleans and numbers in text form); approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Answering is for trusted callers only: a third-party app gets `PERMISSION_DENIED` for `requests/respond`, `requests/submit` and `requests/cancel` even with a `taku.root` grant, since an answer confirms, approves or chooses for the user. With `taku.control` it can still list requests and read a tool-result request, but not a secret request, a phone card (`phone/askUser`, `phone/confirmAction`, `phone/action/requestApproval`), a question or an approval (`SECURE_INPUT_REQUIRED`). Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
+On the open-access provider, root, system, ADB shell (UID 0/1000/2000) and trusted platform-signed components may read and resolve phone cards. The signed Taku Agent UI uses its protected gateway. This applies to `phone/askUser`, `phone/confirmAction` and `phone/action/requestApproval`. Third-party apps with the required scope may list request identities, but receive `SECURE_INPUT_REQUIRED` when reading these cards or any question or approval. All third-party answers, submissions and cancellations return `PERMISSION_DENIED`. Trusted callers use `requests/respond` for an explicit choice or `requests/cancel` to decline. For trusted callers, `requests/submit` returns `INVALID_ARGUMENT` for these three methods.
+
+For an inline `phone/askUser` question, `requests/read` shows the same question and choices as the conversation using the question’s nonempty thread ID and pending key. The form has `kind:"questions"`, `details:[question]` and a single required integer field with `id:"optionIndex"`, `label` equal to the question and `options` containing the one to three labels in display order. A malformed or protected card returns `REQUEST_UNAVAILABLE`.
+
+Read the question and all options before answering. Use only the explicitly selected **zero-based integer** index. This example selects the second option when it is present and chosen. No option is selected by default. A choice answers the question only. A separate action approval still requires its own review.
+
+```sh
+taku_call "$D" requests/read '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
+taku_call "$D" requests/respond '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","response":{"optionIndex":1}}'
+```
+
+For `phone/askUser`, string indices, out-of-range choices, extra response fields and generic approval decisions return `INVALID_ARGUMENT`. An expired or mismatched key returns `REQUEST_EXPIRED`. Never replay an uncertain answer.
+
+For `phone/confirmAction`, `requests/read.details` contains the title, summary, each field in display order (`label\nvalue`), then the confirmation button label. The input `fields` array stays empty. Invalid cards return `REQUEST_UNAVAILABLE` to trusted readers. Present all details and use `requests/respond` with `response:{"decision":"confirm"}` only after the user approves that exact action. The other decisions are `modify` and `cancel`.
+
+For `phone/action/requestApproval`, check the requested operation and all outbound arguments in `requests/read.details` before answering. Use `requests/respond` with `response:{"decision":"accept"}` only after the user approves that operation, or use `decline` or `cancel`.
+
+`requests/submit.values` maps IDs to strings (including booleans and numbers in text form). Generic approvals without fields use `{}`. Secret fields can instead be `{fieldId:value}` JSON in a file descriptor under `extras["credential"]`. Duplicate sources return `KEY_SOURCE_AMBIGUOUS`; missing/unknown/wrongly typed values return `INVALID_ARGUMENT`. Cancel declines. `requests/respond` takes `{threadId,key,response}` for native payloads: normal question answer, `{text}` for tool result, or `{decision:"accept"}` for native approvals. Third-party apps receive `SECURE_INPUT_REQUIRED` on secret reads and `PERMISSION_DENIED` on writes. Attestation needs an upstream token; Taku cannot issue one. Wrong thread, stale key or replay returns `REQUEST_EXPIRED`; unconfirmed delivery returns `REQUEST_RESPONSE_FAILED`.
 
 `readTaskDetail` takes a decimal string `taskId`, returns `{taskId,state,prompt,message}` or `TASK_NOT_FOUND/TASK_UNAVAILABLE`. `thread/usage` returns `{threadId,usage}`; null means upstream has not published it. `thread/step` returns `{threadId,working,activeTurnId,step}`: what the running turn is doing now, as the chat's pinned Task capsules show it. `step` is null with no turn running; otherwise `type` (the item at work: a tool type such as `webSearch`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, or `reasoning`, or `agentMessage` while the reply is written), the tool call's own `tool`, `server` and `namespace` when it has them, and `title`, the heading of the turn's latest reasoning summary (≤60 characters), kept while later tools run. Copied from the runtime's items; nothing is inferred.
 
@@ -882,6 +953,7 @@ Errors: `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `USER_LOCKED`, `USER_UNAVAILABL
 
 ```sh
 taku_call "$D" workspaces/preview '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
+taku_call "$D" workspaces/frame '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
 taku_call "$D" workspaces/open '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION"}'
 taku_call "$D" workspaces/pause '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID","controlRevision":7}'
 taku_call "$D" workspaces/takeControl '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
@@ -895,6 +967,8 @@ Use the exact lease tuple for every call and the current integer `controlRevisio
 
 Home's app icon confirmation uses `workspaces/takeControl`. To open the live viewer after taking control, call `workspaces/preview` with the same tuple and `allocationId`. The preview reflects the confirmed owner. Cancel leaves the existing owner in place. Preview, pause, and takeControl accept an optional `allocationId` for the same exact-selection check as release. Pause also accepts an optional `controlRevision`.
 After a release, the viewer disables live operations and offers a visible exit. The activity history remains available. Refresh `workspaces/list` before opening a new preview.
+
+`workspaces/frame` returns the picture the live viewer shows. Pass the same lease tuple and `allocationId` as `workspaces/preview`. The result has `width`, `height`, `displayId`, `frameSequence` and `frameBase64` (a JPEG, empty when no frame is ready yet). A large result arrives as `resultUri`. Only a trusted caller (ADB shell, system, root) can use it. Any other app gets `PERMISSION_DENIED`, whatever it was granted.
 
 The BScreen instruction editor follows Taku Agent's chat appearance. `settings --user 0 get secure taku_chat_appearance` reports `light`, `dark`, or an unset value that defaults to dark. The editor sends the same `workspaces/addRequirement` operation described above.
 

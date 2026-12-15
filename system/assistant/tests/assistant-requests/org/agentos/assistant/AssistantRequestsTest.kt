@@ -101,13 +101,16 @@ object AssistantRequestsTest {
         pending()
         check(call("requests/read", "phone/action/requestApproval", trusted = true).getString("kind") == "action",
             "A trusted caller reads the phone approval")
-        call("requests/submit", "phone/action/requestApproval", JSONObject().put("values", JSONObject()), trusted = true)
+        refused("INVALID_ARGUMENT", "Implicit phone approval") {
+            call("requests/submit", "phone/action/requestApproval", JSONObject().put("values", JSONObject()), trusted = true)
+        }
+        call("requests/respond", "phone/action/requestApproval", JSONObject().put("response", JSONObject().put("decision", "accept")), trusted = true)
         call("requests/respond", "phone/confirmAction", JSONObject().put("response", JSONObject().put("decision", "confirm")), trusted = true)
         call("requests/cancel", "phone/askUser", trusted = true)
         val sent = NativeClient.sent
         check(sent.size == 3, "Each trusted answer reaches the broker once")
         check(sent[0].getString("op") == "respond" && sent[0].getString("key") == keys["phone/action/requestApproval"]
-            && sent[0].getJSONObject("response").getString("decision") == "accept", "A trusted submit approves the phone step")
+            && sent[0].getJSONObject("response").getString("decision") == "accept", "An explicit trusted response approves the phone step")
         check(sent[1].getString("op") == "respond" && sent[1].getJSONObject("response").getString("decision") == "confirm",
             "A trusted respond confirms the card")
         check(sent[2].getString("op") == "reject" && sent[2].getString("key") == keys["phone/askUser"],

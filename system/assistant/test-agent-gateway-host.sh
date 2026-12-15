@@ -9,6 +9,10 @@ if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; 
 rm -rf "$task_out/classes"
 mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
+ system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
+ system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
+ system/assistant/src/org/agentos/assistant/AssistantAccounts.kt \
+ system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/src/org/agentos/assistant/AgentGatewayProtocol.kt \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
  system/assistant/src/org/agentos/assistant/ComposerDelivery.kt \
@@ -65,6 +69,8 @@ mkdir -p "$connection_classes"
  system/assistant/tests/composer-connection-host/android/os/*.java \
  system/assistant/tests/composer-connection-host/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerConnectionTest
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AssistantRequestsTest
+"$JDK/bin/java" -cp "$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RedditApprovalRequestsTest
 
 # Menu delivery needs a files directory in addition to the shared broker transport.
 delivery_classes="$task_out/delivery-classes"

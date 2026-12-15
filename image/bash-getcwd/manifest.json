@@ -1,0 +1,12 @@
+{
+  "schema": "taku.bash-getcwd-patch/1",
+  "upstreamCommit": "1094f161361ad75af92c968da680f2f5b3cf752b",
+  "patchSha256": "7c4d0a720a634edc1a95411a1b6115855bedd0c81fda227db244c41c112cfda7",
+  "files": [
+    {
+      "path": "builtins/common.c",
+      "beforeSha256": "584953219a891556bde88aa6bce8f5520657527c914129dfab36d76de77e3197",
+      "afterSha256": "66348005e68c6f297df9ac0a3ccbd16f18fdf82920a8d561145a529e6fad1346"
+    }
+  ]
+}

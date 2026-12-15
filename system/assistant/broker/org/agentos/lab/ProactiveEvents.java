@@ -233,8 +233,8 @@ final class ProactiveEvents {
             Map.entry("purge", Set.of("threadId")));
 
     /**
-     * The user's surface (GUI, CLI through `content call`, root shell). Only privileged callers reach it:
-     * NativeBridge checks the socket UID and the open-access provider admits trusted callers only.
+     * The user's surface (GUI, CLI through `content call`, root socket). NativeBridge checks the
+     * socket UID and the open-access provider checks caller trust and Android user before forwarding.
      */
     synchronized JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action");
