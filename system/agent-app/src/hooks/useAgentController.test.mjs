@@ -234,6 +234,35 @@ test('a send in flight names its conversation for the island handoff, and an idl
   assert.equal(runtime.handoffs.at(-1), null);
 });
 
+for (const rows of [[], [{id: 'task-1', name: 'takuos1.2.0 迁移验证'}]]) {
+  test(`the first listing stays unknown until it returns ${rows.length ? 'a task' : 'an empty list'}`, async t => {
+    reset(t);
+    runtime.storage.set(primaryKey, 'thread-a');
+    const gate = deferred(), gateway = runtime.callAgent;
+    runtime.callAgent = (action, params) => action === 'listThreads' ? gate.promise : gateway(action, params);
+    const host = mount(); await flush(host);
+    assert.equal(host.result.loading, false, 'the open conversation does not wait for the list');
+    assert.equal(host.result.threads, null);
+    assert.equal(host.result.historyError, '');
+    gate.resolve({data: rows}); await flush(host);
+    assert.deepEqual(host.result.threads.map(thread => thread.title), rows.map(row => row.name));
+  });
+}
+
+test('a missing history list reports a load error and a retry can confirm an empty list', async t => {
+  reset(t);
+  const gateway = runtime.callAgent;
+  let response = {};
+  runtime.callAgent = async (action, params) => action === 'listThreads' ? response : gateway(action, params);
+  const host = mount(); await flush(host);
+  assert.equal(host.result.threads, null);
+  assert.ok(host.result.historyError);
+  response = {threads: []};
+  host.result.onOpenHistory(); await flush(host);
+  assert.deepEqual(host.result.threads, []);
+  assert.equal(host.result.historyError, '');
+});
+
 test('New task creates a separate conversation without changing TAKU', async t => {
   plainChat(t);
   runtime.storage.set(primaryKey, 'thread-a');

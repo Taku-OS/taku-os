@@ -467,7 +467,9 @@ function supersedeCards(blocks: MessageBlock[]) {
 
 export function projectThreads(value: unknown): ThreadSummary[] {
   const root = record(value);
-  return list(root.data || root.threads).map(record).filter(t => label(t.id)).map(t => {
+  const rows = root.data ?? root.threads;
+  if (!Array.isArray(rows)) throw new Error('Missing thread list');
+  return rows.map(record).filter(t => label(t.id)).map(t => {
     const updatedAt = typeof t.updatedAt === 'number' ? t.updatedAt : 0;
     const status = typeof t.status === 'string' ? t.status : string(record(t.status).type);
     return {

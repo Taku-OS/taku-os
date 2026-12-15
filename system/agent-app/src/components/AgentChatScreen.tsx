@@ -76,7 +76,7 @@ const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, second
 
 export interface AgentChatScreenProps {
   session: SessionView | null;
-  threads: ThreadSummary[];
+  threads: ThreadSummary[] | null;
   workspaces: WorkspaceView[];
   loading: boolean;
   busy: boolean;
@@ -516,7 +516,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const sessionId = props.session?.id || '';
   const resolvedPrimaryId = props.primaryThreadId ?? '';
   const isMainChat = props.isMainChat ?? isMainConversation(sessionId, resolvedPrimaryId);
-  const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads, resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
+  const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads ?? [], resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
   const sidebarOpen = layer?.kind === 'sidebar';
   // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer
   // list, on a Task's page too, and there also TAKU itself, whose Taku Bot it shows (R02: a TAKU turn
@@ -728,7 +728,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, [stripShown, viewKey]);
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
   const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
-    : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
+    : props.session?.title || props.threads?.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
@@ -1126,7 +1126,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           [card.status === 'done' ? '' : taskStatusLabel(card.status, language).text, card.decision?.prompt ?? ''].filter(Boolean).join('\n'), view)}/>)}
       {proposals.map(view => {
         const own = view.threadId === sessionId;
-        const thread = own ? undefined : props.threads.find(item => item.id === view.threadId);
+        const thread = own ? undefined : props.threads?.find(item => item.id === view.threadId);
         return <ProposalCard key={view.taskId} language={language} view={view} now={Math.max(proposalClock, view.createdAt)}
           conversation={own ? '' : view.threadId === resolvedPrimaryId ? chatTitle : thread?.title || ct('task')}
           onConfirm={() => proactive.confirm(view.taskId)} onDismiss={() => proactive.decline(view.taskId)}

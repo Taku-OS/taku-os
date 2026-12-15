@@ -37,7 +37,7 @@ export type ChatSidebarActions = {
 const SEARCH_HEIGHT = 48;
 
 export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', taskStates, historyError = '', insets, imeBottom, actions}: {
-  language: Language; threads: readonly TakuHomeThread[]; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
+  language: Language; threads: readonly TakuHomeThread[] | null; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
   /** What the main conversation is doing, shown by Taku Bot. */
   mainState?: TakuBotState;
   taskStates?: TaskBoard['states']; historyError?: string;
@@ -57,13 +57,13 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     return () => back.remove();
   }, [searching]);
   const singleChat = Boolean(actions.openMainChat);
-  const listThreads = useMemo(() => singleChat ? partitionThreads(threads, primaryThreadId).taskThreads : threads, [singleChat, threads, primaryThreadId]);
+  const listThreads = useMemo(() => singleChat && threads ? partitionThreads(threads, primaryThreadId).taskThreads : threads ?? [], [singleChat, threads, primaryThreadId]);
   const chats = useMemo(() => matchingChats(listThreads, query), [listThreads, query]);
   const headerBottom = insets.top + chatMetrics.header;
   const top = searching ? insets.top + 16 : headerBottom;
   const fieldBottom = searching ? imeBottom + 16 : insets.bottom + 16;
   const bottomSpace = fieldBottom + SEARCH_HEIGHT;
-  const empty = <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
+  const empty = threads === null && !historyError ? undefined : <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
     {historyError || (query.trim() ? t(singleChat ? 'noMatchingTasks' : 'noResults') : t(singleChat ? 'noTasks' : 'noChats'))}
   </Text>;
   const botLabel = mainState === 'idle' ? t('openMainChat') : `${t('openMainChat')}, ${t(mainState === 'working' ? 'botWorking' : 'botMessage')}`;

@@ -62,7 +62,8 @@ async function settledSourceVersion(panelId: string): Promise<number> {
 
 export function useAgentController() {
   const [session, setSession] = useState<SessionView | null>(null);
-  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  // The conversation can be ready before its history index. Only a successful listing can be empty.
+  const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [selected, setSelected] = useState('');
   const [primaryThreadId, setPrimaryThreadId] = useState('');
@@ -389,7 +390,7 @@ export function useAgentController() {
     const key = `${readThread}/${readTurn}`;
     if (readMark.current === key) return;
     readMark.current = key;
-    setThreads(rows => rows.some(row => row.id === readThread && row.unread)
+    setThreads(rows => rows?.some(row => row.id === readThread && row.unread)
       ? rows.map(row => row.id === readThread ? {...row, unread: false} : row) : rows);
     void callAgent('markThreadRead', {threadId: readThread}).catch(() => { if (readMark.current === key) readMark.current = ''; });
   }, [visible, readThread, readTurn]);
