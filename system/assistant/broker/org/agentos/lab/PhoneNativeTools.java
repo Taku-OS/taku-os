@@ -204,6 +204,7 @@ final class PhoneNativeTools {
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
+  tools.put(tool("shopping_compare","Compare Google Shopping offers via Taku Proxy. Send only a public product name or model. Keep private context out of the query. This sends the query to external providers and may use Taku credits.",ShoppingCompareProxy.schema(),"query"));
   for(JSONObject vaultTool:PhoneVault.definitions())tools.put(vaultTool);
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
@@ -246,6 +247,9 @@ final class PhoneNativeTools {
  }
  static JSONObject text(String value)throws Exception{return new JSONObject().put("success",true).put("contentItems",new JSONArray().put(new JSONObject().put("type","inputText").put("text",value)));}
  static JSONObject failure(String value)throws Exception{return text(value).put("success",false);}
+ private static JSONObject lookupResult(JSONObject result)throws Exception {
+  return result.getBoolean("ok")?text(result.toString()):failure(result.toString());
+ }
  private static final DiningBookingInput.Turns bookingTurns = new DiningBookingInput.Turns();
  static void bookingTurnStarted(String thread, String turn) {
   bookingTurns.started(thread, turn, CodexAppServer.currentRequest, CodexAppServer.activeThread);
@@ -318,6 +322,7 @@ final class PhoneNativeTools {
    catch(InterruptedException stopped){throw stopped;}
    catch(Exception invalid){return PhoneSurf.failure(invalid);}
   }
+  if(name.equals("shopping_compare"))return lookupResult(new ShoppingCompareProxy().compare(args));
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());

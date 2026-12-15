@@ -1082,6 +1082,39 @@ public final class NativeBridgeRoutingTest {
             }
             connectors.forgetDeletedThread(thread);
             check(!connectors.usedIn(thread), "A deleted conversation releases its connector marker");
+
+            JSONObject product = new JSONObject().put("query", "Sony WH-1000XM5");
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            NativeBridge.request(server, call(9740, thread, turn, "shopping_compare", product));
+            check(!server.replies.get(9740).getBoolean("success")
+                    && PhoneNativeTools.executions.get() == before + 2, "Read-only price search is blocked");
+            NativeBridge.setPhonePermission(thread, "ask");
+            NativeBridge.request(server, call(9741, thread, turn, "shopping_compare", product));
+            JSONObject productApproval = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+            check(productApproval.getString("method").equals("phone/action/requestApproval")
+                    && productApproval.getJSONObject("params").getString("reason").contains("Taku credits")
+                    && productApproval.getJSONObject("params").getJSONArray("approvalDetails").getString(0)
+                            .equals("query: Sony WH-1000XM5")
+                    && PhoneNativeTools.executions.get() == before + 2, "Ask shows the outbound product search");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            awaitReply(server, 9741);
+            check(server.replies.get(9741).getBoolean("success") && PhoneNativeTools.executions.get() == before + 3,
+                    "Accepting the product query dispatches it once");
+            NativeBridge.setPhonePermission(thread, "full");
+            NativeBridge.request(server, call(9742, thread, turn, "shopping_compare", product));
+            awaitReply(server, 9742);
+            check(server.replies.get(9742).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
+                    "Price search dispatches in Full mode");
+            NativeBridge.setPhonePermission(thread, "ask");
+            NativeBridge.request(server, call(9743, thread, turn, "shopping_compare", product));
+            connectors.recordUse(thread);
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            check(!server.replies.get(9743).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
+                    "Connector reads invalidate a pending product query");
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            NativeBridge.request(server, call(9744, thread, turn, "shopping_compare", product));
+            check(!server.replies.get(9744).getBoolean("success") && PhoneNativeTools.executions.get() == before + 4,
+                    "Read-only price search remains blocked after a connector read");
         } finally {
             complete(thread, turn);
             awaitCleanup();

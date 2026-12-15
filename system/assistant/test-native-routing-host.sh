@@ -73,6 +73,7 @@ mkdir -p "$task_out/task-ownership"
 compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BuiltinMcpConfig.java \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
+ system/assistant/broker/org/agentos/lab/TurnFailure.java \
  system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
