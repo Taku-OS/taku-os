@@ -145,6 +145,13 @@ public final class OpenAccessProbe extends Instrumentation {
                         throw new AssertionError("Wrong card boundary: " + method + " " + result);
                     checks++;
                 }
+                // Omit the thread and tool arguments so a regression cannot make a remote call.
+                JSONObject mcp = call(open, "manageAssistant", new JSONObject().put("operation", "mcpServer/tool/call")
+                        .put("server", "higgsfield").toString());
+                String expectedMcp = trusted ? "INVALID_THREAD_ID" : "PERMISSION_DENIED";
+                if (!expectedMcp.equals(mcp.optString("code")))
+                    throw new AssertionError("Wrong shared MCP boundary: " + mcp);
+                checks++;
                 String feed = "org.agentos.agent.home-feed";
                 for (String method : new String[]{"feed/list", "feed/get", "feed/publish", "feed/retract", "feed/remove",
                         "feed/restore", "feed/pin", "feed/unpin", "feed/reorder-pins", "feed/generate", "feed/action", "feed/reset", "feed/ask-taku"}) {

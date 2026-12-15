@@ -18,6 +18,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneVault.kt \
  system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
  system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
+ system/assistant/broker/org/agentos/lab/RedditPhoneActions.java \
+ system/assistant/broker/org/agentos/lab/RedditSearchProxy.java \
  system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \

@@ -20,3 +20,10 @@ compile_jvm "$task_out/classes" "$task_json" \
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" \
   org.taku.surf.SurfHostTest "$task_out/fill-script.js"
 node system/taku-surf/tests/fill-script-harness.mjs "$task_out/fill-script.js"
+
+# Browser session isolation and navigation rules.
+compile_jvm "$task_out/rules" "$ANDROID_JAR" \
+ system/taku-surf/src/org/taku/surf/SurfState.kt \
+ system/taku-surf/src/org/taku/surf/SurfAccess.kt \
+ system/taku-surf/tests/org/taku/surf/SurfRulesTest.kt
+"$JDK/bin/java" -cp "$task_out/rules:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" org.taku.surf.SurfRulesTest

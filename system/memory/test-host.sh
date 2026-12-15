@@ -3,6 +3,7 @@
 # pinned ONNX Runtime AAR's arm64 JNI libraries) and the embedder fallback on a host JVM. No adb, nothing installed.
 set -euo pipefail
 cd "$(dirname "$0")"
+python3 tests/host/check_tokenizer_stamp.py
 source ../../scripts/android-env.sh
 OUTPUT=out/host-tests
 ORT_AAR=${TAKU_ORT_AAR:-downloads/onnxruntime-android-1.29.0.aar}
@@ -32,3 +33,5 @@ CP="$ANDROID_JAR:$MARKDOWN_CP:$OUTPUT/ort/classes.jar"
 "$JDK/bin/javac" --release 17 -d "$OUTPUT/fakes" tests/host/android/util/Log.java
 "$JDK/bin/javac" --release 17 -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" -d "$OUTPUT/classes" tests/host/org/agentos/memory/*.java
 "$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.EmbedderFallbackHostTests
+"$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.LangPrivacyHostTests
+"$JDK/bin/java" -cp "$OUTPUT/fakes:$OUTPUT/classes:$CP" org.agentos.memory.NudgeLinesHostTests

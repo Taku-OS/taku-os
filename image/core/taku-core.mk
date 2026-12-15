@@ -45,6 +45,7 @@ _taku_core_packages := \
     taku-display-lock \
     taku-display-migrate \
     taku-runtime-start \
+    taku-web-input \
     taku-netguard \
     taku-data-owner \
     taku-codex-launcher \

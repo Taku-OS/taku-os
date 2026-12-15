@@ -102,7 +102,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
-                method.startsWith("connectors/") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.startsWith("connectors/") || method.startsWith("events/") ||
+                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -118,6 +119,21 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 && !AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
             out.putString("result", error("PERMISSION_DENIED").toString());
             return out;
+        }
+        JSONObject management = null;
+        if (method.equals("manageAssistant")) {
+            try {
+                management = AssistantManagement.parse(arg);
+            } catch (Exception invalid) {
+                out.putString("result", error("INVALID_ARGUMENT").toString());
+                return out;
+            }
+            String managementDenied = AgentOpenAccessPolicy.managementDenial(management.optString("operation"),
+                    AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL));
+            if (managementDenied != null) {
+                out.putString("result", error(managementDenied).toString());
+                return out;
+            }
         }
         long identity = Binder.clearCallingIdentity();
         JSONObject envelope;
@@ -238,7 +254,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 result = AssistantAccounts.command(context, method, input, extras, agent);
             }
             else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, agent);
-            else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, AssistantManagement.parse(arg), extras);
+            else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
                 result = TaskDetails.read(context.getFilesDir(), AgentGatewayProtocol.request(method, arg).getString("taskId"));
             } else if (TURN_CONTROL.contains(method)) {

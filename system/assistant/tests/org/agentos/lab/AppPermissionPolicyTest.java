@@ -47,9 +47,10 @@ public final class AppPermissionPolicyTest {
         for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
                 "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
-                "panels/future", "card-view/future", "matter/future"}) {
-            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
-                    "all scope grants must not expose the owner's cards: " + method);
+                "panels/future", "card-view/future", "matter/future", "workspaces/frame"}) {
+            String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
+            check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "all scope grants must not expose the owner's cards or screens: " + method);
             check(AgentOpenAccessPolicy.denial(method, true, scope -> {
                 throw new AssertionError("Trusted card access must not depend on a scope grant");
             }) == null, "trusted card access must remain available: " + method);
@@ -151,6 +152,23 @@ public final class AppPermissionPolicyTest {
             try { return store.check(catalog.getJSONObject(0), scope).getBoolean("allowed"); }
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");
+        check(store.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
+                "event policy fixture must have a root grant");
+        for (String action : new String[]{"status", "list", "set", "delete", "authorize", "publish",
+                "buffer", "clearBuffer", "proposals", "confirm", "decline", "snooze", "log", "purge", "future"}) {
+            String method = "events/" + action;
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> {
+                throw new AssertionError("The event trust check must precede scope lookup");
+            })), "root grant must not expose the owner's event controls: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
+                    "trusted caller may reach event validation: " + method);
+        }
+        check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", false)),
+                "an app's root scope cannot use the owner's MCP credentials");
+        check(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", true) == null,
+                "trusted callers can reach MCP tool authorization");
+        check(AgentOpenAccessPolicy.managementDenial("plugin/list", false) == null,
+                "ordinary management operations still use their existing scope");
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).

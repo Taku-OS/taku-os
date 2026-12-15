@@ -23,6 +23,9 @@ internal fun surfFail(code: String, message: String): Nothing = throw SurfError(
 internal fun surfInvalid(message: String): Nothing = surfFail("INVALID_ARGUMENT", message)
 internal fun newSurfId(): String = UUID.randomUUID().toString()
 
+/** The largest argument or reply text the provider carries. */
+internal const val MAX_WIRE_CHARS = 384 * 1024
+
 internal fun JSONObject.fields(vararg allowed: String) {
     if (keys().asSequence().any { it !in allowed }) surfInvalid("Unexpected argument")
 }
@@ -46,7 +49,7 @@ internal fun JSONObject.putNullable(key: String, value: Any?): JSONObject =
 
 internal fun parseSurfArgs(text: String?): JSONObject {
     if (text == null) return JSONObject()
-    if (text.length > SurfProvider.MAX_WIRE_CHARS) surfInvalid("Arguments are too large")
+    if (text.length > MAX_WIRE_CHARS) surfInvalid("Arguments are too large")
     return try {
         val tokens = JSONTokener(text)
         val value = tokens.nextValue() as? JSONObject ?: surfInvalid("Arguments must be an object")
@@ -60,6 +63,9 @@ internal fun parseSurfArgs(text: String?): JSONObject {
 private val explicitWebScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 private const val URI_TAIL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;="
 private val registryHost = Regex("^[a-z0-9_-]+(\\.[a-z0-9_-]+)*\\.?$")
+private val bracketedHost = Regex("^\\[[0-9a-fA-F:.]+](:\\d{1,5})?$")
+private val localName = Regex("^[a-zA-Z][a-zA-Z0-9-]*$")
+private val portSuffix = Regex("^:\\d{1,5}$")
 private val ipv4Prefix = Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$")
 
 /**
@@ -163,9 +169,15 @@ internal fun looksLikeUrlInput(raw: String): Boolean {
     if (lower == "localhost" || lower.startsWith("localhost:") || lower.startsWith("localhost/")) return true
     if (ipv4Prefix.matches(trimmed)) return true
     val authority = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (bracketedHost.matches(authority)) return true
     val hostOnly = authority.substringBefore(':')
+    // A port or a path marks an address even for a one-word name on the local network, such as
+    // nas:8080 or intranet/wiki. Searching for those would send the name to the search engine.
+    if (localName.matches(hostOnly) && (portSuffix.matches(authority.substring(hostOnly.length)) || '/' in trimmed)) return true
+    val last = hostOnly.substringAfterLast('.')
+    // No top-level domain is all digits, so 3.14 is a query.
     return '.' in hostOnly && !hostOnly.startsWith('.') && !hostOnly.endsWith('.') &&
-        hostOnly.substringAfterLast('.').length >= 2
+        last.length >= 2 && last.any { it.isLetter() }
 }
 
 internal fun resolveOmniboxInput(raw: String, engineId: String): String {
@@ -248,6 +260,11 @@ internal data class SurfSession(
     val agentAllocation: String? = null,
     /** Non-default display ID for ephemeral BScreen UI sessions (e.g. standalone Shortcuts). */
     val ephemeralDisplayId: Int? = null,
+    /**
+     * The ordinary app that created this session, the only app that reaches it. Not saved: Android
+     * can give a removed app's UID to another app, so after a restart only trusted callers reach it.
+     */
+    val creatorUid: Int? = null,
 )
 
 internal data class SurfState(

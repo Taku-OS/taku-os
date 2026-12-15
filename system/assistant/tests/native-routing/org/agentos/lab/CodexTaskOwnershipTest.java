@@ -433,11 +433,16 @@ public final class CodexTaskOwnershipTest {
     }
 
     private static void fixedExecutionBudget(boolean composer, boolean cancel) throws Exception {
+        fixedExecutionBudget(composer, cancel, false);
+    }
+    private static void fixedExecutionBudget(boolean composer, boolean cancel, boolean eventWake) throws Exception {
         TaskBroker.ROOT = Files.createTempDirectory("codex-task-budget-").toFile();
         File directory = new File(TaskBroker.ROOT, "301");
         directory.mkdirs();
         JSONObject request = new JSONObject().put("id", "301").put("conversationId", THREAD).put("prompt", "owned:budget");
         if (composer) request.put("composerRequestId", COMPOSER_REQUEST);
+        if (eventWake) request.put("eventWake", new JSONObject().put("kind", "proposal").put("source", "album_photo"))
+                .put("confirmedAt", 1).put("permissionMode", "ask");
         long latest = TimeUnit.MINUTES.toNanos(composer ? 90 : 15);
         long[] now = {TimeUnit.MINUTES.toNanos(2)};
         long deadline = now[0] + latest;
@@ -477,6 +482,9 @@ public final class CodexTaskOwnershipTest {
             if (CodexAppServer.shared != null) CodexAppServer.shared.close();
             CodexAppServer.shared = null;
             NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
+            try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
         }
     }
 
@@ -488,6 +496,7 @@ public final class CodexTaskOwnershipTest {
         readingImageHistoryKeepsTheStdioConnection();
         executionBudgetPolicy();
         fixedExecutionBudget(false, false);
+        fixedExecutionBudget(false, false, true);
         fixedExecutionBudget(true, false);
         fixedExecutionBudget(true, true);
         System.out.println("CodexTaskOwnershipTest: "+checks+" ownership assertions passed");

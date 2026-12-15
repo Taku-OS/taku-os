@@ -37,11 +37,9 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
-                // Trusted callers only (see denial); the root scope is what is left if that check is ever bypassed.
-                || method.startsWith("connectors/")
-                || method.startsWith("shortcuts/") || method.startsWith("recordings/")
-                // Event bindings can let an event start an agent turn, and buffers hold outside content.
-                || method.startsWith("events/");
+                // Trusted callers only (see denial).
+                || method.startsWith("connectors/") || method.startsWith("events/")
+                || method.startsWith("shortcuts/") || method.startsWith("recordings/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
@@ -54,9 +52,11 @@ public final class AgentOpenAccessPolicy {
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
-                method.startsWith("matter/") || method.equals("reply/read")) {
+                method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/")) {
             return trusted ? null : "PERMISSION_DENIED";
         }
+        // A frame is a picture of whatever app is on the owner's BScreen, like workspaces/inspectUi.
+        if (method.equals("workspaces/frame")) return trusted ? null : "PERMISSION_DENIED";
         // Connectors reach the phone owner's accounts in other services: their mail, files and
         // calendar, and which accounts are connected. No app's grant extends to them.
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
@@ -64,5 +64,10 @@ public final class AgentOpenAccessPolicy {
         // Vault under its own UID instead, where it sees only its own packages' items.
         if (method.startsWith("vault/")) return trusted ? null : "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
+    }
+
+    public static String managementDenial(String operation, boolean trusted) {
+        // The native MCP call uses the phone owner's shared credentials and conversation.
+        return !trusted && operation.equals("mcpServer/tool/call") ? "PERMISSION_DENIED" : null;
     }
 }

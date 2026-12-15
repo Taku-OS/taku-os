@@ -56,6 +56,7 @@ class BScreenActivity : Activity() {
     private var pending: FeedbackArea? = null
     private var resumed = false
     private var reading = false
+    private var refreshButton: View? = null
     private val changing get() = pending != null
     private val canEditLimit get() = !changing && readError == null && !limitNeedsRefresh
     private var readVersion = 0
@@ -164,7 +165,7 @@ class BScreenActivity : Activity() {
         if (!active() || reading || changing) return
         NativeClient.main.removeCallbacks(poll)
         reading = true
-        renderTopBar()
+        syncRefreshButton()
         val version = readVersion
         NativeClient.io.execute {
             val result = attempt { readCatalog(call("list")) }
@@ -188,7 +189,7 @@ class BScreenActivity : Activity() {
                     readError = error
                     render(offset)
                 } else {
-                    renderTopBar()
+                    syncRefreshButton()
                 }
                 NativeClient.main.postDelayed(poll, 4_000)
             }
@@ -242,6 +243,15 @@ class BScreenActivity : Activity() {
         feedback = Feedback(area, getString(message), isError = false)
     }
 
+    // A read starts and ends every few seconds. Only the refresh button depends on it, so the bar
+    // itself stays in place: rebuilding it would drop a tap or the accessibility focus on it.
+    private fun syncRefreshButton() {
+        refreshButton?.apply {
+            isEnabled = !changing && !reading
+            alpha = if (isEnabled) 1f else 0.4f
+        }
+    }
+
     private fun renderTopBar() {
         topBarHost.removeAllViews()
         val lease = selected
@@ -275,10 +285,9 @@ class BScreenActivity : Activity() {
 
             val refreshIcon = style.iconButton(R.drawable.ic_taku_refresh, getString(R.string.workspace_refresh)) {
                 refresh()
-            }.apply {
-                isEnabled = !changing && !reading
-                alpha = if (isEnabled) 1f else 0.4f
             }
+            refreshButton = refreshIcon
+            syncRefreshButton()
             bar.addView(refreshIcon, LinearLayout.LayoutParams(style.dp(40), style.dp(40)).apply { marginEnd = style.dp(6) })
 
             val launchEnabled = !changing && readError == null && catalog?.policy?.allowBackground == true
@@ -300,10 +309,9 @@ class BScreenActivity : Activity() {
 
             val refreshIcon = style.iconButton(R.drawable.ic_taku_refresh, getString(R.string.workspace_refresh)) {
                 refresh()
-            }.apply {
-                isEnabled = !changing && !reading
-                alpha = if (isEnabled) 1f else 0.4f
             }
+            refreshButton = refreshIcon
+            syncRefreshButton()
             bar.addView(refreshIcon, LinearLayout.LayoutParams(style.dp(40), style.dp(40)))
         }
 
