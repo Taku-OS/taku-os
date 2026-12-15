@@ -86,7 +86,7 @@ adb -s TEST_SERIAL shell am instrument -w -e mode workspace-trusted \
   org.agentos.permissionprobe.gateway/org.agentos.permissionprobe.OpenAccessProbe
 ```
 
-The setup selects manual permission mode, grants control and root through the GUI backend, and asserts the authoritative root verdict is allowed. The ordinary probe must still receive `WORKSPACE_PERMISSION_DENIED` for list/inspect/configure/release, before malformed input is parsed. The signed Agent probe must reach validation and successfully list workspaces. Both retain ordinary control reads. Restore deny mode or dispose of this isolated emulator after testing.
+The setup selects manual permission mode, grants control and root through the GUI backend, and asserts the authoritative root verdict is allowed. The ordinary probe must still receive `WORKSPACE_PERMISSION_DENIED` for list/inspect/frame/configure/release, before malformed input is parsed. The signed Agent probe must reach validation and successfully list workspaces. Both retain ordinary control reads. Restore deny mode or dispose of this isolated emulator after testing.
 ## Shared card boundary
 
 Host policy tests deny every Panel/Matter/card-view operation and reply/read even
