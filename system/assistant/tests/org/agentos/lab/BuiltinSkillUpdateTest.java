@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.Map;
 import org.json.JSONObject;
 
 /** Real file replacement, local-edit protection and recovery across consecutive APK versions. */
@@ -9,6 +10,9 @@ public final class BuiltinSkillUpdateTest {
     private static final String V1 = "---\nname: taku-open-access\ndescription: Device access.\n---\nVersion one.\n";
     private static final String V2 = V1 + "Workspace configuration.\n";
     private static final String V3 = V2 + "Workspace release.\n";
+    private static final String AUDIO = "references/audio.md";
+    private static final String VAULT = "references/vault.md";
+    private static final Map<String,String> SPLIT = Map.of("SKILL.md", V2, AUDIO, "audio", VAULT, "vault");
     private static int checks;
     private static void check(boolean ok, String message) {
         checks++;
@@ -21,7 +25,24 @@ public final class BuiltinSkillUpdateTest {
         final File receipt = new File(root, "records/taku-open-access.json");
         Rig() throws Exception { body.getParentFile().mkdirs(); receipt.getParentFile().mkdirs(); }
         void install() throws Exception { TaskBroker.write(body, V1); sync(V1); }
-        void sync(String version) throws Exception { BuiltinSkillUpdate.ensure(body, receipt, version); }
+        void sync(String version) throws Exception { BuiltinSkillUpdate.ensure(body, receipt, Map.of("SKILL.md", version)); }
+        void sync(Map<String,String> files) throws Exception { BuiltinSkillUpdate.ensure(body, receipt, files); }
+        File file(String path) { return new File(body.getParentFile(), path); }
+        void legacy() throws Exception {
+            TaskBroker.write(body, V1);
+            TaskBroker.write(receipt, new JSONObject().put("name", "taku-open-access").put("path", body.getPath())
+                    .put("repo", "assistant-apk").put("commit", "builtin-1").put("bodySha256", HarnessStore.hash(V1)).toString());
+        }
+        void installed(Map<String,String> bundle) throws Exception {
+            JSONObject record = record(), files = record.getJSONObject("filesSha256");
+            check(!record.has("pendingBuiltinUpdate") && !record.has("builtinUpdate"), "clean receipt");
+            check(files.length() == bundle.size() && files.getString("SKILL.md").equals(record.getString("bodySha256")),
+                    "receipt covers exactly the managed bundle");
+            for (var entry : bundle.entrySet()) {
+                check(TaskBroker.read(file(entry.getKey())).equals(entry.getValue())
+                        && files.getString(entry.getKey()).equals(HarnessStore.hash(entry.getValue())), entry.getKey());
+            }
+        }
         JSONObject record() throws Exception { return new JSONObject(TaskBroker.read(receipt)); }
         void bodyIs(String expected, String message) throws Exception { check(TaskBroker.read(body).equals(expected), message); }
         void retained(String reason) throws Exception {
@@ -29,6 +50,128 @@ public final class BuiltinSkillUpdateTest {
         }
         public void close() throws Exception { SkillUninstall.deleteTree(root.toPath()); }
     }
+    private static void bundleUpdates() throws Exception {
+        try (Rig rig = new Rig()) {
+            Files.delete(rig.body.getParentFile().toPath());
+            rig.sync(SPLIT);
+            rig.installed(SPLIT);
+        }
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            rig.sync(SPLIT);
+            rig.installed(SPLIT);
+            File notes = rig.file("references/my-notes.md");
+            TaskBroker.write(notes, "mine");
+            Map<String,String> next = Map.of("SKILL.md", V2, AUDIO, "revised");
+            TaskBroker.write(rig.file(VAULT), "local edits");
+            rig.sync(next);
+            rig.retained("LOCAL_MODIFIED");
+            check(TaskBroker.read(rig.file(VAULT)).equals("local edits") && TaskBroker.read(rig.file(AUDIO)).equals("audio"),
+                    "local edits block the entire bundle, even for a retired file");
+            TaskBroker.write(rig.file(VAULT), "vault");
+            rig.sync(next);
+            rig.installed(next);
+            check(!rig.file(VAULT).exists() && TaskBroker.read(notes).equals("mine"), "only stale managed references removed");
+            Files.delete(rig.file(AUDIO).toPath());
+            rig.sync(SPLIT);
+            rig.retained("LOCAL_MODIFIED");
+            check(!rig.file(AUDIO).exists(), "local deletion retained");
+        }
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            rig.file(AUDIO).getParentFile().mkdirs();
+            TaskBroker.write(rig.file(AUDIO), "personal");
+            rig.sync(SPLIT);
+            rig.retained("LOCAL_MODIFIED");
+            rig.bodyIs(V1, "do not activate a router over a conflicting user reference");
+            check(TaskBroker.read(rig.file(AUDIO)).equals("personal"), "unowned collision retained");
+        }
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            File outside = new File(rig.root, "outside");
+            outside.mkdir();
+            Files.createSymbolicLink(rig.file("references").toPath(), outside.toPath());
+            rig.sync(SPLIT);
+            rig.retained("UNSAFE_SKILL_PATH");
+            check(outside.list().length == 0, "reference parent symlink never followed");
+            Files.delete(rig.file("references").toPath());
+            rig.sync(SPLIT);
+            Files.delete(rig.file(AUDIO).toPath());
+            Files.createSymbolicLink(rig.file(AUDIO).toPath(), new File(outside, "missing").toPath());
+            rig.sync(V3);
+            rig.retained("UNSAFE_SKILL_PATH");
+            check(Files.isSymbolicLink(rig.file(AUDIO).toPath()), "dangling reference symlink retained");
+        }
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            try {
+                rig.sync(Map.of("SKILL.md", V2, "references/../../escape.md", "invalid"));
+                throw new AssertionError("path traversal accepted");
+            } catch (java.io.IOException expected) {
+                rig.bodyIs(V1, "invalid asset rejected before activation");
+            }
+            rig.sync(SPLIT);
+            JSONObject receipt = rig.record();
+            receipt.getJSONObject("filesSha256").put("../outside.md", HarnessStore.hash("outside"));
+            TaskBroker.write(rig.receipt, receipt.toString());
+            rig.sync(V3);
+            rig.retained("UNVERIFIED_BASELINE");
+            rig.bodyIs(V2, "malformed file manifest cannot fall back to a body-only receipt");
+        }
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            rig.sync(SPLIT);
+            BuiltinSkillUpdate.ensure(rig.body, rig.receipt, Map.of("SKILL.md", V3, AUDIO, "updated"), (file, text) -> {
+                TaskBroker.write(file, text);
+                if (file.equals(rig.receipt) && rig.record().has("pendingBuiltinUpdate"))
+                    TaskBroker.write(rig.file(AUDIO), "concurrent");
+            });
+            rig.retained("LOCAL_MODIFIED");
+            rig.bodyIs(V2, "concurrent reference edit cancels activation");
+            check(TaskBroker.read(rig.file(AUDIO)).equals("concurrent"), "concurrent reference edit retained");
+        }
+    }
+
+    private static void interruptedBundle() throws Exception {
+        for (boolean activated : new boolean[]{false, true}) {
+            try (Rig rig = new Rig()) {
+                rig.legacy();
+                try {
+                    BuiltinSkillUpdate.ensure(rig.body, rig.receipt, SPLIT, (file, text) -> {
+                        if (file.equals(rig.receipt) && !new JSONObject(text).has("pendingBuiltinUpdate")) throw new Crash();
+                        TaskBroker.write(file, text);
+                        if (file.equals(rig.receipt) && !activated) {
+                            Files.move(rig.body.getParentFile().toPath(), new File(rig.receipt + ".previous").toPath());
+                            throw new Crash();
+                        }
+                    });
+                    throw new AssertionError("interruption not injected");
+                } catch (Crash expected) {}
+                check(rig.record().getJSONObject("pendingBuiltinUpdate").getJSONObject("filesSha256").length() == 3,
+                        "pending receipt describes complete next bundle");
+                Map<String,String> next = Map.of("SKILL.md", V3, AUDIO, "latest");
+                rig.sync(next);
+                rig.installed(next);
+                check(!rig.file(VAULT).exists(), "new APK after interrupted directory switch, activated=" + activated);
+            }
+        }
+        try (Rig rig = new Rig()) {
+            rig.legacy();
+            rig.sync(SPLIT);
+            Map<String,String> smaller = Map.of("SKILL.md", V2, AUDIO, "audio");
+            try {
+                BuiltinSkillUpdate.ensure(rig.body, rig.receipt, smaller, (file, text) -> {
+                    TaskBroker.write(file, text);
+                    if (file.equals(rig.receipt)) throw new Crash();
+                });
+                throw new AssertionError("interruption not injected");
+            } catch (Crash expected) {}
+            rig.sync(smaller);
+            rig.installed(smaller);
+            check(!rig.file(VAULT).exists(), "pending removal is retried even if every remaining file is identical");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         try (Rig rig = new Rig()) {
             rig.install();
@@ -71,7 +214,7 @@ public final class BuiltinSkillUpdateTest {
             try (Rig rig = new Rig()) {
                 rig.install(); final int stop = boundary; int[] writes = {0};
                 try {
-                    BuiltinSkillUpdate.ensure(rig.body, rig.receipt, V2, (file, text) -> {
+                    BuiltinSkillUpdate.ensure(rig.body, rig.receipt, Map.of("SKILL.md", V2), (file, text) -> {
                         int at = 2 * writes[0]++;
                         if (at == stop) throw new Crash();
                         TaskBroker.write(file, text);
@@ -98,7 +241,7 @@ public final class BuiltinSkillUpdateTest {
         }
         try (Rig rig = new Rig()) {
             rig.install(); int[] writes = {0};
-            BuiltinSkillUpdate.ensure(rig.body, rig.receipt, V2, (file, text) -> {
+            BuiltinSkillUpdate.ensure(rig.body, rig.receipt, Map.of("SKILL.md", V2), (file, text) -> {
                 TaskBroker.write(file, text);
                 if (++writes[0] == 2) TaskBroker.write(rig.body, V1 + "Concurrent edit.\n");
             });
@@ -124,7 +267,7 @@ public final class BuiltinSkillUpdateTest {
         try (Rig rig = new Rig()) {
             rig.install();
             try {
-                BuiltinSkillUpdate.ensure(rig.body, rig.receipt, V2, (file, text) -> TaskBroker.write(file, "corrupt stage"));
+                BuiltinSkillUpdate.ensure(rig.body, rig.receipt, Map.of("SKILL.md", V2), (file, text) -> TaskBroker.write(file, "corrupt stage"));
                 throw new AssertionError("damaged stage was activated");
             } catch (java.io.IOException expected) {
                 check(expected.getMessage().equals("BUILTIN_SKILL_STAGE_HASH_CHANGED"), "staged digest is verified");
@@ -143,6 +286,8 @@ public final class BuiltinSkillUpdateTest {
             check(rig.body.delete(), "remove link fixture"); Files.createSymbolicLink(rig.body.toPath(), outside.toPath());
             rig.sync(V2); rig.retained("UNSAFE_SKILL_PATH"); check(TaskBroker.read(outside).equals("outside"), "symlink target untouched");
         }
+        bundleUpdates();
+        interruptedBundle();
         System.out.println("BuiltinSkillUpdateTest: " + checks + " checks passed");
     }
 }

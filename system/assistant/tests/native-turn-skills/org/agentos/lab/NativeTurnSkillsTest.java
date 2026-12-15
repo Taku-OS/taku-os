@@ -97,13 +97,15 @@ public final class NativeTurnSkillsTest {
                     .put("repo", "assistant-apk").put("commit", "builtin-1").put("bodySha256", HarnessStore.hash(V1));
             if (retainedReason.equals("LOCAL_MODIFIED")) TaskBroker.write(body, V1 + "Local note.\n");
             if (retainedReason.equals("UNVERIFIED_BASELINE")) receipt.remove("bodySha256");
-            TaskBroker.write(new File(HarnessContext.store().root, "installed-skills/" + NAME + ".json"), receipt.toString());
+            if (!NAME.equals(newBuiltin))
+                TaskBroker.write(new File(HarnessContext.store().root, "installed-skills/" + NAME + ".json"), receipt.toString());
             JSONArray old = scan(home);
             for (int i = 0; i < old.length(); i++) {
                 JSONObject row = old.getJSONObject(i);
                 row.put("bodySha256", HarnessStore.hash(TaskBroker.read(new File(row.getString("path")))));
             }
             field(AgentSkills.class, "discovered", old);
+            field(AgentSkills.class, "discoveredReferences", Map.of());
             if (existingBase) HarnessContext.started(thread, HarnessContext.seed());
             bundle(V1, newBuiltin);
             server = new CodexAppServer(root, event -> {
@@ -118,11 +120,19 @@ public final class NativeTurnSkillsTest {
             bundle(text, null);
         }
         private void bundle(String text, String excludedSkill) throws Exception {
+            bundle(text, excludedSkill, Map.of());
+        }
+        private void bundle(String text, String excludedSkill, Map<String,String> references) throws Exception {
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(new File(root, "assistant.apk")))) {
                 for (String name : packagedSkills()) {
                     if (name.equals(excludedSkill)) continue;
                     zip.putNextEntry(new ZipEntry("assets/skills/" + name + "/SKILL.md"));
                     zip.write((name.equals(NAME) ? text : document(name)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    zip.closeEntry();
+                }
+                for (var file : references.entrySet()) {
+                    zip.putNextEntry(new ZipEntry("assets/skills/" + NAME + "/references/" + file.getKey()));
+                    zip.write(file.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
                 }
             }
@@ -183,6 +193,32 @@ public final class NativeTurnSkillsTest {
             rig.start("turn/start");
             check(!rig.requests("skills/list").get(1).getJSONObject("params").getBoolean("forceReload"),
                     "unchanged " + name + " skill reuses native cache");
+        }
+    }
+    private static void referenceChanges() throws Exception {
+        try (Rig rig = new Rig(false, "", NAME)) {
+            rig.bundle(V2, null, Map.of("audio.md", "audio", "vault.md", "vault"));
+            rig.start("turn/start");
+            check(TaskBroker.read(rig.body).equals(V2)
+                    && TaskBroker.read(new File(rig.body.getParentFile(), "references/audio.md")).equals("audio")
+                    && TaskBroker.read(new File(rig.body.getParentFile(), "references/vault.md")).equals("vault"),
+                    "first native turn installs the entire open-access bundle");
+        }
+        try (Rig rig = new Rig(false, "")) {
+            File ref = new File(rig.body.getParentFile(), "references/audio.md");
+            for (String value : List.of("first", "second")) {
+                rig.bundle(V1, null, Map.of("audio.md", value));
+                rig.start("turn/start");
+                check(TaskBroker.read(ref).equals(value), "reference installed with unchanged entry point");
+            }
+            rig.start("turn/start");
+            TaskBroker.write(ref, "local edit");
+            rig.start("turn/start");
+            check(rig.skill(rig.thread).getJSONObject("builtinUpdate").getString("reason").equals("LOCAL_MODIFIED"),
+                    "reference conflict reaches the active catalog");
+            List<JSONObject> scans = rig.requests("skills/list");
+            for (int i = 0; i < 4; i++) check(scans.get(i).getJSONObject("params").getBoolean("forceReload") == (i != 2),
+                    "reference addition, change and local edit refresh only when needed: " + i);
         }
     }
     private static void upgrade(String method, boolean existingBase, String retainedReason) throws Exception {
@@ -479,6 +515,7 @@ public final class NativeTurnSkillsTest {
         File original = AgentSkills.HOME;
         try {
             installsFigmaMotionFromBundle();
+            referenceChanges();
             for (String name : packagedSkills()) if (!BUILTINS.contains(name)) installBuiltinOnNativeTurn(name);
             installBuiltinOnNativeTurn(LIBTV);
             installBuiltinOnNativeTurn(HIGGSFIELD);

@@ -2,124 +2,277 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.TreeMap;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Updates the open-access instructions only when their last official digest still matches. */
+/** Publish a complete open-access bundle only while its last official files are intact. */
 final class BuiltinSkillUpdate {
     static final String NAME = "taku-open-access";
+    private static final String BODY = "SKILL.md";
+    private static final String FILES = "filesSha256";
+    private static final String PENDING = "pendingBuiltinUpdate";
     interface Write { void save(File file, String text) throws Exception; }
 
-    private BuiltinSkillUpdate() {}
+    private final File body, directory, receipt, stage, previous;
+    private final Write writer;
+    private final Map<String,String> bundle, target = new TreeMap<>();
+    private JSONObject record;
 
-    static void ensure(File body, File receipt, String bundled) throws Exception {
-        ensure(body, receipt, bundled, TaskBroker::write);
+    static void ensure(File body, File receipt, Map<String,String> bundle) throws Exception {
+        ensure(body, receipt, bundle, TaskBroker::write);
     }
 
-    // The writer also lets the filesystem test interrupt a real update at durable write boundaries.
-    static synchronized void ensure(File body, File receipt, String bundled, Write writer)
+    static synchronized void ensure(File body, File receipt, Map<String,String> bundle, Write writer)
             throws Exception {
-        if (!receipt.getCanonicalPath().equals(receipt.getAbsolutePath()))
+        new BuiltinSkillUpdate(body, receipt, bundle, writer).update();
+    }
+
+    private BuiltinSkillUpdate(File body, File receipt, Map<String,String> bundle, Write writer)
+            throws Exception {
+        this.body = body;
+        this.directory = body.getParentFile();
+        this.receipt = receipt;
+        this.writer = writer;
+        this.bundle = bundle;
+        // Private to the broker, on the same data volume, outside the runtime's skill scan.
+        stage = new File(receipt.getPath() + ".next");
+        previous = new File(receipt.getPath() + ".previous");
+        if (!bundle.containsKey(BODY)) throw new IOException("Builtin skill missing");
+        for (Map.Entry<String,String> file : bundle.entrySet()) {
+            if (!managedPath(file.getKey())) throw new IOException("Invalid builtin skill asset path: " + file.getKey());
+            target.put(file.getKey(), HarnessStore.hash(file.getValue()));
+        }
+        if (!safe(receipt) || !safe(new File(receipt.getPath() + ".tmp")))
             throw new IOException("BUILTIN_SKILL_RECEIPT_PATH_CHANGED");
-        JSONObject record;
         try {
             record = receipt.isFile() ? new JSONObject(TaskBroker.read(receipt)) : new JSONObject();
         } catch (JSONException damaged) {
             record = new JSONObject();
         }
-        String target = HarnessStore.hash(bundled);
-        if (!body.getCanonicalPath().equals(body.getAbsolutePath())) {
-            notice(body, receipt, record, target, "", "UNSAFE_SKILL_PATH", writer);
+    }
+
+    private static boolean managedPath(String path) {
+        return BODY.equals(path) || path.matches("references/[A-Za-z0-9_][A-Za-z0-9_.-]*\\.md");
+    }
+
+    private static boolean safe(File file) throws IOException {
+        return !Files.isSymbolicLink(file.toPath()) && file.getCanonicalPath().equals(file.getAbsolutePath());
+    }
+
+    static Map<String,String> references(File directory) throws Exception {
+        Map<String,String> result = new HashMap<>();
+        File refs = new File(directory, "references");
+        if (!safe(directory) || !safe(refs)) return result;
+        File[] files = refs.listFiles();
+        if (files != null) for (File file : files) {
+            String path = "references/" + file.getName();
+            if (managedPath(path) && safe(file) && file.isFile()) result.put(path, HarnessStore.hash(file));
+        }
+        return result;
+    }
+
+    // Both a legacy receipt and an interrupted legacy transaction describe just the entry point.
+    private static Map<String,String> manifest(JSONObject value, String bodyKey) {
+        String digest = value.optString(bodyKey);
+        if (!digest.matches("[a-f0-9]{64}")) return null;
+        if (!value.has(FILES)) return Map.of(BODY, digest);
+        JSONObject files = value.optJSONObject(FILES);
+        if (files == null || !digest.equals(files.optString(BODY))) return null;
+        Map<String,String> result = new TreeMap<>();
+        for (Iterator<String> keys = files.keys(); keys.hasNext();) {
+            String path = keys.next();
+            if (!managedPath(path) || !files.optString(path).matches("[a-f0-9]{64}")) return null;
+            result.put(path, files.optString(path));
+        }
+        return result;
+    }
+
+    private boolean trusted() {
+        return NAME.equals(record.optString("name")) && body.getPath().equals(record.optString("path"))
+                && "assistant-apk".equals(record.optString("repo"));
+    }
+
+    private void update() throws Exception {
+        File legacyStage = new File(body.getPath() + ".builtin-next");
+        if (!safe(directory) || !safe(body) || !safe(legacyStage) || !safe(stage) || !safe(previous)) {
+            notice("UNSAFE_SKILL_PATH");
             return;
         }
-        if (!body.isFile()) {
-            notice(body, receipt, record, target, "", "MISSING_FILE", writer);
+        if (record.has(PENDING) && !recover(legacyStage)) return;
+        if (previous.exists()) {
+            notice("INVALID_UPDATE_RECORD");
             return;
         }
-        String current = HarnessStore.hash(TaskBroker.read(body));
-        File stage = new File(body.getPath() + ".builtin-next");
-        if (!stage.getCanonicalPath().equals(stage.getAbsolutePath())) {
-            notice(body, receipt, record, target, current, "UNSAFE_SKILL_PATH", writer);
+        if (stage.exists()) SkillUninstall.deleteTree(stage.toPath());
+        Map<String,String> baseline = trusted() ? manifest(record, "bodySha256") : null;
+        if (!directory.exists() && (!record.has("repo") || baseline != null)) {
+            baseline = Map.of();
+            record = origin();
+        } else if (!body.isFile()) {
+            notice("MISSING_FILE");
+            return;
+        } else if (baseline == null) {
+            // A clean, exact copy can bootstrap provenance. Never infer an older version.
+            if (!record.has("repo") && check(directory, target, target) == null) save(official(target));
+            else notice("UNVERIFIED_BASELINE");
             return;
         }
-        boolean trusted = trusted(record, body);
-        JSONObject pending = record.optJSONObject("pendingBuiltinUpdate");
-        if (record.has("pendingBuiltinUpdate")) {
-            if (!trusted || pending == null
-                    || !record.optString("bodySha256").equals(pending.optString("fromSha256"))
-                    || !pending.optString("toSha256").matches("[a-f0-9]{64}")
-                    || !pending.optString("phase").equals("prepared")) {
-                notice(body, receipt, record, target, current, "INVALID_UPDATE_RECORD", writer);
-                return;
+        String reason = check(directory, baseline, target);
+        if (reason != null) {
+            notice(reason);
+            return;
+        }
+        if (baseline.equals(target)) {
+            save(official(target));
+            return;
+        }
+        publish(baseline);
+    }
+
+    // Files newly claimed by the APK must be absent. A user's same-named note is not ours.
+    private static String check(File root, Map<String,String> baseline, Map<String,String> next)
+            throws Exception {
+        File refs = new File(root, "references");
+        if (!safe(root) || !safe(refs)) return "UNSAFE_SKILL_PATH";
+        if (refs.exists() && !refs.isDirectory()) return "LOCAL_MODIFIED";
+        if (baseline.isEmpty() && root.exists()) return "LOCAL_MODIFIED";
+        for (Map.Entry<String,String> entry : baseline.entrySet()) {
+            File file = new File(root, entry.getKey());
+            if (!safe(file)) return "UNSAFE_SKILL_PATH";
+            if (!file.isFile() || !entry.getValue().equals(HarnessStore.hash(file))) return "LOCAL_MODIFIED";
+        }
+        for (String path : next.keySet()) if (!baseline.containsKey(path)) {
+            File file = new File(root, path);
+            if (!safe(file)) return "UNSAFE_SKILL_PATH";
+            if (file.exists()) return "LOCAL_MODIFIED";
+        }
+        return null;
+    }
+
+    private void publish(Map<String,String> baseline) throws Exception {
+        if (!stage.mkdirs()) throw new IOException("BUILTIN_SKILL_STAGE_UNAVAILABLE");
+        try {
+            for (Map.Entry<String,String> entry : bundle.entrySet()) {
+                File file = new File(stage, entry.getKey());
+                file.getParentFile().mkdirs();
+                writer.save(file, entry.getValue());
             }
-            String next = pending.getString("toSha256");
-            if (current.equals(next)) {
-                // The body rename completed before the process died while committing its receipt.
-                record = official(body, next);
-                save(receipt, record, writer);
-            } else if (!current.equals(pending.getString("fromSha256"))) {
-                record.remove("pendingBuiltinUpdate");
-                notice(body, receipt, record, target, current, "LOCAL_MODIFIED", writer);
-                if (stage.exists() && !stage.delete()) throw new IOException("BUILTIN_SKILL_STAGE_NOT_REMOVED");
-                return;
+            if (check(stage, target, target) != null) throw new IOException("BUILTIN_SKILL_STAGE_HASH_CHANGED");
+            record.put(PENDING, new JSONObject().put("phase", "prepared")
+                    .put("fromSha256", baseline.getOrDefault(BODY, ""))
+                    .put("fromManifestSha256", manifestHash(baseline))
+                    .put("toSha256", target.get(BODY)).put(FILES, new JSONObject(target)));
+            save(record);
+            // Park the old generation before the final check. A crash in the gap restores it.
+            if (!baseline.isEmpty()) move(directory, previous);
+            try {
+                String reason = check(baseline.isEmpty() ? directory : previous, baseline, target);
+                if (reason != null) {
+                    if (previous.exists()) move(previous, directory);
+                    record.remove(PENDING);
+                    notice(reason);
+                    return;
+                }
+                if (previous.exists()) preserveExtras(previous, stage, "", baseline);
+                directory.getParentFile().mkdirs();
+                move(stage, directory);
+            } catch (Exception failure) {
+                if (previous.exists() && !directory.exists()) move(previous, directory);
+                throw failure;
+            }
+            if (previous.exists()) SkillUninstall.deleteTree(previous.toPath());
+            save(official(target));
+        } finally {
+            if (!previous.exists() && stage.exists()) SkillUninstall.deleteTree(stage.toPath());
+        }
+    }
+
+    private static void move(File source, File destination) throws IOException {
+        if (!safe(source) || !safe(destination) || destination.exists() || !source.renameTo(destination))
+            throw new IOException("BUILTIN_SKILL_ACTIVATION_FAILED");
+    }
+
+    // Preserve unrelated files without following symlinks or requiring SELinux hard-link permission.
+    // Only previously receipted paths are dropped, including references removed in this version.
+    private static void preserveExtras(File from, File to, String prefix, Map<String,String> baseline)
+            throws IOException {
+        File[] children = from.listFiles();
+        if (children == null) throw new IOException("BUILTIN_SKILL_DIRECTORY_UNREADABLE");
+        for (File child : children) {
+            String path = prefix + child.getName();
+            if (baseline.containsKey(path)) continue;
+            File dest = new File(to, child.getName());
+            if (!Files.isSymbolicLink(child.toPath()) && child.isDirectory()) {
+                if (!dest.mkdir() && !dest.isDirectory()) throw new IOException("BUILTIN_SKILL_DIRECTORY_CONFLICT");
+                preserveExtras(child, dest, path + "/", baseline);
             } else {
-                // No body was changed. Retry using the currently installed APK, even after a
-                // second APK upgrade or loss of a disposable staged file.
-                record.remove("pendingBuiltinUpdate");
-                save(receipt, record, writer);
+                if (!Files.isSymbolicLink(child.toPath()) && !child.isFile())
+                    throw new IOException("BUILTIN_SKILL_UNSUPPORTED_FILE");
+                Files.copy(child.toPath(), dest.toPath(), LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
-        if (current.equals(target) && (trusted(record, body) || !record.has("repo"))) {
-            save(receipt, official(body, target), writer);
-            if (stage.exists() && !stage.delete()) throw new IOException("BUILTIN_SKILL_STAGE_NOT_REMOVED");
-            return;
-        }
-        if (!trusted(record, body)) {
-            notice(body, receipt, record, target, current, "UNVERIFIED_BASELINE", writer);
-            return;
-        }
-        if (!current.equals(record.getString("bodySha256"))) {
-            notice(body, receipt, record, target, current, "LOCAL_MODIFIED", writer);
-            return;
-        }
-        writer.save(stage, bundled);
-        if (!target.equals(HarnessStore.hash(TaskBroker.read(stage))))
-            throw new IOException("BUILTIN_SKILL_STAGE_HASH_CHANGED");
-        record.put("pendingBuiltinUpdate", new JSONObject().put("phase", "prepared")
-                .put("fromSha256", current).put("toSha256", target));
-        save(receipt, record, writer);
-        // An independent edit during staging must be retained too.
-        if (!current.equals(HarnessStore.hash(TaskBroker.read(body)))) {
-            record.remove("pendingBuiltinUpdate");
-            notice(body, receipt, record, target, HarnessStore.hash(TaskBroker.read(body)),
-                    "LOCAL_MODIFIED", writer);
-            if (!stage.delete()) throw new IOException("BUILTIN_SKILL_STAGE_NOT_REMOVED");
-            return;
-        }
-        if (!stage.renameTo(body)) throw new IOException("BUILTIN_SKILL_ACTIVATION_FAILED");
-        save(receipt, official(body, target), writer);
     }
 
-    private static boolean trusted(JSONObject record, File body) {
-        return NAME.equals(record.optString("name"))
-                && body.getPath().equals(record.optString("path"))
-                && "assistant-apk".equals(record.optString("repo"))
-                && record.optString("bodySha256").matches("[a-f0-9]{64}");
+    private static String manifestHash(Map<String,String> files) throws Exception {
+        return HarnessStore.hash(HarnessStore.canonical(new JSONObject(files)));
     }
 
-    private static JSONObject official(File body, String digest) throws Exception {
+    private boolean recover(File legacyStage) throws Exception {
+        JSONObject pending = record.optJSONObject(PENDING);
+        Map<String,String> next = pending == null ? null : manifest(pending, "toSha256");
+        boolean installing = !record.has("bodySha256") && !record.has(FILES);
+        Map<String,String> baseline = installing ? Map.of() : manifest(record, "bodySha256");
+        if (!trusted() || next == null || baseline == null || !pending.optString("phase").equals("prepared")
+                || !record.optString("bodySha256").equals(pending.optString("fromSha256", "invalid"))
+                || (pending.has(FILES) ? !manifestHash(baseline).equals(pending.optString("fromManifestSha256"))
+                        : baseline.size() != 1 || previous.exists())) {
+            notice("INVALID_UPDATE_RECORD");
+            return false;
+        }
+        if (previous.exists() && directory.exists() && stage.exists()) {
+            // A different directory appeared while the old one was parked. Keep both copies.
+            notice("INVALID_UPDATE_RECORD");
+            return false;
+        }
+        if (previous.exists() && !directory.exists()) move(previous, directory);
+        if (previous.exists()) {
+            // The directory was published. A subsequent local edit must be compared to that version.
+            SkillUninstall.deleteTree(previous.toPath());
+            record = official(next);
+        } else if (check(directory, next, baseline) == null) {
+            record = official(next);
+        } else {
+            record.remove(PENDING);
+            if (installing) record = new JSONObject();
+        }
+        if (!pending.has(FILES) && legacyStage.isFile() && next.get(BODY).equals(HarnessStore.hash(legacyStage)))
+            Files.delete(legacyStage.toPath());
+        save(record);
+        return true;
+    }
+
+    private JSONObject origin() throws Exception {
         return new JSONObject().put("name", NAME).put("path", body.getPath())
-                .put("repo", "assistant-apk").put("commit", "builtin-1")
-                .put("bodySha256", digest);
+                .put("repo", "assistant-apk").put("commit", "builtin-1");
     }
 
-    private static void notice(File body, File receipt, JSONObject record, String target,
-            String current, String reason, Write writer) throws Exception {
+    private JSONObject official(Map<String,String> files) throws Exception {
+        return origin().put("bodySha256", files.get(BODY)).put(FILES, new JSONObject(files));
+    }
+
+    private void notice(String reason) throws Exception {
         if (!record.has("name")) record.put("name", NAME);
         if (!record.has("path")) record.put("path", body.getPath());
-        // An unverified installation gets a notice, never an invented official body digest.
+        String current = safe(directory) && safe(body) && body.isFile() ? HarnessStore.hash(body) : "";
         record.put("builtinUpdate", new JSONObject().put("status", "retained")
-                .put("reason", reason).put("availableSha256", target)
+                .put("reason", reason).put("availableSha256", target.get(BODY))
                 .put("currentSha256", current).put("message", switch (reason) {
                     case "LOCAL_MODIFIED" -> "Local edits retained; bundled instructions were not applied.";
                     case "MISSING_FILE" -> "Existing skill has no instructions file; installation retained.";
@@ -127,11 +280,11 @@ final class BuiltinSkillUpdate {
                     case "INVALID_UPDATE_RECORD" -> "Update record could not be verified; instructions retained.";
                     default -> "Previous official digest is unavailable or untrusted; instructions retained.";
                 }));
-        save(receipt, record, writer);
+        save(record);
     }
 
-    private static void save(File receipt, JSONObject record, Write writer) throws Exception {
-        String text = HarnessStore.canonical(record);
+    private void save(JSONObject value) throws Exception {
+        String text = HarnessStore.canonical(value);
         if (receipt.isFile() && text.equals(TaskBroker.read(receipt))) return;
         receipt.getParentFile().mkdirs();
         writer.save(receipt, text);
