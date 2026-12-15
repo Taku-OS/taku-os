@@ -263,14 +263,58 @@ test('a missing history list reports a load error and a retry can confirm an emp
   assert.equal(host.result.historyError, '');
 });
 
-test('New task creates a separate conversation without changing TAKU', async t => {
+test('New task waits for one creation before closing the drawer, without changing TAKU', async t => {
   plainChat(t);
   runtime.storage.set(primaryKey, 'thread-a');
+  const gate = deferred(), gateway = runtime.callAgent;
+  let requests = 0, closes = 0;
+  runtime.callAgent = (action, params) => {
+    if (action !== 'createThread') return gateway(action, params);
+    requests++;
+    return gate.promise;
+  };
   const host = mount(); await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-a');
-  host.result.onCreateTaskThread(); await flush(host);
+  const tap = () => host.result.onCreateTaskThread(() => { closes++; });
+  tap(); tap(); await flush(host);
+  assert.equal(host.result.creatingTask, true);
+  assert.equal(host.result.busy, true);
+  assert.equal(closes, 0);
+  tap();
+  gate.resolve({thread: {id: 'thread-new'}}); await flush(host);
+  assert.equal(requests, 1);
+  assert.equal(closes, 1);
+  assert.equal(host.result.creatingTask, false);
+  assert.equal(host.result.busy, false);
   assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.isMainChat], ['thread-a', 'thread-new', false]);
   assert.equal(runtime.threadId, 'thread-new', 'native selection follows');
+});
+
+test('a failed task creation keeps the drawer, draft and panel for another attempt', async t => {
+  reset(t);
+  const host = mount(); await flush(host);
+  host.result.onDraftChange('Keep this edit'); await flush(host);
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'createThread') throw new Error('GATEWAY_UNAVAILABLE');
+    return gateway(action, params);
+  };
+  let closes = 0;
+  const tap = () => host.result.onCreateTaskThread(() => { closes++; });
+  tap(); await flush(host);
+  assert.equal(host.result.creatingTask, false);
+  assert.equal(host.result.taskCreationFailed, true);
+  assert.equal(host.result.error, '', 'raw gateway errors stay out of the conversation');
+  assert.equal(closes, 0);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.draft, 'Keep this edit');
+  assert.deepEqual(host.result.panelTarget, target);
+  runtime.callAgent = gateway;
+  tap(); await flush(host);
+  assert.equal(host.result.taskCreationFailed, false);
+  assert.equal(closes, 1);
+  assert.equal(host.result.draftSessionId, 'thread-new');
+  assert.equal(host.result.panelTarget, null);
 });
 
 test('New task during a send opens once the send ends instead of being dropped', async t => {
@@ -279,10 +323,16 @@ test('New task during a send opens once the send ends instead of being dropped',
   const host = mount(); await flush(host);
   assert.equal(host.result.onDraftChange('Plan the trip'), true); await flush(host);
   host.result.onSend(); await flush(host);
-  host.result.onCreateTaskThread(); await flush(host);
+  let closedBy;
+  host.result.onCreateTaskThread(() => { closedBy = 'first'; });
+  host.result.onCreateTaskThread(() => { closedBy = 'second'; });
+  await flush(host);
+  assert.equal(host.result.creatingTask, true);
   assert.equal(host.result.draftSessionId, 'thread-a', 'the send keeps its conversation until it is delivered');
   assert.equal(runtime.events.some(([name]) => name === 'createThread'), false);
   gate.resolve(accepted(runtime.calls[0])); await flush(host);
+  assert.equal(closedBy, 'first');
+  assert.equal(host.result.creatingTask, false);
   assert.equal(host.result.draftSessionId, 'thread-new');
   assert.equal(runtime.threadId, 'thread-new');
 });

@@ -121,13 +121,14 @@ export interface AgentChatScreenProps {
   onSend: () => void;
   onStop: () => void;
   onSelectThread: (id: string) => void;
-  onCreateThread: () => void;
   primaryThreadId?: string;
   isMainChat?: boolean;
   onSelectMainChat?: () => void;
   /** TAKU carries on in a new conversation, taking the given unsent request along as a draft. */
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
-  onCreateTaskThread?: () => void;
+  creatingTask: boolean;
+  taskCreationFailed: boolean;
+  onCreateTaskThread: (onCreated: () => void) => void;
   onRefresh: () => void;
   onAnswer: (key: string, response: Json) => void;
   onOpenWorkspace: (workspace: WorkspaceView) => void;
@@ -408,7 +409,7 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
 }
 
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
-type Layer = {kind: 'sidebar'; opens: number};
+type Layer = {kind: 'sidebar'; opens: number; closing?: boolean};
 
 export function AgentChatScreen(props: AgentChatScreenProps) {
   const router = useRouter();
@@ -772,7 +773,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setLayer({kind: 'sidebar', opens: externalOpens});
     Animated.timing(drawer, {toValue: 1, duration: chatMotion.drawerMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true}).start();
   };
-  const closeSidebar = () => slideSidebarOut(drawer, () => setLayer(null));
+  const closeSidebar = useCallback(() => {
+    // The drawer stays mounted during its exit. Its buttons must not accept a second tap then.
+    setLayer(current => current && {...current, closing: true});
+    slideSidebarOut(drawer, () => setLayer(null));
+  }, [drawer, setLayer]);
   const selectMainChat = () => {
     if (props.onSelectMainChat) props.onSelectMainChat();
     else if (mainThread) props.onSelectThread(mainThread.id);
@@ -788,9 +793,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
     && openedFromTaku.opens === externalOpens;
-  const createIndependentTask = () => {
-    (props.onCreateTaskThread ?? props.onCreateThread)();
-  };
   const running = props.session?.running;
   const hasDraft = !!props.draft.trim() || props.attachments.length > 0;
   // The "+" menu (1-1) belongs to the conversation it was opened in.
@@ -914,9 +916,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => {
     if (!layer) return;
     // Registered once per layer, so the sidebar's own Back (leaving its search) stays on top of it.
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { slideSidebarOut(drawer, () => setLayer(null)); return true; });
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { closeSidebar(); return true; });
     return () => back.remove();
-  }, [layer, drawer]);
+  }, [layer, closeSidebar]);
   useEffect(() => {
     if (!attachMenu && !mentionKey) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -1296,15 +1298,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
     </Animated.View>
     </View>
-    {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
+    {layer?.kind === 'sidebar' && <Animated.View pointerEvents={layer.closing ? 'none' : 'auto'}
+      style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
         mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
+        creatingTask={props.creatingTask} taskCreationFailed={props.taskCreationFailed}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
           openThread: id => { selectTaskThread(id); closeSidebar(); },
           openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
-          newChat: () => { createIndependentTask(); closeSidebar(); },
+          newChat: () => props.onCreateTaskThread(closeSidebar),
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },

@@ -17,6 +17,7 @@ import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} 
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 
 const SELECTED = 'taku.agent.selected.v1';
+type Action = 'busy' | 'creatingTask';
 
 /** The assistant's record of TAKU's conversation: an ID, '' for none yet, null when unset, undefined when unreadable. */
 async function readMainThread(): Promise<string | null | undefined> {
@@ -75,7 +76,8 @@ export function useAgentController() {
   const [loading, setLoading] = useState(true);
   const [restoring, setRestoring] = useState(true);
   const [pendingSubmission, setPendingSubmission] = useState<ComposerSubmission | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<Action | null>(null);
+  const [taskCreationFailed, setTaskCreationFailed] = useState(false);
   const [error, setError] = useState('');
   const [draftError, setDraftError] = useState('');
   const [readError, setReadError] = useState('');
@@ -89,7 +91,7 @@ export function useAgentController() {
   const [externalOpens, setExternalOpens] = useState(0);
   const locale = useLocales()[0]?.languageCode;
   const zh = locale === 'zh';
-  const mounted = useRef(true), generation = useRef(0), actionRunning = useRef(false);
+  const mounted = useRef(true), generation = useRef(0), actionRunning = useRef<Action | null>(null);
   const selectedRef = useRef(''), primaryThreadRef = useRef(''), draftRef = useRef(''), sessionRef = useRef<SessionView | null>(null), taskRef = useRef<Json>({});
   const streamRef = useRef({state: emptySessionStream(''), healthy: false, failed: false});
   const sidebandRef = useRef<Json>({});
@@ -250,6 +252,7 @@ export function useAgentController() {
     if (!mounted.current) return;
     if (panelTarget.current && panelTarget.current.originThreadId !== id) assignPanelTarget(null);
     const ticket = ++generation.current;
+    setTaskCreationFailed(false);
     const slot = composer(id);
     draftReady.current = false; draftFailed.current = false; setDraftAvailable(false); setRestoring(true); setPendingSubmission(null);
     selectedRef.current = id;
@@ -634,15 +637,21 @@ export function useAgentController() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [selected, visible, refreshRevision]);
 
-  const run = useCallback(async (operation: () => Promise<void>) => {
+  const run = useCallback(async (operation: () => Promise<void>, action: Action = 'busy') => {
     if (actionRunning.current) return;
-    actionRunning.current = true; setBusy(true); setError('');
+    actionRunning.current = action; setActivity(action);
+    if (action !== 'creatingTask') setError('');
     try { await operation(); }
-    catch (e) { if (mounted.current) { setError(message(e)); if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1); } }
+    catch (e) {
+      if (!mounted.current) return;
+      if (action === 'creatingTask') { setTaskCreationFailed(true); return; }
+      setError(message(e));
+      if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1);
+    }
     finally {
-      actionRunning.current = false;
+      actionRunning.current = null;
       if (mounted.current) {
-        setBusy(false);
+        setActivity(null);
         const id = pendingOpen.current; pendingOpen.current = null;
         const createTask = pendingTaskCreation.current; pendingTaskCreation.current = null;
         if (id === '') selectConversation(null);
@@ -982,17 +991,22 @@ export function useAgentController() {
     await select(selectedRef.current);
   }), [assignPanelTarget, loadThreads, run, select]);
 
-  const createTaskThread = useCallback(() => {
+  const createTaskThread = useCallback((onCreated?: () => void) => {
+    // A tap during a send waits for it. Further taps belong to that same request, even before React renders.
+    if (actionRunning.current === 'creatingTask' || pendingTaskCreation.current) return;
+    setTaskCreationFailed(false);
     const openTask = () => {
       void run(async () => {
-        assignPanelTarget(null);
-        launchFailure.current = null;
         await create(undefined, true);
-      });
+        launchFailure.current = null;
+        if (mounted.current && pendingOpen.current === null) onCreated?.();
+      }, 'creatingTask');
     };
-    if (actionRunning.current) pendingTaskCreation.current = openTask;
-    else openTask();
-  }, [assignPanelTarget, create, run]);
+    if (actionRunning.current) {
+      pendingTaskCreation.current = openTask;
+      setActivity('creatingTask');
+    } else openTask();
+  }, [create, run]);
 
   const selectMainChat = useCallback(() => {
     if (actionRunning.current) return;
@@ -1037,7 +1051,9 @@ export function useAgentController() {
   }, [assignPanelTarget, composer, persistPrimaryThread, run, saveDraft, select]);
 
   return {
-    session, threads, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
+    session, threads, workspaces, loading: loading || restoring, busy: activity !== null,
+    creatingTask: activity === 'creatingTask', taskCreationFailed,
+    draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens,
@@ -1080,7 +1096,6 @@ export function useAgentController() {
     onSelectMainChat: selectMainChat,
     onStartMainAfresh: startMainAfresh,
     onCreateTaskThread: createTaskThread,
-    onCreateThread: createTaskThread,
     onRefresh: () => { void refresh(); },
     onOpenHistory: refreshThreads,
     onAnswer: (key: string, response: Json) => { void run(async () => { await callAgent('answer', {threadId: selectedRef.current, key, response}); setRefreshRevision(v => v + 1); }); },
