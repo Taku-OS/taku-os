@@ -132,7 +132,7 @@ class AgentGatewayProvider : ContentProvider() {
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method) {
+        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
@@ -150,7 +150,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method) {
+            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else request = AgentGatewayProtocol.request(method, arg)
@@ -231,6 +231,28 @@ class AgentGatewayProvider : ContentProvider() {
                 }
                 context!!.startActivity(intent)
                 return JSONObject().put("ok", true).put("launched", true).put("displayId", 0)
+            }
+            "nativeFoodLaunch" -> {
+                val pkg = input.optString("packageName", "").trim()
+                if (pkg != "com.dd.doordash" && pkg != "com.ubercab.eats") throw IOException("FOOD_DELIVERY_PLATFORM")
+                val url = input.optString("url", "").trim()
+                if (!url.startsWith("https://")) throw IOException("FOOD_DELIVERY_URL_INVALID")
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val pm = context!!.packageManager
+                var fallbackHome = false
+                val target = if (pm.resolveActivity(viewIntent, 0) != null) {
+                    viewIntent
+                } else {
+                    fallbackHome = true
+                    pm.getLaunchIntentForPackage(pkg)?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        ?: throw IOException("FOOD_DELIVERY_APP_LAUNCH_UNAVAILABLE")
+                }
+                context!!.startActivity(target)
+                return JSONObject().put("ok", true).put("launched", true).put("fallbackToAppHome", fallbackHome).put("displayId", 0)
             }
             "nativeAudio" -> {
                 val params = JSONObject(input.toString())

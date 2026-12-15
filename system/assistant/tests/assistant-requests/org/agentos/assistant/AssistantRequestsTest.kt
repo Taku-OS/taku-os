@@ -13,6 +13,7 @@ import org.json.JSONObject
 object AssistantRequestsTest {
     private const val THREAD = "11111111-1111-4111-8111-111111111111"
     private const val SPOTIFY_QUERY = "Evening instrumentals"
+    private const val NOTE_URL = "https://example.org/approved"
     private val keys = mapOf(
         "phone/confirmAction" to "22222222-2222-4222-8222-222222222201",
         "phone/action/requestApproval" to "22222222-2222-4222-8222-222222222202",
@@ -47,7 +48,10 @@ object AssistantRequestsTest {
                     .put("confirmLabel", "Confirm")
                     .put("fields", JSONArray().put(JSONObject().put("style", "field")
                         .put("label", "query").put("value", SPOTIFY_QUERY))))
-                "phone/action/requestApproval" -> params.put("tool", "taku_phone.tap").put("reason", "Allow this phone operation?")
+                "phone/action/requestApproval" -> params.put("tool", "taku_phone.notebook_save_note")
+                    .put("reason", "Allow saving this text/link note to Notebook?")
+                    .put("approvalDetails", JSONArray().put("Title: Lesson").put("Summary: Verified notes")
+                        .put("Source host: example.org").put("Source URL: $NOTE_URL"))
                 "item/commandExecution/requestApproval" -> params.put("command", "rm -rf /sdcard/DCIM")
                 "item/tool/requestUserInput" -> params.put("questions", JSONArray()
                     .put(JSONObject().put("id", "q").put("question", "Which one?")))
@@ -109,6 +113,9 @@ object AssistantRequestsTest {
             "A trusted caller reads the phone approval")
         val spotify = call("requests/read", "phone/confirmAction", trusted = true).getJSONArray("details")
         check(spotify.getString(2) == "query\n$SPOTIFY_QUERY", "The trusted Spotify card includes the search query")
+        val note = call("requests/read", "phone/action/requestApproval", trusted = true)
+        check(note.getString("kind") == "action" && note.getJSONArray("details").getString(4) == "Source URL: $NOTE_URL",
+            "A trusted caller sees the full Notebook source URL")
         refused("INVALID_ARGUMENT", "Implicit phone approval") {
             call("requests/submit", "phone/action/requestApproval", JSONObject().put("values", JSONObject()), trusted = true)
         }

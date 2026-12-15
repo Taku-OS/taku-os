@@ -663,6 +663,7 @@ public final class CodexAppServer implements AutoCloseable {
     static volatile JSONObject currentRequest;
     static volatile String activeThread = "", activeTurn = "";
     static String finalText = "", completion = "";
+    private static TurnFailure turnFailure;
 
     static CodexAppServer shared() throws Exception {
         if (shared == null) {
@@ -696,8 +697,10 @@ public final class CodexAppServer implements AutoCloseable {
                                 }
                                 if ("turn/completed".equals(method)) {
                                     JSONObject ended = params.getJSONObject("turn");
-                                    if (activeTurn.equals(ended.getString("id")))
+                                    if (activeTurn.equals(ended.getString("id"))) {
                                         completion = ended.getString("status");
+                                        turnFailure = "failed".equals(completion) ? TurnFailure.from(ended.optJSONObject("error")) : null;
+                                    }
                                 }
                             });
             try {
@@ -902,6 +905,7 @@ public final class CodexAppServer implements AutoCloseable {
         currentRequest = request;
         finalText = "";
         completion = "";
+        turnFailure = null;
         activeThread = "";
         activeTurn = "";
         HarnessContext.auditIncomplete = false;
@@ -1008,7 +1012,7 @@ public final class CodexAppServer implements AutoCloseable {
                 server.pump(100);
                 TaskBroker.controls();
             }
-            String status = "failed", message = "This turn failed. Please retry.";
+            String status = "failed", message = turnFailure == null ? "This turn failed. Please retry." : turnFailure.message;
             if ("interrupted".equals(completion)) {
                 status = timedOut ? "failed" : "cancelled";
                 message = timedOut ? "Execution timed out. Check the results of any actions." : "Stopped. Completed actions will not be automatically undone.";

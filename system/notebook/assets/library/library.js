@@ -45,12 +45,17 @@ const button = (label, action, value = '', css = '') =>
 const circle = (action, value, glyph, label) =>
   `<button type="button" class="roundbtn" data-action="${action}" data-value="${esc(value)}" aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
 const asset = (entry, size) => `image/${size}/${entry.id}`;
-const image = (entry, size, alt = '') =>
+const image = (entry, size, alt = '') => entry.hasImage === false ? icon('bookmark', 30) :
   `<img src="${asset(entry, size)}" alt="${esc(alt)}" ${size === 'thumb' ? 'loading="lazy"' : ''}>`;
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 const date = time => new Date(time).toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
 const kind = 'Screenshot';
 const sourceByline = entry => entry.sourceHandle ? `${entry.source} · @${entry.sourceHandle}` : entry.source;
+const sourceLine = entry => {
+  const type = entry.hasImage === false ? 'Note' : kind;
+  const source = sourceByline(entry);
+  return !source || source === type ? type : `${source} · ${type}`;
+};
 const flow = (title, markup, action = '', footer = '') => {
   const bar = selected
     ? `<header class="bar"><span></span><span id="selection-count" role="status">${selected.size} selected</span>
@@ -104,7 +109,7 @@ const limit = () => page.limit || pageSize;
 function row(entry, withOptions = false) {
   const filing = entry.filingPending ? ' · Organizing…' : '';
   const text = `<span class="thumb">${image(entry, 'thumb')}</span><span class="itemtext">
-    <b>${esc(entry.title)}</b><small>${esc(sourceByline(entry))} · ${kind} · ${date(entry.savedAt)}${filing}</small></span>`;
+    <b>${esc(entry.title)}</b><small>${esc(sourceLine(entry))} · ${date(entry.savedAt)}${filing}</small></span>`;
   if (selected) return `<label class="item selectable">${text}<input type="checkbox" name="selected-entry"
     value="${esc(entry.id)}" aria-label="${esc('Select ' + entry.title)}" ${selected.has(entry.id) ? 'checked' : ''}></label>`;
   if (!withOptions) return button(text + icon('chevron-right', 16), 'detail', entry.id, 'item');
@@ -123,7 +128,7 @@ function folderPage() {
     <h1>${esc(list.name)}</h1><div class="muted">${count(list.entries.length, 'save')}${first ? ' · Updated ' + date(first.savedAt) : ''}</div>
     ${list.rule ? `<p class="list-rule muted">${esc(list.rule)}</p>` : ''}</div>`;
   const hero = first && !selected ? button(`${image(first, 'cover')}<div class="photoveil"></div>
-    <span class="timepill">${kind}</span><div class="herotxt"><small>${esc(sourceByline(first))}</small>
+    <span class="timepill">${first.hasImage === false ? 'Note' : kind}</span><div class="herotxt"><small>${esc(sourceByline(first))}</small>
     <h2>${esc(first.title)}</h2></div>`, 'detail', first.id, 'albumhero') : '';
   const body = first ? hero + `<div class="otheritems">${list.entries.slice(selected ? 0 : 1, limit()).map(entry => row(entry)).join('')}${more(list.entries)}</div>`
     : empty('This list is empty');
@@ -146,6 +151,10 @@ function sourceDetails(entry) {
   let action = '';
   if (entry.sourceUrl) {
     action = circle('copy-source', entry.id, 'copy', 'Copy source link');
+  } else if (entry.hasImage === false) {
+    title = 'No source link';
+    hint = 'Add a link to the source for this note.';
+    action = circle('attach-source', entry.id, 'link', 'Add source link');
   } else if (entry.automaticSource) {
     hint = sourceResolutionHint(entry);
     if (entry.sourceResolution === 'not_found' || entry.sourceResolution === 'unavailable') {
@@ -164,14 +173,14 @@ function detail() {
   if (!entry) return missing();
   const list = entry.filingPending ? `<div class="tintlabel" role="status">${icon('folder', 15)} Organizing…</div>`
     : button(icon('bookmark', 15) + ' ' + esc(entry.category), 'folder', entry.listId, 'tintlabel');
-  const tile = button(`${image(entry, 'cover')}<b>Frame</b><span>Captured frame</span>`, 'frame', entry.id, 'kframe');
+  const tile = entry.hasImage === false ? '' : button(`${image(entry, 'cover')}<b>Frame</b><span>Captured frame</span>`, 'frame', entry.id, 'kframe');
   const footer = entry.sourceUrl
     ? button(icon('arrow-up-right', 17) + ' View source', 'open-source', entry.id, 'primary wide')
-    : button('View captured frame', 'frame', entry.id, 'primary wide');
+    : entry.hasImage === false ? '' : button('View captured frame', 'frame', entry.id, 'primary wide');
   const summary = entry.summary ? `<div class="detailblock"><h3>Summary</h3><div class="summary">${esc(entry.summary)}</div></div>` : '';
   const description = entry.description ? `<section class="detailblock"><h3>Your description</h3><div class="summary">${esc(entry.description)}</div></section>` : '';
   return flow('Saved item', `<div class="detailpad">${list}<h1>${esc(entry.title)}</h1>
-    <div class="sourceby">${esc(sourceByline(entry))} · ${kind}</div>
+    <div class="sourceby">${esc(sourceLine(entry))}</div>
     <div class="keys single">${tile}</div>${summary}${description}${sourceDetails(entry)}
     <p class="fine">Saved ${date(entry.savedAt)}</p></div>`, button('Manage', 'entry-options', entry.id, 'bar-action'), footer);
 }

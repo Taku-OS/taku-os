@@ -19,7 +19,7 @@ import java.util.stream.Stream;
 import org.agentos.ai.NotebookSocialSource;
 
 final class NotebookCatalog {
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
     private static final int FILING_EXAMPLES_PER_LIST = 2;
     private static final List<String> AUTOMATIC_SOURCE_PACKAGES = Arrays.stream(NotebookSocialSource.values())
             .flatMap(source -> source.packages().stream()).sorted().toList();
@@ -31,7 +31,7 @@ final class NotebookCatalog {
             SELECT e.id,e.title,l.name,e.source_package,e.source_label,e.source_url,
                    e.captured_at,e.sha256,e.mime_type,e.size_bytes,e.summary,e.list_id,
                    e.description,e.saved_at,e.title_edited,e.list_edited,
-                   e.source_resolution,e.source_attempts,e.source_zone,e.filing_pending,e.source_evidence
+                   e.source_resolution,e.source_attempts,e.source_zone,e.filing_pending,e.source_evidence,e.kind
             FROM entries e JOIN lists l ON l.id=e.list_id
             """;
     private static final String LIST_COLUMNS = """
@@ -79,6 +79,7 @@ final class NotebookCatalog {
             if (version < 6) {
                 database.execSQL("ALTER TABLE entries ADD COLUMN source_evidence TEXT NOT NULL DEFAULT ''");
             }
+            if (version < 7) database.execSQL("ALTER TABLE entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'screenshot'");
             if (version == 0) importer.importEntries(this);
             if (version < 4) initializeSourceLookups();
             if (version < 5) migrateDefaultLists();
@@ -250,7 +251,7 @@ final class NotebookCatalog {
             List<NotebookStore.Entry> entries = new ArrayList<>();
             while (entries.size() < limit && rows.moveToNext()) {
                 var entry = readEntry(rows);
-                if (entry.filingPending || entry.summary.isEmpty() || entry.needsSourceEvidence()) entries.add(entry);
+                if (entry.hasImage() && (entry.filingPending || entry.summary.isEmpty() || entry.needsSourceEvidence())) entries.add(entry);
             }
             return entries;
         }
@@ -262,12 +263,13 @@ final class NotebookCatalog {
                 row.getString(7), row.getString(8), row.getLong(9), row.getString(10),
                 row.getString(11), row.getString(12), row.getLong(13),
                 row.getInt(14) != 0, row.getInt(15) != 0,
-                row.getString(16), row.getInt(17), row.getString(18), row.getInt(19) != 0, row.getString(20));
+                row.getString(16), row.getInt(17), row.getString(18), row.getInt(19) != 0, row.getString(20), row.getString(21));
     }
 
     void insertEntry(NotebookStore.Entry entry) {
         ContentValues values = new ContentValues();
         values.put("id", entry.id);
+        values.put("kind", entry.kind);
         values.put("title", entry.title);
         values.put("source_package", entry.sourcePackage);
         values.put("source_label", entry.sourceLabel);
@@ -280,6 +282,9 @@ final class NotebookCatalog {
         values.put("list_id", entry.listId);
         values.put("description", entry.description);
         values.put("saved_at", entry.savedAt);
+        values.put("title_edited", entry.titleEdited);
+        values.put("list_edited", entry.listEdited);
+        if (entry.listEdited) values.put("filed_at", entry.savedAt);
         values.put("source_resolution", entry.sourceResolution);
         values.put("source_attempts", entry.sourceAttempts);
         values.put("source_zone", entry.sourceZone);

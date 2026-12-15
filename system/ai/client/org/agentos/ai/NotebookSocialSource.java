@@ -86,6 +86,21 @@ public enum NotebookSocialSource {
         return null;
     }
 
+    /** A Notebook source link may point to any HTTP(S) page. Normalize it for storage and opening. */
+    public static String verifiedWebUrl(String value) {
+        if (value == null || value.length() > 2048) return null;
+        try {
+            URI uri = new URI(value);
+            String scheme = uri.getScheme();
+            if (scheme != null && (scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))
+                    && uri.getHost() != null && uri.getRawUserInfo() == null) {
+                String ascii = uri.toASCIIString();
+                if (ascii.length() <= 2048) return scheme.toLowerCase(Locale.ROOT) + ascii.substring(scheme.length());
+            }
+        } catch (URISyntaxException ignored) { }
+        return null;
+    }
+
     public String canonicalUrl(String value) {
         URI uri = parse(value);
         return uri == null ? null : canonicalUrl(uri);
