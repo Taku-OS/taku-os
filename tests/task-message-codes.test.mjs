@@ -3,10 +3,13 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import {runtimeFailureMessage, taskMessage} from '../system/agent-app/src/model/taskMessage.ts';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const broker = read('system/assistant/broker/org/agentos/lab/TaskBroker.java');
 const runtime = read('system/assistant/broker/org/agentos/lab/CodexAppServer.java');
+const execution = read('system/assistant/broker/org/agentos/lab/TaskExecution.java');
+const causes = read('system/assistant/broker/org/agentos/lab/TurnFailure.java');
 const gui = read('system/agent-app/src/model/taskMessage.ts');
 
 const entries = [...broker.matchAll(/Map\.entry\("((?:[^"\\]|\\.)*)", "([A-Z_]+)"\)/g)].map(([, message, code]) => ({message, code}));
@@ -19,12 +22,30 @@ test('every broker message code has a GUI translation and vice versa', () => {
   assert.deepEqual(new Set(entries.map(entry => entry.code)), codesIn(block('MESSAGES')));
 });
 
+test('every safe runtime failure code has a bilingual GUI translation', () => {
+  const failureCodes = new Set([...causes.matchAll(/^\s*(TURN_[A-Z_]+)\("/gm)].map(([, code]) => code));
+  assert.ok(failureCodes.has('TURN_USAGE_LIMIT'));
+  assert.deepEqual(failureCodes, codesIn(block('TURN_FAILURE_MESSAGES')));
+});
+
+test('the failure card and banner use the same localized broker diagnostic', () => {
+  const raw = '[TURN_SESSION_BUDGET] The current session budget has been reached.';
+  for (const language of ['en', 'zh']) {
+    const summary = runtimeFailureMessage(language, 'TURN_SESSION_BUDGET');
+    assert.ok(summary);
+    assert.equal(taskMessage(language, 'TURN_SESSION_BUDGET', raw), summary);
+    assert.notEqual(taskMessage(language, 'TURN_FAILED', raw), summary);
+  }
+  assert.equal(runtimeFailureMessage('en', 'TURN_UNKNOWN_NEW_CODE'), undefined);
+  assert.equal(taskMessage('en', 'TURN_UNKNOWN_NEW_CODE', raw), raw);
+});
+
 test('every note the broker appends has a GUI translation and vice versa', () => {
   assert.ok(brokerNotes.size >= 2, 'NOTE_CODES was found');
   assert.deepEqual(brokerNotes, codesIn(block('NOTES')));
 });
 
 test('every coded message is text the broker actually writes', () => {
-  const sources = broker.replace(/MESSAGE_CODES[\s\S]*?\);/, '') + runtime;
+  const sources = broker.replace(/MESSAGE_CODES[\s\S]*?\);/, '') + runtime + execution;
   for (const {message} of entries) assert.ok(sources.includes(`"${message}"`), `not written anywhere: ${message}`);
 });

@@ -8,11 +8,14 @@ The phone must not parse a 34 MB JSON file. This keeps only what BPE needs, as i
   characters    int32 count, int32[count] code points (ascending), int32[count] ids
   merges        int32 count, padding to 8 bytes, int64[count] keys (left id << 32 | right id, ascending),
                 int32[count] ranks, int32[count] merged ids
-All little-endian. Usage: tokenizer_bin.py tokenizer.json out.bin
+All little-endian. Usage: tokenizer_bin.py tokenizer.json out.bin [--prepared tokenizer.bin]
 """
+import argparse
+import hashlib
 import json
+from pathlib import Path
+import shutil
 import struct
-import sys
 
 
 def convert(src, dst):
@@ -56,5 +59,24 @@ def convert(src, dst):
     open(dst, 'wb').write(out)
 
 
+def stamp(src):
+    """Both the model's vocabulary and the converter determine the shipped table."""
+    return ' '.join(hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in (src, __file__))
+
+
+def stage(src, dst, prepared):
+    if prepared and prepared.is_file():
+        saved = prepared.with_name(prepared.name + '.sha256')
+        if saved.is_file() and saved.read_bytes().strip() == stamp(src).encode('ascii'):
+            shutil.copyfile(prepared, dst)
+            return
+    convert(src, dst)
+
+
 if __name__ == '__main__':
-    convert(sys.argv[1], sys.argv[2])
+    parser = argparse.ArgumentParser()
+    parser.add_argument('src', type=Path)
+    parser.add_argument('dst', type=Path)
+    parser.add_argument('--prepared', type=Path)
+    args = parser.parse_args()
+    stage(args.src, args.dst, args.prepared)

@@ -24,9 +24,9 @@ enum TurnFailure {
         message = "[" + name() + "] " + explanation;
     }
 
-    static boolean recognized(String message) {
-        for (TurnFailure value : values()) if (value.message.equals(message)) return true;
-        return false;
+    static TurnFailure fromMessage(String message) {
+        for (TurnFailure value : values()) if (value.message.equals(message)) return value;
+        return null;
     }
 
     static TurnFailure from(JSONObject error) {

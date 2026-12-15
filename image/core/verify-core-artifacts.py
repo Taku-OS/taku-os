@@ -255,7 +255,8 @@ def verify_signatures(archive, names, config, expected_platform_sha256=None):
             fingerprint = hashlib.sha256(der).hexdigest()
             if platform.setdefault(module, fingerprint) != fingerprint:
                 raise CoreViolation('Platform-presigned module copies are signed by different keys: ' + module)
-    for module in config['presignedModules']:
+    # Before release signing, independently re-signed apps are still imported presigned.
+    for module in [*config['presignedModules'], *config['independentPresignedModules']]:
         if module not in apks:
             continue
         if declared.get(module + '.apk', 'PRESIGNED') != 'PRESIGNED':
