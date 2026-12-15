@@ -11,6 +11,11 @@ python3 scripts/fetch-host-json.py "$task_json"
 # Android framework types are linked only; socket/UI methods are not called in this host test.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
+ system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
+ system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
+ system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
+ system/assistant/broker/org/agentos/lab/PhoneTextInput.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
@@ -79,6 +84,10 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
+ system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
+ system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
+ system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \

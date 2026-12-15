@@ -33,6 +33,8 @@ final class PhoneNativeTools {
     static JSONObject failure(String value) throws Exception { return text(value).put("success",false); }
     static JSONObject execute(JSONObject params) throws Exception {
         executions.incrementAndGet();
+        if (NativeBridge.matchesTool(params.optString("tool"), "payment_split"))
+            return text(PhoneVenmo.execute(params).toString());
         JSONObject args=params.optJSONObject("arguments");
         if(args!=null && args.optBoolean("block")) {
             entered.countDown();

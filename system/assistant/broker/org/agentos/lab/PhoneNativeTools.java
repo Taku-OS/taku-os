@@ -6,6 +6,7 @@ import java.util.Base64;
 final class PhoneNativeTools {
  static JSONArray definitions()throws Exception {
   JSONArray tools=new JSONArray();
+  tools.put(tool("payment_split","Exact USD-cent splits and untrusted payment signal summaries from supplied text. No app access, payment, request or transfer. See taku-venmo skill for fields.",PaymentSplitTool.schema(),"action"));
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
   tools.put(tool("ask_user","Ask one necessary clarification or confirmation using Taku's bottom system surface, without opening chat. Supply 1-3 concise real options; wait for the user's choice. Never ask for passwords or verification codes."+returnTo,new JSONObject()
@@ -333,6 +334,7 @@ final class PhoneNativeTools {
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
+  if(name.equals("payment_split"))return text(PhoneVenmo.execute(p).toString());
   if(name.equals("vault_list")){
    try{return PhoneVault.executeList(p);}
    catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
