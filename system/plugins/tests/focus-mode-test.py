@@ -33,10 +33,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for stub in ("settings", "cmd"):
         (bin_dir / stub).chmod(0o755)
 
-    def call(requests):
+    def call_raw(lines):
         process = subprocess.run(
             ["/bin/sh", str(plugin / "server.sh")],
-            input="\n".join(json.dumps(item) for item in requests) + "\n",
+            input="\n".join(lines) + "\n",
             text=True,
             capture_output=True,
             timeout=15,
@@ -44,6 +44,9 @@ with tempfile.TemporaryDirectory() as tmp:
             env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
         )
         return [json.loads(line) for line in process.stdout.splitlines() if line.strip()]
+
+    def call(requests):
+        return call_raw([json.dumps(item) for item in requests])
 
     def tool(id_, name, arguments):
         return {"jsonrpc": "2.0", "id": id_, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
@@ -89,6 +92,72 @@ with tempfile.TemporaryDirectory() as tmp:
     outside["params"]["_meta"] = {"enabled": True}
     assert call([outside])[0]["error"]["code"] == -32602
     assert state.read_text() == "1"
+
+    # Malformed or ambiguous input never reaches `cmd`, whatever text it contains.
+    # This stub records every call, so an unchanged state alone is not enough to pass.
+    calls = bin_dir / "calls"
+    working_cmd = (bin_dir / "cmd").read_text()
+    (bin_dir / "cmd").write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n')
+
+    def raw(arguments='{"enabled":false}', name='"set_focus_mode"', method='"tools/call"', more=""):
+        return f'{{"jsonrpc":"2.0","id":1,"method":{method},"params":{{"name":{name},"arguments":{arguments}}}{more}}}'
+
+    rejected = [
+        # Misspelled, nested, repeated or mistyped `enabled`.
+        (raw('{"en abled":false}'), -32602),
+        (raw('{" enabled":false}'), -32602),
+        (raw('{"enabled\\n":false}'), -32602),
+        (raw('{"enabled":"false"}'), -32602),
+        (raw('{"enabled":[false]}'), -32602),
+        (raw('[{"enabled":false}]'), -32602),
+        (raw('"{\\"enabled\\":false}"'), -32602),
+        (raw('{"x":{"arguments":{"enabled":false}}}'), -32602),
+        (raw('{"enabled":false,"enabled":true}'), -32700),
+        (raw('{"enabled":false,"\\u0065nabled":true}'), -32700),
+        # `arguments` somewhere other than params.arguments.
+        ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_focus_mode","_meta":{"arguments":{"enabled":false}}}}', -32602),
+        ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_focus_mode"},"arguments":{"enabled":false}}', -32602),
+        (raw("{}", more=',"x":{"arguments":{"enabled":false}}'), -32602),
+        (raw(more=',"params":{"name":"get_focus_mode"}'), -32700),
+        # Method and tool names that only appear as text elsewhere, or only nearly match.
+        (raw(method='"resources/list"', more=',"x":"tools/call"'), -32601),
+        (raw(method='"tools/call "'), -32601),
+        (raw(method='["tools/call"]'), -32600),
+        (raw(name='"other"', more=',"x":"set_focus_mode"'), -32602),
+        (raw(name='"set_focus_mode "'), -32602),
+        (raw(name='["set_focus_mode"]'), -32602),
+        # Not a single valid JSON-RPC request.
+        (raw() + "}", -32700),
+        (raw() + raw(), -32700),
+        (raw()[:-1], -32700),
+        (raw("{enabled:false}"), -32700),
+        (raw('{"enabled":false,}'), -32700),
+        (raw('{"enabled":falsey}'), -32700),
+        (raw('{"enab\tled":false}'), -32700),
+        (f"[{raw()}]", -32600),
+        (raw().replace('"id":1', '"id":null'), -32600),
+        (raw().replace('"2.0"', '"1.0"'), -32600),
+    ]
+    replies = call_raw([line for line, _ in rejected])
+    assert len(replies) == len(rejected)
+    for (line, code), reply in zip(rejected, replies):
+        assert reply.get("error", {}).get("code") == code, (line, reply)
+    # A call without an id is a notification: no reply, no change.
+    assert call_raw([raw().replace('"id":1,', "")]) == []
+    assert not calls.exists(), calls.read_text()
+    assert state.read_text() == "1"
+    (bin_dir / "cmd").write_text(working_cmd)
+
+    # Valid requests still work with other spacing, key order, escapes, ids and extra text.
+    accepted = [
+        ('{ "params" : { "arguments" : { "enabled" : false } , "name" : "set_focus_mode" } , "method" : "tools/call" , "id" : "a b\\"1" , "jsonrpc" : "2.0" }', 'a b"1', "off"),
+        (raw('{"enabled":true}', method='"tools\\/call"', more=',"x":["get_focus_mode",{"id":9},-1.5e3,null]'), 1, "on"),
+    ]
+    for line, id_, expected in accepted:
+        reply = call_raw([line])[0]
+        assert reply["id"] == id_
+        assert reply["result"]["structuredContent"] == {"requested": expected, "doNotDisturb": expected}
+    assert call([tool(1, "get_focus_mode", {"enabled": True})])[0]["error"]["code"] == -32602
 
     # A command that fails, and one that succeeds without changing anything, are both errors.
     state.write_text("0")

@@ -25,7 +25,8 @@ build.sh                      Build a distributable ZIP and SHA-256
 up to about 3 seconds. If the command fails or the state never matches the
 request, the result has `"isError": true`. Arguments other than exactly
 `{"enabled": true}` or `{"enabled": false}` return a `-32602` error and change
-nothing. `get_focus_mode` is annotated as read-only, `set_focus_mode` is not.
+nothing. Each request is parsed as JSON with `awk`, so malformed messages and
+repeated keys are rejected before any command runs. `get_focus_mode` is annotated as read-only, `set_focus_mode` is not.
 
 Any `zen_mode` value of
 1, 2 or 3 (priority only, total silence, alarms only) is reported as `on`.
