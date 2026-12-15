@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -220,6 +221,13 @@ internal class LiveTalk(
 
   private class Session(threadId: String?, var handoff: Boolean) {
     var view = LiveTalkSnapshot(UUID.randomUUID().toString(), threadId)
+    /**
+     * The Hey Taku capture this call starts with (Taku Audio's `wakeId`), sent with the first open
+     * only: the engine uses a capture once, and a reconnect must neither replay it nor greet again.
+     */
+    var wake: String? = null
+    /** The new conversation a wake call creates beside its connection; requests wait for it instead of creating another. */
+    var pendingThread: kotlinx.coroutines.Deferred<String>? = null
     var timing = ConnectTiming("chat")
     var client: AudioClient? = null
     var engineId: String? = null
@@ -341,6 +349,39 @@ internal class LiveTalk(
     preload(next)
   }
 
+  /**
+   * Starts the Live call of a Hey Taku wake [wakeId] in a new conversation, without a chat: the
+   * conversation is created beside the connection and bound once it exists. Taku Audio already
+   * played its start cue, so none is played here. Returns the session id, or null while another Live
+   * call is connecting or running (that one is left alone). The caller connects it.
+   */
+  fun beginWake(wakeId: String): String? {
+    val prior = session
+    if (prior != null && prior.view.open && prior.view.lifecycle !in setOf("disconnected", "failed")) return null
+    close()
+    val next = Session(null, handoff = false)
+    next.wake = wakeId
+    next.timing = ConnectTiming("wake")
+    session = next
+    refreshLockedRead()
+    update(next) { it }
+    val started = android.os.SystemClock.elapsedRealtime()
+    val thread = scope.async { delivery.createThread() }
+    next.pendingThread = thread
+    scope.launch {
+      // A failed creation leaves the call talking; its first request then creates the conversation.
+      val id = try { thread.await() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+      if (next.pendingThread === thread) next.pendingThread = null
+      if (id == null || session !== next || !next.view.open || next.view.threadId != null) return@launch
+      noteConnectStage(next.view.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
+      next.threads.add(id)
+      // A conversation created just now has no earlier turns to restore.
+      next.preloadThread = id
+      update(next) { it.copy(threadId = id) }
+    }
+    return next.view.sessionId
+  }
+
   fun bindHandoff(threadId: String) {
     val s = session?.takeIf { it.view.lifecycle == "connecting" && it.view.generation == 0L } ?: return
     check(s.view.threadId == null || s.view.threadId == threadId)
@@ -391,9 +432,13 @@ internal class LiveTalk(
         // Sharing starts off. Only a replacement connection of a conversation whose user turned the screen
         // on resumes it, before any capture starts. The start was cued when the entry was accepted (a
         // reconnect is no new start): never again here.
+        // A wake call names its capture once; the engine answers it, or greets when there is none.
+        val wake = s.wake
+        s.wake = null
         s.openId = send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
           .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history).put("startCue", false)
-          .apply { if (s.videoIntent == "screen") put("video", "screen") })
+          .apply { if (s.videoIntent == "screen") put("video", "screen") }
+          .apply { if (wake != null) put("wake", wake) })
       }
 
       override fun event(event: String) {
@@ -422,7 +467,9 @@ internal class LiveTalk(
       // Promote AudioEngineService from our foreground process before binding so Android grants WIU microphone access.
       // Reconnect keeps the engine's existing foreground ownership. A failed best-effort
       // re-promotion must not prevent the normal bind/open path from rechecking admission.
-      if (!client.promoteForeground() && generation == 1L) {
+      // A wake call may start while Home is in the background or the phone is locked: Taku Audio
+      // already runs its microphone foreground service for the listener, so a refused promotion is no failure.
+      if (!client.promoteForeground() && generation == 1L && s.timing.entry != "wake") {
         disconnect(s, "FOREGROUND_REQUIRED")
         return
       }
@@ -1177,7 +1224,11 @@ internal class LiveTalk(
     // finished in its own conversation while an older one still runs in the session's.
     val parallel = command.action == "submit" && s.view.threadId != null &&
       (listOfNotNull(s.task) + s.background).any { !it.terminal && it.request.threadId == s.view.threadId }
-    val id = thread ?: if (parallel) delivery.createThread() else s.view.threadId ?: delivery.createThread()
+    // A wake call's conversation is still being created: wait for it instead of creating a second one.
+    val pending = if (thread == null && !parallel && s.view.threadId == null) s.pendingThread else null
+    val awaited = pending?.let { try { it.await() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } }
+    if (pending != null && !current(s, command)) return
+    val id = thread ?: if (parallel) delivery.createThread() else s.view.threadId ?: awaited ?: delivery.createThread()
     s.threads.add(id)
     if (!current(s, command)) return
     if (thread == null && !parallel && s.view.threadId == null) update(s) { it.copy(threadId = id) }

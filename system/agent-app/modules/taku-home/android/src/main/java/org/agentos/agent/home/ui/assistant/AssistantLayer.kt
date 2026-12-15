@@ -52,7 +52,9 @@ fun BoxScope.AssistantLayer(
 
   // Shown only while Live mode is active (e.g. side-key long-press invocation), never during
   // ordinary Agent Chat or AI output.
-  WorkingGlow(active = shouldShowEdgeGlow(working = state.working, voiceContinuous = state.voiceContinuous))
+  // A Hey Taku call's glow fades with its folded card, over Home as over any other app.
+  val wakeFolded by session.liveGlowFolded.collectAsStateWithLifecycle()
+  WorkingGlow(active = shouldShowEdgeGlow(working = state.working, voiceContinuous = state.voiceContinuous) && !wakeFolded)
 
   VoiceHoldOverlay(scene, visible = state.entry == EntryMode.Voice, voice = voice,
     zone = state.holdZone, continuous = state.voiceContinuous, session = session)

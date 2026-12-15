@@ -12,6 +12,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.isActive
@@ -128,14 +131,47 @@ class IslandPublisherService : Service() {
   }
 
   private var liveFingerprint: String? = null
+  /** The wake call whose Live card was asked to expand, and the watch that folds its overlay with the card. */
+  private var wakeCardSession: String? = null
+  private var wakeCardWatch: Job? = null
 
   /** The Live capsule: its own notification, posted only while Live Talk runs without its chat. */
   private fun publishLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot?) {
     if (live == null || !live.open) {
       if (liveFingerprint != null) runCatching { manager.cancel(LiveIslandCard.TAG, ID) }
       liveFingerprint = null
+      wakeCardWatch?.cancel(); wakeCardWatch = null
+      wakeCardSession = null
       return
     }
+    postLive(live)
+    if (liveFingerprint != null) presentWakeCard(live.sessionId)
+  }
+
+  /**
+   * A Hey Taku call over an unlocked app opens its Live card expanded at the top of the screen. When
+   * SystemUI folds the card (the user, the keyguard, the shade, another card) or cannot show it,
+   * the call's edge glow and light field fade with it; the call keeps running in the capsule.
+   */
+  private fun presentWakeCard(sessionId: String) {
+    val session = AssistantSession.get(this)
+    if (session.liveWake.value != sessionId || wakeCardSession == sessionId) return
+    wakeCardSession = sessionId
+    wakeCardWatch?.cancel(); wakeCardWatch = null
+    SystemIslandBridge.expandLive(this) { accepted ->
+      scope.launch {
+        if (wakeCardSession != sessionId || session.liveWake.value != sessionId) return@launch
+        if (!accepted) return@launch session.liveWakeFolded(sessionId)
+        wakeCardWatch = launch {
+          SystemIslandBridge.snapshots.map { SystemIslandBridge.liveCardExpanded(this@IslandPublisherService, it) }
+            .distinctUntilChanged().dropWhile { !it }.first { !it }
+          session.liveWakeFolded(sessionId)
+        }
+      }
+    }
+  }
+
+  private fun postLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot) {
     val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
       live.input?.text, live.output?.text, live.task?.state, live.video.source, live.video.active,
       live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode,

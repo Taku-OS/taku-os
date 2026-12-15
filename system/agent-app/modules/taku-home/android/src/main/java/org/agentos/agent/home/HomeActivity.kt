@@ -344,7 +344,23 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     PanelDirectory.get(this).refresh()
     // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
+    ensureWakeListening()
     if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }
+  }
+
+  /**
+   * Hey Taku resumes from here after boot: Android 15 lets no boot receiver start a microphone
+   * foreground service, and Home is in front after the first unlock. Taku Audio listens only when
+   * its setting is on and listening was not paused or stopped; otherwise it stops at once.
+   */
+  private fun ensureWakeListening() {
+    try {
+      val intent = Intent(org.agentos.agent.home.assistant.LiveWake.ACTION_ENSURE_WAKE)
+        .setClassName(org.agentos.agent.home.assistant.LiveWake.ENGINE_PACKAGE, org.agentos.agent.home.assistant.LiveWake.ENGINE_SERVICE)
+      if (startForegroundService(intent) == null) Log.i("TakuWake", "Taku Audio is not installed")
+    } catch (e: Exception) {
+      Log.w("TakuWake", "Hey Taku listener not resumed (${e.javaClass.simpleName})")
+    }
   }
 
   override fun onPause() {

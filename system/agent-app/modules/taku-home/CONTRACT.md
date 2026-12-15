@@ -226,6 +226,31 @@ repository lock. This cursor is the boundary for reading changes after that
 snapshot. `recentActions` is removed from `feed/list`. Existing history consumers
 use the event stream below and own their durable processed cursors.
 
+## Hey Taku wake calls
+
+Taku Audio calls `assistant/live-wake` on `content://org.agentos.agent.home-assistant` after it
+heard "Hey Taku", with exactly `{"wakeId":"<uuid>","locked":<bool>}`. Only the platform-signed
+`org.agentos.audio` UID may call it; root, shell, system, platform-signed Agents and App
+Permission Center grants get `PERMISSION_DENIED`. A missing or extra field, a `wakeId` that is no
+UUID string, a non-boolean `locked` or any extras are `INVALID_ARGUMENT`. A Live call that is
+connecting or running, or any other voice input, is `VOICE_BUSY` (the wake is ignored); a Live call
+that already failed or disconnected is replaced. `TIMEOUT` means the call never started.
+
+On success (`{"sessionId", "lockScreenMode"}`) the Agent opened a normal Live Talk session
+(`audio.session.open`, purpose `LIVE_TALK`, no `profileId`, so Taku Audio uses the user's Live
+provider) with `wake: <wakeId>` on its first open only, in a new conversation that `assistant/live-get`
+shows as `threadId` once it exists. The chat does not open. Unlocked, the Live card opens expanded at
+the top of the screen over the current app, with the edge glow and the bottom voice light field;
+tapping the card's blank area or Open chat opens the chat in Live Talk, and the glow fades when
+the card folds or the call ends. Locked, it is a locked Live call with the locked card and nothing
+drawn over the keyguard. `assistant/live-get`, `assistant/live-stop` and the other `assistant/live-*`
+methods act on the wake call as on any Live call.
+
+Whenever Home resumes it sends `org.agentos.audio.action.ENSURE_WAKE` to
+`org.agentos.audio/.AudioEngineService` with `startForegroundService` (Taku Agent holds
+`org.agentos.audio.USE_AUDIO`), so listening resumes after the first unlock after boot. A failure
+is only logged. The setting itself (`configureWake`, `wakeControl`) belongs to Taku Audio.
+
 ## Yelp candidates and WhatsApp polls
 
 Call these methods on `content://org.agentos.agent.home-assistant`.
