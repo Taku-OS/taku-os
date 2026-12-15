@@ -2,9 +2,21 @@
 
 The userdebug/eng Taku product includes the platform-signed Audio Engine, its
 six approved privileged audio and video-capture permissions, the assistant's existing
-`MODIFY_AUDIO_ROUTING` request, the CLI bridge, and English/Chinese Zipformer
-and multilingual Kokoro resources. Runtime microphone/notification permission
+`MODIFY_AUDIO_ROUTING` request, the CLI bridge, English/Chinese Zipformer
+and multilingual Kokoro resources, and the Silero VAD model (`vad/silero_vad.onnx`,
+MIT) and bilingual Zipformer keyword spotter (`kws/`, Apache-2.0) that recognise
+"Hey Taku" on the device. Runtime microphone/notification permission
 prompts are unchanged. No credentials or cloud subscription are bundled.
+
+"Hey Taku" adds no privileged permission, no pre-granted runtime permission
+(`RECORD_AUDIO` and `POST_NOTIFICATIONS` keep the installer and runtime-prompt
+path) and no Doze allowlist. The listener reads the platform's recording
+configurations through the existing `MODIFY_AUDIO_ROUTING` grant and keyguard
+changes through `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE`. The keyword spotter's
+license is recorded in `models/KWS-NOTICE.md` (copied to the APK's
+`assets/licenses/`), which cites the ModelScope model metadata and the
+sherpa-onnx maintainers' confirmation in k2-fsa/sherpa-onnx#3802; the Apache
+2.0 text and Silero VAD's MIT license are pinned in `models/notices.lock.json`.
 The six privileges are exactly those in `permissions/org.agentos.audio.xml`
 (`verify-rom.py` checks the list). The platform signature also grants the
 `signature|role` permission `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE`, which needs no
