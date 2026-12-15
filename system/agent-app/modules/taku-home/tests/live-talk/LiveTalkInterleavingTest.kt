@@ -22,8 +22,10 @@ private fun event(value: JSONObject) {
     .put("sessionId", "engine").put("kind", "Live").put("live", value)).toString())
 }
 private fun input(id: String, text: String) = event(JSONObject().put("kind", "Input").put("itemId", id).put("text", text).put("final", true))
-private fun tool(id: String, item: String, action: String, text: String, args: JSONObject = JSONObject()) =
-  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString()))
+/** A provider call; [userInput] is the fresh user input its response answers (blank: none, the model's own call). */
+private fun tool(id: String, item: String, action: String, text: String, args: JSONObject = JSONObject(), userInput: String = item) =
+  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString())
+    .put(LiveTalk.USER_INPUT_ID, userInput))
 private fun status(id: String, state: String = "running", progress: String = "Searching coffee shops", pendingKey: String? = null) =
   JSONObject().put("taskId", id).put("turnId", "turn-$id").put("state", state).apply { pendingKey?.let { put("pendingKey", it) } }
     .put("terminal", state == "completed").put("needsUser", state == "needs_user").put("progress", progress)

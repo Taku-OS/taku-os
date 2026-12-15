@@ -83,9 +83,17 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
     return () => { mounted = false; subscription.remove(); };
   }, [accept]);
   const open = !!state && state.lifecycle !== 'closed';
+  // The session this empty chat hosts: seen here before it had a conversation. Only its lazily created
+  // conversation is adopted; a detached session already running for another conversation never is.
+  const hosted = useRef<string | null>(null);
+  const sessionId = state?.sessionId;
+  const sessionThread = state?.threadId;
   useEffect(() => {
-    if (!loading && !threadId && open && state?.threadId) selectThread(state.threadId);
-  }, [loading, open, state?.threadId, threadId, selectThread]);
+    if (!threadId && open && sessionId && !sessionThread) hosted.current = sessionId;
+  }, [open, sessionId, sessionThread, threadId]);
+  useEffect(() => {
+    if (!loading && !threadId && open && sessionThread && hosted.current === sessionId) selectThread(sessionThread);
+  }, [loading, open, sessionId, sessionThread, threadId, selectThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   const active = open && (!threadId || state?.threadId === threadId);
   return {
