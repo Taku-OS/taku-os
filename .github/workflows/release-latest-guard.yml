@@ -3,6 +3,10 @@ name: release-latest-guard
 on:
   release:
     types: [published, edited, released]
+  schedule:
+    # Releases created with GITHUB_TOKEN and later asset uploads do not fire
+    # release events, so poll hourly as well.
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -48,25 +52,28 @@ jobs:
               "TakuOS-emulator-arm64-images.tar.gz.sha256",
           }
 
-          errors = []
           if not re.match(r"^v\d+\.\d+\.\d+", tag):
-              errors.append(
-                  f"Latest release tag '{tag}' is not a full Taku OS ROM tag (^vX.Y.Z). "
-                  "Non-ROM releases (e.g. app-kit-toolchain-*, agent-ui-*, emulator-x86_64-*) "
-                  "must be published with --latest=false (or --prerelease)."
+              print(
+                  f"::error::Latest release tag '{tag}' is not a full Taku OS ROM tag (^vX.Y.Z). "
+                  "Non-ROM releases (e.g. app-kit-toolchain-*, agent-app-*, agent-ui-*, emulator-x86_64-*) "
+                  "must be published with --latest=false (or --prerelease).",
+                  file=sys.stderr,
               )
+              print(
+                  f"Remediation: gh release edit <latest-vX.Y.Z-rom-tag> -R {repo} --latest",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
           missing = sorted(required_assets - assets)
           if missing:
-              errors.append(
-                  f"Latest release '{tag}' is missing required evergreen assets: {', '.join(missing)}"
-              )
-
-          if errors:
-              for err in errors:
-                  print(f"::error::{err}", file=sys.stderr)
               print(
-                  f"Remediation: gh release edit <latest-vX.Y.Z-rom-tag> -R {repo} --latest",
+                  f"::error::Latest release '{tag}' is missing required evergreen assets: {', '.join(missing)}",
+                  file=sys.stderr,
+              )
+              print(
+                  f"Remediation: upload the missing files to the ROM release: "
+                  f"gh release upload {tag} -R {repo} {' '.join(missing)}",
                   file=sys.stderr,
               )
               sys.exit(1)

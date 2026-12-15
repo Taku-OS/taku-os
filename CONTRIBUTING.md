@@ -241,6 +241,8 @@ The current project does not require DCO or CLA, as stated in [GOVERNANCE.md](GO
 7. **Get CI to pass.** If a failure isn't caused by your change, say so in the pull request.
 8. **Respond to review.** Reviewers come from [CODEOWNERS](.github/CODEOWNERS). Push new commits to the same branch, and keep the description up to date if the change moves. Leave **Allow edits by maintainers** on, so that a maintainer can help finish the branch.
 
+When you publish a GitHub Release that is not a full ROM (`app-kit-toolchain-*`, `agent-app-*`, `agent-ui-*`, `emulator-x86_64-*` and similar), pass `--latest=false` or publish it as a prerelease. Otherwise `releases/latest` stops pointing at the ROM and the evergreen download links return 404.
+
 ## AI-assisted contributions
 
 Built with Codex, Claude Code or another AI tool? You're welcome here. You don't need to disclose it or label your pull request. We ask the same of every pull request:
