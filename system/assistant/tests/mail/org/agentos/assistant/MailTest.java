@@ -26,6 +26,19 @@ public final class MailTest {
         JSONObject important=MailSignalExtractor.extract(fields("text","Important Meeting 2026-12-10 Order #SYNTH-12345 Invoice USD 42.50 Please reply"));
         check(important.getInt("importanceScore")>=60&&important.getJSONArray("proposals").toString().contains("Feed"),"important Feed proposal");
         check(MailSignalExtractor.extract(fields("text","Newsletter only")).getJSONArray("signals").length()==0,"no fabricated entities");
+        for (String text : List.of("Your order shipped today", "Track your order online", "Please order more paper by Friday",
+                "Tracking information for your package", "Recorder ABCD-1234 manual", "Border 12345",
+                "order tracking information", "Order #A123" + "7".repeat(45))) {
+            JSONObject ignored = MailSignalExtractor.extract(fields("text", text));
+            check(ignored.getJSONArray("signals").length() == 0 && ignored.getJSONArray("proposals").length() == 0
+                    && ignored.getInt("importanceScore") == 0, "no fabricated order or tracking identifier: " + text);
+        }
+        for (String[] row : List.of(new String[]{"oRdEr No. ab-1234", "ab-1234"},
+                new String[]{"TRACKING ID: xy12345678", "xy12345678"}, new String[]{"订单号ab-1234", "ab-1234"},
+                new String[]{"运单号：xy12345678", "xy12345678"})) {
+            JSONObject signal = MailSignalExtractor.extract(fields("text", row[0])).getJSONArray("signals").getJSONObject(0);
+            check(signal.getString("value").equals(row[1]), "extract the complete identifier");
+        }
     }
     public static void main(String[] args)throws Exception {
         signals();

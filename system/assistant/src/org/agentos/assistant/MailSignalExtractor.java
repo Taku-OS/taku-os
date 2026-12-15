@@ -10,9 +10,9 @@ final class MailSignalExtractor {
         String text=clip(in.optString("subject")+"\n"+in.optString("text",in.optString("excerpt")),12000);
         JSONArray signals=new JSONArray(), proposals=new JSONArray();
         signal(signals,text,"calendar","(?i)(?:meeting|appointment|日程|会议|预约).{0,80}?((?:20\\d{2}[-/]\\d{1,2}[-/]\\d{1,2})(?:[ T]\\d{1,2}:\\d{2})?)","Calendar");
-        signal(signals,text,"order","(?i)(?:order|订单)(?:\\s*(?:number|no\\.?|id|编号|号))?[\\s:#：-]*([A-Z0-9][A-Z0-9-]{3,40})","Notebook");
+        signal(signals,text,"order","(?:(?i:(?<![\\p{L}\\p{N}_])order\\b(?:\\h+(?:number\\b|no\\b\\.?|id\\b))?)[\\h:#：-]+|订单(?:\\h*(?:编号|号))?[\\h:#：-]*)" + identifier(4, 41),"Notebook");
         signal(signals,text,"bill","(?i)(?:invoice|bill|账单|应付|发票).{0,40}?((?:USD|CNY|RMB|[$¥￥])\\s*\\d+(?:\\.\\d{1,2})?)","Notebook");
-        signal(signals,text,"tracking","(?i)(?:tracking|物流|运单|快递)(?:\\s*(?:number|no\\.?|id|单号|号))?[\\s:#：-]*([A-Z0-9][A-Z0-9-]{7,39})","Tasks");
+        signal(signals,text,"tracking","(?:(?i:(?<![\\p{L}\\p{N}_])tracking\\b(?:\\h+(?:number\\b|no\\b\\.?|id\\b))?)[\\h:#：-]+|(?:物流|运单|快递)(?:\\h*(?:单号|号))?[\\h:#：-]*)" + identifier(8, 40),"Tasks");
         boolean otp=org.agentos.lab.OneTimeCodeFilter.matches(text);
         if(otp)signals.put(new JSONObject().put("type","otp").put("value","[REDACTED]").put("sensitive",true).put("destination","none"));
         if(Pattern.compile("(?i)please (?:reply|respond|confirm)|awaiting your (?:reply|response)|请回复|待回复|盼复").matcher(text).find())
@@ -29,6 +29,12 @@ final class MailSignalExtractor {
         return new JSONObject().put("signals",signals).put("proposals",proposals).put("importanceScore",score)
             .put("untrustedSource",true).put("heuristic",true).put("containsSensitiveCode",otp).put("executed",false);
     }
+    private static String identifier(int minLength, int maxLength) {
+        return "(?=[A-Za-z0-9-]{0," + (maxLength - 1) + "}[0-9])"
+                + "([A-Za-z0-9][A-Za-z0-9-]{" + (minLength - 1) + "," + (maxLength - 1) + "})"
+                + "(?![\\p{L}\\p{N}_-])";
+    }
+
     private static void signal(JSONArray out,String text,String type,String regex,String destination) throws Exception {
         Matcher m=Pattern.compile(regex).matcher(text);
         if(m.find())out.put(new JSONObject().put("type",type).put("value",m.group(1)).put("destination",destination));
