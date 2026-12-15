@@ -9,7 +9,7 @@
     "scripts/kotlin-env.sh": "91958a26f6ef40696d23c7723c8f51bb72c2b7678e6572f27636ac9b94ddf344",
     "system/ai/rom_formats.py": "ef0f895152a64614567721be67487f10d316e63cf37761d62c2018fb88482410",
     "system/audio-engine/Android.bp": "619789a5cb40893a8fed43f8996be16f60ee012d9e250bf336e461c204424b45",
-    "system/audio-engine/AndroidManifest.xml": "fb10a75f727de757e5f2d086632f14f8c2944311e39e4e36efeab9366eb7f50b",
+    "system/audio-engine/AndroidManifest.xml": "dccfbc6592ab507a6e44248e74137924801a9d6b505a6e70f1c214d6a8fe971d",
     "system/audio-engine/build.sh": "6cd12265d3d2176348ae16aafe0fae257d7bba0c02696dbdbcea78899b5c3421",
     "system/audio-engine/client/org/agentos/audio/AudioClient.kt": "e6d73822ad7e5ca0a335cdf84c49de71b559dfac88b0857193f5fc253aceeb29",
     "system/audio-engine/client/org/agentos/audio/AudioConversation.kt": "220f2411542026ccbde258ae048e3bb39dc6559efb95416150895e3d4aced1a4",
@@ -27,7 +27,7 @@
     "system/audio-engine/network/NOTICE.txt": "1708f7b1f5daa897cc51e3e4df57c7ce3d42fb101dfab5ba3f96baa3223a894c",
     "system/audio-engine/network/prepare.py": "d243675c3dfacd08a549e1b25c208829651a9875d25bcd04b9cb95e870701445",
     "system/audio-engine/permissions/org.agentos.assistant.audio.xml": "0611ff5c8f2dec0ba0b58497bd73832b8e903ba8f37417312ce19eb1caee2aeb",
-    "system/audio-engine/permissions/org.agentos.audio.xml": "83b20d47e584ae58a57179bc0b26fa53f291d42bf5ea9404e45f44a75a450ee9",
+    "system/audio-engine/permissions/org.agentos.audio.xml": "5ba8cc0b76a4b244bb7d145c4d0cb6a71d58fa63a8d91a0be95025da36b590cb",
     "system/audio-engine/prebuilt/Android.bp": "e6025d209171014de66c685b85f839780ba780207c7f397a92b06d05075fb455",
     "system/audio-engine/prepare-rom.py": "81c815fc6035697c97a276d42cd522dd404ece90ac9f19a969612794c0015d36",
     "system/audio-engine/record-build.py": "939ccc9fc40382d73fac5eb20377b25daaeb10374369780e5084a8515c9e172d",
@@ -119,7 +119,7 @@
     "system/audio-engine/src/org/agentos/audio/WhisperSignalGate.kt": "98cee40dbe03a08cac2be53ff5e586d059ca3312ff5efcc073211272c903769c",
     "system/audio-engine/src/org/agentos/audio/WhisperTranscriber.kt": "fec7522d06775dba0106180c5ee06d077e08a22c89b0cb52f5e2bda5653d8967",
     "system/audio-engine/src/org/agentos/audio/ZipformerDriver.kt": "5bf7fe870fbbde88464d59117273ef7c02dcbb284e6091b69bcebb9c7e7cac1b",
-    "system/audio-engine/verify-rom.py": "6442bc1b0fdf512851da82dd892be247ca4410feb5dec6fecd9e58a78242003b"
+    "system/audio-engine/verify-rom.py": "e39827af26c6d3cf29884e9d4a3f9933f3923b9f4f6eec191083d459503fbacf"
   },
   "assets": [
     {
