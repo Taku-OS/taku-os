@@ -66,11 +66,42 @@ with tempfile.TemporaryDirectory() as tmp:
     assert set(tools) == {"get_focus_mode", "set_focus_mode"}
     assert tools["set_focus_mode"]["inputSchema"]["required"] == ["enabled"]
     assert replies[2]["result"]["structuredContent"] == {"doNotDisturb": "off"}
-    assert replies[3]["result"]["structuredContent"] == {"doNotDisturb": "on"}
+    assert tools["get_focus_mode"]["annotations"] == {"readOnlyHint": True}
+    assert tools["set_focus_mode"]["annotations"] == {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True}
+    assert replies[3]["result"]["structuredContent"] == {"requested": "on", "doNotDisturb": "on"}
+    assert replies[3]["result"]["isError"] is False
     assert replies[4]["result"]["structuredContent"] == {"doNotDisturb": "on"}
-    assert replies[5]["result"]["structuredContent"] == {"doNotDisturb": "off"}
+    assert replies[5]["result"]["structuredContent"] == {"requested": "off", "doNotDisturb": "off"}
+    assert replies[5]["result"]["isError"] is False
     assert replies[6]["error"]["code"] == -32602
     assert replies[7]["error"]["code"] == -32601
     assert state.read_text().strip() == "0"
+
+    # Invalid arguments are rejected and never switch Do Not Disturb off.
+    state.write_text("1")
+    invalid = [{}, {"enabled": "true"}, {"enabled": 1}, {"enabled": None}, {"Enabled": True}, {"enabled": {"enabled": True}}, {"enabled": True, "extra": 1}]
+    replies = call([tool(index, "set_focus_mode", arguments) for index, arguments in enumerate(invalid, 1)])
+    assert [reply["error"]["code"] for reply in replies] == [-32602] * len(invalid)
+    assert state.read_text() == "1"
+
+    # An "enabled" outside the arguments object does not count.
+    outside = tool(1, "set_focus_mode", {})
+    outside["params"]["_meta"] = {"enabled": True}
+    assert call([outside])[0]["error"]["code"] == -32602
+    assert state.read_text() == "1"
+
+    # A command that fails, and one that succeeds without changing anything, are both errors.
+    state.write_text("0")
+    for exit_code in (1, 0):
+        (bin_dir / "cmd").write_text(f"#!/bin/sh\nexit {exit_code}\n")
+        result = call([tool(1, "set_focus_mode", {"enabled": True})])[0]["result"]
+        assert result["isError"] is True
+        assert result["structuredContent"] == {"requested": "on", "doNotDisturb": "off"}
+
+    # A change that lands late is still picked up.
+    (bin_dir / "cmd").write_text(f'#!/bin/sh\n(sleep 1; echo 1 > "{state}") >/dev/null 2>&1 &\n')
+    result = call([tool(1, "set_focus_mode", {"enabled": True})])[0]["result"]
+    assert result["isError"] is False
+    assert result["structuredContent"] == {"requested": "on", "doNotDisturb": "on"}
 
 print("PASS: Focus Mode plugin protocol")
