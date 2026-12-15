@@ -117,10 +117,42 @@ object AssistantRequestsTest {
             "A trusted cancel rejects the question")
     }
 
+    private fun takuServiceUiOnly() {
+        val serviceKey = "44444444-4444-4444-8444-444444444401"
+        NativeClient.pending = JSONArray().put(JSONObject()
+            .put("key", serviceKey)
+            .put("method", "phone/confirmAction")
+            .put("params", JSONObject()
+                .put("threadId", THREAD)
+                .put("turnId", "turn")
+                .put("takuService", JSONObject().put("confirmedByBroker", true))
+                .put("arguments", JSONObject().put("title", "Run hyper3d /rodin"))))
+        NativeClient.sent.clear()
+
+        val readInput = JSONObject().put("threadId", THREAD).put("key", serviceKey)
+        val respondInput = JSONObject().put("threadId", THREAD).put("key", serviceKey)
+            .put("response", JSONObject().put("decision", "confirm"))
+
+        refused("SECURE_INPUT_REQUIRED", "Untrusted read of takuService card") {
+            AssistantRequests.execute("requests/read", readInput, null, false)
+        }
+        refused("SECURE_INPUT_REQUIRED", "Untrusted respond to takuService card") {
+            AssistantRequests.execute("requests/respond", respondInput, null, false)
+        }
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess read without uiContext") {
+            AssistantRequests.execute("requests/read", readInput, null, true)
+        }
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess respond without uiContext") {
+            AssistantRequests.execute("requests/respond", respondInput, null, true)
+        }
+        check(NativeClient.sent.isEmpty(), "OpenAccess takuService read/respond never reaches broker")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         untrusted()
         trusted()
+        takuServiceUiOnly()
         println("AssistantRequestsTest passed")
     }
 }

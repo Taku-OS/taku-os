@@ -556,6 +556,28 @@ Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_accoun
 
 Not available: Yelp and Google Maps (not connectors; Taku reaches them through its own services), Higgsfield (no managed sign-in), TikTok, Spotify and Lark (planned; they need Taku's own OAuth apps at the gateway first), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
 
+## Taku Proxy services
+
+Broker-owned gateway client for `https://worker.taku.ai/service/*` (Hyper3D Rodin v2, FAL, and other Taku Proxy services) authenticated with the signed-in Taku account inside `taku_broker`. In a conversation, use the `taku_service` native tools (`list_services`, `read_docs`, `list_receipts`, `call`); see [Hyper3D Rodin v2](../taku-hyper3d/SKILL.md) for the 3D generation workflow.
+
+```sh
+# External root/shell CLI only (UID 0 / 2000). On-device Agent (UID 1000) must use native taku_service tools; third-party apps get PERMISSION_DENIED.
+# Search available services from /service/catalog/v1 (free, no sign-in required).
+taku_call "$D" taku_service/catalog '{"query":"hyper3d","limit":10}'
+# Read one service's markdown docs from /service/docs/<service>.md (empty service for index).
+taku_call "$D" taku_service/docs '{"service":"hyper3d"}'
+# Inspect durable broker-local paid call receipts for the signed-in account (reconcile OUTCOME_UNKNOWN / PAID_SAVE_FAILED).
+taku_call "$D" taku_service/receipts '{"requestId":"REQUEST_ID"}'
+# Call a known-free endpoint (e.g. Hyper3D /status or /download with direct artifact download).
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/status","body":{"subscription_key":"SUB_KEY"}}'
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/download","body":{"task_uuid":"TASK_UUID"},"saveDir":"/data/local/agentos/work/3d/TASK_UUID"}'
+```
+
+- `taku_service/call` supports JSON (`body`, max 32 KiB UTF-8), streaming `multipart/form-data` (`fields` + `files:[{field,path,filename?,contentType?}]`, max 8 files / 24 MiB total, broker-staged into `/data/local/agentos/private/service-uploads` before confirmation), URL `query`, optional `requestId` (`X-Request-Id`), and `saveDir` (downloads returned `list`/`images`/`url` manifests over DNS-pinned HTTPS — stripping all URL query strings — or stages raw binary responses inside broker-private `0700` storage first and publishes into `saveDir` via non-overwriting `CREATE_NEW | NOFOLLOW_LINKS` with zero temp files or unlinks in `saveDir`, max 128 MiB). All local paths must resolve inside `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks (`PATH_NOT_ALLOWED` otherwise). Catalog paths returned by `taku_service/catalog` are normalized relative to the service (e.g. `/status`), and `call` also accepts matching `/service/<service>/...` paths.
+- Free endpoints enforce strict schemas: `hyper3d` `POST /status` accepts only `body:{"subscription_key":"..."}` (no `files`/`fields`/`query`/`saveDir`), and `hyper3d` `POST /download` accepts only `body:{"task_uuid":"..."}` and requires `saveDir`. Billable endpoints (such as `hyper3d` `POST /rodin`, 108 credits / ~$0.30) cannot be confirmed over open access (`CONFIRMATION_REQUIRED`; `confirmed`, `pin`, and `stageId` are rejected as `UNSUPPORTED_PARAMETER`): they run only from a conversation via `taku_service.call`, where the broker displays a native confirmation card showing all executed arguments (preserving raw keys, sources, and empty values) and staged file paths/digests in full (refusing with `TOO_LARGE_TO_CONFIRM` rather than truncating). Confirming a `taku_service` card requires a one-time voucher minted by a trusted first-party UI surface (`requests/read|submit|respond` over OpenAccess return `UI_CONFIRMATION_REQUIRED` to system/shell callers and `SECURE_INPUT_REQUIRED` to third-party apps).
+- `readOnly` conversations refuse all `taku_service.call` and `taku_service.read_docs` requests before staging or fetching tokens (because request bodies/paths send model-chosen text to an external service), and refuse `taku_service.list_services` after reading from a connected app (`taku_service.list_receipts` remains local-only). `ask` conversations require a confirmation card showing full parameters for every `taku_service.call` (including free `/status` and `/download`).
+- Errors (`code`): `SIGN_IN_REQUIRED`, `INSUFFICIENT_CREDITS`, `CONFIRMATION_REQUIRED`, `UI_CONFIRMATION_REQUIRED`, `STALE_CONFIRMATION`, `TOO_LARGE_TO_CONFIRM`, `OUTCOME_UNKNOWN`, `PAID_SAVE_FAILED`, `REQUEST_CONFLICT`, `CONFLICT`, `TIMEOUT`, `TURN_NOT_ACTIVE`, `SERVICE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `BAD_REQUEST`, `RATE_LIMITED`, `UPSTREAM_ERROR`, `OFFLINE`, `PATH_NOT_ALLOWED`, `FILE_NOT_FOUND`, `PAYLOAD_TOO_LARGE`, `FILE_TOO_LARGE`, `DOWNLOAD_BLOCKED`, `DOWNLOAD_FAILED`, `STORAGE_ERROR`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `UNSUPPORTED_SERVICE_ACTION`, `PERMISSION_DENIED`, `SECURE_INPUT_REQUIRED`.
+
 ## Screen suggestions
 
 ```sh
