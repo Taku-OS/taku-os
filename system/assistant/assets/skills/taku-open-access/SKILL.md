@@ -1301,13 +1301,13 @@ taku_call "$L" layout/move '{"key":"PACKAGE/ACTIVITY","page":0,"index":4,"into":
 taku_call "$L" layout/move '{"folderId":"FOLDER_ID","page":2,"index":0}'
 taku_call "$L" layout/ungroup '{"folderId":"FOLDER_ID"}'
 taku_call "$L" layout/rename-folder '{"id":"FOLDER_ID","name":"Travel"}'
-taku_call "$L" layout/reset '{}'       # restore all apps in default order across pages
+taku_call "$L" layout/reset '{}'       # restore default app visibility and order
 taku_call "$L" widgets/get '{}'        # clock, date, alarm, weather, sleep, media
 taku_call "$L" widgets/media '{"command":"play-pause"}'   # previous | next
 taku_call "$L" widgets/alarms '{}'
 ```
 
-Home uses shared page order even in `scroll` mode; `pages` is default. Editing is live process-local state and the setter requires boolean `editing`. `apps/list` and `layout/get` expose hidden apps. Hide preserves install/launch; show restores to Home; move a hidden app only after restoring it (`APP_HIDDEN`). Uninstall invokes Android confirmation. Share opens a chooser with a Play Store URL for Play installs or a package ID otherwise. Reset restores hidden apps and default ordering.
+Home uses shared page order even in `scroll` mode; `pages` is default. Editing is live process-local state and the setter requires boolean `editing`. `apps/list` and `layout/get` expose hidden apps. Hide preserves install/launch; show restores to Home; move a hidden app only after restoring it (`APP_HIDDEN`). WebView Browser Tester (`org.chromium.webview_shell/.WebViewBrowserActivity`) and Search (`com.android.quicksearchbox/.SearchActivity`) are hidden by default. `apps/show` makes either visible until it is hidden again or `layout/reset` restores the defaults. Uninstall invokes Android confirmation. Share opens a chooser with a Play Store URL for Play installs or a package ID otherwise.
 
 `layout/move` requires a destination page and exactly one of app `key` or `folderId`. Page equal to count creates a page. `index` is pre-move order, 0 through item count (omitted appends). With `into:true`, drop an app onto another app to create a folder or onto a folder to join it. Moving a member out takes its key and `into:false` (default). Results report `effect` (moved/page-created/folder-created/added-to-folder/unchanged), page/index, folder ID if applicable and page count. Full pages cascade; empty later pages vanish; a one-app folder dissolves. First and later page capacities are 28 and 24 cells. Apps/folders take one cell; widgets use spans. Use returned `cellX,cellY` for actual packing.
 
