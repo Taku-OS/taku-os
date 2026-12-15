@@ -34,13 +34,19 @@ public final class ConversationQuestionCardsService extends Service implements S
     private static final class Card {
         final String key;
         final String id;
+        final String method;
+        final String threadId;
+        final String turnId;
         final BackgroundQuestion question;
         long revision;
         boolean shown, hidden, answering;
 
-        Card(String key, BackgroundQuestion question) {
+        Card(String key, String method, String threadId, String turnId, BackgroundQuestion question) {
             this.key = key;
             this.id = "ask-" + key;
+            this.method = method;
+            this.threadId = threadId;
+            this.turnId = turnId;
             this.question = question;
         }
 
@@ -117,7 +123,9 @@ public final class ConversationQuestionCardsService extends Service implements S
             String id = "ask-" + key;
             try {
                 if (!cards.containsKey(id)) {
-                    cards.put(id, new Card(key, BackgroundQuestion.fromPending(request.getString("method"), params, locale)));
+                    String method = request.getString("method");
+                    cards.put(id, new Card(key, method, params.optString("threadId"), params.optString("turnId"),
+                            BackgroundQuestion.fromPending(method, params, locale)));
                 }
                 live.add(id);
             } catch (Exception invalid) { /* A malformed question cannot be presented or answered. */ }
@@ -172,7 +180,12 @@ public final class ConversationQuestionCardsService extends Service implements S
             JSONObject response = card.question.response(event.actionId(), event.revision(), card.revision);
             if (response == null) return;
             card.answering = true;
-            NativeClient.respond(card.key, response, new NativeClient.Callback() {
+            String voucher = null;
+            if ("phone/confirmAction".equals(card.method) && "confirm".equals(response.optString("decision"))) {
+                TakuAccountTokenServer.ensureStarted(this);
+                voucher = UiConfirmationVouchers.issue(card.key, card.threadId, card.turnId, "confirm");
+            }
+            NativeClient.respond(card.key, response, voucher, new NativeClient.Callback() {
                 @Override public void ready(JSONObject value) { answerFinished(card); }
                 @Override public void failed(String message) { answerFinished(card); }
             });

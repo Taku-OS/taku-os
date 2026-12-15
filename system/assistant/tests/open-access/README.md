@@ -86,7 +86,7 @@ adb -s TEST_SERIAL shell am instrument -w -e mode workspace-trusted \
   org.agentos.permissionprobe.gateway/org.agentos.permissionprobe.OpenAccessProbe
 ```
 
-The setup selects manual permission mode, grants control and root through the GUI backend, and asserts the authoritative root verdict is allowed. The ordinary probe must still receive `WORKSPACE_PERMISSION_DENIED` for list/inspect/configure/release, before malformed input is parsed. The signed Agent probe must reach validation and successfully list workspaces. Both retain ordinary control reads. Restore deny mode or dispose of this isolated emulator after testing.
+The setup selects manual permission mode, grants control and root through the GUI backend, and asserts the authoritative root verdict is allowed. The ordinary probe must still receive `WORKSPACE_PERMISSION_DENIED` for list/inspect/frame/configure/release, before malformed input is parsed. The signed Agent probe must reach validation and successfully list workspaces. Both retain ordinary control reads. Restore deny mode or dispose of this isolated emulator after testing.
 ## Shared card boundary
 
 Host policy tests deny every Panel/Matter/card-view operation and reply/read even
@@ -99,6 +99,11 @@ The signed setup checks that both scopes actually apply to that UID; the unsigne
 endpoints, Feed calls/event streams and Panel navigation are denied. `trusted-cards` on the signed probe checks the same gates allow trusted
 callers through. Restore deny mode afterwards. Mutations use malformed JSON so
 no real task, model request, Feed reset or external action can run.
+
+These probes also check that a third-party app granted `taku.root` cannot invoke
+`manageAssistant` MCP tool calls with the phone owner's account. The signed probe
+reaches argument validation. Both probes omit required arguments to avoid any
+remote request.
 
 ## Shortcut boundary
 
