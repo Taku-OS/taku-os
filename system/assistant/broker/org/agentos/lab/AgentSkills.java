@@ -8,9 +8,9 @@ import java.util.zip.*;
 /** Native skill discovery/configuration; managed installs have immutable provenance receipts. */
 final class AgentSkills {
     static final File HOME=new File("/data/local/agentos/home/.codex/skills");
-    private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings","taku-slack",
-            "taku-open-access","taku-reddit","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
-            "taku-music-widgets","taku-calendar","taku-tiktok","taku-hyper3d");
+    private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings","taku-doordash","taku-uber-eats",
+            "taku-open-access","taku-google-maps","taku-reddit","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
+            "taku-music-widgets","taku-calendar","taku-tiktok","taku-hyper3d", "taku-venmo", "taku-spotify", "taku-slack");
     private static JSONArray discovered=new JSONArray();
     static File staging() throws Exception {
         File parent=new File(HOME.getParentFile(),"taku-skill-staging");parent.mkdirs();
