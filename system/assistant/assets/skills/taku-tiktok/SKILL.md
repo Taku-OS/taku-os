@@ -162,7 +162,8 @@ Route only entities supported by the source evidence:
 When the user requests prices for a known public model, use
 `taku_phone.shopping_compare({"query":"Sony WH-1000XM5"})`. Supply only the
 product name or model (1–300 characters). Never send private context, images or
-account data. This is a read-only lookup through the signed-in Taku account.
+account data. Use a writable conversation that has not read from a connected app.
+In Ask mode, confirm the displayed query and possible Taku credit use before sending.
 The query goes to Google Shopping through the Taku proxy (US listings, English,
 one GET to `/service/serpapi/search`, 15 s timeout, 768 KiB response limit).
 

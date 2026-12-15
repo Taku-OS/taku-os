@@ -70,6 +70,12 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
     },
+    # No generic resolver or mutations: fixed image scope, trusted UID/signature
+    # enforcement before identity clearing, bounded snapshots and read-only fds.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.PhotoLibraryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java',
+    },
     # Device-account data and operations require trusted system/shell or platform-signed callers.
     ('system/assistant/AndroidManifest.xml', 'provider', '.CalendarProvider'): {
         'kind': 'provider',
@@ -168,6 +174,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/tryon/app/AndroidManifest.xml', 'provider', '.api.TryOnApiProvider'): {
         'kind': 'provider',
         'source': 'system/tryon/app/src/org/taku/tryon/api/TryOnApiProvider.java',
+    },
+    ('system/vault/AndroidManifest.xml', 'provider', '.VaultProvider'): {
+        'kind': 'provider',
+        'source': 'system/vault/src/org/taku/vault/VaultProvider.kt',
     },
 }
 
@@ -288,7 +298,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 34)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 36)
         validate_exported_components(ROOT)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
