@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="surf_address_bar" type="id" />
+    <item name="surf_address_editor" type="id" />
+    <item name="surf_address_go" type="id" />
+    <item name="surf_address_cancel" type="id" />
+    <item name="surf_enter_address" type="id" />
+</resources>

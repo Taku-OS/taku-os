@@ -120,13 +120,12 @@ class SystemUidCliPatchTest(unittest.TestCase):
                 self.assertEqual(first.read_bytes(), dirty)
 
     def test_both_image_build_paths_apply_patch(self):
-        for script in ('image/build.sh', 'image/emulator/build.sh'):
+        integrate = (ROOT / 'image/core/integrate.py').read_text()
+        self.assertIn("'apply-system-uid-cli-patch.py'", integrate)
+        for script in ('image/devices/tokay/build.sh', 'image/devices/emu64a/build.sh', 'image/gsi/build.sh'):
             source = (ROOT / script).read_text()
-            self.assertIn('python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results', source)
-        self.assertIn(
-            'python3 /taku/image/apply-system-uid-cli-patch.py --source-root /src --results-dir /results --verify-only',
-            (ROOT / 'image/build.sh').read_text(),
-        )
+            self.assertIn('python3 /taku/image/core/integrate.py --source-root /src --results-dir /results', source, script)
+            self.assertIn('python3 /taku/image/core/integrate.py --source-root /src --results-dir /results --verify-only', source, script)
 
 
 if __name__ == '__main__':

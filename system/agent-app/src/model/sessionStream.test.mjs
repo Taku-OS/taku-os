@@ -194,6 +194,9 @@ test('a late reaction lands on its user message in place, without advancing or b
     assert.equal(reduceSessionEvent(state, stray), state);
 });
 
+const thought = (seq, text, index = 0, id = 'thought') => event(seq, 'item/reasoning/summaryTextDelta', {turnId: 'turn', itemId: id, summaryIndex: index, delta: text});
+const reasoning = (summary = [], extra = {}, id = 'thought') => ({id, type: 'reasoning', summary, content: [], ...extra});
+
 test('a snapshot carries a stored reaction onto the user message; none shows no badge', () => {
   const state = reduceSessionEvent(emptySessionStream('thread'), snapshot(0, [{id: 'turn', status: 'completed', items: [
     {id: 'hi', type: 'userMessage', content: [{type: 'text', text: 'Hi Taku'}], reaction: '👋'},
@@ -202,9 +205,6 @@ test('a snapshot carries a stored reaction onto the user message; none shows no 
   const users = view(state).blocks.filter(block => block.role === 'user');
   assert.deepEqual(users.map(block => block.reaction), ['👋', undefined]);
 });
-
-const thought = (seq, text, index = 0, id = 'thought') => event(seq, 'item/reasoning/summaryTextDelta', {turnId: 'turn', itemId: id, summaryIndex: index, delta: text});
-const reasoning = (summary = [], extra = {}, id = 'thought') => ({id, type: 'reasoning', summary, content: [], ...extra});
 
 test('a reasoning summary streams by part into its own record and never into the answer', () => {
   let state = reduceSessionBatch(initial(), [

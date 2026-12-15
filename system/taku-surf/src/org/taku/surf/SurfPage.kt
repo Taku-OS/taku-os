@@ -27,9 +27,34 @@ internal fun surfOrigin(url: String): String? {
     return "$scheme://$host$port"
 }
 
+/**
+ * Whether [url] is one of Taku's own return links: where a sign-in that began in Taku (the Taku
+ * account's, or an outside app's on the Connector page) sends the browser when it ends. They are
+ * the only links that leave the web from a page; each is exactly `taku-account://<host>/callback`
+ * with its result in the query.
+ */
+internal fun takuReturnLink(url: String): Boolean {
+    val uri = try { URI(url) } catch (_: Exception) { return false }
+    return uri.scheme == "taku-account" && (uri.host == "auth" || uri.host == "composio") && uri.rawPath == "/callback" &&
+        uri.rawUserInfo == null && uri.port == -1
+}
+
+/**
+ * Whether [url] is a page of Taku's own services (`https`, `taku.ai` or a subdomain of it). A
+ * return link is accepted only as the next step after one: the account service and the connector
+ * gateway end their sign-ins there, and no other site can send the browser into Taku.
+ */
+internal fun takuServicePage(url: String?): Boolean {
+    val uri = try { URI(url ?: return false) } catch (_: Exception) { return false }
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    return uri.scheme == "https" && uri.rawUserInfo == null && (host == "taku.ai" || host.endsWith(".taku.ai"))
+}
+
 internal class SurfPage(private val view: WebView) {
     private class Document(val id: String, val origin: String) {
         var endpoint: Endpoint? = null
+        /** Agent JavaScript ran here, so its DOM and listeners may be the agent's, not the site's. */
+        var agentScripted: Boolean = false
     }
 
     private data class Endpoint(val origin: String, val proof: String, val proxy: JavaScriptReplyProxy)
@@ -61,6 +86,8 @@ internal class SurfPage(private val view: WebView) {
     private val scripts = LinkedHashMap<String, Registration>()
     private val bootstrap: ScriptHandler?
     private var document: Document? = null
+    /** Origins a Vault fill wrote into; outlives documents, see [SurfSecretTaint]. */
+    private val taint = SurfSecretTaint()
     private var pending: Pending? = null
     private var destroyed = false
 
@@ -117,6 +144,7 @@ internal class SurfPage(private val view: WebView) {
     fun destroy() {
         destroyed = true
         document = null
+        taint.clear()
         pending?.let { complete(it, Result.failure(SurfError("TARGET_GONE", "Page target is gone"))) }
         endpoints.clear()
         scripts.clear()
@@ -153,7 +181,9 @@ internal class SurfPage(private val view: WebView) {
                 val expression = textParam(params, "expression", 2)
                 if (params.opt("returnByValue") != true) invalid("returnByValue must be true")
                 val selected = currentDocument(documentId)
+                taint.requireEvaluationAllowed(selected.origin)
                 if (!worlds) unavailable("Document-bound JavaScript evaluation")
+                selected.agentScripted = true
                 selected to expression
             }.getOrElse { callback(Result.failure(it)); return }
             request(input.first, allocationId, guard, callback, input.second)
@@ -165,6 +195,7 @@ internal class SurfPage(private val view: WebView) {
                 "Page.addScriptToEvaluateOnNewDocument" -> {
                     val source = textParam(params, "source", 1)
                     val selected = currentDocument(documentId)
+                    taint.requireScriptAllowed(selected.origin)
                     if (!documentStartSupported()) unavailable("Document-start scripts")
                     if (scripts.size >= 8) throw SurfError("RESULT_TOO_LARGE", "This target already has eight scripts")
                     val id = UUID.randomUUID().toString()
@@ -187,6 +218,129 @@ internal class SurfPage(private val view: WebView) {
                 else -> throw SurfError("UNKNOWN_METHOD", "Unsupported CDP method")
             }
         })
+    }
+
+    fun isSecretTainted(documentId: String? = null): Boolean =
+        document?.takeIf { documentId == null || it.id == documentId }?.let { taint.isTainted(it.origin) } == true
+
+    fun vaultFill(
+        documentId: String,
+        expectedOrigin: String,
+        entries: JSONArray,
+        submit: Boolean,
+        maskVisual: Boolean,
+        allocationId: String?,
+        guard: () -> Unit,
+        callback: (Result<JSONObject>) -> Unit,
+    ) {
+        val preparation = runCatching {
+            guard()
+            val selected = currentDocument(documentId)
+            if (selected.origin != expectedOrigin) {
+                throw SurfError("ORIGIN_MISMATCH", "Committed document origin does not match expected origin")
+            }
+            // Agent scripts can plant a form or listener that carries the secret elsewhere, so a
+            // secret only goes into a document the agent has not scripted, on an origin with no
+            // agent document-start script.
+            if (selected.agentScripted || scripts.values.any { it.origin == selected.origin }) {
+                throw SurfError(
+                    "DOCUMENT_AGENT_SCRIPTED",
+                    "Remove document-start scripts for this origin and reload the page before a Vault fill",
+                )
+            }
+            if (pending != null) throw SurfError("TARGET_BUSY", "A page request is already running")
+            val endpoint = if (worlds) {
+                selected.endpoint ?: throw SurfError("DOCUMENT_NOT_READY", "Document context has not connected")
+            } else null
+            selected to endpoint
+        }
+        val (selected, endpoint) = preparation.getOrElse { callback(Result.failure(it)); return }
+        val call = Pending(UUID.randomUUID().toString(), selected, allocationId, guard, callback, metadata = false)
+        call.timeout = Runnable {
+            val timeout = Result.failure<JSONObject>(SurfError("TIMEOUT", "The page did not complete vault fill"))
+            if (pending === call) {
+                call.timedOut = true
+                deliver(call, timeout)
+            }
+        }
+        pending = call
+        main.postDelayed(call.timeout, EVALUATION_TIMEOUT_MS)
+        val payload = JSONObject()
+            .put("entries", entries)
+            .put("submit", submit)
+            .put("maskVisual", maskVisual)
+        try {
+            // Taint the origin immediately before injecting any secret material so no concurrent
+            // or later Runtime.evaluate, on this document or one restored from history, can read
+            // the values back.
+            taint.taint(selected.origin)
+            if (endpoint != null) {
+                val source = surfVaultFillScript(marker, endpoint.proof, expectedOrigin, payload.toString())
+                endpoint.proxy.executeJavaScript(source, object : WebViewOutcomeReceiver<String, JavaScriptExecutionException> {
+                    override fun onResult(result: String) {
+                        if (pending !== call) return
+                        if (call.timedOut) {
+                            release(call)
+                            return
+                        }
+                        complete(call, runCatching { parseVaultFill(result) })
+                    }
+
+                    override fun onError(error: JavaScriptExecutionException) {
+                        val failure = if (error.errorType == JavaScriptExecutionException.ERROR_FRAME_DESTROYED) stale()
+                        else SurfError("INTERNAL_ERROR", "Vault fill execution failed")
+                        complete(call, Result.failure(failure))
+                    }
+                })
+            } else {
+                // Fallback for WebViews without JS_INJECTION_IN_FRAME_AND_WORLD:
+                // still verifies exact top-level location.origin inside JS and taints the document.
+                val source = surfVaultFillScript(marker, null, expectedOrigin, payload.toString())
+                view.evaluateJavascript(source) { result ->
+                    if (pending !== call) return@evaluateJavascript
+                    if (call.timedOut) {
+                        release(call)
+                        return@evaluateJavascript
+                    }
+                    complete(call, runCatching { parseVaultFill(result ?: "") })
+                }
+            }
+        } catch (_: UnsupportedOperationException) {
+            complete(call, Result.failure(SurfError("NO_WEBVIEW_FEATURE", "WebView does not support isolated vault fill")))
+        } catch (_: IllegalStateException) {
+            complete(call, Result.failure(stale()))
+        }
+    }
+
+    private fun parseVaultFill(raw: String): JSONObject {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+            ?: throw SurfError("INTERNAL_ERROR", "Malformed vault fill response")
+        if (obj.optString("status") == "stale") throw stale()
+        if (obj.optString("status") == "unsafe_form") {
+            throw SurfError("UNSAFE_FORM", "A secret field belongs to a GET form, which would put the secret in the URL")
+        }
+        if (obj.optString("status") != "ok") throw SurfError("INTERNAL_ERROR", "Vault fill failed in document")
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val rawRects = obj.optJSONArray("redactedRects") ?: JSONArray()
+        val screenRects = JSONArray()
+        for (i in 0 until rawRects.length()) {
+            val r = rawRects.optJSONObject(i) ?: continue
+            screenRects.put(
+                JSONObject()
+                    .put("field", r.optString("field"))
+                    .put("x", loc[0] + r.optInt("x"))
+                    .put("y", loc[1] + r.optInt("y"))
+                    .put("width", r.optInt("width"))
+                    .put("height", r.optInt("height"))
+            )
+        }
+        return JSONObject()
+            .put("filledFields", obj.optJSONArray("filledFields") ?: JSONArray())
+            .put("missingFields", obj.optJSONArray("missingFields") ?: JSONArray())
+            .put("redactedRects", screenRects)
+            .put("submitted", obj.optBoolean("submitted", false))
+            .put("taintedDocument", true)
     }
 
     fun inspect(

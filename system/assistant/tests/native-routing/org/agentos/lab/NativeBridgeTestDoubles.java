@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static JSONObject string(int max) throws Exception {return new JSONObject().put("type","string").put("maxLength",max); }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
     static JSONObject bindActionTarget(JSONObject call){return call;}
@@ -39,7 +40,14 @@ final class PhoneNativeTools {
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class WorkspacePolicy {
+    static void requireAppAllowed(String pkg) {
+        throw new AssertionError("Workspace app policy is outside this routing test");
+    }
+}
 final class PhoneSurf {
+    static final String AUTHORITY = "content://org.taku.surf.open-access";
+    static int currentUser() { throw new AssertionError("Surf user lookup requires Android"); }
     static final class Action { final boolean write = false; }
     record Request(Action action) {}
     record Prepared(Request request) {}
@@ -49,6 +57,51 @@ final class PhoneSurf {
     static JSONObject toolResult(JSONObject result) throws Exception { return PhoneNativeTools.failure(result.getString("message")); }
     static JSONObject error(String code, String message) { return new JSONObject().put("code", code).put("message", message); }
     static void turnEnded(String thread, String turn) {}
+}
+
+final class WorkspaceInspection {
+    record ToolResult(JSONObject reply) {}
+    static long deadlineNanos() { return System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5); }
+    static ToolResult prepareTool(JSONObject call, long deadline) { throw new AssertionError("Inspection requires Android"); }
+    static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+    static JSONObject toolFailure(String code, String message) throws Exception { return PhoneNativeTools.failure(message == null ? code : message); }
+}
+
+final class ShortcutDefinition {
+    enum Effect { READ, WRITE }
+    boolean getNeedsConversationConfirmation() { return true; }
+}
+final class ShortcutFailure extends Exception {
+    String getReason() { return null; }
+    String getDetail() { return null; }
+}
+final class ShortcutMatcher {
+    static final ShortcutMatcher INSTANCE = new ShortcutMatcher();
+    JSONArray candidatesToJson(java.util.List<?> candidates) { return new JSONArray(); }
+}
+final class ShortcutEngine {
+    static final class PreparedModelRun {
+        ShortcutDefinition.Effect getEffect() { return ShortcutDefinition.Effect.WRITE; }
+        ShortcutDefinition getDefinition() { return new ShortcutDefinition(); }
+        String getShortcutId() { return ""; }
+        int getRevision() { return 0; }
+        String getRequestId() { return ""; }
+        void clearInputs() {}
+    }
+    static final class AmbiguousSelectorException extends Exception {
+        java.util.List<?> getCandidates() { return java.util.List.of(); }
+    }
+    static String normalizeErrorCode(Throwable failure) { return "INTERNAL"; }
+    PreparedModelRun prepareModelRun(String thread, String turn, JSONObject arguments) { throw new AssertionError("Shortcuts require Android"); }
+    JSONObject executeModelRun(PreparedModelRun prepared, kotlin.jvm.functions.Function0<kotlin.Unit> requireTurnActive) { throw new AssertionError("Shortcuts require Android"); }
+    void cancelTurnRuns(String thread, String turn) {}
+}
+final class ShortcutEngineOnDevice {
+    private static final ShortcutEngine ENGINE = new ShortcutEngine();
+    static ShortcutEngine shared() { return ENGINE; }
+    static void initialize() {}
+    static JSONObject control(JSONObject input) { throw new AssertionError("Shortcuts require Android"); }
+    static JSONObject modelToolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
 }
 
 final class PhoneGestures {
@@ -78,8 +131,19 @@ final class ModelConnection {
     static JSONObject read() {return new JSONObject();}
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
-final class MemoryBridge { static JSONObject control(JSONObject input) { return new JSONObject(); } }
+final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class MemoryBridge {
+    static String command(String... args) throws Exception {
+        if (args.length == 10 && args[7].equals("approval_event")) {
+            if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("title", "Project check-in").put("startIso", "2026-12-08T08:00:00Z").put("timezone", "UTC")).toString();
+        }
+        throw new UnsupportedOperationException();
+    }
+    static JSONObject contentResult(String output) { return new JSONObject(output); }
+    static JSONObject control(JSONObject input) { return new JSONObject(); }
+}
 final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }
@@ -104,6 +168,9 @@ final class SystemAi {
 }
 final class PhoneExecutionScreens {
     static final class Admission {final long revision;Admission(long revision){this.revision=revision;}}
+    /** Native Vault fills name these; the routing tests never reach a screen. */
+    static final class Screen {final String screenKey="",generation="";final int displayId=0;}
+    interface Action { JSONObject run(Screen screen)throws Exception; }
     interface Ledger {
         boolean agentAdmitted(String thread)throws Exception;
         Admission admission(String thread)throws Exception;
@@ -116,6 +183,14 @@ final class DedicatedScreensOnDevice {
     static DedicatedScreens shared() { return shared; }
 }
 final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
+    JSONObject browserLease(String thread, String turn) { throw new AssertionError("Browser leases require Android"); }
+    enum Use { ACT }
+    JSONObject actionTarget(String thread, String turn) { throw new AssertionError("Screen control requires Android"); }
+    java.util.function.BooleanSupplier requireActionControl(String thread, String turn, PhoneExecutionScreens.Screen screen,
+            JSONObject target) { throw new AssertionError("Screen control requires Android"); }
+    JSONObject withScreen(String thread, String turn, Use use, String pkg, PhoneExecutionScreens.Action action) {
+        throw new AssertionError("Screen input requires Android");
+    }
     java.util.List<String> family=java.util.List.of("parent","child");
     private java.util.function.Predicate<String> fence=thread->false;
     void removalFence(java.util.function.Predicate<String> fence){this.fence=fence;}

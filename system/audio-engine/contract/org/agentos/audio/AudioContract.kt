@@ -25,6 +25,8 @@ sealed interface LiveAudioEvent {
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent
+    /** `full-duplex` with echo cancellation, else `turn-taking` with the reason it degraded. */
+    data class Duplex(val mode: String, val reason: String?) : LiveAudioEvent
 }
 sealed interface LiveAudioCommand {
     data class Mute(val muted: Boolean) : LiveAudioCommand

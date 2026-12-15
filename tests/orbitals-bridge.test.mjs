@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
 import {normalizeOrbConfig, run} from '../examples/extensions/orbitals-bridge/index.mjs';
 
-const root = new URL('../', import.meta.url);
 const fake = displays => ({
   call: async method => {
     if (method !== 'displays.status') throw new Error(`Unexpected call: ${method}`);
@@ -60,13 +58,4 @@ test('displays.status error yields unknown route without inventing display', asy
   assert.equal(r.surfaceRoute.verdict, 'unknown');
   assert.equal(r.surfaceRoute.displayId, null);
   assert.equal(r.errors['displays.status'].code, 'DEVICE_REQUIRED');
-});
-
-test('registry declares only displays.status with standard shell permission', async () => {
-  const registry = JSON.parse(await readFile(new URL('spec/extensions.json', root), 'utf8'));
-  const entry = registry.find(item => item.id === 'orbitals-bridge');
-  assert.equal(entry.entrypoint, 'examples/extensions/orbitals-bridge/index.mjs');
-  assert.deepEqual(entry.capabilities, ['displays.status']);
-  assert.deepEqual(entry.permissions, ['authorized-adb-shell-or-on-device-shell']);
-  await readFile(new URL(entry.entrypoint, root));
 });

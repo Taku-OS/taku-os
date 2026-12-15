@@ -20,7 +20,7 @@ LOCAL_PUBLICATION = ('unpublished: upload these bytes unchanged to an immutable 
 SOURCE_ROOTS = (
     'system/agent-app/', 'system/audio-engine/client/',
     'system/audio-engine/contract/', 'system/assistant/design-system/',
-    'system/island/src/org/agentos/island/',
+    'system/island/src/org/agentos/island/', 'system/tryon/contract/',
 )
 ICON_INPUTS = (
     'drawable/ic_launcher_foreground.xml', 'drawable/ic_launcher_monochrome.xml',

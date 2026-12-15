@@ -1,7 +1,10 @@
 /**
- * The desktop Panel page. Its only input is a native panelId: the page resolves the current matter
- * from the Panel directory, renders the same GenUiCard the chat renders, and offers Continue, which
- * reopens the original conversation.
+ * The desktop Panel page. Its only data input is a native panelId: the page resolves the current
+ * matter from the Panel directory, renders the same GenUiCard the chat renders, and offers Continue,
+ * which reopens the original conversation. The root fills the Home page; the title scrolls with the
+ * content, and Home's insets (dp) are scroll padding, so content passes under the status bar and the
+ * bottom glass and Home's progressive blurs soften both edges, as on the Feed (Figma 3-1, 1:5124).
+ * `title` is Home's directory title, shown only until the panel is read.
  */
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, ScrollView, StyleSheet, View} from 'react-native';
@@ -30,7 +33,9 @@ const timeText = (at: number | undefined, language: 'en' | 'zh'): string => at
   ? new Date(at).toLocaleString(language === 'zh' ? 'zh-CN' : 'en', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
   : '';
 
-export default function TakuPanelRoot({panelId}: {panelId?: string}) {
+export default function TakuPanelRoot({panelId, title, insetTop = 0, insetBottom = 0}: {
+  panelId?: string; title?: string; insetTop?: number; insetBottom?: number;
+}) {
   const language = languageFor(useLocales()[0]?.languageTag);
   const t = chatText(language);
   const [load, setLoad] = useState<Load>({kind: 'loading'});
@@ -95,12 +100,19 @@ export default function TakuPanelRoot({panelId}: {panelId?: string}) {
   // A preloaded page is mounted next to the selected one; only the settled page holds demand.
   const selected = !!panelId && !!navigation && navigation.visible.includes(panelId) && navigation.selectedPanelId === panelId;
 
-  if (!panelId || load.kind === 'missing') return <View style={styles.page}><FeedStatus state="error" text={t('panelMissing')}/></View>;
-  if (load.kind === 'failed') return <View style={styles.page}>
+  const heading = <View style={styles.title}>
+    <FeedText text={(load.kind === 'ready' && load.detail.panel.title) || title || t('panelPreview')} variant="heading-xl" accessibilityRole="header"/>
+  </View>;
+  const status = (children: React.ReactNode) => <View style={[styles.page, {paddingTop: insetTop, paddingBottom: insetBottom}]}>
+    {heading}
+    <View style={styles.status}>{children}</View>
+  </View>;
+  if (!panelId || load.kind === 'missing') return status(<FeedStatus state="error" text={t('panelMissing')}/>);
+  if (load.kind === 'failed') return status(<>
     <FeedStatus state="error" text={load.code === 'PANEL_CONTRACT_MISMATCH' ? t('panelsUpdateRequired') : t('panelUnavailable')}/>
     {!!panelId && <FeedButton label={t('retry')} variant="primary" size="md" onPress={() => { setLoad({kind: 'loading'}); void read(panelId); }}/>}
-  </View>;
-  if (load.kind === 'loading') return <View style={styles.page}><FeedStatus state="pending" text={t('loading')}/></View>;
+  </>);
+  if (load.kind === 'loading') return status(<FeedStatus state="pending" text={t('loading')}/>);
 
   const {detail, presentation} = load;
   const source = detail.sourceState;
@@ -121,7 +133,9 @@ export default function TakuPanelRoot({panelId}: {panelId?: string}) {
       .finally(() => setContinuing(false));
   };
   return <View style={styles.page}>
-    <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={[styles.body, {paddingTop: insetTop, paddingBottom: insetBottom + spacing[16]}]}
+      showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      {heading}
       {!!sourceText && <FeedStatus state={source.state === 'current' ? 'info' : 'error'} text={sourceText}/>}
       {!!updateText && rejectedUpdate && <FeedStatus state="error" text={updateText}/>}
       {presentation
@@ -137,8 +151,12 @@ export default function TakuPanelRoot({panelId}: {panelId?: string}) {
   </View>;
 }
 
+// Title 12 dp below the inset, then 28 dp to the content (the title's 16 plus the 12 gap), as when
+// Home drew the title above a separately padded body.
 const styles = StyleSheet.create({
-  page: {flex: 1, justifyContent: 'center', paddingHorizontal: spacing[16], backgroundColor: 'transparent'},
-  body: {gap: spacing[12], paddingVertical: spacing[16]},
+  page: {flex: 1, paddingHorizontal: spacing[16], backgroundColor: 'transparent'},
+  title: {paddingTop: spacing[12], paddingBottom: spacing[16]},
+  status: {flex: 1, justifyContent: 'center'},
+  body: {gap: spacing[12]},
   actions: {flexDirection: 'row', gap: spacing[8]},
 });

@@ -10,6 +10,19 @@ import java.util.concurrent.atomic.AtomicReference
 object MainThread {
   private val handler by lazy { Handler(Looper.getMainLooper()) }
 
+  /** A queue timeout guarantees the mutation never started. Once claimed, return its actual outcome. */
+  internal fun <T> mutate(timeoutMs: Long? = 5_000, block: () -> T): T {
+    if (Looper.myLooper() == Looper.getMainLooper()) return block()
+    val task = MainMutation { runCatching(block) }
+    check(handler.post(task))
+    val outcome = try {
+      task.await(timeoutMs)
+    } catch (timeout: java.util.concurrent.TimeoutException) {
+      throw org.agentos.agent.home.feed.FeedException("TIMEOUT", "Main thread did not start the request")
+    }
+    return outcome.getOrThrow()
+  }
+
   /**
    * Runs [block] on the main thread and returns its result, rethrowing what it throws. Runs
    * inline when already on the main thread. Throws [onTimeout]'s exception if the main thread

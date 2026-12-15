@@ -343,15 +343,13 @@ final class TakuAuthManager {
             throw new IOException("ERR_IMPLICIT_FLOW_REJECTED");
         }
 
+        // A refusal ends the sign-in only when it carries the sign-in's own state, as a code does:
+        // the callback link can be opened by any page or app, which must not be able to cancel it.
         String errorParam = queryParam(uri.getRawQuery(), "error");
-        if (errorParam != null && !errorParam.isEmpty()) {
-            cancelOAuth();
-            throw new IOException("ERR_OAUTH_CANCELLED");
-        }
-
+        boolean refused = errorParam != null && !errorParam.isEmpty();
         String presentedState = queryParam(uri.getRawQuery(), "state");
         String code = queryParam(uri.getRawQuery(), "code");
-        if (presentedState == null || presentedState.isEmpty() || code == null || code.isEmpty()) {
+        if (presentedState == null || presentedState.isEmpty() || !refused && (code == null || code.isEmpty())) {
             throw new IOException("ERR_OAUTH_CALLBACK_INVALID");
         }
 
@@ -371,6 +369,11 @@ final class TakuAuthManager {
             }
             // Single-use consumption after state match prevents replay attacks.
             pendingPkce = null;
+            if (refused) {
+                authState = STATE_SIGNED_OUT;
+                publishStateLocked();
+                throw new IOException("ERR_OAUTH_CANCELLED");
+            }
             if (clock.getAsLong() - pending.createdAtMs > PKCE_TTL_MS) {
                 authState = STATE_SIGNED_OUT;
                 publishStateLocked();

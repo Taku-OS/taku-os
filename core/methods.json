@@ -21,6 +21,13 @@
     "mutates": false
   },
   {
+    "id": "device.capabilities",
+    "implementation": "device-probe",
+    "permission": "Android shell tools; AEC answer from Taku Audio for shell/system/root or App Permission Center taku.control",
+    "status": "implemented",
+    "mutates": false
+  },
+  {
     "id": "methods.list",
     "implementation": "core",
     "permission": "none",

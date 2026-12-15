@@ -124,7 +124,7 @@ final class NotebookVideoSource {
         URL u = checkedUrl(location, metadata);
         for (int redirects = 0; redirects < 3; redirects++) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            HttpURLConnection c = open(u);
+            HttpURLConnection c = PhoneNetwork.openConnection(u);
             c.setConnectTimeout(8_000);
             c.setReadTimeout(8_000);
             c.setInstanceFollowRedirects(false);
@@ -150,14 +150,6 @@ final class NotebookVideoSource {
             } finally { c.disconnect(); }
         }
         throw new IOException("VIDEO_REDIRECT_LIMIT");
-    }
-    private static HttpURLConnection open(URL url) throws Exception {
-        File f = new File("/data/local/agentos/network-proxy");
-        if (!f.isFile()) return (HttpURLConnection) url.openConnection();
-        URI u = new URI(TaskBroker.read(f).trim());
-        if (!"http".equals(u.getScheme()) || u.getHost() == null || u.getPort() < 1 || u.getPort() > 65535 || u.getUserInfo() != null)
-            throw new IOException("VIDEO_PROXY_UNAVAILABLE");
-        return (HttpURLConnection) url.openConnection(new Proxy(Proxy.Type.HTTP, new InetSocketAddress(u.getHost(), u.getPort())));
     }
     static String sha(byte[] bytes) throws Exception { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
     static long[] samples(long durationMs) throws Exception {

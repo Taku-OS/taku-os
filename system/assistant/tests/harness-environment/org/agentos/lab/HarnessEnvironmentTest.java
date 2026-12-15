@@ -24,11 +24,18 @@ public final class HarnessEnvironmentTest {
         Files.write(enforce.toPath(), "1".getBytes(StandardCharsets.US_ASCII));
         JSONObject ok = HarnessEnvironment.collect(new JSONObject().put("omitAppCatalog", true));
         check(ok.getJSONObject("capabilities").getString("globalSelinux").equals("Enforcing"), "1 is Enforcing");
+        check(ok.getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"), "Enforcing images probe the ROM tools");
         check(ok.getJSONObject("os").getString("distribution").equals("LineageOS"), "Lineage version is read");
         check(!TaskBroker.commands.contains("/system/bin/getenforce"), "Enforcement is read in process, not by forking getenforce");
 
         Files.write(enforce.toPath(), "0\n".getBytes(StandardCharsets.US_ASCII));
         check(HarnessEnvironment.enforcement().equals("Permissive"), "0 is Permissive");
+        JSONObject request = new JSONObject().put("omitAppCatalog", true);
+        check(HarnessEnvironment.collect(request).getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
+                "Permissive development image passes the actual builder preflight");
+        TaskBroker.compilerStatus = null;
+        check(!HarnessEnvironment.collect(request).getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
+                "Failed preflight disables native routing");
 
         // Enforcing device regression: selinuxfs unreadable and Lineage/attestation props denied.
         enforce.delete();
@@ -37,6 +44,7 @@ public final class HarnessEnvironmentTest {
         TaskBroker.denied.add("persist.sys.timezone");
         JSONObject denied = HarnessEnvironment.collect(new JSONObject().put("omitAppCatalog", true).put("conversationId", "t1"));
         check(denied.getJSONObject("capabilities").getString("globalSelinux").equals("unknown"), "Unreadable selinuxfs reports unknown");
+        check(!denied.getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"), "Unknown worker policy fails closed");
         check(denied.getJSONObject("os").getString("model").isEmpty(), "Denied property reports empty");
         check(denied.getJSONObject("os").getString("distribution").equals("AOSP"), "Denied Lineage version falls back");
         check(denied.getJSONObject("os").getString("release").equals("17"), "Readable properties are still reported");

@@ -4,6 +4,7 @@ import android.app.KeyguardManager;
 import android.content.*;
 import android.content.pm.*;
 import android.os.*;
+import android.provider.Settings;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
@@ -22,6 +23,7 @@ final class HostRuntime implements SurfaceClient.Listener {
     String failure="";
     private final Handler main=new Handler(Looper.getMainLooper());
     private final SurfaceClient surfaces;
+    private final int bootCount;
     private boolean connected,closed;
     private long sequence;
     private final Map<String,SettledObserver> observers=new HashMap<>();
@@ -35,6 +37,7 @@ final class HostRuntime implements SurfaceClient.Listener {
     };
     private HostRuntime(Context context) {
         this.context=context.getApplicationContext();surfaces=new SurfaceClient(this.context,this);
+        bootCount=Settings.Global.getInt(this.context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
         try{registry=new RegistryStore(this.context);}catch(Exception e){failure=e.getMessage();}
         this.context.registerReceiver(screen,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);
     }
@@ -70,15 +73,23 @@ final class HostRuntime implements SurfaceClient.Listener {
                 case "capabilities":{
                     if(args.length()!=0)throw new IllegalArgumentException("Unexpected capability fields");
                     result=new JSONObject().put("version",1).put("observerKind","settled_event")
-                        .put("maxObserversPerPackage",4).put("maxRecords",16).put("imageDecision",false).put("agentExecution",false);break;
+                        .put("maxObserversPerPackage",4).put("maxRecords",16).put("imageDecision",false).put("agentExecution",false)
+                        .put("promptTypes",new JSONArray(List.of("hint","choice")))
+                        .put("promptActionIds",new JSONArray(List.of("accept","cancel")));break;
                 }
                 case "register": {
-                    if(args.length()!=1)throw new IllegalArgumentException("Unexpected registration fields");
+                    boolean subscribe=true;
+                    if(args.has("subscribe")) {
+                        if(!(args.get("subscribe") instanceof Boolean value))throw new IllegalArgumentException("Invalid subscription flag");
+                        subscribe=value;
+                    }
+                    if(args.length()!=(args.has("subscribe")?2:1))throw new IllegalArgumentException("Unexpected registration fields");
                     ObserverSpec spec=ProactivityWire.spec(args.getJSONObject("spec"));String key=caller.pkg()+"/"+spec.id();
                     JSONObject before=null;try{before=registry.item(key);}catch(IllegalArgumentException absent){}
                     result=registry.register(caller.pkg(),caller.signer(),caller.codeVersion(),spec);
                     if(before==null || before.optLong("pendingRevision")!=result.optLong("pendingRevision"))invalidate(key);
-                    peer(key,reply);break;
+                    if(subscribe)peer(key,reply);
+                    break;
                 }
                 case "inspect": {
                     if(args.length()!=1)throw new IllegalArgumentException("Unexpected inspect fields");
@@ -116,8 +127,10 @@ final class HostRuntime implements SurfaceClient.Listener {
         if(!spec.eventType().equals(args.getString("eventType")))throw new SecurityException("Undeclared event type");
         peer(key,reply);SettledObserver observer=observers.get(key);
         if(observer==null) {
-            observer=new SettledObserver(spec);long last=row.getLong("lastOfferWall");
-            if(last>0)observer.restoreCooldown(SystemClock.elapsedRealtime(),Math.max(0,System.currentTimeMillis()-last));
+            observer=new SettledObserver(spec);
+            long now=SystemClock.elapsedRealtime();
+            long age=RegistryStore.lastOfferAge(row,bootCount,now,System.currentTimeMillis());
+            if(age>=0)observer.restoreCooldown(now,age);
             observers.put(key,observer);
         }
         boolean added=observer.event(new SettledObserver.Event(eventId,spec.eventType(),++sequence,SystemClock.elapsedRealtime(),pageRevision));
@@ -167,6 +180,7 @@ final class HostRuntime implements SurfaceClient.Listener {
                 .put("observerId",row.getString("id"))
                 .put("records",records).put("sourcePackage",row.getString("package"))
                 .put("producerCodeVersion",identity(context.getPackageManager().getApplicationInfo(row.getString("package"),0).uid).codeVersion())
+                .put("promptType",PromptPresentation.type(RegistryStore.activeSpec(row)))
                 .put("imageDecision",false).put("agentExecution",false);
             offers.put(candidate.id(),new Offer(key,row.getLong("activeRevision"),candidate,SystemClock.elapsedRealtime(),receipt));
             surfaces.connect();if(connected)publish(candidate.id());
@@ -185,8 +199,7 @@ final class HostRuntime implements SurfaceClient.Listener {
     private void publish(String id)throws Exception {
         Offer offer=offers.get(id);if(offer==null || !valid(offer)){if(offer!=null)withdraw(offer.key());return;}
         ObserverSpec spec=RegistryStore.activeSpec(registry.item(offer.key()));
-        surfaces.publish(SurfaceSpec.hint(id,offer.revision(),spec.title(),spec.summary(),
-            new SurfaceSpec.Action("accept","Viewed",true)).withTtlMs(120000));
+        surfaces.publish(PromptPresentation.surface(id,offer.revision(),spec));
     }
     @Override public void onConnected(){connected=true;for(String id:List.copyOf(offers.keySet()))try{publish(id);}catch(Exception e){failure=e.getMessage();}}
     @Override public void onEvent(String type,String id,long revision,String value) {
@@ -195,7 +208,9 @@ final class HostRuntime implements SurfaceClient.Listener {
         try {
             if(type.equals("published")) {
                 if(!valid(offer)){withdraw(offer.key());return;}
-                registry.offered(offer.key(),offer.receipt());observers.get(offer.key()).offered(SystemClock.elapsedRealtime());
+                long now=SystemClock.elapsedRealtime();
+                registry.offered(offer.key(),offer.receipt(),bootCount,now,System.currentTimeMillis());
+                observers.get(offer.key()).offered(now);
                 send(peers.get(offer.key()),new JSONObject().put("ok",true).put("type","published").put("result",offer.receipt()));
             } else if(List.of("dismissed","expired","error").contains(type)) {
                 offers.remove(id);registry.trace(offer.key(),type,new JSONObject(offer.receipt().toString()).put("reason",value));
@@ -206,10 +221,15 @@ final class HostRuntime implements SurfaceClient.Listener {
     @Override public void onAction(SurfaceClient.ActionEvent event) {
         Offer offer=offers.get(event.id());if(offer==null)return;
         try {
-            if(!event.actionId().equals("accept") || event.revision()!=offer.revision() || !valid(offer)){withdraw(offer.key());return;}
-            registry.trace(offer.key(),"accepted",offer.receipt());withdraw(offer.key());
-            publishAccepted(offer);
-            send(peers.get(offer.key()),new JSONObject().put("ok",true).put("type","accepted").put("result",offer.receipt()));
+            if(event.revision()!=offer.revision() || !valid(offer)){withdraw(offer.key());return;}
+            ObserverSpec spec=RegistryStore.activeSpec(registry.item(offer.key()));
+            if(!PromptPresentation.accepts(spec,event.actionId())){withdraw(offer.key());return;}
+            boolean declined=event.actionId().equals("cancel");String type=declined?"dismissed":"accepted";
+            JSONObject receipt=new JSONObject(offer.receipt().toString()).put("actionId",event.actionId());
+            if(declined)receipt.put("reason","declined");
+            registry.trace(offer.key(),type,receipt);withdraw(offer.key());
+            if(!declined && spec.prompt()==null)publishAccepted(offer);
+            send(peers.get(offer.key()),new JSONObject().put("ok",true).put("type",type).put("result",receipt));
         }catch(Exception e){failure=e.getMessage();withdraw(offer.key());}
     }
     /** An accepted hint becomes a `memory_nudge` proactive event (origin proactivity): receipt identifiers only, no page content. */

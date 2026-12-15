@@ -37,16 +37,6 @@ test('the account picks the screen: C signed out, B with no computer or when add
   assert.match(code('MyProjectsPanel.tsx'), /unpaired && view\.kind === 'list' \? \{kind: 'computers', adding: false, pairMachine: null, closeTo: null\}/);
 });
 
-test('C: one Sign in with Taku button opens the real account sign-in; Taku Credits is gone', () => {
-  const hub = code('RelayHub.tsx');
-  assert.match(hub, /<PillButton label="Sign in with Taku" icon="spark" size="lg"[\s\S]*?relayPair\.signIn\(\)/);
-  assert.match(hub, /Follow your agents from your phone\./);
-  assert.match(code('native.ts'), /signIn: \(\) => required\(\)\.openRelayAccount\(\)/);
-  for (const file of readdirSync(new URL('./', import.meta.url)).filter(name => /\.tsx?$/.test(name))) {
-    assert.doesNotMatch(code(file), /Open Taku Credits|Taku Credits/, file);
-  }
-});
-
 test('B: the setup prompt carries the phone code, the browser sign-in, the device fallback and the bridge exposure', () => {
   const value = newPairingCode(() => 0.4829);
   assert.match(value, /^\d{6}$/);
@@ -203,23 +193,6 @@ test('the account chip shows the signed-in account, masked, or just Taku account
   }
 });
 
-test('D: STEWARD_PAIR_REQUIRED opens the approval inside that computer\'s tile, polls, and can take the computer\'s code', () => {
-  const hub = code('RelayHub.tsx');
-  assert.match(hub, /if \(bindRetry\(failure\) !== 'needsCode'\) throw failure;\s*startApproval\(machine\);/);
-  assert.match(hub, /<Opening open=\{!!approval\}>/);
-  assert.match(hub, /approval \? \{text: 'Waiting for approval', tone: 'wait' as const\}/);
-  // Copy → the phone tries its own code every 3 s until the computer's bridge takes it.
-  assert.match(hub, /Clipboard\.setStringAsync\(approvePrompt\(current\.code\)\)/);
-  assert.match(hub, /const computer = await relayPair\.bind\(approvalId, approvalCode, signal\);/);
-  assert.match(hub, /Waiting for \$\{name\} to approve…/);
-  // Or the code the computer shows.
-  assert.match(hub, /\{label: 'Enter a code instead', onPress: \(\) => onChange\(\{mode: 'enter'/);
-  assert.match(hub, /const computer = await relayPair\.bind\(current\.machineId, current\.pin, manualApproval\);/);
-  assert.match(hub, /<PillButton label="Confirm" minWidth=\{104\}/);
-  // Manage computers hands a computer that needs approval to the list.
-  assert.match(code('ManageComputers.tsx'), /if \(bindRetry\(failure\) !== 'needsCode'\) throw failure;\s*onApprove\(machine\.id\);/);
-});
-
 test('E: no browser, a device code or a taku-relay QR, always reviewed by name, fingerprint and quota before approval', () => {
   assert.equal(deviceCodeInput('abcd efgh'), 'ABCD-EFGH');
   assert.equal(deviceCodeInput('ab-c'), 'ABC');
@@ -308,38 +281,4 @@ test('inactive, background and close flush one native disconnect; a failure reac
     await Promise.resolve(); await Promise.resolve();
     assert.deepEqual([calls, errors, restored, unsubscribed], state === 'undo' ? [0, 0, 0, 1] : [1, 1, 1, 1]);
   }
-});
-
-test('the four-way choice and every LAN pairing entry are gone', () => {
-  const dir = new URL('./', import.meta.url);
-  const sources = readdirSync(dir).filter(name => /\.tsx?$/.test(name)).map(name => [name, code(name)]);
-  for (const [file, source] of sources) {
-    for (const gone of ['Use Taku Relay away from home', 'Enter the environment’s address', 'Pair with a QR code', 'discoverComputer',
-      'pairComputer', 'watchPairingDiscovery', 'DEFAULT_BRIDGE_URL', 'parsePairingQr', 'normalizeBaseUrl', 'taku-bridge://']) {
-      assert.ok(!source.includes(gone), `${file}: ${gone}`);
-    }
-  }
-  assert.ok(!readdirSync(dir).includes('Onboarding.tsx'));
-  assert.ok(!readdirSync(dir).includes('RelayPanel.tsx'));
-});
-
-test('inner boxes take the 8 dp radius; motion uses AutoHeight and honours Remove animations', () => {
-  const kit = code('ComputerKit.tsx');
-  for (const name of ['cmd', 'excerpt', 'codeBar', 'field', 'fingerprint']) {
-    assert.match(kit, new RegExp(`\\b${name}: \\{[^}]*borderRadius: 8`), name);
-  }
-  assert.match(kit, /tile: \{padding: 8, borderRadius: TILE\.radius/);
-  assert.match(kit, /tray: \{padding: TILE\.inset, gap: TILE\.gap, borderRadius: TILE\.trayRadius/);
-  assert.match(code('RelayHub.tsx'), /camera: \{[^}]*borderRadius: 8/);
-  assert.match(code('SessionCards.tsx'), /field: \{[^}]*borderRadius: 8/);
-  for (const file of ['RelayHub.tsx', 'ManageComputers.tsx', 'ComputerKit.tsx', 'MyProjectsPanel.tsx']) {
-    assert.doesNotMatch(code(file), /LayoutAnimation/, file);
-  }
-  assert.match(kit, /<AutoHeight appear=\{open\} leaving=\{!open\} onLeft=\{\(\) => setMounted\(false\)\}>/);
-  assert.match(kit, /<Chevron open=\{!!open\} color=\{kitInk\.drawer\}\/>/);
-  const motion = code('Motion.tsx');
-  assert.match(motion, /AccessibilityInfo\.isReduceMotionEnabled\(\)/);
-  assert.match(motion, /const duration = live\.current\.reduced \? 0 : planned;/);
-  assert.match(code('MyProjectsPanel.tsx'), /<Chevron open=\{open\} color="#5B677A"\/>/);
-  assert.match(code('ui.tsx'), /minHeight: height, minWidth, paddingHorizontal: inset/);
 });

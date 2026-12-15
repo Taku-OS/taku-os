@@ -1,0 +1,11 @@
+{
+  "schema": "taku.build-machine/1",
+  "description": "Native amd64 GCE builder (c3d-standard-60: 60 vCPU, 240 GB). Leaves 4 vCPU and ~35 GiB for the host, Docker and the source volume page cache. R8 uses the JVM default GC; the serial-GC workaround only targeted the 36 GiB Mac mini container. Not yet measured on a full build; record the first run before treating these as validated.",
+  "cpuQuota": 56,
+  "memoryGiB": 200,
+  "memoryAndSwapGiB": 200,
+  "ninjaJobs": 56,
+  "soongGoMemoryLimitGiB": 64,
+  "soongGoMaxProcs": 16,
+  "r8SerialGc": false
+}

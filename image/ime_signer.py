@@ -8,12 +8,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Mapping
 
 DEVELOPMENT_IME_CERT_SHA256 = "2052b7ae36605273c880885288dc6c09e1511d2d10d40539af891e2ffcd61c3c"
-IME_REPLIES_REL = "vendor/taku/system/assistant/res/values/ime_replies.xml"
+IME_REPLIES_REL = "taku-ime-overlay/vendor/taku/system/assistant/res/values/ime_replies.xml"
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCE_HDR_RE = re.compile(r"^\s*resource\s+0x[0-9a-fA-F]+\s+array/ime_reply_signers\b")
 _NEXT_SECTION_RE = re.compile(r"^\s*(?:resource\s+0x[0-9a-fA-F]+\b|type\s+\S+|Package\s+name=)")
@@ -137,17 +138,11 @@ def resolve_requested_signer(
 
 
 def _ime_replies_path(source_root: Path) -> Path:
-    cur = source_root / "vendor" / "taku"
-    for part in ("vendor", "taku"):
-        check = source_root.joinpath(*(["vendor"] if part == "vendor" else ["vendor", "taku"]))
-        if check.is_symlink():
-            raise ValueError(f"Refusing symlink path in source tree: {check}")
-    for segment in ("system", "assistant", "res", "values", "ime_replies.xml"):
-        cur = cur / segment
+    cur = source_root
+    for part in Path(IME_REPLIES_REL).parts:
+        cur = cur / part
         if cur.is_symlink():
-            raise ValueError(f"Refusing symlink path in IME signer target: {cur}")
-    if not cur.is_file():
-        raise ValueError(f"Missing target ime_replies.xml: {cur}")
+            raise ValueError(f"Refusing symlink in IME overlay: {cur}")
     return cur
 
 
@@ -157,11 +152,12 @@ def apply_to_source(
     digest = validate_release_cert_sha256(cert_sha256)
     target = _ime_replies_path(source_root)
     rendered = render_ime_replies_xml(digest).encode("utf-8")
-    changed = target.read_bytes() != rendered
+    changed = not target.exists() or target.read_bytes() != rendered
     if changed:
-        tmp = target.with_name(target.name + ".tmp")
-        tmp.write_bytes(rendered)
-        tmp.replace(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            tmp.write(rendered)
+        Path(tmp.name).replace(target)
     report: dict[str, object] = {
         "schema": "taku.ime-signer/1",
         "imeSignerSha256": digest,
@@ -180,6 +176,8 @@ def apply_to_source(
 def verify_source(source_root: Path, expected_sha256: str) -> list[str]:
     expected = validate_release_cert_sha256(expected_sha256)
     target = _ime_replies_path(source_root)
+    if target.read_bytes() != render_ime_replies_xml(expected).encode():
+        raise ValueError("Generated IME overlay differs from the recorded signer")
     items = parse_ime_replies_xml(target.read_text(encoding="utf-8"))
     if DEVELOPMENT_IME_CERT_SHA256 in items:
         raise ValueError("Source ime_replies.xml still references the public development IME certificate")
@@ -234,6 +232,11 @@ def main(argv: list[str] | None = None) -> int:
             else resolve_requested_signer(args.results_dir)
         )
         if cert is None:
+            # A reused source volume may have been built with a release signer.
+            if args.command == "apply":
+                _ime_replies_path(args.source_root).unlink(missing_ok=True)
+            elif args.command == "verify-source" and _ime_replies_path(args.source_root).exists():
+                raise ValueError("Unexpected release IME overlay on a development build")
             return 0
         if args.command == "apply":
             result = apply_to_source(args.source_root, cert, args.results_dir)

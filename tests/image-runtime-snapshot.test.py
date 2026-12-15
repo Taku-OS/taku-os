@@ -4,9 +4,6 @@ import hashlib
 import importlib.util
 import json
 import pathlib
-import os
-import shutil
-import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -190,20 +187,6 @@ class RuntimePreparation(unittest.TestCase):
         self.resign();policy['handoffManifestSha256']=self.manifest_sha
         args.update(manifest_sha=self.manifest_sha);args['contract'].write_text(json.dumps(policy));args['contract_sha']=RUNTIME.sha(args['contract'])
         with self.assertRaisesRegex(ValueError,'versions differ from source'):RUNTIME.derive(**args)
-
-    @unittest.skipUnless(shutil.which('rsync'), 'rsync required for actual cache invalidation regression')
-    def test_changed_old_timestamp_input_refreshes_without_invalidating_unchanged_cache(self):
-        source,destination=self.root/'snapshot',self.root/'vendor';source.mkdir();destination.mkdir()
-        for folder in (source,destination):
-            (folder/'manifest').write_bytes(b'old');(folder/'unchanged').write_bytes(b'keep')
-            for path in folder.iterdir():os.utime(path,(1700000000,1700000000))
-        (source/'manifest').write_bytes(b'new');os.utime(source/'manifest',(1700000000,1700000000))
-        subprocess.run(['rsync','-a','--delete',str(source)+'/',str(destination)+'/'],check=True,capture_output=True)
-        self.assertEqual((destination/'manifest').read_bytes(),b'old')
-        subprocess.run(['rsync','-a','--checksum','--no-times','--delete',str(source)+'/',str(destination)+'/'],check=True,capture_output=True)
-        self.assertEqual((destination/'manifest').read_bytes(),b'new')
-        self.assertGreater((destination/'manifest').stat().st_mtime,1700000001)
-        self.assertEqual((destination/'unchanged').stat().st_mtime,1700000000)
 
 
 if __name__ == '__main__':

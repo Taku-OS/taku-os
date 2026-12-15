@@ -65,6 +65,13 @@ class ImeSignerTests(unittest.TestCase):
             self.assertFalse(second["changed"])
             self.assertEqual(xml_path.stat().st_mtime_ns, fixed_ns)
 
+            xml_path.write_text(xml_path.read_text() + "<!-- drift -->")
+            with self.assertRaisesRegex(ValueError, "overlay differs"):
+                IME.verify_source(src, RELEASE_CERT)
+            with mock.patch.dict(os.environ, {"TAKU_IME_SIGNER_SHA256": ""}):
+                self.assertEqual(IME.main(["apply", "--source-root", str(src)]), 0)
+            self.assertFalse(xml_path.exists())
+            IME.apply_to_source(src, RELEASE_CERT)
             outside = base / "outside.xml"
             outside.write_text("<resources/>", encoding="utf-8")
             xml_path.unlink()
@@ -172,8 +179,9 @@ print('        ["' + os.environ["TEST_CERT"] + '"]')
             self.assertFalse((results / "ime-signer.json").exists())
 
     def test_verify_apk_with_real_aapt2_if_available(self) -> None:
-        aapt2_list = sorted(glob.glob(os.path.expanduser("~/Library/Android/sdk/build-tools/*/aapt2")))
-        jars = sorted(glob.glob(os.path.expanduser("~/Library/Android/sdk/platforms/android-*/android.jar")))
+        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or os.path.expanduser("~/Library/Android/sdk")
+        aapt2_list = sorted(glob.glob(os.path.join(sdk, "build-tools/*/aapt2")))
+        jars = sorted(glob.glob(os.path.join(sdk, "platforms/android-*/android.jar")))
         if not aapt2_list or not jars:
             self.skipTest("Local Android SDK aapt2/android.jar not present")
         aapt2 = Path(aapt2_list[-1])
@@ -196,7 +204,11 @@ print('        ["' + os.environ["TEST_CERT"] + '"]')
             res_zip = base / "res.zip"
             apk = base / "TakuAssistant.apk"
             subprocess.run([str(aapt2), "compile", str(xml_file), "-o", str(res_zip)], check=True)
-            subprocess.run([str(aapt2), "link", "-o", str(apk), "-I", str(android_jar), "--manifest", str(manifest), str(res_zip)], check=True)
+            dev_zip = base / "dev.zip"
+            dev_xml = ROOT / "system/assistant/res/values/ime_replies.xml"
+            subprocess.run([str(aapt2), "compile", str(dev_xml), "-o", str(dev_zip)], check=True)
+            subprocess.run([str(aapt2), "link", "-o", str(apk), "-I", str(android_jar),
+                            "--manifest", str(manifest), str(dev_zip), "-R", str(res_zip)], check=True)
 
             proof = IME.verify_apk(apk, aapt2, RELEASE_CERT)
             self.assertEqual(proof["signers"], [RELEASE_CERT])

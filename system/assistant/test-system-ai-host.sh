@@ -10,6 +10,8 @@ mkdir -p "$out/classes"
 cp="$PWD/out/ime-replies-host/json-20240303.jar"
 compile_jvm "$out/classes" "$cp" \
  system/assistant/broker/org/agentos/lab/AiPolicy.java \
+ system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
+ system/assistant/tests/org/agentos/lab/MagpieGatewayAuthTest.java \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
  system/assistant/broker/org/agentos/lab/SystemAiConfigCache.java \
  system/assistant/tests/org/agentos/lab/SystemAiConfigCacheTest.java \
@@ -21,6 +23,7 @@ compile_jvm "$out/classes" "$cp" \
  system/assistant/tests/org/agentos/lab/SystemAiTest.java \
  system/assistant/tests/org/agentos/lab/SystemAiSettingsTest.java
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiTest | tee "$out/result.txt"
+"$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.MagpieGatewayAuthTest
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiSseStreamTest | tee "$out/ui-sse-result.txt"
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiSettingsTest
 "$JDK/bin/java" -cp "$out/classes:$cp:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiConfigCacheTest
@@ -52,6 +55,7 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/VaultOpenAccess.java \
  system/assistant/src/org/agentos/assistant/AgentActionPolicy.java \
  system/assistant/tests/org/agentos/lab/AppPermissionPolicyTest.java \
  system/assistant/tests/org/agentos/lab/AgentInvokeScopeTest.java \

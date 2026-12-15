@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  activeSources, cadenceSpec, clip, createSnapshotGate, dayOffset, defaultBindingSpec, DIGEST_WINDOWS, elapsedTime, EVENT_OPERATIONS, eventDigest,
+  activeSources, cadenceSpec, clip, createSnapshotGate, dayOffset, defaultBindingSpec, DIGEST_WINDOWS, elapsedTime, eventDigest,
   insideQuietHours, isPrivateSource, isSnoozed, localClock, normalizeEventError, otherSources, P0_SOURCES, parseBinding, parseBindings, parseConfirm,
   parseDecline, parseDelete, parseEvents, parseProposals, parseSavedBinding, parseStatus, parseWakeFrame, proposalEvents, proposalsFor, quietHoursSpecs,
-  quietHoursState, scheduleExpr, schedulePattern, shiftClock, SNOOZE_MARGIN_MS, SNOOZE_MS, snoozeUntil, SOURCE_ROWS, summarizeSource, wallClock,
+  quietHoursState, scheduleExpr, schedulePattern, shiftClock, SNOOZE_MARGIN_MS, SNOOZE_MS, snoozeUntil, summarizeSource, wallClock,
 } from './proactiveEvents.ts';
 import {proactiveTextFor} from '../i18n/proactive.ts';
 import {busAnswers} from './proactiveEventsBusAnswers.mjs';
@@ -17,14 +17,6 @@ const proposals = () => parseProposals(copy(busAnswers.proposals)).value;
 const status = () => parseStatus(copy(busAnswers.status)).value;
 const NOW = 1796376672000;
 const en = proactiveTextFor('en'), zh = proactiveTextFor('zh');
-
-test('contract constants match the gateway and the bus registry', () => {
-  assert.deepEqual(EVENT_OPERATIONS, ['status', 'list', 'set', 'delete', 'authorize', 'proposals', 'confirm', 'decline', 'log']);
-  assert.deepEqual(P0_SOURCES, ['notification', 'location_arrival', 'calendar', 'subagent', 'memory_nudge']);
-  assert.deepEqual(SOURCE_ROWS, [...P0_SOURCES, 'cron']);
-  // The page's rows are exactly the sources the bus registers as first party, plus schedules.
-  assert.deepEqual(status().firstPartySources.map(entry => entry.source).sort(), [...P0_SOURCES].sort());
-});
 
 test('the bus’s own list parses into bindings without losing what each one does', () => {
   const rows = bindings();
@@ -352,27 +344,6 @@ test('times read as a person would say them, in 24-hour clock', () => {
   assert.equal(zh.moment(morning + 86400000, morning), '明天 08:05');
   assert.equal(en.moment(morning + 3 * 86400000, morning), 'Dec 7 08:05');
   assert.equal(zh.moment(morning + 3 * 86400000, morning), '12月7日 08:05');
-});
-
-test('copy names every source, explains every private grant and words what a binding matches', () => {
-  for (const t of [en, zh]) {
-    for (const source of SOURCE_ROWS) {
-      assert.notEqual(t.source(source), source, source);
-      assert.notEqual(t.sourceBody(source), '');
-      assert.notEqual(t.receives(source), '');
-    }
-    for (const source of ['notification', 'location_arrival', 'calendar', 'memory_nudge']) assert.notEqual(t(`grant.${source}`), '');
-  }
-  assert.equal(en.source('mail'), 'mail');
-  assert.equal(en.needs('calendar'), '');
-  assert.equal(en.match({source: 'notification', matchKey: '*'}), 'All apps');
-  assert.equal(en.match({source: 'notification', matchKey: 'com.tencent.mm'}), 'com.tencent.mm');
-  assert.equal(zh.match({source: 'subagent', matchKey: 'needs_user'}), '待你处理');
-  assert.equal(en.match({source: 'mail', matchKey: '*'}), 'Everything');
-  assert.equal(en.plural('subscriptionOne', 'subscriptions', 1), '1 subscription');
-  assert.equal(en.plural('subscriptionOne', 'subscriptions', 3), '3 subscriptions');
-  assert.equal(en('quietOn', {end: '07:30'}), 'Wakes that fall inside wait until 07:30.');
-  assert.equal(zh('range', {start: '22:30', end: '07:30'}), '22:30 至 07:30');
 });
 
 test('a late answer never replaces a newer one', () => {

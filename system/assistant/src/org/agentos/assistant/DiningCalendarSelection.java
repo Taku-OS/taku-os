@@ -17,15 +17,16 @@ final class DiningCalendarSelection {
             int deleted) {}
 
     static boolean eligible(Calendar c) {
-        return c.id() > 0
-                && c.account() != null
-                && !c.account().isBlank()
+        return writableSynced(c)
                 && c.account().equalsIgnoreCase(c.owner())
-                && "com.google".equals(c.type())
-                && c.primary() == 1
-                && c.access() >= 500
-                && c.synced() == 1
-                && c.deleted() == 0;
+                && c.primary() == 1;
+    }
+
+    /** Shared calendar write boundary; explicit selection may use a non-primary/shared calendar. */
+    static boolean writableSynced(Calendar c) {
+        return c.id() > 0 && c.account() != null && !c.account().isBlank()
+                && "com.google".equals(c.type()) && c.access() >= 500
+                && c.synced() == 1 && c.deleted() == 0;
     }
 
     static Long requestedId(Object value) throws IOException {

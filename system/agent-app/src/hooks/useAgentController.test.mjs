@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {registerHooks} from 'node:module';
+import {replaceModules} from '../testing/replaceModules.mjs';
 
 const runtime = {current: null};
 globalThis[Symbol.for('taku.controller.route-test')] = runtime;
 const mock = source => `data:text/javascript,${encodeURIComponent(`const runtime = globalThis[Symbol.for('taku.controller.route-test')];\n${source}`)}`;
-const mocks = new Map([
+await replaceModules(import.meta.url, [
   ['react', mock(`export const useState = initial => runtime.current.state(initial);
     export const useRef = initial => runtime.current.ref(initial);
     export const useMemo = (compute, dependencies) => runtime.current.memo(compute, dependencies);
     export const useCallback = (callback, dependencies) => runtime.current.memo(() => callback, dependencies);
-    export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);`)],
+    export const useEffect = (effect, dependencies) => runtime.current.effect(effect, dependencies);`), {overlay: true}],
   ['react-native', mock(`export const AppState = {currentState: 'active', addEventListener() {return {remove() {}};}};
     export const BackHandler = {addEventListener() {return {remove() {}};}};`)],
   ['expo-localization', mock(`export const useLocales = () => [{languageCode: 'en'}];`)],
@@ -42,13 +42,6 @@ const mocks = new Map([
     export const closeAgent = async () => {};
     export class AgentGatewayError extends Error {constructor(message, code = 'GATEWAY_UNAVAILABLE') {super(message); this.code = code;}};`)],
 ]);
-const hookUrl = new URL('./useAgentController.ts', import.meta.url).href;
-registerHooks({resolve(specifier, context, nextResolve) {
-  if (mocks.has(specifier) && (specifier !== 'react' || context.parentURL === hookUrl))
-    return {url: mocks.get(specifier), shortCircuit: true};
-  if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
-  return nextResolve(specifier, context);
-}});
 const {useAgentController} = await import('./useAgentController.ts');
 
 const target = {panelId: 'panel-a', sourceVersion: 3, originThreadId: 'thread-a', launchId: 'launch-a'};
@@ -61,7 +54,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 function reset(t) {
   Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(), consumed: new Set(),
     events: [], calls: [], lookups: [], completed: [], handoffs: [], openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
-    failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId)});
+    failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
     const snapshot = () => runtime.drafts.get(threadId) || {threadId, revision: '', text: '', attachments: []};
@@ -696,15 +689,6 @@ test('plugins attached with @ live in the native draft and ride with the submiss
   assert.equal(runtime.calls[0].text, 'Design a launch card');
 });
 
-test('a message without plugins sends no plugin ids', async t => {
-  reset(t); runtime.target = null;
-  const host = mount(); await flush(host);
-  await send(host, 'Plain request');
-  assert.equal(runtime.calls.length, 1);
-  assert.equal('pluginIds' in runtime.calls[0], false);
-  assert.deepEqual(host.result.plugins, []);
-});
-
 test('a further edit after an accepted continuation keeps updating the same Panel at its new version', async t => {
   reset(t);
   const host = mount(); await flush(host);
@@ -732,6 +716,16 @@ test('a further Panel edit waits for the previous update and refuses while it is
   globalThis.setTimeout = (fn, _ms, ...rest) => realTimeout(fn, 0, ...rest);
   t.after(() => { globalThis.setTimeout = realTimeout; });
   await send(host, 'Now set Count to 3');
+  assert.equal(runtime.calls.length, 1);
+  assert.equal(host.result.draft, 'Now set Count to 3');
+  // The send is still waiting on the update here. Let it reach its refusal inside this test: left
+  // running, it would record an unconfirmed message in the next test's state.
+  const refused = () => host.result.optimisticSubmissions.find(request => request.state === 'failed');
+  for (const deadline = Date.now() + 5000; !refused() && Date.now() < deadline;) {
+    await new Promise(resolve => realTimeout(resolve, 5));
+    await flush(host);
+  }
+  assert.equal(refused()?.error, 'The last Panel change is still being applied. Send again in a moment.');
   assert.equal(runtime.calls.length, 1);
   assert.equal(host.result.draft, 'Now set Count to 3');
 });

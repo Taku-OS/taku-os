@@ -3,7 +3,7 @@
 
 Run after `m target-files-package bacon`, inside the builder container, with the release key
 directory mounted read-only from outside the source tree and this repository (see
-docs/release-signing.md). Preview builds are signed with the public AOSP test keys, so any app
+image/README.md). Preview builds are signed with the public AOSP test keys, so any app
 signed with those keys is trusted as a platform component; this step replaces them.
 
 The tool:
@@ -41,7 +41,8 @@ DEV_APEX_APK_KEYS = ("testkey", "devkey", "media", "shared", "platform", "networ
 # Imported presigned with the development platform key, but must carry the platform signature:
 # AGENT_CLIENT, the Permission Center and the gateway trust it by signature match.
 PLATFORM_PRESIGNED = ("TakuAgent.apk",)
-INDEPENDENT_PRESIGNED = {"TakuInputMethod.apk": "ime"}
+CORE = json.loads((ROOT / "image/core/core-artifacts.json").read_text())
+INDEPENDENT_PRESIGNED = {module + ".apk": key for module, key in CORE["independentPresignedModules"].items()}
 AVB_KEY = "avb.pem"
 AVB_ALGORITHM = "SHA256_RSA4096"
 
@@ -111,7 +112,8 @@ def required_keys(apkcerts: list[dict[str, str]], apexkeys: list[dict[str, str]]
         if installed_apks is None or record["name"] in installed_apks or (apexkeys and cert_base in DEV_APEX_APK_KEYS):
             records.append(record)
     seen = {record["name"] for record in records}
-    for wanted in PLATFORM_PRESIGNED:
+    installed_independent = set(INDEPENDENT_PRESIGNED).intersection(installed_apks or ())
+    for wanted in (*PLATFORM_PRESIGNED, *sorted(installed_independent)):
         if wanted not in seen:
             problems.append(f"{wanted} is missing from META/apkcerts.txt")
     for record in records:
@@ -308,10 +310,15 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
                 if base in platform_apks:
                     platform_apks[base] = signers
                 if base in independent_apks:
+                    require(signers == [certificates[independent_map[base]]],
+                            f"{base} is not signed with the release {independent_map[base]} key")
                     independent_apks[base] = signers
                 if base == "TakuAssistant.apk" and "TakuInputMethod.apk" in independent_map:
                     require(aapt2 is not None, "Missing aapt2 tool to verify TakuAssistant ime_reply_signers")
-                    assistant_ime_signers = IME_SIGNER.inspect_apk_ime_signers(apk, aapt2, env)
+                    current = IME_SIGNER.inspect_apk_ime_signers(apk, aapt2, env)
+                    require(assistant_ime_signers is None or assistant_ime_signers == current,
+                            "TakuAssistant copies have different IME signers")
+                    assistant_ime_signers = current
                 checked += 1
         finally:
             apk.unlink(missing_ok=True)

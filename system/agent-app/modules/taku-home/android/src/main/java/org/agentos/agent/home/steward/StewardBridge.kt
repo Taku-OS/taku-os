@@ -82,8 +82,18 @@ object StewardComputers {
   }.distinctUntilChanged()
 
   internal fun publishRelay(context: Context, account: RelaySessionStore.Account?) {
-    val visible = account?.takeIf { relay(context).any { binding -> binding.scope == it.scope } }
+    val visible = account?.takeIf {
+      runCatching { relay(context) }.getOrDefault(emptyList()).any { binding -> binding.scope == it.scope }
+    }
     prefs(context).edit().putString(ACTIVE, visible?.generation).apply()
+  }
+
+  /** Explicit recovery escape hatch: wipes unreadable Steward storage and rotates its Keystore key. */
+  @Synchronized internal fun reset(context: Context) {
+    if (!prefs(context).edit().remove(LOCAL).remove(RELAY).remove(ACTIVE).commit()) {
+      throw StewardBridge.BridgeException("STORAGE_ERROR")
+    }
+    runCatching { StewardSecretBox.keyProvider.delete() }
   }
 
   // The Phase 1 mirror has most pairings. Merge any records committed to legacy AsyncStorage
@@ -248,24 +258,30 @@ internal class StewardBridge private constructor(private val context: Context) {
 
   /** Check pairings when the worker consumes the snapshot, which can lag behind account changes. */
   fun syncIsland(json: String) {
-    val pairedIds = StewardComputers.local(context).mapTo(mutableSetOf()) { it.id }
-    relayBindings(relay.publishedAccount()).mapTo(pairedIds) { it.computer.id }
+    val pairedIds = runCatching { StewardComputers.local(context).mapTo(mutableSetOf()) { it.id } }.getOrElse { mutableSetOf() }
+    runCatching { relayBindings(relay.publishedAccount()) }.getOrDefault(emptyList()).mapTo(pairedIds) { it.computer.id }
     StewardIsland.sync(context, json, pairedIds)
   }
 
   private fun invalidate(account: RelaySessionStore.Account?) {
     if (account != null) {
-      val localIds = StewardComputers.local(context).mapTo(mutableSetOf()) { it.id }
-      val ids = relayBindings(account).mapTo(mutableSetOf()) { it.computer.id }
-      for (id in ids) disconnect(id)
+      val localIds = runCatching { StewardComputers.local(context).mapTo(mutableSetOf()) { it.id } }.getOrDefault(emptySet())
+      val ids = runCatching { relayBindings(account).mapTo(mutableSetOf()) { it.computer.id } }.getOrNull()
+      if (ids != null) {
+        for (id in ids) disconnect(id)
+        synchronized(media) { media.values.removeAll { it.id in ids } }
+      } else {
+        networkChanged()
+        synchronized(media) { media.clear() }
+      }
       machines = null
-      synchronized(media) { media.values.removeAll { it.id in ids } }
       synchronized(pendingPair) { pendingPair.clear() }
       StewardComputers.publishRelay(context, null)
       RelayPreviewProvider.clear(context)
+      val clearedIds = ids ?: emptySet()
       StewardIsland.dispatch {
-        StewardNotifications.cancelRemoved(context, ids, ids + localIds)
-        StewardIsland.removeComputers(context, ids - localIds)
+        StewardNotifications.cancelRemoved(context, clearedIds, clearedIds + localIds)
+        StewardIsland.removeComputers(context, clearedIds - localIds)
       }
     }
     changed(accountChanged = true)

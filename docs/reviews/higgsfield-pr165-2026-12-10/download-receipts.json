@@ -1,0 +1,30 @@
+[
+  {
+    "ok": true,
+    "result": {
+      "state": "complete",
+      "receipt": {
+        "mediaUri": "content://media/external_primary/video/media/28",
+        "devicePath": "/storage/emulated/0/Movies/Taku/Taku-2d3a3f2d45feb76acf18c3906d4d7408fb3fc8fd4fc469c3703da19c749756ec.mp4",
+        "bytes": 11053871,
+        "reused": false,
+        "scanned": true,
+        "notificationPosted": true
+      }
+    }
+  },
+  {
+    "ok": true,
+    "result": {
+      "state": "complete",
+      "receipt": {
+        "mediaUri": "content://media/external_primary/video/media/28",
+        "devicePath": "/storage/emulated/0/Movies/Taku/Taku-2d3a3f2d45feb76acf18c3906d4d7408fb3fc8fd4fc469c3703da19c749756ec.mp4",
+        "bytes": 11053871,
+        "reused": true,
+        "scanned": true,
+        "notificationPosted": true
+      }
+    }
+  }
+]

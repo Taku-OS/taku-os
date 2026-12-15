@@ -1,0 +1,8 @@
+disabled: Result: Bundle[{ok=false, code=disabled}]
+empty cancel: Result: Bundle[{ok=false, code=no_active_attempt}]
+invalid setting: Result: Bundle[{ok=false, code=invalid_setting}]
+enable: Result: Bundle[{ok=true, code=configured}]
+non LIVE screen: Result: Bundle[{ok=false, code=source_outside_tiktok}]
+invalid redemption: Result: Bundle[{ok=false, code=invalid_admission}]
+restore disabled: Result: Bundle[{ok=true, code=configured}]
+Result: Bundle[{visionAttemptedThisVisit=false, enabled=false, recognitionElapsedMs=-1, selectedAnalyses=0, liveFrameStage=none, vision=false, reminderShownThisVisit=false, liveRoomVerified=false, commands=[status, configure, tryOn, cancel, retry, select], connected=true, recognitionBusy=false, recognitionCode=none, captures=0, ok=true, handoffs=0, code=ok, visionRequests=0, sampledFrames=0, confirmationPending=false, referenceCaptures=0, phase=idle, classification=false, selectionAvailable=false, retryAvailable=false, acceptanceCode=none, recognitionStage=none, liveFrameAnalyses=0, classificationRequests=0, acceptanceStage=none}]

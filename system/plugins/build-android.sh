@@ -16,7 +16,14 @@ JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$out/ho
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$out/ui-classes" system/plugins/android-ui/org/taku/plugins/ui/*.java
 "$JDK/bin/jar" cf "$out/ui-classes.jar" -C "$out/ui-classes" .
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$out/ui-dex" "$out/ui-classes.jar"
-"$TOOLS/aapt2" link -o "$out/ui-unsigned.apk" -I "$ANDROID_JAR" --manifest system/plugins/AndroidManifest.xml
+# The manifest leaves versionCode to Soong (platform default) for the ROM copy.
+# L3 pushes pass the installed code so a standalone build is never a downgrade.
+version_args=()
+if [ -n "${TAKU_GODMODE_VERSION_CODE:-}" ]; then
+  [[ "$TAKU_GODMODE_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]] || { echo 'TAKU_GODMODE_VERSION_CODE must be a positive integer' >&2; exit 2; }
+  version_args=(--version-code "$TAKU_GODMODE_VERSION_CODE")
+fi
+"$TOOLS/aapt2" link -o "$out/ui-unsigned.apk" -I "$ANDROID_JAR" --manifest system/plugins/AndroidManifest.xml ${version_args[@]+"${version_args[@]}"}
 python3 - "$out/ui-unsigned.apk" "$out/ui-dex/classes.dex" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'a', compression=zipfile.ZIP_DEFLATED) as apk: apk.write(sys.argv[2], 'classes.dex')

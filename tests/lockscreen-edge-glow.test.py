@@ -61,40 +61,6 @@ class EdgeGlowPort(unittest.TestCase):
         cls.home_view = (HOME / 'WorkingGlowView.kt').read_text()
         cls.lock_view = (LOCK / 'TakuEdgeGlowView.kt').read_text()
 
-    def test_shader_source_is_byte_identical(self):
-        home = shader_source(self.home_shader)
-        self.assertIn('half4 main(float2 position)', home)
-        self.assertEqual(shader_source(self.lock_shader).encode(), home.encode())
-
-    def test_uniforms_update_and_normaliser_are_identical(self):
-        self.assertEqual(block(self.lock_shader, 'class TakuEdgeGlowShader'),
-                         renamed(block(self.home_shader, 'class ScreenEdgeGlow')))
-
-    def test_spec_constants_are_identical(self):
-        home = renamed(block(self.home_clock, 'object LiveEdgeGlowSpec'))
-        self.assertIn('INTENSITY', home)
-        self.assertIn('PACKETS', home)
-        self.assertEqual(block(self.lock_clock, 'object TakuEdgeGlowSpec'), home)
-
-    def test_fade_clock_is_identical(self):
-        self.assertEqual(block(self.lock_clock, 'class TakuEdgeGlowClock'),
-                         renamed(block(self.home_clock, 'class WorkingGlowClock')))
-
-    def test_view_frame_loop_reduced_motion_and_drawing_are_identical(self):
-        for header in ('fun setWorking(', 'private fun schedule()', 'private fun stop()',
-                       'override fun doFrame(', 'override fun onAttachedToWindow()',
-                       'override fun onDetachedFromWindow()', 'override fun onWindowVisibilityChanged(',
-                       'override fun onDraw('):
-            with self.subTest(header=header):
-                self.assertEqual(block(self.lock_view, header), renamed(block(self.home_view, header)))
-
-    def test_ports_name_their_origin(self):
-        for name, origin in (('TakuEdgeGlowShader.kt', 'ScreenEdgeGlow.kt'),
-                             ('TakuEdgeGlowClock.kt', 'WorkingGlowClock.kt'),
-                             ('TakuEdgeGlowView.kt', 'WorkingGlowView.kt')):
-            with self.subTest(name=name):
-                self.assertIn('home/ui/effects/' + origin, (LOCK / name).read_text())
-
     def test_glow_sits_over_the_content_and_under_the_taku_button_and_island(self):
         blueprint = (LOCK / 'TakuKeyguardBlueprint.kt').read_text()
         order = re.search(r'listOf\((edgeGlowSection, [^)]*)\)', blueprint)

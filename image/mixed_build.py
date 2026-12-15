@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Audit complete tokay target files and wrap the Linux releasetools merge."""
+"""Device-scoped target-files audits and the Mixed Build release pipeline."""
 
 import argparse
 from collections import Counter
 from fnmatch import fnmatchcase
 import hashlib
 import json
+import re
 from pathlib import Path
-import shlex
 import struct
 import subprocess
 import sys
-import tempfile
 import zipfile
 
-LISTS = Path(__file__).resolve().parent / "mixed-build" / "tokay"
+DEVICES = Path(__file__).resolve().parent / "devices"
 FRAMEWORK = "framework-item-list.txt"
 VENDOR = "vendor-item-list.txt"
 KEYS = "framework-misc-info-keys.txt"
@@ -30,11 +29,6 @@ DERIVED = {
     "META/apex_info.pb", "META/care_map.pb", "META/vbmeta_digest.txt",
     "META/combined_sepolicy", "META/shareduid_violation_modules.json",
 }
-SYSTEM_CHAIN = {"system", "system_ext", "product", "system_dlkm"}
-DYNAMIC = SYSTEM_CHAIN | {"vendor", "vendor_dlkm"}
-ROOT_HASHES = {"dtbo", "pvmfw", "vendor_boot", "vendor_kernel_boot"}
-ROOT_CHAIN = {"boot", "init_boot", "vbmeta_system", "vbmeta_vendor"}
-LIMIT = 8006926336
 
 
 def require(condition, message):
@@ -42,14 +36,33 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def manifest(name):
-    lines = (LISTS / name).read_text().splitlines()
+def load_device(device):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", device), "invalid device name")
+    directory = DEVICES / device / "mixed-build"
+    config = json.loads((directory / "device.json").read_text())
+    require(config["schema"] == "taku.mixed-device/1", "unsupported device pack")
+    config["directory"] = directory
+    config["device"] = device
+    for key in ("systemPartitions", "dynamicPartitions", "vendorProtectedPartitions"):
+        values = config[key]
+        require(isinstance(values, list) and (values or key == "vendorProtectedPartitions") and len(set(values)) == len(values)
+                and all(re.fullmatch(r"[a-z][a-z0-9_]*", p) for p in values),
+                "invalid device partitions: " + key)
+    require(set(config["systemPartitions"]) <= set(config["dynamicPartitions"]),
+            "system partitions must be dynamic")
+    require(isinstance(config["dynamicErrorLimitBytes"], int) and config["dynamicErrorLimitBytes"] > 0,
+            "invalid dynamic partition limit")
+    return config
+
+
+def manifest(name, pack):
+    lines = (pack["directory"] / name).read_text().splitlines()
     require(all(lines) and len(set(lines)) == len(lines), f"invalid manifest: {name}")
     return lines
 
 
-def classify(archive):
-    framework, vendor = manifest(FRAMEWORK), manifest(VENDOR)
+def classify(archive, pack, *, complete=True):
+    framework, vendor = manifest(FRAMEWORK, pack), manifest(VENDOR, pack)
     owners = {}
     directories = set()
     seen = set()
@@ -83,11 +96,12 @@ def classify(archive):
         require(name not in owners and (name in known_dirs or any(
             fnmatchcase(name + "/", pattern) for pattern in framework + vendor
         )), f"unclassified directory: {name}")
-    for partition in ("pvmfw", "system_dlkm"):
+    for partition in pack["vendorProtectedPartitions"]:
         protected = [f"IMAGES/{partition}.img"] + [
             name for name in owners if name.startswith(partition.upper() + "/")
         ]
-        require(len(protected) > 1 and all(owners.get(name) == "vendor" for name in protected),
+        require((not complete or len(protected) > 1) and all(
+            owners.get(name) == "vendor" for name in protected if complete or name in owners),
                 f"{partition} must remain on the Vendor side")
     return owners, len(directories)
 
@@ -131,12 +145,13 @@ def expanded_size(archive, partition):
     return block_size * blocks
 
 
-def dynamic_layout(archive, misc):
+def dynamic_layout(archive, misc, pack):
+    dynamic = set(pack["dynamicPartitions"])
     layout = properties(archive, "dynamic_partitions_info.txt")
     require(layout.get("use_dynamic_partitions") == "true", "dynamic partitions disabled")
-    require(set(layout["dynamic_partition_list"].split()) == DYNAMIC,
-            "unexpected tokay dynamic partitions")
-    sizes = {part: expanded_size(archive, part) for part in sorted(DYNAMIC)}
+    require(set(layout["dynamic_partition_list"].split()) == dynamic,
+            "unexpected device dynamic partitions")
+    sizes = {part: expanded_size(archive, part) for part in sorted(dynamic)}
     groups = layout["super_partition_groups"].split()
     require(groups and len(set(groups)) == len(groups), "invalid dynamic groups")
     assigned = set()
@@ -145,19 +160,19 @@ def dynamic_layout(archive, misc):
         partitions = layout[f"{prefix}_partition_list"].split()
         members = set(partitions)
         require(members and len(members) == len(partitions)
-                and members <= DYNAMIC and not members & assigned,
+                and members <= dynamic and not members & assigned,
                 f"invalid dynamic group membership: {group}")
         require(sum(sizes[part] for part in members) <= int(layout[f"{prefix}_group_size"]),
                 f"expanded images exceed dynamic group size: {group}")
         assigned.update(members)
-    require(assigned == DYNAMIC, "dynamic groups omit partitions")
+    require(assigned == dynamic, "dynamic groups omit partitions")
     for key, value in layout.items():
         if key in misc:
             require(misc[key] == value or (
                 key.endswith("partition_list") and sorted(misc[key].split()) == sorted(value.split())
             ), f"dynamic metadata disagrees on {key}")
     total = sum(sizes.values())
-    limit = min(int(layout["super_partition_error_limit"]), LIMIT)
+    limit = min(int(layout["super_partition_error_limit"]), pack["dynamicErrorLimitBytes"])
     require(total <= limit <= int(layout["super_partition_size"]),
             f"expanded dynamic size {total} exceeds error limit {limit} or super capacity")
     return {
@@ -199,16 +214,18 @@ def avb_descriptors(archive, partition):
     return public_key, descriptors
 
 
-def check_avb(archive, misc):
+def check_avb(archive, misc, pack):
+    avb = pack["avb"]
+    root_chain, root_hashes = set(avb["rootChains"]), set(avb["rootHashes"])
     require(misc["avb_enable"] == "true"
-            and set(misc["avb_vbmeta_system"].split()) == SYSTEM_CHAIN
-            and misc["avb_vbmeta_vendor"].split() == ["vendor"], "unexpected tokay AVB metadata")
+            and all(set(misc["avb_" + name].split()) == set(parts)
+                    for name, parts in avb["chains"].items()), "unexpected device AVB metadata")
     _, root = avb_descriptors(archive, "vbmeta")
-    require(set(root) == ({(4, part) for part in ROOT_CHAIN}
-                         | {(2, part) for part in ROOT_HASHES}
-                         | {(1, "vendor_dlkm")}), "incorrect vbmeta root descriptors")
+    require(set(root) == ({(4, part) for part in root_chain}
+                         | {(2, part) for part in root_hashes}
+                         | {(1, part) for part in avb["rootHashtrees"]}), "incorrect vbmeta root descriptors")
     locations = set()
-    for part in ROOT_CHAIN:
+    for part in root_chain:
         body = root[4, part]
         location, name_size, key_size = struct.unpack_from(">III", body)
         require(location == int(misc[f"avb_{part}_rollback_index_location"])
@@ -216,29 +233,32 @@ def check_avb(archive, misc):
                 and 0 < key_size <= len(body) - 76 - name_size,
                 f"invalid AVB chain key or rollback location: {part}")
         locations.add(location)
-        if part.startswith("vbmeta_"):
+        if part in avb["chains"]:
             key, descriptors = avb_descriptors(archive, part)
-            expected = SYSTEM_CHAIN if part == "vbmeta_system" else {"vendor"}
+            expected = set(avb["chains"][part])
             require(set(descriptors) == {(1, name) for name in expected},
                     f"incomplete AVB chain: {part}")
             require(key == body[76 + name_size:76 + name_size + key_size],
                     f"AVB chain key mismatch: {part}")
 
 
-def audit(archive):
-    owners, directories = classify(archive)
+def audit(archive, pack):
+    owners, directories = classify(archive, pack)
+    dynamic = set(pack["dynamicPartitions"])
+    root_chain = set(pack["avb"]["rootChains"])
+    root_hashes = set(pack["avb"]["rootHashes"])
     misc = properties(archive, "misc_info.txt")
     require(misc["ab_update"] == "true" and misc["default_system_dev_certificate"],
             "missing A/B or system certificate metadata")
     ab = read_small(archive, "META/ab_partitions.txt").decode().split()
     radio = {Path(name).stem for name in owners if name.startswith("RADIO/")
              and name.endswith(".img")}
-    expected = DYNAMIC | ROOT_CHAIN | ROOT_HASHES | {"vbmeta"}
+    expected = dynamic | root_chain | root_hashes | {"vbmeta"}
     require(len(set(ab)) == len(ab) and set(ab) == expected | radio,
             "unexpected or repeated A/B partitions")
     for part in expected:
         require(image_path(part) in owners, f"missing A/B image: {part}")
-    for name in manifest(FRAMEWORK) + manifest(VENDOR):
+    for name in manifest(FRAMEWORK, pack) + manifest(VENDOR, pack):
         if name.startswith("IMAGES/"):
             require(name in owners, f"missing required image: {name}")
     version = read_small(archive, "VENDOR/etc/selinux/plat_sepolicy_vers.txt").decode().strip()
@@ -250,13 +270,13 @@ def audit(archive):
         require(not any(name.startswith(prefix) for name in owners)
                 or f"{prefix}{version}.cil" in owners,
                 f"missing {part} SELinux mapping for vendor policy {version}")
-    layout, total, limit = dynamic_layout(archive, misc)
-    check_avb(archive, misc)
+    layout, total, limit = dynamic_layout(archive, misc, pack)
+    check_avb(archive, misc, pack)
     return {
         "members": len(owners), "directories": directories, "ownership": dict(Counter(owners.values())),
         "expanded_dynamic_bytes": total, "dynamic_error_limit_bytes": limit,
         "ab_partitions": sorted(ab), "selinux_version": version,
-        "avb_images": ["vbmeta", "vbmeta_system", "vbmeta_vendor"],
+        "avb_images": ["vbmeta", *sorted(pack["avb"]["chains"])],
     }, owners, layout, misc
 
 
@@ -268,93 +288,36 @@ def digest(archive, name):
     return checksum.digest()
 
 
-def merge_command(args, output):
+def merge_command(args, output, pack):
     return [
         str(args.otatools.resolve() / "bin" / "merge_target_files"),
         "--framework-target-files", str(args.framework.resolve()),
         "--vendor-target-files", str(args.vendor.resolve()),
-        "--framework-item-list", str(LISTS / FRAMEWORK),
-        "--vendor-item-list", str(LISTS / VENDOR),
-        "--framework-misc-info-keys", str(LISTS / KEYS),
+        "--framework-item-list", str(pack["directory"] / FRAMEWORK),
+        "--vendor-item-list", str(pack["directory"] / VENDOR),
+        "--framework-misc-info-keys", str(pack["directory"] / KEYS),
+        "--rebuild-sepolicy",
         "--output-target-files", str(output),
     ]
 
 
-def audit_merged(merged, framework, vendor, framework_audit, vendor_audit):
-    _, _, _, framework_misc = framework_audit
-    vendor_report, vendor_owners, vendor_layout, vendor_misc = vendor_audit
-    frozen = [name for name, side in vendor_owners.items()
-              if side == "vendor" and name.endswith(".img")]
-    report, owners, layout, misc = audit(merged)
-    require(report["ab_partitions"] == vendor_report["ab_partitions"],
-            "merged A/B partitions differ from Vendor input")
-    require(all(layout.get(key) == value for key, value in vendor_layout.items()),
-            "merged dynamic layout differs from Vendor input")
-    require(all(owners.get(name) == "vendor" for name in frozen),
-            "merged package is missing frozen Vendor images")
-    for name in frozen:
-        require(digest(merged, name) == digest(vendor, name),
-                f"frozen Vendor SHA-256 mismatch: {name}")
-    keys = set(manifest(KEYS))
-    for key in set(misc) | set(framework_misc) | set(vendor_misc):
-        if key.startswith("avb_"):
-            source = framework_misc if key in keys and key in framework_misc else vendor_misc
-            require(misc.get(key) == source.get(key), f"merged AVB metadata changed: {key}")
-    for partition in ("vbmeta", "vbmeta_system"):
-        _, descriptors = avb_descriptors(merged, partition)
-        _, framework_descriptors = avb_descriptors(framework, partition)
-        _, vendor_descriptors = avb_descriptors(vendor, partition)
-        for (tag, part), descriptor in descriptors.items():
-            if tag == 4 and part == "vbmeta_system":
-                continue  # The framework chain is regenerated and checked by audit.
-            source = (vendor_descriptors if owners[image_path(part)] == "vendor"
-                      else framework_descriptors)
-            require(descriptor == source.get((tag, part)),
-                    f"merged AVB descriptor changed: {partition}/{part}")
-    report["verified_vendor_images"] = len(frozen)
-    return report
-
-
-def merge(args):
-    output = args.output.resolve()
-    if args.dry_run:
-        print(shlex.join(merge_command(args, output)))
-        return
-    require(sys.platform.startswith("linux"), "merge requires Linux otatools")
-    require(not output.exists(), f"output already exists: {output}")
-    with (zipfile.ZipFile(args.framework) as framework, zipfile.ZipFile(args.vendor) as vendor,
-          tempfile.TemporaryDirectory(prefix=".mixed-build-", dir=output.parent) as scratch):
-        framework_audit = audit(framework)
-        vendor_audit = audit(vendor)
-        require(framework_audit[0]["ab_partitions"] == vendor_audit[0]["ab_partitions"],
-                "inputs disagree on A/B partitions")
-        staged = Path(scratch) / output.name
-        subprocess.run(merge_command(args, staged), cwd=args.source_root or args.otatools, check=True)
-        with zipfile.ZipFile(staged) as merged:
-            report = audit_merged(merged, framework, vendor, framework_audit, vendor_audit)
-        # Publish only after validation and never replace a concurrent writer's output.
-        output.hardlink_to(staged)
-    print(json.dumps(report, indent=2, sort_keys=True))
-
-
 def main():
+    # Keep archive auditing usable without Linux host tools or private keys.
+    from mixed_build_pipeline import add_commands, execute
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("audit")
+    check.add_argument("--device", required=True)
     check.add_argument("target_files", type=Path)
-    combine = commands.add_parser("merge")
-    for name in ("framework", "vendor", "otatools", "output"):
-        combine.add_argument("--" + name, type=Path, required=True)
-    combine.add_argument("--source-root", type=Path,
-                         help="Android source root for relative signing key paths")
-    combine.add_argument("--dry-run", action="store_true")
+    add_commands(commands)
     args = parser.parse_args()
     try:
         if args.command == "audit":
             with zipfile.ZipFile(args.target_files) as archive:
-                print(json.dumps(audit(archive)[0], indent=2, sort_keys=True))
+                result = audit(archive, load_device(args.device))[0]
         else:
-            merge(args)
+            result = execute(args)
+        print(json.dumps(result, indent=2, sort_keys=True))
     except (OSError, ValueError, KeyError, struct.error, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
         parser.exit(1, f"mixed build: {error}\n")

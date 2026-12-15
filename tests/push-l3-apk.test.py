@@ -40,6 +40,7 @@ class CliTest(unittest.TestCase):
 
 
 class DeploymentTest(unittest.TestCase):
+    component = "assistant"
     package = "org.agentos.assistant"
     serial = "host-fixture"
 
@@ -48,7 +49,7 @@ class DeploymentTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.backup = self.root / "backup"
-        self.candidate = self.root / tool.COMPONENTS["assistant"][2]
+        self.candidate = self.root / tool.COMPONENTS[self.component].artifact
         self.candidate.parent.mkdir(parents=True)
         self.candidate.write_text("81")
         self.installed = "80"
@@ -56,6 +57,8 @@ class DeploymentTest(unittest.TestCase):
         self.split = False
         self.invalid_signature = False
         self.fail_install = False
+        self.installed_path = "/data/app/~~fixture/base.apk"
+        self.build_env = None
         for override in [patch.object(tool, "ROOT", self.root),
                          patch.object(tool, "android_tools", return_value=("fake-adb", Path("/sdk"))),
                          patch.object(tool, "run", side_effect=self.fake_command)]:
@@ -65,7 +68,8 @@ class DeploymentTest(unittest.TestCase):
     def fake_command(self, *args, **kwargs):
         self.operations.append(args)
         if args[0] == "bash":
-            self.assertEqual(args[1:], ("system/assistant/build.sh", "--apk-only"))
+            self.assertEqual(args[1:], tool.COMPONENTS[self.component].builder)
+            self.build_env = kwargs.get("env")
             return
         if args[0] == Path("/sdk/aapt2"):
             return f"package: name='{self.package}' versionCode='{Path(args[-1]).read_text()}'"
@@ -73,9 +77,13 @@ class DeploymentTest(unittest.TestCase):
             signer = "b" if self.invalid_signature and args[-1] == self.candidate else "a"
             return "Signer #1 certificate SHA-256 digest: " + signer * 64 + "\n"
         self.assertEqual(args[:3], ("fake-adb", "-s", self.serial))
+        if args[3:6] == ("shell", "pm", "uninstall-system-updates"):
+            self.assertEqual(args[6:], (self.package,))
+            self.installed_path = "/system_ext/app/Fixture/Fixture.apk"
+            return "Success\n"
         if args[3] == "shell":
             self.assertEqual(args[4:], ("pm", "path", "--user", "0", self.package))
-            return "package:/fixture/base.apk\n" + ("package:/fixture/split.apk\n" if self.split else "")
+            return f"package:{self.installed_path}\n" + ("package:/fixture/split.apk\n" if self.split else "")
         if args[3] == "pull":
             Path(args[-1]).write_text(self.installed)
             return
@@ -86,9 +94,10 @@ class DeploymentTest(unittest.TestCase):
             raise subprocess.CalledProcessError(1, args)
         self.installed = Path(args[-1]).read_text()
 
-    def deploy(self, rollback=False, serial=None):
-        tool.deploy(Namespace(component="assistant", serial=serial or self.serial,
-                              backup_dir=self.backup, rollback=rollback, dry_run=False),
+    def deploy(self, rollback=False, serial=None, restore_system=False, no_build=False):
+        tool.deploy(Namespace(component=self.component, serial=serial or self.serial,
+                              backup_dir=self.backup, rollback=rollback, dry_run=False,
+                              restore_system=restore_system, no_build=no_build),
                     tool.time.monotonic())
 
     def test_push_and_rollback(self):
@@ -141,6 +150,8 @@ class DeploymentTest(unittest.TestCase):
             self.deploy()
         self.assertEqual(self.installed, "82")
         self.assertFalse(self.backup.exists())
+
+
 
 
 if __name__ == "__main__":

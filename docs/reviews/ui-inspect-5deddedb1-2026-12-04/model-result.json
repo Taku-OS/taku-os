@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "turnStatus": "completed",
+  "toolCallCount": 1,
+  "tool": "taku_phone.inspect_ui",
+  "toolStatus": "completed",
+  "inspectionOk": true,
+  "returnedNodeCount": 8,
+  "notificationsEnabled": true,
+  "editableControlCount": 1,
+  "editableContentOmitted": true,
+  "finalReply": "Notifications enabled 已开启。屏幕上有 1 个可编辑控件。",
+  "fixture": "Synthetic offline Android controls; no personal data"
+}

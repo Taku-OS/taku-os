@@ -58,6 +58,7 @@ final class WorkspaceUi {
             switch (key) {
                 case "device_info": resource = R.string.chat_tool_device_info; break;
                 case "observe_background": resource = R.string.chat_tool_observe_background; break;
+                case "inspect_ui": resource = R.string.chat_tool_inspect_ui; break;
                 case "open_app": resource = R.string.chat_tool_open_app; break;
                 case "tap": resource = R.string.chat_tool_tap; break;
                 case "type_text": resource = R.string.chat_tool_type_text; break;

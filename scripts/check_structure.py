@@ -20,6 +20,8 @@ FORBIDDEN_DOC_PATTERNS=(
 # Locked upstream provenance file (SHA-256 pinned in image/runtime-assets.lock.json).
 FORBIDDEN_SCAN_EXCLUDES={'system/assistant/design-system/source.json'}
 README_IMAGE_MAX_BYTES=1536*1024
+# Lineage's TARGET_BOOTANIMATION copies a ZIP from the source tree; image/bootanimation/generate.py renders it.
+ALLOWED_PREBUILT_ZIPS={'image/bootanimation/bootanimation.zip'}
 errors=[];links=0
 anchor_cache={}
 
@@ -66,7 +68,7 @@ for name in sorted(paths):
  rel_parts=p.relative_to(ROOT).parts
  if p.is_symlink():errors.append('Source symlink: '+name)
  if any(x in rel_parts for x in ('out','node_modules','.codex')):errors.append('Generated/private directory tracked: '+name)
- if p.suffix.lower() in ('.apk','.dex','.jar','.img','.qcow2','.pk8','.pem','.key','.jks','.keystore','.zip','.tgz'):errors.append('Forbidden generated/signing artifact: '+name)
+ if p.suffix.lower() in ('.apk','.dex','.jar','.img','.qcow2','.pk8','.pem','.key','.jks','.keystore','.zip','.tgz') and name not in ALLOWED_PREBUILT_ZIPS:errors.append('Forbidden generated/signing artifact: '+name)
  if p.name in ('auth.json','.env'):errors.append('Authentication artifact: '+name)
  if name in tracked and len(rel_parts)==1 and p.suffix=='.md' and p.name not in ALLOWED_ROOT_MD:
   errors.append('Unapproved root markdown file: '+name)
@@ -131,8 +133,14 @@ if package.get('private') is not True or package.get('license')!='Apache-2.0':er
 for k in ('verify','check:inventory','check:structure','build:android'):
  if k not in package.get('scripts',{}):errors.append('Missing npm script: '+k)
 ci=(ROOT/'.github/workflows/ci.yml').read_text(encoding='utf-8')
-for action in re.findall(r'uses:\s*(\S+)',ci):
- if not re.search(r'@[0-9a-f]{40}$',action):errors.append('Unpinned Action: '+action)
+# A local action (./.github/actions/...) is pinned by the commit under test; every action
+# those use is held to the same commit-SHA pin.
+local_actions=sorted((ROOT/'.github/actions').glob('*/action.yml'))
+for source in [ci]+[x.read_text(encoding='utf-8') for x in local_actions]:
+ for action in re.findall(r'uses:\s*(\S+)',source):
+  if action.startswith('./'):
+   if not (ROOT/action/'action.yml').is_file():errors.append('Missing local Action: '+action)
+  elif not re.search(r'@[0-9a-f]{40}$',action):errors.append('Unpinned Action: '+action)
 if 'contents: read' not in ci or 'timeout-minutes:' not in ci:errors.append('CI minimal permission/timeout missing')
 if any((ROOT/'system/display/src/org/agentos/lab'/x).exists() for x in ('CodecListProbe.java','DecodeProbe.java','TextureDecodeProbe.java')):errors.append('Diagnostics mixed into display runtime')
 for name in ['scripts/build-android.sh','scripts/aosp-test-keys.py','examples/scenarios/run-phone-generation.sh']:

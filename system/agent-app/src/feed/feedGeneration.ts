@@ -106,6 +106,7 @@ export async function prepareFeedGeneration(
       'Remote image URLs must use HTTPS. Never rewrite an HTTP URL to HTTPS or invent a replacement; omit unsupported images. Known bundled image references use asset:feed/<path>.',
       'Use only facts supplied by the user. Do not invent facts, measurements, completed work, integrations, media URLs, or bundled asset paths. Use text and catalog glyphs when no verified media was supplied.',
       'Generation creates a card only. Never execute an action during generation or claim an action has succeeded. Actions describe explicit future user interactions.',
+      'For a known kind of card (a flight, hotels, weather, an order, smart-home devices, a ride, a checklist, a battery, messages, music, posts or any list of results) make the root one *Preset component with its data prop, and its Buttons (each with on.press dispatch) as its children; it draws its own designed layout. Omit its text and span props in the Feed. Compose primitives only when no preset fits.',
     ]});
     if (instructions.length > 60000) throw new FeedGenerationError('GENERATION_FAILED', 'The Feed catalog instructions exceed the generation limit.');
     const response = await generateUi({instructions, prompt: input.prompt, catalogVersion: FEED_CATALOG});

@@ -1,0 +1,1 @@
+Result: Bundle[{enabled=false, vision=false, commands=[status, configure, tryOn, cancel, retry, select], connected=false, ok=true, code=service_not_connected, classification=false}]

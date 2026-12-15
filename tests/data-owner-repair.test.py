@@ -180,7 +180,8 @@ echo LINK=$(stat -c %u "$T/home/escape")
                     self.assertNotRegex(line, r'\b(read|open)\b')
         contexts = (ROOT / 'image/sepolicy/file_contexts').read_text(encoding='utf-8')
         self.assertRegex(contexts, r'/bin/taku-data-owner\s+u:object_r:taku_data_owner_exec:s0')
-        self.assertIn('taku-data-owner', (ROOT / 'image/taku-core.mk').read_text(encoding='utf-8'))
+        self.assertIn('vendor/taku/image/core/taku-core.mk', (ROOT / 'image/taku-core.mk').read_text(encoding='utf-8'))
+        self.assertIn('taku-data-owner', (ROOT / 'image/core/taku-core.mk').read_text(encoding='utf-8'))
         self.assertIn('name: "taku-data-owner"', (ROOT / 'Android.bp').read_text(encoding='utf-8'))
 
 

@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p out/host-tests
+task_out="$(mktemp -d)"
+trap 'rm -rf "$task_out"' EXIT
 task_javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
 task_java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
-"$task_javac" --release 17 -d out/host-tests contract/org/agentos/proactivity/api/ObserverSpec.java src/org/agentos/proactivity/SettledObserver.java tests/SettledObserverTest.java src/org/agentos/proactivity/OverviewStats.java tests/OverviewStatsTest.java
-"$task_java" -cp out/host-tests org.agentos.proactivity.SettledObserverTest
-"$task_java" -cp out/host-tests org.agentos.proactivity.OverviewStatsTest
+"$task_javac" --release 17 -d "$task_out" contract/org/agentos/proactivity/api/ObserverSpec.java contract/org/agentos/proactivity/api/PromptSpec.java src/org/agentos/proactivity/SettledObserver.java tests/SettledObserverTest.java src/org/agentos/proactivity/OverviewStats.java tests/OverviewStatsTest.java
+"$task_java" -cp "$task_out" org.agentos.proactivity.SettledObserverTest
+"$task_java" -cp "$task_out" org.agentos.proactivity.OverviewStatsTest

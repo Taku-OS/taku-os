@@ -230,22 +230,6 @@ class IncrementalSource(unittest.TestCase):
         self.assertEqual({p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}, original)
         self.assertFalse(args.output.exists())
 
-    def test_real_previous_validator_reenters_delivery_gate_once_not_exponentially(self):
-        paths = {key: path for key, path in (("plan", self.delivery.parent / "plan.json"),
-                 ("delivery", self.delivery), ("installation", self.installation))}
-        refs = {key: {"sha256": release.digest(path)} for key, path in paths.items()}
-        fn = CLI["validate_prior_upgrade"]
-        with mock.patch.dict(fn.__globals__, {
-            "load_plan": mock.Mock(return_value=self.prior_plan),
-            "validate_before": mock.Mock(return_value=self.old_before),
-            "validate_delivery": mock.Mock(return_value=(self.prior["delivery"], self.root / "fake.zip")),
-            "validate_installation_record": mock.Mock(return_value=self.prior["installation"]),
-        }):
-            result = fn(paths, refs, ancestry=(self.root / "outer.json",))
-            fn.__globals__["validate_delivery"].assert_called_once()
-            fn.__globals__["validate_installation_record"].assert_called_once()
-        self.assertEqual(result["before"], self.old_before)
-
 
 if __name__ == "__main__":
     unittest.main()

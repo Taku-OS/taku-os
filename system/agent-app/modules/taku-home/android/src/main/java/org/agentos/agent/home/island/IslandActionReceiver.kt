@@ -17,6 +17,23 @@ import org.json.JSONObject
 class IslandActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val session = AssistantSession.get(context)
+    if (intent.action == CHARACTER_ISLAND_ACTION) {
+      val state = session.state.value.characterTryOn ?: return
+      val action = intent.getStringExtra("characterAction") ?: return
+      val card = CharacterIslandCard(state)
+      if (intent.getStringExtra("requestId") != card.requestId || intent.data?.toString() != card.actionIdentity(action) ||
+          card.actions.none { it.first == action }) return
+      try {
+        when (action) {
+          "confirm" -> session.confirmCharacter(card.requestId)
+          "cancel" -> session.cancelCharacter(card.requestId)
+          "open" -> SystemIslandBridge.request(context, "expand", card.token)
+        }
+      } catch (failure: Exception) {
+        android.util.Log.w("TakuIsland", "Character card action rejected", failure)
+      }
+      return
+    }
     val thread = intent.getStringExtra("thread") ?: return
     val activity = intent.getStringExtra("activity") ?: return
     if (session.state.value.threadId == null && thread != "entry" &&

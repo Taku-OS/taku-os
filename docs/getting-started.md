@@ -128,7 +128,7 @@ take effect in a newly built image, or through the component installation comman
 
 ### Image controller
 
-The full image build currently targets Pixel 9. Its controller is `python3 scripts/pixel9-image.py`. Before you start, read the [image project](../image/README.md) and [build-config.json](../image/build-config.json) to check the amd64 Linux Docker builder, resource limits, pinned inputs and output directory.
+The full image build currently targets Pixel 9. Its controller is `python3 scripts/pixel9-image.py`. Before you start, read the [image project](../image/README.md) and [build-config.json](../image/build-config.json) to check the amd64 Linux Docker builder, pinned inputs and output directory. Resource limits come from a [machine profile](build-machines.md).
 
 Prepare runtime assets with `python3 scripts/prepare-image-assets.py`, which reads [runtime-assets.lock.json](../image/runtime-assets.lock.json). Then run the controller through `start`, `status` and `logs`, `verify`, and `export`.
 

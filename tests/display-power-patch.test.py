@@ -50,10 +50,10 @@ class DisplayPowerPatchTest(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), original)
 
     def test_both_image_build_paths_apply_patch(self):
-        for script in ('image/build.sh', 'image/emulator/build.sh'):
+        for script in ('image/devices/tokay/build.sh', 'image/devices/emu64a/build.sh'):
             source = (ROOT / script).read_text()
-            self.assertIn('python3 /taku/image/apply-display-power-patch.py --source-root /src --results-dir /results', source)
-        self.assertIn('apply-display-power-patch.py --source-root /src --results-dir /results --verify-only', (ROOT / 'image/build.sh').read_text())
+            self.assertIn('python3 /taku/image/core/integrate.py --source-root /src --results-dir /results', source)
+        self.assertIn('core/integrate.py --source-root /src --results-dir /results --verify-only', (ROOT / 'image/devices/tokay/build.sh').read_text())
 
 if __name__ == '__main__':
     unittest.main()

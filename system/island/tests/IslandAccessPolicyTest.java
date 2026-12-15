@@ -18,7 +18,7 @@ public final class IslandAccessPolicyTest {
                 "dismiss", "open", "action", "tap", "hide", "someFutureOperation", null};
         String[] global = {"next"};
         String[] admin = {"setEnabled", "setAllowed", "setProtocol", "setLockScreen"};
-        // Agents, ADB, SystemUI and platform-signed callers keep direct access to everything.
+        // Agents, ADB, SystemUI and platform-signed callers pass the operation-level check.
         for (String method : control) expect(null, method, true, false, false);
         for (String method : global) expect(null, method, true, false, false);
         for (String method : admin) expect(null, method, true, false, false);

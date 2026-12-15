@@ -395,7 +395,12 @@ Taku AI's model-service management page, then bind a text-capable routing group 
 The compact request must fit 96,000 UTF-8 bytes. Descriptions allow at most 16,000
 UTF-16 units; bodies allow at most 96 elements. Invalid bodies return `INVALID_SPEC`,
 malformed model text returns `INVALID_MODEL_OUTPUT`, and existing gateway codes such
-as `RUNTIME_UNAVAILABLE` are preserved. `BUSY` rejects concurrent generation without
+as `RUNTIME_UNAVAILABLE` are preserved. `MODEL_GATEWAY_NOT_READY` means the device's
+authenticated Magpie gateway has not provisioned a readable credential;
+`MODEL_GATEWAY_INVALID` means that credential is malformed. Update/start the matching
+`magpie`, `taku-magpie-gate` and network guards from the system image before retrying;
+an APK/broker-only update on an older image is insufficient. Do not bypass gateway
+authentication or copy a desktop credential. `BUSY` rejects concurrent generation without
 queueing. Publication has no card count cap. Storage failures return `STATE_WRITE_FAILED`.
 Errors exit nonzero. After a timeout, disconnect or unreadable reply, inspect
 `feed/list` before choosing to call again because the outcome may be unknown.
@@ -666,3 +671,13 @@ activities (when at least two are installed) in folder `builtin-taku`. After tha
 ordinary folder: drag apps in or out, rename it (`layout/rename-folder`), or ungroup it.
 Reading a folder's `apps` is the Agent counterpart of opening it; use `apps/launch` with a
 member key to launch it.
+
+## Shared card access boundary
+
+`panels/*`, `card-view/*`, `matter/*` and `reply/read` on Assistant open access,
+all `feed/*` calls and `/events` streams on `org.agentos.agent.home-feed`, and
+`navigation` on `org.agentos.agent.panel-navigation` are trusted-only. UID 0,
+1000, 2000 and platform-signed components retain the existing commands and shared
+GUI state. Ordinary third-party apps receive `PERMISSION_DENIED` even with
+`taku.control` or `taku.root`: these resources have no per-UID ownership model.
+The denial occurs before parsing the request or clearing Binder identity.

@@ -1,4 +1,9 @@
+build-environment.sh
 build-native.sh
+install-toolchain.sh
+native-project.sh
+toolchain.device.lock
+toolchain.sh
 menu-app/AndroidManifest.xml
 menu-app/build.sh
 menu-app/src/MainActivity.java

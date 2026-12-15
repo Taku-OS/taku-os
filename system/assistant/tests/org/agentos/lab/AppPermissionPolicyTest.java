@@ -14,9 +14,7 @@ public final class AppPermissionPolicyTest {
                 "config/value/write", "config/mcpServer/reload", "skills/set-enabled",
                 "skills/community/install", "skills/community/add", "skills/community/uninstall",
                 "skills/community/upgrade", "skills/community/rollback", "skills/credentials/set",
-                "skills/credentials/remove", "requests/respond", "requests/submit", "requests/cancel",
-                "composer/submit", "composer/write", "composer/options/write", "composer/restoreTask",
-                "composer/removeAttachment", "composer/plugin/add", "composer/plugin/remove",
+                "skills/credentials/remove",
                 "accounts/saveKey", "accounts/removeKey", "accounts/login", "accounts/openMagpie",
                 "accounts/cancel", "accounts/refresh", "accounts/agySignIn", "accounts/agyCode",
                 "accounts/agyCancel", "accounts/agyUse", "accounts/agyRefresh", "manageSystemAi", "setSystemAi", "bindSystemAi",
@@ -27,9 +25,9 @@ public final class AppPermissionPolicyTest {
                 "taku_account/refresh", "taku_account/logout", "taku_account/futureMutation",
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
-                "panels/continue", "matter/dispatch", "sessions/removals",
+                "sessions/removals",
                 "interrupt", "cancelQueued", "readTaskDetail",
-                "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
+                "accounts/futureMutation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }
@@ -40,10 +38,69 @@ public final class AppPermissionPolicyTest {
         for (String method : new String[]{"readSystemAi", "requests/list", "requests/read", "accounts/read",
                 "accounts/keys", "accounts/agyRead", "taku_account/status", "taku_account_status",
                 "composer/read", "composer/receipt", "composer/options/read",
-                "panels/list", "panels/get", "matter/read", "card-view/read",
                 "skills/read", "reactions/options", "reactions/list", "reactions/set"}) {
             check(AgentOpenAccessPolicy.denial(method, "taku.control"::equals) == null,
                     "ordinary control access must remain available: " + method);
+        }
+        for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
+                "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
+                "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
+                "panels/future", "card-view/future", "matter/future", "workspaces/frame"}) {
+            String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
+            check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "all scope grants must not expose the owner's cards or screens: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted card access must not depend on a scope grant");
+            }) == null, "trusted card access must remain available: " + method);
+        }
+        // An answer to a card or approval is the user's, a composer write is the user's message or a
+        // conversation's options (its permission mode among them), and the event bus acts as the user
+        // (confirming a proposal starts its turn): no grant extends to them. Their reads stay on taku.control.
+        for (String method : new String[]{"composer/submit", "composer/write", "composer/options/write",
+                "composer/restoreTask", "composer/restore", "composer/removeAttachment", "composer/attach",
+                "composer/plugin/add", "composer/plugin/remove", "composer/quote/set", "composer/quote/clear",
+                "composer/move", "composer/createThread", "composer/preserveDraft", "composer/handoff",
+                "composer/settle", "composer/release", "composer/import", "composer/futureMutation",
+                "requests/respond", "requests/submit", "requests/cancel",
+                "requests/futureMutation", "events/list", "events/proposals", "events/confirm", "events/decline",
+                "events/snooze", "events/authorize", "events/set", "events/delete", "events/purge", "events/buffer",
+                "events/clearBuffer", "events/log", "events/status", "events/publish", "events/future"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "a root grant must not answer for the user: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted answers must not depend on a scope grant");
+            }) == null, "trusted callers still answer: " + method);
+        }
+        // vault/* forwards Taku Vault's provider with the Assistant's own trust; apps call the
+        // Vault directly, where results are limited to their own packages.
+        for (String method : new String[]{"vault/capabilities", "vault/settings/read", "vault/settings/set",
+                "vault/items/list", "vault/items/delete", "vault/audit/list", "vault/internal/resolveFill"}) {
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "no scope grant opens the Vault forwarding: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted Vault access must not depend on a scope grant");
+            }) == null, "trusted Vault forwarding must remain available: " + method);
+        }
+        check("settings/set".equals(org.agentos.assistant.VaultOpenAccess.vaultMethod("vault/settings/set")),
+                "vault/<method> forwards <method> unchanged");
+        for (String method : new String[]{"vault/internal/resolveFill", "vault/internal/prepareFill", "vault/", "vault//internal/x",
+                "settings/read"}) {
+            check(org.agentos.assistant.VaultOpenAccess.vaultMethod(method) == null,
+                    "internal/* and malformed names are never forwarded to the Vault: " + method);
+        }
+        // Leases are not owned by any app UID: reading another conversation's screen, its pixels
+        // included, stays with trusted callers whatever the app was granted.
+        for (String method : new String[]{"workspaces/list", "workspaces/inspectUi", "workspaces/frame",
+                "workspaces/configure", "workspaces/release"}) {
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
+                try { return store.check(app, scope).getBoolean("allowed"); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            })), "control-only caller must receive WORKSPACE_PERMISSION_DENIED: " + method);
+            check("WORKSPACE_PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
+                    "no scope grant opens another conversation's screen: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> {
+                throw new AssertionError("Trusted workspace access must not depend on a scope grant");
+            }) == null, "trusted workspace access must remain available: " + method);
         }
     }
     private static void check(boolean cond, String msg) {
@@ -107,10 +164,27 @@ public final class AppPermissionPolicyTest {
         store.setScope("com.user.habit", "taku.control", true, "ui", catalog);
         controlCannotEscalate(store, catalog.getJSONObject(0));
         store.setScope("com.user.habit", "taku.root", true, "ui", catalog);
-        check(AgentOpenAccessPolicy.denial("composer/submit", scope -> {
+        check(AgentOpenAccessPolicy.denial("skills/set-enabled", scope -> {
             try { return store.check(catalog.getJSONObject(0), scope).getBoolean("allowed"); }
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");
+        check(store.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
+                "event policy fixture must have a root grant");
+        for (String action : new String[]{"status", "list", "set", "delete", "authorize", "publish",
+                "buffer", "clearBuffer", "proposals", "confirm", "decline", "snooze", "log", "purge", "future"}) {
+            String method = "events/" + action;
+            check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> {
+                throw new AssertionError("The event trust check must precede scope lookup");
+            })), "root grant must not expose the owner's event controls: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> false) == null,
+                    "trusted caller may reach event validation: " + method);
+        }
+        check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", false)),
+                "an app's root scope cannot use the owner's MCP credentials");
+        check(AgentOpenAccessPolicy.managementDenial("mcpServer/tool/call", true) == null,
+                "trusted callers can reach MCP tool authorization");
+        check(AgentOpenAccessPolicy.managementDenial("plugin/list", false) == null,
+                "ordinary management operations still use their existing scope");
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).

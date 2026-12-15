@@ -104,6 +104,10 @@ final class NativeToolPresentation {
     private static final java.util.Map<String, String[]> PHONE_LABELS = java.util.Map.ofEntries(
             java.util.Map.entry("device_info", new String[]{"device_info", "Read device information"}),
             java.util.Map.entry("observe_background", new String[]{"observe_background", "View background screen"}),
+            java.util.Map.entry("inspect_ui", new String[]{"inspect_ui", "Read background screen controls"}),
+            java.util.Map.entry("crop_card_image", new String[]{"crop_card_image", "Take a picture for a card"}),
+            java.util.Map.entry("fetch_card_image", new String[]{"fetch_card_image", "Get a photo for a card"}),
+            java.util.Map.entry("card_layout_guide", new String[]{"card_layout_guide", "Read how to lay out a card"}),
             java.util.Map.entry("screenshot", new String[]{"screenshot", "View the screen"}),
             java.util.Map.entry("open_app", new String[]{"open_app", "Open app"}),
             java.util.Map.entry("tap", new String[]{"tap", "Tap background screen"}),

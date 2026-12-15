@@ -40,7 +40,6 @@ process requires confirmed cleanup.
 
 Use `npm run check:tryon` for SDK-free host tests, or prepare the pinned
 dependencies and run `npm run build:tryon` for the standalone Android app.
-`bash system/tryon/test-rtc-cleanup.sh` compiles provider and lifecycle fixtures
-against the Android SDK with prepared dependencies. Host fixtures do not
+CI runs only the host tests, which cover where try-on meets the OS. Host fixtures do not
 verify the installed permission policy, a physical camera, or provider service
 availability. Device and ROM acceptance are separate from source and APK builds.

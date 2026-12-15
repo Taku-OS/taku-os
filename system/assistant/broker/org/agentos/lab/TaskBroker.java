@@ -57,6 +57,22 @@ public final class TaskBroker {
         }
     }
 
+    /** An atomic binary write with the same root:system 0640 mode as {@link #write}. */
+    static void writeBytes(File f, byte[] data) throws Exception {
+        File tmp = new File(f.getPath() + ".tmp");
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(data);
+                out.getFD().sync();
+            }
+            restrictPrivateFile(tmp);
+            if (!tmp.renameTo(f)) throw new IOException("atomic write failed");
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
     private static void restrictPrivateFile(File file) throws IOException {
         file.setReadable(false, false);
         file.setWritable(false, false);
@@ -356,34 +372,6 @@ public final class TaskBroker {
     }
 
     static void run(File dir) throws Exception {
-        JSONObject r = new JSONObject(read(new File(dir, "request.json")));
-        if ("agent_control".equals(r.optString("kind"))) {
-            CodexAppServer.control(dir, r);
-            return;
-        }
-        if (new File(dir, "cancel").exists()) {
-            state(dir, r, "cancelled", "Cancelled before execution.");
-            CodexAppServer.writePanelCompletion(dir, r, "cancelled");
-            finish(dir, "cancelled");
-            notifyUser(r.getString("id"));
-            return;
-        }
-        state(dir, r, "running", "Preparing the independent execution screen…");
-        notifyUser(r.getString("id"));
-        Thread.sleep(700);
-        File contextImage = new File(dir, "context.png");
-        if (!r.has("conversationId")) {
-            command("/system/bin/screencap", "-p", contextImage.getPath());
-            r.put("screenshot", contextImage.getPath());
-        }
-        command("/system_ext/bin/phone-display", "start");
-        String id = command("/system_ext/bin/phone-display", "id").trim();
-        if (!id.matches("[1-9][0-9]*")) throw new IOException("invalid virtual display ID");
-        write(new File(dir, "display.id"), id);
-        String primary = command("/system/bin/dumpsys", "activity", "activities");
-        write(new File(dir, "activity-before.txt"), primary);
-        r.put("displayId",id);
-        CodexAppServer.run(dir, r);
-        notifyUser(r.getString("id"));
+        TaskExecution.run(dir, TaskBroker::command);
     }
 }

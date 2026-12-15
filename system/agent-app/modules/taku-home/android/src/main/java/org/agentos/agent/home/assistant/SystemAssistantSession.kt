@@ -49,6 +49,9 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   private var assistBlocked = false
   private var foreground: String? = null
   private var shown = false
+  private var invokedAt = 0L
+  private var capturedAt = 0L
+  private var characterInvocation: String? = null
   private var menuVoiceHold = false
   /** The assistant UI is already open for this invocation; the capture follows it to the gateway. */
   private var uiStarted = false
@@ -60,6 +63,9 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   override fun onPrepareShow(args: Bundle?, flags: Int) {
     super.onPrepareShow(args, flags)
     val version = ++generation
+    invokedAt = SystemClock.elapsedRealtime()
+    capturedAt = 0L
+    characterInvocation = null
     request = args?.let(::Bundle) ?: Bundle()
     showFlags = flags
     capture = null
@@ -77,6 +83,17 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     menuVoiceHold = route == SystemAssistantEntry.Route.NavHold &&
       AssistantSession.get(ctx).hasMenuForHold(args?.getString(SystemAssistantEntry.GESTURE_ID))
     if (request?.let(::isSuggestion) != true) {
+      val trigger = args?.getString(SystemAssistantEntry.TRIGGER)
+      val gesture = args?.getString(SystemAssistantEntry.GESTURE_ID)
+      val canCaptureCharacter = foreground == null ||
+        CharacterTryOnPolicy.source(foreground)?.let(CharacterTryOnPolicy::isTikTokSource) == true
+      if (canCaptureCharacter && !menuVoiceHold && route.navGesture && CharacterTryOnPolicy.acceptsEntry(
+          trigger, gesture, args?.keySet().orEmpty(),
+          flags and (SHOW_SOURCE_ASSIST_GESTURE or SHOW_SOURCE_PUSH_TO_TALK) != 0)) {
+        characterInvocation = if (route == SystemAssistantEntry.Route.NavDoubleTap) UUID.randomUUID().toString()
+          else gesture?.takeIf { it.isNotBlank() }
+      }
+      AssistantSession.get(ctx).beginCharacterInvocation(characterInvocation, route == SystemAssistantEntry.Route.NavDoubleTap)
       val capturedAt = SystemClock.elapsedRealtime()
       val autoScreenshot = SystemAssistantEntry.autoScreenshot(args)
       // Named before the UI can open: a message sent before this invocation's capture reaches the
@@ -141,9 +158,15 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val args = request ?: return
     if (uiStarted || isSuggestion(args)) return
     uiStarted = true
-    try { startAssistantActivity(SystemAssistantEntry.launch(ctx, args)) }
+    try {
+      val intent = SystemAssistantEntry.launch(ctx, args)
+      if (SystemAssistantEntry.routeFor(args.getString(SystemAssistantEntry.TRIGGER)) == SystemAssistantEntry.Route.NavDoubleTap)
+        characterInvocation?.let { intent.putExtra(SystemAssistantEntry.EXTRA_CHARACTER_TEXT_INVOCATION, it) }
+      startAssistantActivity(intent)
+    }
     catch (failure: RuntimeException) {
       uiStarted = false
+      characterInvocation?.let { AssistantSession.get(ctx).discardCharacterReference(it) }
       if (menuVoiceHold) {
         cancelMenuHold(args)
         request = null
@@ -180,6 +203,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     super.onHandleScreenshot(screenshot)
     if (menuVoiceHold || request == null) return
     capture = screenshot
+    capturedAt = SystemClock.elapsedRealtime()
     screenshotReceived = true
     if (shown && captureReady()) proceed()
   }
@@ -196,12 +220,24 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val suggestion = isSuggestion(args)
     val menuHold = menuVoiceHold
     val opened = uiStarted
+    val invoked = invokedAt
+    val captured = capturedAt
+    characterInvocation?.let { id ->
+      val session = AssistantSession.get(ctx)
+      val source = CharacterTryOnPolicy.source(foreground)?.takeIf(CharacterTryOnPolicy::isTikTokSource)
+      if (source == null || image == null) {
+        session.finishCharacterCapture(id, source, invoked, captured, null)
+      } else CHARACTER_IO.execute {
+        val jpeg = runCatching { CharacterReferenceEncoder.encode(image) }.getOrNull()
+        if (!CHARACTER_MAIN.post { session.finishCharacterCapture(id, source, invoked, captured, jpeg) }) jpeg?.fill(0)
+      }
+    }
     request = null
     shown = false
     handoffInFlight = opened
     IO.execute {
       var file: File? = null
-      var target: Intent? = if (suggestion || opened) null else SystemAssistantEntry.launch(ctx, args)
+      var target: Intent? = null
       try {
         // A menu submit names this invocation, but its only image is the staged camera photo.
         if (version != generation || menuHold) return@execute
@@ -276,6 +312,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       super.onHide()
       return
     }
+    if (!uiStarted) characterInvocation?.let { AssistantSession.get(ctx).discardCharacterReference(it) }
+    characterInvocation = null
     generation++; shown = false; uiStarted = false; menuVoiceHold = false; request = null; capture = null; screenshotReceived = false; invocationToken = null
     super.onHide()
   }
@@ -283,6 +321,10 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
 
   companion object {
     private val IO = Executors.newSingleThreadExecutor()
+    // Encoding the bounded native reference must continue independently of the gateway's PNG and
+    // authorization call. The owner ID rejects any result after the input is replaced or closed.
+    private val CHARACTER_IO = Executors.newSingleThreadExecutor()
+    private val CHARACTER_MAIN = Handler(Looper.getMainLooper())
     /** Longest the UI waits for the screenshot and page context, so the screenshot shows the user's screen. */
     private const val CAPTURE_GRACE_MS = 300L
     /** Longest the capture handoff waits for the screenshot and page context. */

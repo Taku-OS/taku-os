@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.taku.actionrecorder"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="37" />
+
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.SYSTEM_APPLICATION_OVERLAY" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <queries>
+        <package android:name="org.agentos.assistant" />
+        <package android:name="org.agentos.agent" />
+        <provider android:authorities="org.agentos.assistant.open-access" />
+        <provider android:authorities="org.agentos.agent.home-assistant" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_action_recorder"
+        android:allowBackup="false"
+        android:debuggable="false"
+        android:supportsRtl="true"
+        android:theme="@style/RecorderTheme">
+
+        <activity
+            android:name=".ActionRecorderActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|density|uiMode|fontScale"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Live preview and draft review name a recording and a draft: only the Assistant (system
+             UID) and this app may open them. The activity ignores both actions on any other entry. -->
+        <activity-alias
+            android:name=".ReviewEntry"
+            android:targetActivity=".ActionRecorderActivity"
+            android:exported="true"
+            android:permission="org.agentos.permission.AGENT_CLIENT">
+            <intent-filter>
+                <action android:name="org.taku.actionrecorder.ACTION_PREVIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <service
+            android:name=".RecordingOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Live shortcut recording overlay" />
+        </service>
+    </application>
+</manifest>

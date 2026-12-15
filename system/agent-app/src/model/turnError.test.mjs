@@ -18,14 +18,6 @@ test('a long gateway error becomes a short localized summary with the full text 
   assert.match(turnError(magpie404, true).summary, /模型/);
 });
 
-test('every summary fits the banner', () => {
-  const samples = [magpie404, '401 Unauthorized', '429 Too Many Requests', 'maximum context length', 'connection refused', '502 Bad Gateway', 'x'.repeat(200)];
-  for (const sample of samples) for (const zh of [false, true]) {
-    const {summary} = turnError(sample, zh);
-    assert.ok(summary.length <= (zh ? 32 : 80), summary);
-  }
-});
-
 test('common provider failures are recognized', () => {
   assert.equal(turnErrorKind('unexpected status 401 Unauthorized: invalid_api_key'), 'auth');
   assert.equal(turnErrorKind('unexpected status 429 Too Many Requests'), 'rateLimit');

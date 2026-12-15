@@ -384,8 +384,10 @@ public final class ProactiveEventBusTest {
         for (int i = 0; i < ProactiveEventBus.SOURCE_EVENTS_PER_MINUTE; i++) bus.publish(system(), "blob", "k", "", new JSONObject());
         rejects("EVENT_RATE_LIMITED", () -> bus.publish(system(), "blob", "k", "", new JSONObject()));
         // Backpressure: a store near its budget sheds settled history, then refuses new events, while
-        // clearing (which shrinks it) still commits.
-        ProactiveEventBus full = bus(new Memory());
+        // clearing (which shrinks it) still commits. A 200 000-character budget runs the same shedding
+        // and refusal as the 3 MB default in a few dozen events instead of several hundred.
+        int budget = 200_000;
+        ProactiveEventBus full = new ProactiveEventBus(new Memory(), clock::get, ZONE, budget);
         String[] owners = {A, B, "cccccccc-0000-4000-8000-000000000003"};
         for (int t = 0; t < owners.length; t++)
             full.setBinding(agent(owners[t]), new JSONObject().put("source", "bulk" + t).put("matchKey", "*").put("cadence", "silent_buffer"));
@@ -399,7 +401,7 @@ public final class ProactiveEventBusTest {
             }
         }
         check(refused, "A full store refuses new events instead of failing every commit");
-        check(full.snapshot().toString().length() <= ProactiveEventBus.SOFT_STORE_CHARS, "State stays under the soft budget");
+        check(full.snapshot().toString().length() <= budget, "State stays under the soft budget");
         check(full.clearBuffer(agent(A), null, null).getInt("cleared") > 0, "Clearing still commits on a full store");
         clock.addAndGet(1000);
         check(full.publish(system(), "bulk0", "k", "", new JSONObject().put("t", chunk)).getInt("deliveries") == 1, "Space returns after compaction");

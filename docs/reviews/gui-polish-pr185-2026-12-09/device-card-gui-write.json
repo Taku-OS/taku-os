@@ -1,0 +1,29 @@
+{
+  "matterId": "dbdd19a9-3a38-4ef2-9e5b-5579e441a82e/security-checklist",
+  "uiRevision": 2,
+  "ui": {
+    "fields": {},
+    "collections": {
+      "todo-choice": {
+        "selectedItemIds": [
+          "jr"
+        ],
+        "edited": true,
+        "source": {
+          "kind": "choices",
+          "multi": true,
+          "itemTypes": {
+            "jr": {
+              "type": "boolean"
+            },
+            "yen": {
+              "type": "boolean"
+            }
+          }
+        },
+        "needsReview": false
+      }
+    },
+    "views": {}
+  }
+}

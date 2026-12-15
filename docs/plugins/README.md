@@ -82,8 +82,8 @@ The JVM manager does not run Android DEX. Reload in Android `DexPluginLoader` st
 `AndroidServer` binds `\0taku-godmode` before loading plugins (returning `STARTING` while loading) and enforces peer-UID access control on every accepted connection using kernel credentials (`socket.getPeerCredentials().getUid()`):
 
 - **Direct access (`UID 0 / 1000 / 2000`):** Root, `system` and ADB `shell` callers are authorized directly and served by a dedicated `godmode-trusted` worker pool.
-- **Third-party Android apps (`UID >= 10000`):** Queried fail-closed against the central App Permission Center (`content://org.agentos.assistant.permissions`, method `check`, scope `taku.root`, default mode `deny`) with a 5-second query deadline and 5-second denial cache. Any denial, timeout or query error rejects the request with `PERMISSION_DENIED`.
-- **No plugin sandbox:** Once a caller is authorized or a plugin is loaded, the service runs in the root/`su` domain with no per-plugin capability allowlist and no separate process sandbox. Loaded plugins and spawned providers can execute arbitrary code with the service's privileges.
+- **Third-party Android apps (`UID >= 10000`):** Queried fail-closed against the central App Permission Center (`content://org.agentos.assistant.permissions`, method `check`, scope `taku.root`, default mode `deny`) with a 5-second query deadline and 5-second denial cache. Any denial, timeout or query error rejects the request with `PERMISSION_DENIED` before any request is read or dispatched.
+- **No plugin sandbox:** Once a caller is authorized or a plugin is loaded, the service runs in the root/`su` domain with no per-plugin capability allowlist and no separate process sandbox. Loaded plugins and spawned providers can execute arbitrary code with the service's privileges. See [the complete socket audit and regression commands](../local-socket-security.md).
 
 The `su` domain is a development image configuration, not a hardened production policy; use it only on an isolated emulator or dedicated test device. On failure, back up the registry and run `stop taku_godmode` to stop a restart loop, then fix the data and run `start taku_godmode`.
 

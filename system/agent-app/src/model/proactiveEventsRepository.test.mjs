@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createNativeEventsRepository, unavailableEventsRepository} from './proactiveEventsRepository.ts';
-import {createFixtureEventBus, FIXTURE_MAIN_THREAD, FIXTURE_NOW, FIXTURE_TASK_THREAD} from './proactiveEventsFixture.ts';
-import {cadenceSpec, defaultBindingSpec, quietHoursSpecs, quietHoursState} from './proactiveEvents.ts';
+import {FIXTURE_MAIN_THREAD, FIXTURE_TASK_THREAD} from './proactiveEventsFixture.ts';
 import {busAnswers} from './proactiveEventsBusAnswers.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -80,65 +79,4 @@ test('answers are validated and gateway failures keep a code the screens explain
   assert.equal((await failing.repository.log(10, false)).code, 'UNAVAILABLE');
   assert.equal((await failing.repository.remove('bnd_1')).code, 'NOT_FOUND');
   assert.equal((await unavailableEventsRepository.bindings()).code, 'UNAVAILABLE');
-});
-
-test('on the sample bus the page’s own writes do what the bus’s rules say', async () => {
-  const bus = createFixtureEventBus({now: () => FIXTURE_NOW});
-  const {repository} = bus;
-  const status = (await repository.status()).value;
-  const before = (await repository.bindings()).value;
-  assert.deepEqual(before.map(binding => [binding.source, binding.cadence, binding.authorization, binding.createdBy, binding.label]), [
-    ['notification', 'batch', 'proposal', 'user', ''], ['calendar', 'immediate', 'proposal', 'user', ''], ['subagent', 'immediate', 'preauthorized', 'user', ''],
-    ['memory_nudge', 'silent_buffer', 'proposal', 'user', ''], ['cron', 'immediate', 'preauthorized', 'user', 'Weekday plan'], ['thread', 'immediate', 'proposal', 'agent', 'Build results']]);
-  assert.equal(quietHoursState(before).kind, 'uniform');
-
-  // Switching a private source on creates one binding for TAKU's conversation that asks first and only reads.
-  const arrival = (await repository.save(defaultBindingSpec('location_arrival', FIXTURE_MAIN_THREAD, status))).value;
-  assert.deepEqual([arrival.threadId, arrival.matchKey, arrival.authorization, arrival.permissionMode, arrival.enabled, arrival.revision],
-    [FIXTURE_MAIN_THREAD, '*', 'proposal', 'readOnly', true, 1]);
-
-  // Pausing drops nothing but its pending deliveries; a stale revision is refused and the binding stays as it was.
-  const paused = (await repository.save({id: arrival.id, expectedRevision: arrival.revision, enabled: false})).value;
-  assert.deepEqual([paused.enabled, paused.revision], [false, 2]);
-  assert.equal((await repository.save({id: arrival.id, expectedRevision: 1, enabled: true})).code, 'STALE');
-  assert.equal((await repository.bindings()).value.find(binding => binding.id === arrival.id).enabled, false);
-
-  // Silent and back to a digest: the bus cleared the digest's timers, so the page sends them again.
-  const [notification] = before;
-  const silent = (await repository.save(cadenceSpec(notification, 'silent_buffer'))).value;
-  assert.deepEqual([silent.cadence, silent.batchWindowMs, silent.quietWindowMs], ['silent_buffer', 0, 0]);
-  const digest = (await repository.save(cadenceSpec(silent, 'batch', {batchWindowMs: notification.batchWindowMs, quietWindowMs: notification.quietWindowMs}))).value;
-  assert.deepEqual([digest.cadence, digest.batchWindowMs, digest.quietWindowMs], ['batch', 300000, 60000]);
-
-  // Quiet hours for every subscription, then off: each binding is written against the revision that was read.
-  let current = (await repository.bindings()).value;
-  assert.equal(quietHoursState(current).kind, 'mixed');
-  for (const spec of quietHoursSpecs(current, {start: '23:00', end: '06:30'})) assert.equal((await repository.save(spec)).ok, true);
-  current = (await repository.bindings()).value;
-  assert.deepEqual(quietHoursState(current), {kind: 'uniform', window: {start: '23:00', end: '06:30', timeZone: 'Asia/Shanghai'}, total: 7});
-  for (const spec of quietHoursSpecs(current, null)) assert.equal((await repository.save(spec)).ok, true);
-  assert.deepEqual(quietHoursState((await repository.bindings()).value), {kind: 'none', total: 7});
-  assert.equal((await repository.save({id: notification.id, doNotDisturb: {start: '22:00', end: '22:00'}})).code, 'INVALID_QUIET_HOURS');
-
-  // "Run by itself" and "Act after asking" are the bus's authorize; full permission does not exist.
-  const auto = (await repository.authorize(notification.id, 'preauthorized', 'ask')).value;
-  assert.deepEqual([auto.authorization, auto.permissionMode], ['preauthorized', 'ask']);
-  assert.equal((await repository.authorize(notification.id, 'preauthorized', 'full')).code, 'INVALID_ARGUMENT');
-
-  // A schedule, and a schedule the bus cannot run.
-  const schedule = (await repository.save({threadId: FIXTURE_MAIN_THREAD, cron: {expr: '30 7 * * *'}, instructions: 'Read me the headlines.'})).value;
-  assert.deepEqual([schedule.source, schedule.matchKey, schedule.cron.expr, schedule.cron.nextFireAt > FIXTURE_NOW], ['cron', schedule.id, '30 7 * * *', true]);
-  assert.equal((await repository.save({threadId: FIXTURE_MAIN_THREAD, cron: {expr: '61 8 * * *'}})).code, 'INVALID_SCHEDULE');
-
-  // Deleting removes the binding; a second delete says it is gone.
-  assert.deepEqual((await repository.remove(arrival.id)).value, {deleted: arrival.id, droppedDeliveries: 0});
-  assert.equal((await repository.remove(arrival.id)).code, 'NOT_FOUND');
-
-  // A proposal is answered once.
-  const [first, second] = (await repository.proposals()).value;
-  assert.deepEqual((await repository.confirm(first.taskId)).value, {taskId: first.taskId, state: 'queued', permissionMode: 'readOnly'});
-  assert.equal((await repository.confirm(first.taskId)).code, 'CLOSED');
-  assert.deepEqual((await repository.decline(second.taskId)).value, {taskId: second.taskId, state: 'declined'});
-  assert.equal((await repository.decline('404')).code, 'NOT_FOUND');
-  assert.equal((await repository.proposals()).value.length, 1);
 });

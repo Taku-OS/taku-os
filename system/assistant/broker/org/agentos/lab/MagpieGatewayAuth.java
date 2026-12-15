@@ -22,11 +22,18 @@ final class MagpieGatewayAuth {
     static String token(File magpieRoot) throws IOException {
         File key = new File(magpieRoot, KEY_NAME);
         if (!key.isFile()) {
-            throw new IOException("Local Magpie gateway token is not ready");
+            throw new IOException("MODEL_GATEWAY_NOT_READY");
         }
-        String value = new String(Files.readAllBytes(key.toPath()), StandardCharsets.UTF_8).trim();
+        final String value;
+        try {
+            value = new String(Files.readAllBytes(key.toPath()), StandardCharsets.UTF_8).trim();
+        } catch (IOException unreadable) {
+            // Keep a stable public code through NativeBridge and AgentGatewayProvider. In
+            // particular, an old emulator image must not look like a failed model login.
+            throw new IOException("MODEL_GATEWAY_NOT_READY");
+        }
         if (!value.matches("[a-f0-9]{64}")) {
-            throw new IOException("Local Magpie gateway token is invalid");
+            throw new IOException("MODEL_GATEWAY_INVALID");
         }
         return value;
     }

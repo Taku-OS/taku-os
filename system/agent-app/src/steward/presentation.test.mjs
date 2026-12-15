@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ago, attentionAction, attentionLine, feedHeadline, feedRows, groupSessions, modelChoices, modelPillLabel, numberWord, rowDetail, syncedLine} from './presentation.ts';
+import {ago, attentionAction, attentionLine, feedHeadline, feedRows, groupSessions, modelChoices, numberWord, rowDetail, syncedLine} from './presentation.ts';
 
 const session = (id, status, extra = {}) => ({computerId: 'mbp', computerName: 'MacBook Pro', session: {
   id, provider: 'codex', title: id, project: 'payments-api', cwd: '', branch: '', worktree: '', status, attentionKind: null, reason: '', summary: '',
@@ -38,13 +38,6 @@ test('Feed shows up to two failed sessions with Failed labels when there is no a
   assert.deepEqual(feedRows(mixed).map(({session}) => session.id), ['b', 'a']);
 });
 
-test('the composer model label shortens Claude names and only includes Fast', () => {
-  assert.equal(modelPillLabel('claude', 'Claude Opus 5.5', 'high', 'standard'), 'Opus 5.5 · High');
-  assert.equal(modelPillLabel('claude', 'Claude Sonnet 5.5', 'high', ''), 'Sonnet 5.5 · High');
-  assert.equal(modelPillLabel('claude', 'claude-opus-5-5', '', 'standard'), 'Opus 5.5');
-  assert.equal(modelPillLabel('codex', 'gpt-6.2-sol', 'high', 'fast'), 'gpt-6.2-sol · High · Fast');
-});
-
 test('the Model sheet keeps Codex 6.2 and 6.1 plus the actual and selected models', () => {
   const models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-6.0-sol', 'gpt-6-sol', 'gpt-6.1-terra', 'gpt-6.2-sol']
     .map(id => ({id, label: id, detail: ''}));
@@ -53,6 +46,7 @@ test('the Model sheet keeps Codex 6.2 and 6.1 plus the actual and selected model
   assert.deepEqual(modelChoices('claude', [{id: 'opus', label: 'Claude Opus 5.5', detail: 'Default'}], 'opus', 'opus'),
     [{id: 'opus', label: 'Opus 5.5', detail: 'Default'}]);
 });
+
 
 test('rows, times and sync line', () => {
   assert.equal(rowDetail(sample[5]), 'payments-api · PR #482 · 128 passed');

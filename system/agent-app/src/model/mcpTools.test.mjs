@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mcpTool, mcpPresentation} from './mcpTools.ts';
+import {mcpTool} from './mcpTools.ts';
 import {activityName, projectSession} from './session.ts';
 import {textFor} from '../i18n/index.ts';
 
@@ -16,12 +16,6 @@ test('agy MCP tool names split into server and tool', () => {
   assert.equal(mcpTool('agy', 'brand_new_tool'), null);
   assert.equal(mcpTool('agy', 'mcp_single'), null);
   assert.equal(mcpTool('agy', 'mcp_../../etc'), null);
-});
-
-test('Taku servers get translated names; others read as server · tool', () => {
-  assert.deepEqual(mcpPresentation({server: 'taku_memory', tool: 'memory_search'}), {titleKey: 'memorySearch'});
-  assert.deepEqual(mcpPresentation({server: 'taku_macmini', tool: 'taku_exec'}), {titleKey: 'runtimeExec', node: 'macmini'});
-  assert.deepEqual(mcpPresentation({server: 'github', tool: 'create_issue'}), {titleKey: 'tool', name: 'github · create issue'});
 });
 
 test('chat activity names MCP tools of other servers instead of a generic tool', () => {

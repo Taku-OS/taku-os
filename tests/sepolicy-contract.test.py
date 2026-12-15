@@ -30,14 +30,14 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('allow taku_magpie taku_codex_exec:file getattr;', magpie)
         self.assertNotRegex(magpie, r'allow taku_magpie[^;]*taku_codex_exec:file[^;]*(?:execute|rx_file_perms)')
 
+    def read_te(self, name):
+        return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
+
     def test_display_can_use_thermal_service_and_surfaceflinger_vsync_channel(self):
         display = self.read_te('taku_display.te')
         self.assertIn('thermal_service', display)
         self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
         self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
-
-    def read_te(self, name):
-        return (SEPOLICY_DIR / name).read_text(encoding='utf-8')
 
     def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
@@ -97,6 +97,9 @@ class SepolicyContractTests(unittest.TestCase):
             for index, line in enumerate(lines, 1):
                 if line.lstrip().startswith('neverallow'):
                     continue
+                # The one exception is the helper's accessibility result callback.
+                if path.name == 'taku_web_input.te' and line.strip() == 'allow untrusted_app_all taku_web_input:binder call;':
+                    continue
                 self.assertIsNone(
                     bare_system_app.search(line),
                     f'{path.name}:{index} grants rules to generic system_app instead of taku_system_app',
@@ -105,6 +108,28 @@ class SepolicyContractTests(unittest.TestCase):
                     untrusted_rx.search(line),
                     f'{path.name}:{index} must not grant direct broker/data rules to untrusted_app',
                 )
+
+    def test_accessibility_callback_and_photo_boundary(self):
+        broker = self.read_te('taku_broker.te')
+        self.assertIn('neverallow untrusted_app_all taku_broker:binder call;', broker)
+        isolated = self.read_te('taku_web_input.te')
+        self.assertIn('domain_auto_trans(taku_broker, taku_web_input_exec, taku_web_input)', isolated)
+        self.assertIn('allow untrusted_app_all taku_web_input:binder call;', isolated)
+        self.assertIn('neverallow taku_web_input { taku_secret_file taku_data_file }:', isolated)
+        self.assertIn('neverallow taku_web_input { taku_broker taku_system_app }:unix_stream_socket connectto;', isolated)
+        self.assertNotIn('net_domain(taku_web_input)', isolated)
+        self.assertIn('taku-web-input', (ROOT / 'image/core/taku-core.mk').read_text())
+        worker = self.read_te('taku_agent_worker.te')
+        self.assertNotRegex(worker, r'(?m)^\s*(?:allow|binder_call)[^\n]*(?:mediaprovider|fuse|sdcard|media_rw)')
+        self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
+        self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
+        manifest = (ROOT / 'system/assistant/AndroidManifest.xml').read_text()
+        self.assertIn('android.permission.READ_CLIPBOARD_IN_BACKGROUND', manifest)
+        startup = (ROOT / 'image/runtime/start').read_text()
+        self.assertIn('pm grant org.agentos.assistant android.permission.READ_CLIPBOARD_IN_BACKGROUND', startup)
+        helper = (ROOT / 'system/assistant/broker/org/agentos/lab/PhoneTextInput.java').read_text()
+        self.assertIn('new ProcessBuilder("/system_ext/bin/taku-web-input")', helper)
+        self.assertIn('case Process.SYSTEM_UID -> "org.agentos.assistant";', helper)
 
     def test_runtime_secret_isolation_and_agent_worker_domain(self):
         """C1 (P1-5a): isolate plaintext secrets in taku_secret_file and Codex in taku_agent_worker."""
@@ -281,6 +306,56 @@ class SepolicyContractTests(unittest.TestCase):
                     code,
                     f'{rel}:{lineno} uses heredoc/here-string, which fails in Android mksh when TMPDIR is unwritable',
                 )
+
+    def test_taku_vault_storage_isolation_and_neverallow(self):
+        """Taku Agent Vault: isolate taku_vault_file inside taku_vault_app and block worker/shell/untrusted apps."""
+        file_te = self.read_te('file.te')
+        vault_lines = [l for l in file_te.splitlines() if 'taku_vault_file' in l]
+        self.assertEqual(len(vault_lines), 1)
+        self.assertNotIn('mlstrustedobject', vault_lines[0])
+        seapp = (SEPOLICY_DIR / 'seapp_contexts').read_text(encoding='utf-8')
+        self.assertRegex(
+            seapp,
+            r'user=_app\s+seinfo=platform\s+name=org\.taku\.vault\s+domain=taku_vault_app\s+type=taku_vault_file',
+        )
+        # installd, zygote and the clear-data paths label and mount /data/user*/<pkg> through
+        # app_data_file_type, so the Vault's data type must carry it.
+        self.assertRegex(vault_lines[0], r'\bapp_data_file_type\b')
+        vault_te = self.read_te('taku_vault.te')
+        # Content access only: base policy may grant getattr/search on app_data_file_type.
+        self.assertIn(
+            'neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:dir ~{ getattr search };', vault_te)
+        self.assertIn(
+            'neverallow { taku_agent_worker shell untrusted_app_all } taku_vault_file:{ file lnk_file sock_file fifo_file } ~getattr;',
+            vault_te)
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            if path.name in ('taku_vault.te', 'file.te'):
+                continue
+            for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                line = raw.split('#', 1)[0].strip()
+                if not line or line.startswith('neverallow'):
+                    continue
+                self.assertNotIn('taku_vault_file', line, f'{path.name}:{index} must not allow taku_vault_file')
+
+    def test_agent_worker_never_calls_the_vault_process(self):
+        """The Vault trusts UID 0 with internal/* (grants and plaintext resolve) and the Agent's
+        tools run as UID 0, so only taku_broker may call into taku_vault_app; the Agent uses the
+        Assistant's `vault/*` forwarding, which never forwards internal/*."""
+        vault_te = self.read_te('taku_vault.te')
+        self.assertIn('neverallow taku_agent_worker taku_vault_app:binder call;', vault_te)
+        self.assertIn('binder_call(shell, taku_vault_app)', vault_te)
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            text = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
+            for match in re.finditer(r'binder_call\(\s*([^,]+),\s*([^)]+)\)', text):
+                source, target = match.group(1), match.group(2)
+                if 'taku_agent_worker' in source:
+                    self.assertNotIn('taku_vault_app', target, f'{path.name}: the Agent must not call the Vault')
+                if 'taku_vault_app' in target and source.strip() not in ('taku_vault_app',):
+                    self.assertNotIn('taku_agent_worker', source, f'{path.name}: the Agent must not call the Vault')
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith('allow') and 'taku_agent_worker' in line.split()[1] and 'taku_vault_app' in line:
+                    self.fail(f'{path.name}: {line} lets the Agent reach the Vault process')
 
 
 if __name__ == '__main__':

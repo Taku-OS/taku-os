@@ -115,7 +115,7 @@ test('failed, interrupted and unavailable views remain honest and never expose f
 });
 
 test('completed Menu App rich replies promote the proven readable receipt to one native entry', () => {
-  const packageName = 'org.agentos.generated.menu.m1d44d2d9f63d3ee110a32e4c5cc2caf4';
+  const packageName = 'org.agentos.localapp.menu.m1d44d2d9f63d3ee110a32e4c5cc2caf4';
   const body = 'Menu app installed\nThe fixed Menu App is installed with the three dishes and prices from the photo. Nutrition and recommendations are left unspecified where they could not be verified.';
   const readableText = `${body}\n\ntaku-menu-app:${packageName}`;
   const project = (reply, status = 'completed', items = replyItems(reply)) => projectSession({thread: {id: 'thread', turns: [

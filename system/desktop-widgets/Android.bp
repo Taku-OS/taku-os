@@ -16,3 +16,14 @@ android_app {
     sdk_version: "system_current",
     system_ext_specific: true,
 }
+android_app {
+    name: "TakuMusic",
+    manifest: "music/AndroidManifest.xml",
+    srcs: ["music/src/**/*.java"],
+    resource_dirs: ["shared-res", "music/res"],
+    certificate: "platform",
+    sdk_version: "current",
+    min_sdk_version: "31",
+    system_ext_specific: true,
+    optimize: { enabled: false },
+}

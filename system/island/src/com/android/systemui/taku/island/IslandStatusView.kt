@@ -113,8 +113,11 @@ class IslandStatusView(context: Context) : ViewGroup(context) {
             capsule.visibility = View.GONE
             return
         }
-        val camera = IslandCameraGeometry.locate(this, 64 * density)
-        capsule.configure(height, camera.radius)
+        val notchGap = (8 * density).toInt()
+        val camera = IslandCameraGeometry.locate(this, 64 * density, notchGap, false) { radius, cameraless ->
+            capsule.configure(height, radius, cameraless)
+            capsule.cameraOffset()
+        }
         capsule.statusOverlay = status.takeIf { live != null }
         capsule.redacted = redacted && live != null
         capsule.interactive = live != null
@@ -122,7 +125,10 @@ class IslandStatusView(context: Context) : ViewGroup(context) {
         val origin = IntArray(2)
         getLocationOnScreen(origin)
         val end = endLimitOnScreen?.let { it - origin[0] }?.coerceAtMost(width) ?: width
-        val capsuleWidth = capsule.layoutWidth(shown, end - start, false)
+        val maxWidth = IslandCutoutLayout.clampWidth(
+            camera.kind, start, end - start, camera.cutoutLeft, camera.cutoutRight, notchGap,
+        )
+        val capsuleWidth = capsule.layoutWidth(shown, maxWidth, false)
         if (start < 0 || capsuleWidth == 0) {
             capsule.visibility = View.GONE
             return

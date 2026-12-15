@@ -6,7 +6,8 @@ import java.util.Set;
 /**
  * Who may call which island provider operation. Pure rules; Android identity lookups live in
  * IslandProvider. Agents and ADB (UID 0/1000/2000), SystemUI itself and platform-signed packages
- * are trusted. Ordinary third-party apps may only learn whether their own package can publish,
+ * are trusted. Actions that require the user's consent still require the card. Ordinary
+ * third-party apps may only learn whether their own package can publish,
  * unless the App Permission Center grants them {@code taku.control}. That grant reaches only the
  * activities the caller's own UID published: other apps' activities are invisible to it and cannot
  * be operated, so it can never fire another app's action or send a {@code RemoteInput} reply on
@@ -64,6 +65,12 @@ public final class IslandAccessPolicy {
      */
     public static String target(int scope, Integer ownerUid) {
         return ownerUid != null && owns(scope, ownerUid) ? null : NOT_FOUND;
+    }
+
+    /** A trusted command may operate the card, but only the user can confirm the preview. */
+    public static boolean allowsAction(boolean fromUi, boolean takuPublisher, String token, String action) {
+        return fromUi || !takuPublisher || token == null || !token.startsWith("entry:character:")
+                || !"confirm".equals(action);
     }
 
     /**

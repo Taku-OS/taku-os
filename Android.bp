@@ -100,6 +100,11 @@ prebuilt_etc {
 }
 
 filegroup {
+    name: "taku-ai-client-sources",
+    srcs: ["system/ai/client/org/agentos/ai/AiClient.java"],
+}
+
+filegroup {
     name: "taku-notebook-ai-sources",
     srcs: [
         "system/ai/client/org/agentos/ai/AiClient.java",
@@ -242,6 +247,18 @@ sh_binary {
 }
 
 sh_binary {
+    name: "taku-display-host",
+    src: "image/runtime/taku-display-host",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-ui-inspect",
+    src: "image/runtime/taku-ui-inspect",
+    system_ext_specific: true,
+}
+
+sh_binary {
     name: "taku-runtime-start",
     src: "image/runtime/start",
     system_ext_specific: true,
@@ -257,6 +274,12 @@ sh_binary {
 sh_binary {
     name: "taku-data-owner",
     src: "image/runtime/taku-data-owner",
+    system_ext_specific: true,
+}
+
+cc_binary {
+    name: "taku-web-input",
+    srcs: ["system/assistant/web-input.c"],
     system_ext_specific: true,
 }
 

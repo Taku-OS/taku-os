@@ -728,6 +728,14 @@ public final class MatterRuntimeConcurrencyTest {
         check(f.panels.call("list",new JSONObject()).getJSONArray("items").length()==0&&f.store.get("matters",THREAD+"/after-unpin")==null,"Completion resurrected an unpinned lifecycle");
         check(continuePanel(f,current,"removed-update").getJSONObject("update").getString("outcome").equals("unpinned"),"Unpin during update lost the durable completion outcome");
     }
+    /** A checklist module's ticks start as its data's done marks, as the app draws them; other choices start empty. */
+    private static void presetChecklistStartsTicked() throws Exception {
+        Fixture f=new Fixture();
+        JSONObject request=new JSONObject(Files.readString(new File("system/agent-app/src/model/panelReplyFixture.json").toPath())).getJSONObject("card").getJSONObject("request");
+        JSONObject collections=new CardViewStateStore(f.store).read(new JSONObject().put("matterId",THREAD+"/kyoto").put("baseRequest",request)).getJSONObject("ui").getJSONObject("collections");
+        check(collections.getJSONObject("todo-choice").getJSONArray("selectedItemIds").toString().equals("[\"jr\"]"),"card-view did not start a checklist with its done items");
+        check(collections.getJSONObject("days-choice").getJSONArray("selectedItemIds").length()==0,"A single choice was seeded");
+    }
     private static void migrationAndUnknownDelivery() throws Exception {
         Fixture f=new Fixture();JSONObject request=inputRequest("legacy","Original native facts");f.runtime.observe(THREAD,"legacy",request,"native-legacy",new JSONObject().put("kind","host-evidence"));
         JSONObject ui=new JSONObject().put("fields",new JSONObject().put("notes",new JSONObject().put("draft","").put("source",new JSONObject().put("type","text").put("value","source")).put("needsReview",true))
@@ -835,7 +843,7 @@ public final class MatterRuntimeConcurrencyTest {
         dispatchInterleaving();sequencedPreflightInterleaving();scheduledInterleaving();retentionAndReplay();sourceRetention();inFlightSourceInterleaving();pinCommitRace();boundedCommandHistory();archiveFailureOrdering();notifications();
         primaryAdmissionAndPreferences();oldPrimarySnapshotBackfill();
         reservedPrimaryNamespace();primaryCapabilityRevocation();
-        panelDirectoryAndRetries();sharedStateAndPublication();rejectedAndLateCompletions();migrationAndUnknownDelivery();
+        panelDirectoryAndRetries();sharedStateAndPublication();rejectedAndLateCompletions();presetChecklistStartsTicked();migrationAndUnknownDelivery();
         preSubmissionRecovery();multibyteLegacyMigration();
         boundedCardViewHistory();existingCardViewHistory();cardViewCommitFailureOrdering();cardViewArchiveFailureOrdering();
         System.out.println("MatterRuntimeConcurrencyTest: "+assertions+" concurrency/retention/receipt assertions passed");

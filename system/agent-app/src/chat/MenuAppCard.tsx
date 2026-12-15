@@ -28,23 +28,24 @@ export function MenuAppCard({packageName, language}: {packageName: string; langu
     setLaunchState(launched ? 'idle' : 'failed');
   }
 
+  if (!app) return null;
   const busy = launchState === 'opening';
   return <View style={styles.card} testID="menu-app-card">
     <View style={styles.body}>
       <View style={styles.copy}>
         <Text style={[chatType.bodySmMedium(chinese), styles.secondary]}>{t('menuApp')}</Text>
-        {!!app?.title && <Text style={chatType.headingXl(containsChinese(app.title))}>{app.title}</Text>}
-        <Text accessibilityLiveRegion={app ? 'none' : 'polite'} style={[chatType.bodyMd(chinese), styles.secondary]}>
-          {app ? t('menuAppDescription') : t(app === null ? 'menuAppUnavailable' : 'loading')}
+        {!!app.title && <Text style={chatType.headingXl(containsChinese(app.title))}>{app.title}</Text>}
+        <Text style={[chatType.bodyMd(chinese), styles.secondary]}>
+          {t('menuAppDescription')}
         </Text>
       </View>
-      {!!app?.coverUri && !coverFailed && <Image source={{uri: app.coverUri}} style={styles.cover}
+      {!!app.coverUri && !coverFailed && <Image source={{uri: app.coverUri}} style={styles.cover}
         onError={() => setCoverFailed(true)} accessible={false}/>}
     </View>
-    {app && <Pressable accessibilityRole="button" accessibilityState={{busy, disabled: busy}} disabled={busy} onPress={open}
+    <Pressable accessibilityRole="button" accessibilityState={{busy, disabled: busy}} disabled={busy} onPress={open}
       testID="open-menu-app" style={({pressed}) => [styles.open, (pressed || busy) && styles.pressed]}>
       <Text style={[chatType.bodyMdMedium(chinese), styles.openText]}>{t('openMenuApp')}</Text>
-    </Pressable>}
+    </Pressable>
     {launchState === 'failed' && <Text accessibilityLiveRegion="polite" style={[chatType.bodySm(chinese), styles.error]}>{t('menuAppOpenFailed')}</Text>}
   </View>;
 }

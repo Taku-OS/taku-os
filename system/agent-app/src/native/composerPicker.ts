@@ -42,10 +42,9 @@ export const onComposerAttachment = (listener: (threadId: string) => void): {rem
   nativePicker?.addListener?.('onComposerAttachment', event => { if (typeof event.threadId === 'string') listener(event.threadId); })
     ?? {remove() {}};
 
-/** A small JPEG of an image attachment in [threadId]'s draft, served by the system gateway. */
-/** An image already sent in a conversation (its stored file ID): a thumbnail, or the image to view. */
-export const sentImageUri = (fileId: string, thumb: boolean): string =>
-  `content://org.agentos.assistant.agent-gateway/sent/${encodeURIComponent(fileId)}${thumb ? '?size=thumb' : ''}`;
+// Card image URIs live with the one reader of card image references.
+export {appIconUri, cardMediaUri, sentImageUri} from '../model/cardImage';
 
+/** A small JPEG of an image attachment in [threadId]'s draft, served by the system gateway. */
 export const attachmentPreviewUri = (threadId: string, attachmentId: string): string =>
   `content://org.agentos.assistant.agent-gateway/attachment/${encodeURIComponent(attachmentId)}?threadId=${encodeURIComponent(threadId)}`;

@@ -265,7 +265,7 @@ export function taskDecision(questions: readonly PendingQuestion[], labels: {all
       return {key: question.key, prompt: lines(string(args.title) || string(args.question), string(args.summary)), options: few(options)};
     }
     case 'phone/action/requestApproval':
-      return {key: question.key, prompt: string(question.params.reason).trim(), options: [
+      return {key: question.key, prompt: string(question.params.reason).trim(), options: list(question.params.approvalDetails).length ? [] : [
         {label: labels.allowOnce, response: {decision: 'accept'}}, {label: labels.decline, response: {decision: 'decline'}}]};
     case 'phone/confirmAction':
       return {key: question.key, prompt: lines(string(args.title) || string(args.question), string(args.summary)), options: []};

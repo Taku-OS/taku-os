@@ -90,6 +90,22 @@ internal class CardViewStateStore(private val store: MatterStore) {
         return if (matter == null || (target.optJSONArray("review")?.length() ?: 0) > 0) "imported-with-review" else "imported"
     }
 
+    /**
+     * A preset's multiple choice (a checklist, `<preset>-choice`) starts with the items the broker
+     * marked true, matching MainReplyStream's state; every other choice starts empty.
+     */
+    private fun ticked(request: JSONObject, key: String, block: JSONObject): JSONArray {
+        val ticked = JSONArray()
+        if (!block.getJSONObject("config").optBoolean("multi") || !key.endsWith("-choice")) return ticked
+        if (blocks(request)[key.removeSuffix("-choice")]?.optString("kind") != "preset") return ticked
+        val items = block.getJSONArray("items")
+        for (i in 0 until items.length()) items.getJSONObject(i).let { item ->
+            val value = item.optJSONObject("value")
+            if (value?.optString("type") == "boolean" && value.opt("value") == true) ticked.put(item.getString("id"))
+        }
+        return ticked
+    }
+
     private fun project(id: String, request: JSONObject, prior: JSONObject?): JSONObject {
         val state = JSONObject().put("matterId", id).put("uiRevision", prior?.optLong("uiRevision") ?: 0)
         val fields = JSONObject()
@@ -107,7 +123,7 @@ internal class CardViewStateStore(private val store: MatterStore) {
             }
             if (block.getString("kind") == "choices") {
                 val old = ui?.optJSONObject("collections")?.optJSONObject(key)
-                val selected = old?.optJSONArray("selectedItemIds") ?: JSONArray()
+                val selected = old?.optJSONArray("selectedItemIds") ?: ticked(request, key, block)
                 collections.put(key, JSONObject().put("selectedItemIds", selected).put("edited", old?.optBoolean("edited", old.has("selectedItemIds")) ?: false)
                     .put("source", old?.optJSONObject("source") ?: selectionSchema(block))
                     .put("needsReview", old?.optBoolean("needsReview") == true || !validSelection(block, selected) || old != null && !selectionCompatible(old, block)))

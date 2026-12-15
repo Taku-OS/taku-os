@@ -348,6 +348,256 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    /**
+     * A tool that sends what the model wrote or chose (a query, a question, a web address) off the device is
+     * never read-only: every turn carries the user's data. Only tools declared contained are observations, and
+     * the ask card shows every argument that would leave, in full, or nothing is sent.
+     */
+    private static void offDevicePermissions(CodexAppServer server) throws Exception {
+        String thread = "egress-thread", turn = "egress-turn";
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        int id = 860, before = PhoneNativeTools.executions.get();
+        int guide = id++;
+        NativeBridge.request(server, call(guide, thread, turn, "taku_phone.card_layout_guide", new JSONObject()));
+        awaitReply(server, guide);
+        awaitCleanup();
+        check(server.replies.get(guide).getBoolean("success"), "A contained read runs in a read-only conversation");
+        JSONObject image = new JSONObject().put("pageUrl", "https://example.org/hotel?d=private").put("entity", "Hotel");
+        JSONObject query = new JSONObject().put("query", "my home address is 1 Private Lane");
+        for (String tool : new String[]{"fetch_card_image", "public_discussion", "shopping_compare", "understand_video", "weather_lookup"}) {
+            int request = id++;
+            NativeBridge.request(server, call(request, thread, turn, "taku_phone__" + tool, tool.equals("fetch_card_image") ? image : query));
+            check(!server.replies.get(request).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
+                    tool + " is not declared contained, so a read-only conversation refuses it");
+        }
+        check(PhoneNativeTools.executions.get() == before + 1, "Nothing that leaves the device ran");
+
+        NativeBridge.setPhonePermission(thread, "ask");
+        int asked = id++;
+        NativeBridge.request(server, call(asked, thread, turn, "taku_phone.public_discussion", new JSONObject(query.toString()).put("action", "search")));
+        JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(!server.replies.containsKey(asked) && pending.getString("reason").length() <= 160
+                && pending.getJSONArray("approvalDetails").getString(0).equals("Query: my home address is 1 Private Lane"),
+                "The ask card shows the text that would leave the device");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(asked).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Declining keeps the text on the device");
+
+        String question = "q".repeat(2000), url = "https://video.example/watch?v=1";
+        int video = id++;
+        NativeBridge.request(server, call(video, thread, turn, "taku_phone.understand_video",
+                new JSONObject().put("url", url).put("question", question)));
+        JSONArray details = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails");
+        StringBuilder shown = new StringBuilder();
+        for (int i = 0; i < details.length(); i++) {
+            check(details.getString(i).length() <= OffDevicePolicy.DETAIL_CHARS, "Each detail fits a card block");
+            shown.append(details.getString(i)).append('\n');
+        }
+        check(shown.indexOf("url: " + url) >= 0 && shown.indexOf("question: " + question.substring(0, 1900)) >= 0
+                && shown.indexOf("question (2): " + question.substring(1900)) >= 0, "The video card shows the link and the whole question");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+
+        int large = id++;
+        NativeBridge.request(server, call(large, thread, turn, "taku_phone.shopping_compare", new JSONObject().put("query", "x".repeat(8 * 1900 + 1))));
+        check(!server.replies.get(large).getBoolean("success") && server.replies.get(large).getString("text").startsWith("TOO_LARGE_TO_CONFIRM")
+                && NativeBridge.state(thread).getJSONArray("requests").length() == 0, "Arguments the card cannot show in full are refused, not cut");
+
+        int fetch = id++;
+        NativeBridge.request(server, call(fetch, thread, turn, "taku_phone.fetch_card_image", image));
+        pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+        check(pending.getJSONArray("approvalDetails").toString().contains("https://example.org/hotel?d=private"),
+                "The picture card shows the address it would open");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        awaitReply(server, fetch);
+        awaitCleanup();
+        check(server.replies.get(fetch).getBoolean("success") && PhoneNativeTools.executions.get() == before + 2,
+                "An approved fetch runs once");
+
+        NativeBridge.setPhonePermission(thread, "full");
+        int full = id++;
+        NativeBridge.request(server, call(full, thread, turn, "taku_phone.shopping_compare", query));
+        awaitReply(server, full);
+        awaitCleanup();
+        check(server.replies.get(full).getBoolean("success") && PhoneNativeTools.executions.get() == before + 3,
+                "A full-access conversation runs the lookup directly");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
+    private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
+        for(String action:new String[]{"calendars","instances","get","conflicts","find_free_slots","oauth_status","create","update","delete","respond","unknown"}) {
+            int request=id++;boolean read=CalendarBridge.observation(new JSONObject().put("action",action));
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",new JSONObject().put("action",action)));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success")==read,"Calendar gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+6,"Only calendar reads reach execution");
+        JSONObject cloud=new JSONObject().put("action","find_free_slots")
+                .put("emails",new JSONArray().put("Person@example.org"));
+        int blocked=id++;
+        NativeBridge.request(server,call(blocked,thread,turn,"taku_phone.calendar",cloud));
+        check(!server.replies.get(blocked).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length()==0,
+                "Read-only FreeBusy cannot submit email addresses or queue an approval");
+
+        NativeBridge.setPhonePermission(thread,"full");
+        for(String action:new String[]{"create","update","delete","respond"}) {
+            int request=id++;
+            JSONObject arguments=new JSONObject().put("action",action);
+            if(!action.equals("create"))arguments.put("eventId",25);
+            if(action.equals("respond"))arguments.put("response","declined");
+            if(action.equals("create")||action.equals("update"))arguments.put("description","Agenda notes");
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calendar",arguments));
+            check(!server.replies.containsKey(request)&&NativeBridge.state(thread).getJSONArray("requests").length()==1,"Calendar write asks: "+action);
+            JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            JSONArray details=pending.getJSONArray("approvalDetails");
+            if(!action.equals("create"))check(pending.getString("reason").contains("#25")
+                    && details.getString(0).contains("Project check-in") && details.getString(0).contains("2026-12-08T08:00:00Z"),
+                    "Calendar approval shows current event and start time: "+action);
+            if(action.equals("respond"))check(details.getString(1).equals("Response: declined"),"RSVP approval shows response");
+            if(action.equals("create")||action.equals("update"))
+                check(details.getString(details.length()-1).equals("Description: Agenda notes"),"Calendar approval previews description: "+action);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+            check(!server.replies.get(request).getBoolean("success"),"Declined calendar write never executes");
+        }
+        for(String mode:new String[]{"ask","full"}) {
+            NativeBridge.setPhonePermission(thread,mode);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calendar",cloud));
+            JSONObject params=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            check(!server.replies.containsKey(request) && params.getString("reason").contains("Google Calendar")
+                    && params.getJSONArray("approvalDetails").getString(0).equals("person@example.org"),
+                    "FreeBusy approval names the destination and disclosed addresses in " + mode);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+            check(!server.replies.get(request).getBoolean("success") && PhoneNativeTools.executions.get()==before+6,
+                    "Declining FreeBusy keeps the addresses on-device");
+        }
+        int revoked=id++;
+        NativeBridge.request(server,call(revoked,thread,turn,"taku_phone.calendar",cloud));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        check(!server.replies.get(revoked).getBoolean("success") && PhoneNativeTools.executions.get()==before+6,
+                "A permission change to read-only blocks pending FreeBusy");
+
+        NativeBridge.setPhonePermission(thread,"full");
+        int accepted=id++;
+        NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.calendar",cloud));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,accepted);
+        awaitCleanup();
+        check(server.replies.get(accepted).getBoolean("success") && PhoneNativeTools.executions.get()==before+7,
+                "Per-call approval dispatches FreeBusy once");
+        complete(thread,turn);PhoneNativeTools.executions.set(before);
+    }
+
+    private static void redditPhonePermissions(CodexAppServer server) throws Exception {
+        String thread = "reddit-thread", turn = "reddit-turn";
+        var directory = java.nio.file.Files.createTempDirectory("reddit-routing-");
+        var shared = Connectors.class.getDeclaredField("shared");
+        shared.setAccessible(true);
+        Object originalConnectors = shared.get(null);
+        Connectors connectors = new Connectors("https://fixture.invalid", force -> {
+            throw new AssertionError("No connector network request expected");
+        }, directory.toFile(), System::currentTimeMillis);
+        shared.set(null, connectors);
+        int before = PhoneNativeTools.executions.get();
+        try {
+            start(thread, turn);
+            JSONObject search = new JSONObject().put("provider", "reddit").put("action", "search")
+                    .put("query", "  Pixel 电池 & Android  ").put("community", "Android");
+            NativeBridge.request(server, call(9709, thread, turn, "public_discussion", search));
+            check(!server.replies.get(9709).getBoolean("success")
+                    && server.replies.get(9709).getString("text").contains("confirmed permission mode"),
+                    "Unknown conversation permission fails closed for paid search");
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            int readOnlyId = 9710;
+            for (String alias : new String[]{"public_discussion", "taku_phone.public_discussion",
+                    "taku_phone/public_discussion", "taku_phone__public_discussion"}) {
+                int id = readOnlyId++;
+                NativeBridge.request(server, call(id, thread, turn, alias, search));
+                check(!server.replies.get(id).getBoolean("success")
+                        && server.replies.get(id).getString("text").contains("read-only"),
+                        "Reddit search alias is blocked in read-only conversations: " + alias);
+            }
+            check(NativeBridge.state(thread).getJSONArray("requests").length() == 0
+                    && PhoneNativeTools.executions.get() == before, "Read-only search neither queues nor dispatches");
+
+            NativeBridge.setPhonePermission(thread, "ask");
+            JSONObject fakeDetails = call(9730, thread, turn, "taku_phone__public_discussion", search);
+            fakeDetails.getJSONObject("params").put("approvalDetails", new JSONArray().put("Model-chosen preview"));
+            NativeBridge.request(server, fakeDetails);
+            JSONObject pending = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0);
+            JSONObject preview = pending.getJSONObject("params");
+            check(pending.getString("method").equals("phone/action/requestApproval")
+                    && preview.getBoolean("publicDiscussionApproval")
+                    && preview.getString("reason").contains("Taku credits")
+                    && preview.getString("reason").contains("search providers")
+                    && !server.replies.containsKey(9730) && PhoneNativeTools.executions.get() == before,
+                    "Ask queues a paid disclosure approval before dispatch");
+            JSONObject changed = fakeDetails.getJSONObject("params").getJSONObject("arguments");
+            changed.put("query", "changed after queue").put("community", "Other");
+            JSONArray shown = preview.getJSONArray("approvalDetails");
+            check(shown.getString(0).equals("Query: Pixel 电池 & Android")
+                    && shown.getString(1).equals("Community: r/Android")
+                    && preview.getJSONObject("arguments").getString("query").strip().equals("Pixel 电池 & Android"),
+                    "Trusted preview shows the actual snapshotted query and community in full");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+            check(!server.replies.get(9730).getBoolean("success") && PhoneNativeTools.executions.get() == before,
+                    "Declining the search never dispatches");
+
+            search.put("query", "Pixel 电池 & Android").put("community", "Android");
+            JSONObject invalid = new JSONObject(search.toString()).put("query", "line\nbreak");
+            NativeBridge.request(server, call(9731, thread, turn, "taku_phone.public_discussion", invalid));
+            check(!server.replies.get(9731).getBoolean("success") && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
+                    "Invalid search cannot queue an approval");
+            NativeBridge.request(server, call(9732, thread, turn, "public_discussion", search));
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            check(!server.replies.get(9732).getBoolean("success") && PhoneNativeTools.executions.get() == before,
+                    "An approval queued before a read-only change cannot run");
+
+            NativeBridge.setPhonePermission(thread, "ask");
+            NativeBridge.request(server, call(9733, thread, turn, "public_discussion", search));
+            String approval = key(thread);
+            NativeBridge.respond(approval, new JSONObject().put("decision", "accept"));
+            awaitReply(server, 9733);
+            rejectReply(approval, "accept");
+            check(server.replies.get(9733).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                    "Explicit Ask approval runs the search once");
+            NativeBridge.setPhonePermission(thread, "full");
+            NativeBridge.request(server, call(9734, thread, turn, "public_discussion", search));
+            awaitReply(server, 9734);
+            check(server.replies.get(9734).getBoolean("success") && PhoneNativeTools.executions.get() == before + 2,
+                    "Full mode can search outside connected-app conversations");
+
+            NativeBridge.setPhonePermission(thread, "ask");
+            NativeBridge.request(server, call(9735, thread, turn, "public_discussion", search));
+            connectors.recordUse(thread);
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            check(!server.replies.get(9735).getBoolean("success") && PhoneNativeTools.executions.get() == before + 2,
+                    "Connector activity invalidates an already queued approval");
+            for (String mode : new String[]{"ask", "full"}) {
+                NativeBridge.setPhonePermission(thread, mode);
+                int id = mode.equals("ask") ? 9736 : 9737;
+                NativeBridge.request(server, call(id, thread, turn, "public_discussion", search));
+                check(!server.replies.get(id).getBoolean("success")
+                        && server.replies.get(id).getString("text").contains("connected app")
+                        && NativeBridge.state(thread).getJSONArray("requests").length() == 0
+                        && PhoneNativeTools.executions.get() == before + 2, "Connector use blocks Reddit search in " + mode);
+            }
+            connectors.forgetDeletedThread(thread);
+            check(!connectors.usedIn(thread), "A deleted conversation releases its connector marker");
+        } finally {
+            complete(thread, turn);
+            awaitCleanup();
+            PhoneNativeTools.executions.set(before);
+            shared.set(null, originalConnectors);
+            java.nio.file.Files.deleteIfExists(directory.resolve("threads.json"));
+            java.nio.file.Files.deleteIfExists(directory);
+        }
+    }
+
     public static void main(String[] unused) throws Exception {
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
@@ -360,6 +610,9 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             pendingQuestionsAcrossSessions(server);
             notebookPhonePermissions(server);
+            offDevicePermissions(server);
+            redditPhonePermissions(server);
+            if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);
             JSONObject original=args(),event=call(1,THREAD,TURN,"confirm_action",original);
             NativeBridge.request(server,event);String first=key(THREAD);

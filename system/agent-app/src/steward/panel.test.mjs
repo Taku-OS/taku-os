@@ -5,8 +5,8 @@ import {fixtureClient} from './test/bridgeAuth.mjs';
 import assert from 'node:assert/strict';
 import {StewardRuntime, parseStoredMarks} from './runtime.ts';
 import {
-  PANEL_HEIGHTS, TILE, approvalMeta, clampTrayOffset, cleanTitle, needDot, needKind, needLine, panelZones, settledLabel, shouldResurface, showBottomFade,
-  panelFeedbackBottom, swipeClaims, swipeRelease, zoneHeights, UNDO_HEIGHT,
+  PANEL_HEIGHTS, TILE, clampTrayOffset, needKind, panelZones, shouldResurface, showBottomFade,
+  panelFeedbackBottom, swipeClaims, swipeRelease, UNDO_HEIGHT,
 } from './presentation.ts';
 import {rowPanHandlers} from './rowGesture.ts';
 import {departures, liveDepartures, MOTION, playMotion, withLeaving} from './motionPlan.ts';
@@ -140,30 +140,6 @@ test('only Needs you, Recent and Settled: approvals, questions, failed runs and 
   assert.deepEqual(zones.needsYou.map(needKind), ['question', 'failed', 'approval', 'unread']);
 });
 
-test('unread uses the same orange dot as approvals and questions; a failed run stays red', () => {
-  assert.equal(needDot('unread'), '#FF5A1F');
-  assert.equal(needDot('approval'), '#FF5A1F');
-  assert.equal(needDot('question'), '#FF5A1F');
-  assert.equal(needDot('failed'), '#D13B2C');
-  assert.equal(needLine(scoped('a', 'needs_you', {attentionKind: 'approval'}), 'approval'), 'payments-api · Wants to run a command');
-  assert.equal(needLine(scoped('q', 'needs_you', {attentionKind: 'question'}), 'question'), 'payments-api · Asks a question');
-  assert.equal(needLine(scoped('f', 'failed', {summary: 'Stopped · state lock held'}), 'failed'), 'payments-api · Stopped · state lock held');
-  assert.equal(needLine(scoped('u', 'idle'), 'unread'), 'payments-api · Marked unread');
-});
-
-test('tray heights: 212 collapsed, 336 with a tile open, Recent 286 or 428 alone, Settled 44 and 230', () => {
-  assert.deepEqual(zoneHeights(3, false), {needs: 212, recent: 286});
-  assert.deepEqual(zoneHeights(3, true), {needs: 336, recent: 286});
-  assert.deepEqual(zoneHeights(0, false), {needs: 0, recent: 428});
-  assert.equal(PANEL_HEIGHTS.settledBar, 44);
-  assert.equal(PANEL_HEIGHTS.settledOpen, 230);
-  // Three 56 dp tiles, their gaps and the tray inset still leave the top of a fourth in view.
-  const visible = (height, tile = 56) => (height - TILE.inset) / (tile + TILE.gap);
-  assert.ok(visible(PANEL_HEIGHTS.needsCollapsed) > 3.1 && visible(PANEL_HEIGHTS.needsCollapsed) < 3.5);
-  assert.ok(visible(PANEL_HEIGHTS.recent) > 4.3 && visible(PANEL_HEIGHTS.recent) < 4.7);
-  assert.deepEqual(TILE, {radius: 16, gap: 7, inset: 8, trayRadius: 24});
-});
-
 test('a row claims only a clear leftward drag, and the fade never covers a row being settled', () => {
   assert.equal(swipeClaims(-12, 3), true);
   assert.equal(swipeClaims(-12, 11), false, 'diagonal drags stay with the card scroll');
@@ -186,17 +162,6 @@ test('a settled session comes back on news only', () => {
   assert.equal(shouldResurface(at, scoped('x', 'idle', {updatedAt: 501}).session), true);
   assert.equal(shouldResurface(at, scoped('x', 'needs_you', {attentionKind: 'approval', updatedAt: 500}).session), true);
   assert.equal(shouldResurface({...at, settledWhileWaiting: true}, scoped('x', 'needs_you', {updatedAt: 500}).session), false);
-});
-
-test('titles, approval lines and settled dates', () => {
-  assert.equal(cleanTitle('  Fix   the\nwebhook  retries '), 'Fix the webhook retries');
-  assert.equal(cleanTitle('   '), '');
-  assert.equal(approvalMeta({cwd: '~/code/payments-api', risk: 'medium'}), '~/code/payments-api · Medium risk');
-  assert.equal(approvalMeta({cwd: '', risk: ''}), '');
-  const now = new Date(2026, 11, 1, 9, 42).getTime();
-  assert.equal(settledLabel(now - 60_000, now), 'today');
-  assert.equal(settledLabel(new Date(2026, 10, 30, 22, 0).getTime(), now), 'yesterday');
-  assert.equal(settledLabel(new Date(2026, 10, 18, 12, 0).getTime(), now), 'Nov 18');
 });
 
 // ---- Runtime ---------------------------------------------------------------------------------

@@ -543,3 +543,23 @@ or crashing spec (never a blank card).
 * **Ask Taku handoff**. The Feed creates a conversation and saves the prompt as its editable draft.
   The Feed opens `org.agentos.agent/.MainActivity` with the saved `threadId` after the commit.
   A successful action returns the `threadId`, `draft`, and `eventCursor`. The handoff never submits a request.
+
+
+## TikTok character confirmation
+
+A real bottom navigation gesture on TikTok captures the current screen through
+Android's assistant. The reference is bound to that hold or text entry and is
+never returned as pixels through the Home provider. A matching outfit request
+opens the native card. Only the user's `Try on` action may hand the current
+reference to Try-On and open the front camera.
+
+Trusted Taku callers can read the current metadata with `assistant/get`.
+`assistant/character-request` opens the confirmation for the fresh invocation.
+`assistant/character-cancel` accepts the current request ID and returns
+`STALE_REQUEST` for a replaced request. Calling `assistant/character-confirm`
+returns `USER_CONFIRMATION_REQUIRED`. The SystemUI Island command likewise
+requires the user to confirm through the card. Home shows its own confirmation
+overlay on SystemUI versions without that protection.
+Run `scripts/test-character-tryon.sh` for host-side matching and invocation-admission checks.
+
+The Home Assistant provider is trusted-only because its session, draft and character reference are global. Ordinary applications remain denied even with `taku.root` or `taku.control`; authenticated system gesture delivery has its dedicated path.

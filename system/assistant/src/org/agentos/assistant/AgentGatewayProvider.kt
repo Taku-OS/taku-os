@@ -279,7 +279,7 @@ class AgentGatewayProvider : ContentProvider() {
             AgentGatewayProtocol.COMPOSER_IMPORT -> return ComposerState.importLegacy(preferences(), thread, input.getString("text"))
             AgentGatewayProtocol.COMPOSER_MOVE -> return ComposerDelivery.move(context!!, input)
             AgentGatewayProtocol.COMPOSER_RECEIPT, AgentGatewayProtocol.COMPOSER_SUBMIT,
-            AgentGatewayProtocol.COMPOSER_SETTLE, AgentGatewayProtocol.COMPOSER_RELEASE -> return ComposerDelivery.call(context!!, action, input)
+            AgentGatewayProtocol.COMPOSER_SETTLE, AgentGatewayProtocol.COMPOSER_RELEASE -> return ComposerDelivery.call(context!!, action, input, userWords = true)
             AgentGatewayProtocol.COMPOSER_REMOVE -> return ComposerState.removeAttachment(preferences(), thread, input.getString("expectedRevision"), input.getString("attachmentId"))
             AgentGatewayProtocol.COMPOSER_PLUGIN_ADD -> return ComposerDelivery.addPlugin(context!!, input)
             AgentGatewayProtocol.COMPOSER_PLUGIN_REMOVE -> return ComposerState.removePlugin(preferences(), thread, input.getString("expectedRevision"), input.getString("pluginId"))
@@ -296,7 +296,7 @@ class AgentGatewayProvider : ContentProvider() {
                 val state = NativeClient.state(thread)
                 if (input.getString("expectedTurnId") != state.optString("activeTurnId")) throw IOException("TURN_CHANGED")
             }, {
-                NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
+                NativeClient.rpcSyncUserWords("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
             }, object : AgentGatewaySubmissions.Fallback {
                 @Throws(Exception::class)
@@ -360,6 +360,12 @@ class AgentGatewayProvider : ContentProvider() {
                 return JSONObject().put("opened", true)
             }
             "pluginManager" -> return PluginManagerBridge.execute(input)
+            "connectors" -> {
+                val operation = input.getString("operation")
+                val params = JSONObject()
+                for (key in arrayOf("id", "risk", "policy")) if (input.has(key)) params.put(key, input.get(key))
+                return ConnectorsBridge.execute(context!!, operation, params)
+            }
             "decide" -> {
                 // The same `jev` scene binding the Jev settings page writes (the old `jevModel` pref is migrated away).
                 // No binding: Jev was never set up (e.g. skipped in onboarding), so the card offers its setup page.
@@ -481,12 +487,13 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     @Throws(Exception::class)
-    private fun submit(input: JSONObject): JSONObject = matters.services.submit(input)
+    // Only the signed Agent UI reaches this provider (enforceCaller): its messages are the user's own words.
+    private fun submit(input: JSONObject): JSONObject = matters.services.submit(input, userWords = true)
 
     private fun checkSubmit(thread: String) { matters.services.checkSubmit(thread) }
 
     private fun publishSubmit(thread: String, text: String, requireConfirmation: Boolean, before: TaskRequests.BeforePublish): String =
-        matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), before)
+        matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), true, before)
 
     private fun checkSubmitAfterTurn(thread: String) {
         var attempt = 0
@@ -597,6 +604,14 @@ class AgentGatewayProvider : ContentProvider() {
             } else if (parts.size == 2 && parts[0] == "sent") {
                 // An image already sent in a conversation (issue #131 F04): its thumbnail, or the image to view.
                 bytes = ComposerAttachments.sentImage(context!!, parts[1], uri.getQueryParameter("size") == "thumb")
+            } else if (parts.size == 2 && parts[0] == "app-icon" && Regex("[A-Za-z][A-Za-z0-9_]{0,63}(\\.[A-Za-z0-9_]{1,64}){1,8}").matches(parts[1])) {
+                // An installed app's own icon as a card's brand or app logo; not installed fails like any missing image.
+                bytes = appIcon(parts[1])
+            } else if (parts.size == 3 && parts[0] == "media" && (parts[1] == "crop" || parts[1] == "cache") && Regex("[a-f0-9]{64}").matches(parts[2])) {
+                // A card image the agent cropped or fetched (broker CardMedia), as a re-encoded JPEG.
+                val file = java.io.File(java.io.File(java.io.File(TaskRuntime.ROOT, "card-media"), parts[1]), parts[2] + ".jpg")
+                if (!file.isFile || file.length() > 4_000_000) throw IOException("MEDIA_UNAVAILABLE")
+                bytes = file.readBytes()
             } else throw IOException("UNKNOWN_RESOURCE")
             return openPipeHelper(uri, getType(uri), null, bytes) { output, _, _, _, data ->
                 try {
@@ -608,6 +623,20 @@ class AgentGatewayProvider : ContentProvider() {
         } finally {
             Binder.restoreCallingIdentity(identity)
             calls.release()
+        }
+    }
+
+    /** [packageName]'s launcher icon (adaptive icons included) drawn at 96 px as a PNG. */
+    private fun appIcon(packageName: String): ByteArray {
+        val drawable = try { context!!.packageManager.getApplicationIcon(packageName) }
+            catch (_: PackageManager.NameNotFoundException) { throw IOException("APP_NOT_INSTALLED") }
+        val bitmap = android.graphics.Bitmap.createBitmap(APP_ICON_PX, APP_ICON_PX, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            drawable.setBounds(0, 0, APP_ICON_PX, APP_ICON_PX)
+            drawable.draw(android.graphics.Canvas(bitmap))
+            return ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -743,7 +772,8 @@ class AgentGatewayProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         val path = uri.path!!
-        return if (path.startsWith("/preview/") || path.startsWith("/attachment/") || path.startsWith("/sent/")) "image/jpeg"
+        return if (path.startsWith("/preview/") || path.startsWith("/attachment/") || path.startsWith("/sent/") || path.startsWith("/media/")) "image/jpeg"
+            else if (path.startsWith("/app-icon/")) "image/png"
             else if (path.startsWith("/audio/")) "audio/mp4"
             else if (path.startsWith("/events/") || path.startsWith("/matter-events/") || path.startsWith("/audio-transcript/")) "application/x-ndjson"
             else "application/json"
@@ -755,6 +785,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     companion object {
         private const val INLINE_BYTES = 256 * 1024
+        private const val APP_ICON_PX = 96
         private const val MAX_RESULT_BYTES = 8 * 1024 * 1024
         private const val MAX_BUFFERED_BYTES = 16 * 1024 * 1024
 

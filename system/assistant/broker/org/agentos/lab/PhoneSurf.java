@@ -388,11 +388,16 @@ final class PhoneSurf {
     }
 
     static void releaseAllocation(String allocation, int user, long revision, Collection<String> packages) throws Exception {
+        releaseAllocation(allocation, user, revision, packages, -1);
+    }
+
+    static void releaseAllocation(String allocation, int user, long revision, Collection<String> packages, int displayId) throws Exception {
         if (packages != null && !packages.contains(PACKAGE)) return;
         Binding binding = BINDINGS.get(allocation);
         if (binding == null && revision != Long.MAX_VALUE) return;
         JSONObject args = new JSONObject().put("allocationId", allocation);
         if (revision != Long.MAX_VALUE) args.put("controlRevision", revision);
+        else if (displayId > 0) args.put("displayId", displayId);
         try {
             revoke(user, args);
         } finally {

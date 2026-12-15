@@ -40,6 +40,7 @@ import org.json.JSONObject;
 
 /** Owns a real independent Android display. The local socket exposes its actual frames and display-scoped input. */
 public final class VirtualDisplayHost {
+    private static final int SYSTEM_UID = 1000;
     private static final int SHELL_UID = 2000;
     private static final int SHELL_GID = 2000;
     static DisplaySlot slot;
@@ -150,7 +151,8 @@ public final class VirtualDisplayHost {
                 return;
             }
             try {
-                Os.chown(path.getPath(), -1, SHELL_GID);
+                int ownerUid = myUid == 0 ? SYSTEM_UID : -1;
+                Os.chown(path.getPath(), ownerUid, SHELL_GID);
                 Os.chmod(path.getPath(), systemMode);
             } catch (ErrnoException chownFailed) {
                 if (Os.stat(path.getPath()).st_gid == SHELL_GID) {

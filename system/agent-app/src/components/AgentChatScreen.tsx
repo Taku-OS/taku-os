@@ -389,6 +389,7 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
     <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><Label role="caption" style={styles.secondary}>{t('needsYou')}</Label></View>
     <Label role="label">{title}</Label>
     {!!description && <Label role="meta" style={styles.questionDescription}>{description}</Label>}
+    {method === 'phone/action/requestApproval' && list(question.params.approvalDetails).map((detail, i) => <Label key={i}>{string(detail)}</Label>)}
     {method === 'phone/confirmAction' && list(args.fields).map((field, i) => { const f = record(field); return <View key={i} style={[styles.fact, f.style === 'notice' && styles.notice]}><Label role="caption" style={styles.secondary}>{string(f.label)}</Label><Label>{string(f.value)}</Label></View>; })}
     {questions.map((q, i) => <View key={string(q.id) || i} style={styles.questionInput}>
       <Label>{string(q.question)}</Label>
@@ -1199,6 +1200,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         </View>
         {!!voice.input?.text && <Text numberOfLines={2} style={[chatType.bodyMd(language === 'zh'), styles.center]}>{voice.input.text}</Text>}
         {!!voice.output?.text && <Text numberOfLines={3} style={[chatType.bodyMd(language === 'zh'), styles.center, styles.secondary]}>{voice.output.text}</Text>}
+        {voice.duplex === 'turn-taking' &&
+          <Label testID="live-talk-turn-taking" role="meta" style={[styles.center, styles.secondary]}>{ct('liveTurnTaking')}</Label>}
         {liveFalKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveFalKeyMissing')}</Label>}
         {liveFalKeyMissing &&
           <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }}><Label role="label">{ct('addFalKey')}</Label></Pressable>}
@@ -1279,6 +1282,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
+          openConnectors: () => { setLayer(null); router.push('/connectors'); },
           close: closeSidebar,
         }}/>
     </Animated.View>}

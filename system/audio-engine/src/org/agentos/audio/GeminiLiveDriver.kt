@@ -301,7 +301,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             connected = true; connectDeadline = 0
             io.resumeClock()
             if(!announced) { announced = true; sink.ready() }
-            if(resuming) resuming = false else sink.live(LiveAudioEvent.Mic(false))
+            if(resuming) resuming = false else { sink.live(LiveAudioEvent.Mic(false)); sink.live(io.duplex.event()) }
         }
         if(!connected || muted.get()) return
         val content = message.optJSONObject("serverContent")

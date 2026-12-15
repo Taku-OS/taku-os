@@ -348,7 +348,17 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   fun resizeWidget(id: Int, x: Int, y: Int) { guard { widgetHost.resize(id, x, y); resizingWidget = null } }
   fun addWidget(provider: String) { guard { widgetHost.add(provider, drag.page ?: 0, null, null, null); showingWidgetPicker = false } }
   fun cancelWidget(id: Int) { guard { widgetHost.cancel(id); showingWidgetPicker = false } }
-  fun resumeWidget(id: Int) { guard { widgetHost.resume(id); showingWidgetPicker = false } }
+  fun resumeWidget(id: Int) {
+    scope.launch {
+      guard {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val client = org.agentos.agent.home.widgets.MusicWidgetClient(context, true)
+          client.execute { it.resume(id, client) }
+        }
+        showingWidgetPicker = false
+      }
+    }
+  }
   fun configureWidget(id: Int) { drag.menu = null; guard { widgetHost.configure(id) } }
   fun setHomeEditing(enabled: Boolean) {
     drag.menu = null; homeMenu = null
