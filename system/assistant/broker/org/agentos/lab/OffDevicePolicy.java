@@ -26,7 +26,8 @@ final class OffDevicePolicy {
     private static final Set<String> CONTAINED = Set.of("inspect_ui", "vault_list", "list_shortcuts", "device_info",
             "crop_card_image", "card_layout_guide", "screen_status", "inspect_uber_upcoming", "observe_background",
             "memory_search", "memory_get", "notebook_recall", "notebook_read_video", "video_provider_status",
-            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "calendar", "surf", "run_shortcut");
+            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "calendar", "location",
+            "travel_plan", "surf", "run_shortcut");
     /**
      * Tools whose arguments themselves go to a server: video analysis, card picture fetches, and the
      * searches that go through Taku Workers to SerpAPI. Their approval card shows every argument in full.

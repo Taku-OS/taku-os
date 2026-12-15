@@ -201,6 +201,8 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(CalendarBridge.definition());
+  tools.put(LocationBridge.definition());
+  tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
   tools.put(tool("shopping_compare","Compare Google Shopping offers via Taku Proxy. Send only a public product name or model. Keep private context out of the query. This sends the query to external providers and may use Taku credits.",ShoppingCompareProxy.schema(),"query"));
   for(JSONObject vaultTool:PhoneVault.definitions())tools.put(vaultTool);
@@ -222,7 +224,7 @@ final class PhoneNativeTools {
   properties.keys().forEachRemaining(fields::add);
   return tool(name,description,properties,fields.toArray(new String[0]));
  }
- private static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
+ static JSONObject tool(String name,String description,JSONObject properties,String... required)throws Exception {
   return new JSONObject().put("type","function").put("name",name).put("description",description)
     .put("inputSchema",new JSONObject().put("type","object").put("properties",properties)
       .put("required",new JSONArray(java.util.Arrays.asList(required))).put("additionalProperties",false));
@@ -322,6 +324,8 @@ final class PhoneNativeTools {
   }
   if(name.equals("shopping_compare"))return lookupResult(new ShoppingCompareProxy().compare(args));
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
+  if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
+  if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("vault_list")){
    try{return PhoneVault.executeList(p);}
