@@ -41,6 +41,22 @@ export interface Thinking {
   /** Time spent on the finished records; absent unless the runtime reported every one of them. */
   durationMs?: number;
 }
+export interface LiveCallTranscriptEntry {
+  role: 'assistant' | 'user';
+  text: string;
+  at: number;
+}
+export interface LiveCallRecord {
+  callId: string;
+  threadId: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+  provider: string;
+  endReason: string;
+  transcript: LiveCallTranscriptEntry[];
+}
 export interface MessageBlock {
   id: string;
   turnId: string;
@@ -62,6 +78,8 @@ export interface MessageBlock {
    * The block then carries no text, because the task service's wake text is not something the user wrote.
    */
   eventWake?: WakeFrame;
+  /** A completed Live Talk voice call record rendered as a centered compact row (Spec B 2.8). */
+  liveCall?: LiveCallRecord;
 }
 /** A quoted earlier item as a sent message carries it: what it was, its title and its text. */
 export interface MessageQuote {
@@ -302,6 +320,36 @@ function thinkingOf(id: string, records: Json[], writing: boolean): Thinking | u
     ...(startedAtMs !== undefined ? {startedAtMs} : {}), ...(known ? {durationMs} : {})};
 }
 
+function parseLiveCall(item: Json, fallbackThreadId: string): LiveCallRecord | null {
+  const callId = label(item.callId) || label(item.id).replace(/^live-call:/, '');
+  if (!callId) return null;
+  const startedAt = typeof item.startedAt === 'number' && Number.isFinite(item.startedAt) ? item.startedAt : 0;
+  const endedAt = typeof item.endedAt === 'number' && Number.isFinite(item.endedAt) ? item.endedAt : startedAt;
+  const durationSec = typeof item.durationSec === 'number' && Number.isFinite(item.durationSec)
+    ? Math.max(0, Math.floor(item.durationSec))
+    : Math.max(0, Math.floor((endedAt - startedAt) / 1000));
+  const transcript: LiveCallTranscriptEntry[] = [];
+  for (const raw of list(item.transcript)) {
+    const entry = record(raw);
+    const text = string(entry.text).trim();
+    if (!text) continue;
+    const role = entry.role === 'user' ? 'user' : 'assistant';
+    const at = typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : startedAt;
+    transcript.push({role, text, at});
+  }
+  return {
+    callId,
+    threadId: label(item.threadId) || fallbackThreadId,
+    title: label(item.title),
+    startedAt,
+    endedAt,
+    durationSec,
+    provider: label(item.provider),
+    endReason: label(item.endReason) || 'user_hangup',
+    transcript,
+  };
+}
+
 function presentationRequest(item: Json, threadId: string): UiRequest | null {
   const args = record(item.arguments);
   if (args.action !== 'present') return parseUiRequest(args);
@@ -407,6 +455,16 @@ export function projectSession(value: unknown): SessionView {
         const reaction = typeof item.reaction === 'string' && item.reaction.length > 0 && item.reaction.length <= 32 ? item.reaction : undefined;
         if (content.text || content.attachments.length || content.eventWake) blocks.push({id: `${turnId}/${anchor}`, turnId, role: 'user', ...content, parts: [], activity: [], status, active: false,
           ...(reaction && !content.eventWake ? {reaction} : {})});
+      } else if (type === 'liveCall') {
+        flush(false);
+        const call = parseLiveCall(item, id);
+        if (call) {
+          anchor = label(item.id) || `live-call-${itemIndex}`;
+          blocks.push({
+            id: `${turnId}/${anchor}`, turnId, role: 'assistant', text: '', parts: [],
+            attachments: [], activity: [], status: 'completed', active: false, liveCall: call,
+          });
+        }
       } else if (type === 'agentMessage' || type === 'plan' || toolTypes.has(type)) { segment.push(item); thoughtLast = false; }
       else if (type === 'reasoning') { thoughts.push(item); thoughtLast = true; }
       // Unknown and authentication records never become display text; reasoning shows its public summary only.

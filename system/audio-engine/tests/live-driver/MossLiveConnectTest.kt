@@ -107,10 +107,11 @@ fun main() {
   check(retried["resumeRejected"] == true && retried["attempts"] == 2 && retried["audioParallel"] == true)
   println("PASS B2: resumeRejected reconnect reuses the prepared audio and times the replacement call on its own")
 
-  // A muted open prepares nothing.
-  val muted = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", muted = true), http)
+  // Spec B 2.1: a muted open still connects and prepares playback so AI can speak while mic stays muted.
+  val (muted, mutedSink) = driver(http)
+  (muted.field("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
   muted.call("openConnection", false)
-  check(muted.field("io") == null)
+  check(muted.field("io") != null && mutedSink.events.any { it is LiveAudioEvent.Connection && it.phase == "connecting" })
 
   // B1: a failed connect still publishes its breakdown, and the shared client survives release.
   val (failing, failingSink) = driver(http)

@@ -33,20 +33,23 @@ internal object MossWireProtocol {
     const val SUBMIT_TOOL_NAME = "taku_agent_submit"
     /** How long the provider waits for an async tool's result before it cancels the call. */
     const val ASYNC_TOOL_MS = 120_000L
-    /** Live Talk delegation and direct Live control actions. */
-    val TOOL_ACTIONS = listOf("submit", "steer", "cancel", "status", "history", "confirm", "video", "mute", "stop")
+    /** Live Talk delegation and direct Live control actions (mute and standby removed; video is close-only). */
+    val TOOL_ACTIONS = listOf("submit", "correct", "steer", "cancel", "status", "history", "confirm", "video", "stop")
     /**
      * Actions `taku_agent` declares; new tasks go to [SUBMIT_TOOL_NAME]. `submit` stays accepted in
      * [TOOL_ACTIONS] so a model that still calls `taku_agent` action=submit is served the old way.
      */
     val DECLARED_TOOL_ACTIONS = TOOL_ACTIONS - "submit"
     /** Actions that do not require a non-blank `text` argument. */
-    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "mute", "stop")
-    /** `history` scopes: recent conversations, one conversation, or one task's full result and steps. */
+    val TEXT_OPTIONAL_ACTIONS = setOf("status", "history", "video", "stop")
+    /** `history` scopes: one conversation, or one task's full result and steps. */
     val HISTORY_SCOPES = listOf("session", "task")
+    /** Client/driver video sources. */
     val VIDEO_SOURCES = listOf("screen", "none")
-    /** `taku_agent` actions of the Gemini and Grok Live drivers, which delegate tasks and can end Live Talk. */
-    val BASIC_TOOL_ACTIONS = listOf("submit", "correct", "cancel", "stop")
+    /** Model `video` tool can only turn screen sharing off, never on. */
+    val MODEL_VIDEO_SOURCES = listOf("none")
+    /** `taku_agent` actions of the Gemini and Grok Live drivers (all tools except screen-share `video`). */
+    val BASIC_TOOL_ACTIONS = listOf("submit", "correct", "steer", "cancel", "confirm", "status", "history", "stop")
 
     /** Phrases that ask Live Talk to fall silent now; `stop` then carries `silent=true`. */
     private const val SILENCE_PHRASES = "闭嘴, 别说了, 安静, 退下, shut up, be quiet, stop talking"
@@ -63,26 +66,48 @@ internal object MossWireProtocol {
         "When the user wants this voice conversation to end or wants you to be quiet now, call taku_agent action=stop at once instead of replying " +
             "($SILENCE_PHRASES, $GOODBYE_PHRASES, or the same in other words). " +
             "Set silent=true when they want silence now ($SILENCE_PHRASES) and say nothing before or after the call; a polite goodbye may omit it. " +
-            (if(fullControl) "Stop is only for ending Live Talk itself: pausing for a moment (暂停一下, 先别听) is action=mute, " +
-                "and turning off screen sharing is action=video with videoSource=none. "
-            else "Stop is only for ending Live Talk itself; pausing for a moment or turning off screen sharing is not stop. ") +
+            (if(fullControl) "Stop is only for ending Live Talk itself: turning off screen sharing is action=video with videoSource=none; muting is controlled only by the user's button. "
+            else "Stop is only for ending Live Talk itself; muting or turning off screen sharing is not stop. ") +
             "Closing another app, an alarm or a light, or quoting someone who told a person to shut up, is a submit or ordinary conversation, never stop."
 
-    /** A Gemini/Grok `taku_agent` call: [args] carries only `silent` for a silent stop. */
+    /** A Gemini/Grok `taku_agent` call: [args] carries forwarded optional parameters. */
     data class BasicToolCall(val action: String, val text: String, val args: String)
 
     /**
-     * Validates a Gemini/Grok `taku_agent` call; null when it is not one these drivers accept. A
-     * task action needs [textRequired] text; stop never needs text.
+     * Validates a Gemini/Grok `taku_agent` call; null when it is not one these drivers accept.
+     * Actions in [TEXT_OPTIONAL_ACTIONS] never require text.
      */
     fun basicToolCall(args: JSONObject, textRequired: Boolean): BasicToolCall? {
         val action = args.optString("action")
         val text = args.optString("text").trim()
-        if(action !in BASIC_TOOL_ACTIONS || text.length > 12000 || textRequired && action != "stop" && text.isBlank()) return null
+        if(action !in BASIC_TOOL_ACTIONS || text.length > 12000 || textRequired && action !in TEXT_OPTIONAL_ACTIONS && text.isBlank()) return null
         val forwarded = JSONObject()
+        args.opt("taskId")?.let { if(it is String && it.isNotBlank() && it.length <= 128) forwarded.put("taskId", it) }
+        if(action == "history") {
+            args.opt("scope")?.let { if(it is String && it.isNotBlank() && it.length <= 128) forwarded.put("scope", it) }
+            args.opt("threadId")?.let { if(it is String && it.isNotBlank() && it.length <= 128) forwarded.put("threadId", it) }
+            args.opt("cursor")?.let { if(it is String && it.isNotBlank() && it.length <= 128) forwarded.put("cursor", it) }
+            args.opt("limit")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 1..50) forwarded.put("limit", it.toInt()) }
+        }
+        args.opt("optionIndex")?.let { if(it is Number && it.toDouble() == it.toInt().toDouble() && it.toInt() in 0..31) forwarded.put("optionIndex", it.toInt()) }
         if(action == "stop" && args.opt("silent") == true) forwarded.put("silent", true)
         return BasicToolCall(action, text, forwarded.toString())
     }
+
+    /**
+     * One-off opening greeting instruction used when a Live call connects for the very first time.
+     * Sent via provider response trigger without entering user transcript; never repeated on reconnect.
+     */
+    fun openingGreetingInstruction(languageTag: String = java.util.Locale.getDefault().toLanguageTag(), userName: String? = null): String {
+        val lang = languageTag.ifBlank { "en" }
+        val namePart = userName?.trim()?.takeIf { it.isNotBlank() }?.let { " Address the user as $it." } ?: ""
+        return "The voice call just connected. Start the conversation by greeting the user naturally in one or two short sentences in language $lang, like answering a call, varying your wording.$namePart Do not call any tools."
+    }
+
+    /** MOSS-Live `response.create` with a one-off opening greeting instruction. */
+    fun greetingResponseCreate(instruction: String = openingGreetingInstruction()): String =
+        JSONObject().put("action", "response.create")
+            .put("response", JSONObject().put("instructions", instruction)).toString()
 
     /** A stop the user wants silent: handed to the Agent once its transcript is final, even while their speech is still reported. */
     fun silentStop(action: String, args: String): Boolean =
@@ -212,14 +237,14 @@ internal object MossWireProtocol {
             .put("cursor", JSONObject().put("type", "string").put("description", "For history: the nextCursor of the previous page, to read the next page of the same query."))
             .put("limit", JSONObject().put("type", "integer").put("description", "For history: how many recent turns to read, 1 to 50; default 10."))
             .put("optionIndex", JSONObject().put("type", "integer").put("description", "For confirm: the zero-based option the user chose for Taku's question."))
-            .put("videoSource", JSONObject().put("type", "string").put("enum", JSONArray(VIDEO_SOURCES))
-                .put("description", "For video: switch Live screen sharing on (screen) or off (none)."))
+            .put("videoSource", JSONObject().put("type", "string").put("enum", JSONArray(MODEL_VIDEO_SOURCES))
+                .put("description", "For video: turn Live screen sharing off (none). Only the user can turn screen sharing on."))
             .put("silent", JSONObject().put("type", "boolean").put("description", SILENT_DESCRIPTION))
         val tool = JSONObject().put("type", "function").put("name", TOOL_NAME).put("execution_mode", "sync")
             .put("description", "Control Live Talk and check on delegated Taku Agent tasks. New phone actions, on-device inspections, and lookups go to $SUBMIT_TOOL_NAME, not here. " +
-                "Use video with videoSource (screen, none) to switch screen sharing on demand; " +
-                "mute to pause the microphone; stop to end Live Talk (silent=true when the user wants silence now). " +
-                "Use steer with updated instructions in text to adjust a running task; " +
+                "Use video with videoSource=none to turn off screen sharing when asked (never to turn it on); " +
+                "stop to end Live Talk (silent=true when the user wants silence now). " +
+                "Use steer or correct with updated instructions in text to adjust a running task; " +
                 "cancel only for an explicit cancellation; status to query authoritative live progress and full results directly from Taku Agent (prefer status over reading screen video); " +
                 "history with scope (session, task) to read this conversation or a session-owned task's complete result and steps, page by page with cursor; and confirm only to relay the user's " +
                 "spoken choice for a question Taku asked. High-risk confirmations and approvals must be made on screen. The receipt is authoritative; " +
@@ -243,9 +268,9 @@ internal object MossWireProtocol {
 
     fun instructions(history: List<LiveHistoryTurn>): String {
         val base = "You are Taku's live voice assistant. Reply naturally in the user's language, usually in one or two short sentences. " +
-            "Answer ordinary conversation directly. Screen sharing can start on an unlocked phone if the user enabled it in settings. When the user asks, you can turn screen sharing on or off (screen, none), " +
-            "pause the microphone, or end Live Talk directly by calling taku_agent when asked. " +
-            "Check the video tool receipt after a user-requested change to screen sharing. " +
+            "Answer ordinary conversation directly. Only the user can start screen sharing; when asked, you can turn screen sharing off (videoSource=none) " +
+            "or end Live Talk directly by calling taku_agent when asked. Muting is controlled only by the user's microphone button. " +
+            "Check the video tool receipt after turning off screen sharing. " +
             "You cannot directly inspect this phone's installed apps, app versions, settings, files, or live local state; never guess them from memory. " +
             "For current external information, on-device inspection, or phone actions call $SUBMIT_TOOL_NAME once and write a clear, self-contained requirement in text " +
             "combining the user's intent, multi-turn context, and what you see on screen (set attachScreen=true when visual details on screen help). " +

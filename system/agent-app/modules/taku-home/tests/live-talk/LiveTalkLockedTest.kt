@@ -42,26 +42,16 @@ fun main() {
     locked.listener.event(JSONObject().put("type", "event").put("data", JSONObject().put("sessionId", "engine")
       .put("kind", "Live").put("live", JSONObject().put("kind", "Mic").put("muted", false))).toString())
     check(talk.snapshot!!.lifecycle == "active")
-    // Live Talk's own reconnect (providers without engine-side reconnect; MOSS-Live retries in the engine).
-    AudioClient.promotionAllowed = false
+    // Spec B 2.1: all providers reconnect inside the Audio Engine while locked (no foreground re-promotion needed).
     locked.listener.event(JSONObject().put("type", "event").put("data", JSONObject().put("sessionId", "engine")
-      .put("kind", "Closed").put("reason", "NETWORK_FAILED")).toString())
-    check(talk.snapshot!!.connection.phase == "reconnecting")
-    // Let the actual backoff job call connect (do not manually simulate reconnection).
-    runBlocking { withTimeout(5000) { while (AudioClient.latest === locked) delay(10) } }
-    val replacement = AudioClient.latest
-    check(replacement.connects == 1 && talk.snapshot!!.generation == 2L)
-    replacement.listener.connected()
-    val reopened = replacement.calls.single { it.method == "audio.session.open" }
-    check(reopened.params.getString("video") == "none")
-    check(talk.snapshot!!.lifecycle == "connecting" && talk.snapshot!!.error != "FOREGROUND_REQUIRED")
-    replacement.listener.event(JSONObject().put("type", "response").put("id", reopened.id).put("ok", true)
-      .put("result", JSONObject().put("sessionId", "engine").put("profileId", "gemini-live")).toString())
-    replacement.listener.event(JSONObject().put("type", "event").put("data", JSONObject().put("sessionId", "engine")
+      .put("kind", "Live").put("live", JSONObject().put("kind", "Connection").put("phase", "reconnecting"))).toString())
+    check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.connection.phase == "reconnecting" && talk.snapshot!!.lockScreenMode)
+    locked.listener.event(JSONObject().put("type", "event").put("data", JSONObject().put("sessionId", "engine")
       .put("kind", "Live").put("live", JSONObject().put("kind", "Mic").put("muted", false))).toString())
+    locked.listener.event(JSONObject().put("type", "event").put("data", JSONObject().put("sessionId", "engine")
+      .put("kind", "Live").put("live", JSONObject().put("kind", "Connection").put("phase", "connected"))).toString())
     check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.lockScreenMode)
-    AudioClient.promotionAllowed = true
-    println("PASS locked automatic reconnect: rejected re-promotion still binds/opens audio-only and returns active")
+    println("PASS locked engine reconnect: stays active audio-only while locked")
     ScreenState.isUsable = true
     talk.refreshLock()
     check(!talk.snapshot!!.lockScreenMode)
@@ -72,9 +62,9 @@ fun main() {
     AudioClient.promotionAllowed = false
     talk.begin(null)
     talk.connect(talk.snapshot!!.sessionId)
-    check(talk.snapshot!!.lifecycle == "failed" && talk.snapshot!!.error == "FOREGROUND_REQUIRED")
+    check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.error == "FOREGROUND_REQUIRED" && talk.snapshot!!.endReason == "connect_failed")
     check(AudioClient.latest.connects == 0)
     check(AudioClient.latest.calls.none { it.method == "audio.session.open" })
-    println("PASS denied foreground promotion fails visibly before an audio session is opened")
+    println("PASS denied foreground promotion fails cleanly before an audio session is opened")
   } finally { talk.close(); scope.cancel(); AudioClient.promotionAllowed = true; ScreenState.isUsable = true }
 }

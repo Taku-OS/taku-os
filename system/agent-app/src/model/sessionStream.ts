@@ -85,6 +85,17 @@ export function reduceSessionEvent(state: SessionStream, value: unknown): Sessio
     const reaction = typeof params.reaction === 'string' ? params.reaction : '';
     return {...state, turns: {...state.turns, [string(params.turnId)]: upsertItem(turn, {...item, reaction})}, revision: state.revision + 1};
   }
+  // Out of band: a Live Talk call record saved or retitled after hangup updates the chat in place.
+  if (method === 'session/liveCall') {
+    if (state.needsResync || brokerEpoch !== state.brokerEpoch) return state;
+    const call = record(params.call), callId = string(call.callId);
+    if (!callId) return state;
+    const turnId = `live-call:${callId}`;
+    const existing = state.turns[turnId] || normalizeTurn({id: turnId, status: 'completed'}, turnId);
+    const updated = upsertItem(existing, {...call, type: 'liveCall', id: turnId});
+    const turnIds = state.turns[turnId] ? state.turnIds : [...state.turnIds, turnId];
+    return {...state, turnIds, turns: {...state.turns, [turnId]: updated}, revision: state.revision + 1};
+  }
   if (method === 'session/resync') return {...state, ready: false, needsResync: true};
   if (method === 'session/snapshot') {
     const thread = record(params.thread);

@@ -129,43 +129,68 @@ class IslandPublisherService : Service() {
 
   private var liveFingerprint: String? = null
 
-  /** The Live capsule: its own notification, posted only while Live Talk runs without its chat. */
+  /** The Live call card: its own notification, posted while Live Talk runs outside chat or locked (Spec B 2.4/2.5). */
   private fun publishLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot?) {
     if (live == null || !live.open) {
       if (liveFingerprint != null) runCatching { manager.cancel(LiveIslandCard.TAG, ID) }
       liveFingerprint = null
       return
     }
-    val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
-      live.input?.text, live.output?.text, live.task?.state, live.video.source, live.video.active,
-      live.video.masked, live.video.reason, live.connection.phase, live.error, live.lockScreenMode,
-      canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh")
+    val labels = LiveIslandCard.Labels(
+      title = getString(org.agentos.agent.home.R.string.live_island_title),
+      open = getString(org.agentos.agent.home.R.string.live_island_open),
+      share = getString(org.agentos.agent.home.R.string.live_island_share),
+      stopShare = getString(org.agentos.agent.home.R.string.live_island_stop_share),
+      mute = getString(org.agentos.agent.home.R.string.live_island_mute),
+      unmute = getString(org.agentos.agent.home.R.string.live_island_unmute),
+      stop = getString(org.agentos.agent.home.R.string.live_island_stop),
+    )
+    val level = (live.levels.lastOrNull() ?: 0f).coerceIn(0f, 1f)
+    val view = LiveIslandCard.View(
+      sessionId = live.sessionId,
+      lifecycle = live.lifecycle,
+      connectedAt = live.connectedAt,
+      muted = live.muted,
+      speech = live.speech,
+      playback = live.playback,
+      level = level,
+      videoSource = live.video.source,
+      videoActive = live.video.active || live.video.phase == "switching",
+      screenShareSupported = live.capabilities.screenShare,
+      locked = live.lockScreenMode,
+      canOpen = live.threadId != null,
+      labels = labels,
+    )
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
-    val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId
+    val value = payload.toString() + "|" + live.sessionId + "|" + live.threadId
     if (value == liveFingerprint) return
     val open = PendingIntent.getActivity(this, ID + 10, Intent().setClassName(packageName, "org.agentos.agent.MainActivity")
-      .putExtra("threadId", live.threadId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+      .putExtra("threadId", live.threadId)
+      .putExtra("openLive", true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     fun broadcast(kind: String, code: Int) = PendingIntent.getBroadcast(this, ID + code,
-      Intent(this, IslandActionReceiver::class.java).setAction(kind).setData(Uri.parse("taku-island://$kind/live")),
+      Intent(this, IslandActionReceiver::class.java)
+        .setAction(kind)
+        .putExtra(LiveIslandCard.EXTRA_SESSION_ID, live.sessionId)
+        .setData(Uri.parse("taku-island://$kind/${live.sessionId}")),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val intents = mapOf(LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
+    val intents = mapOf(
+      LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
+      LiveIslandCard.SHARE to (LiveIslandCard.actionLabel(view, LiveIslandCard.SHARE) to broadcast(LiveIslandCard.SHARE, 13)),
       LiveIslandCard.MUTE to (LiveIslandCard.actionLabel(view, LiveIslandCard.MUTE) to broadcast(LiveIslandCard.MUTE, 11)),
-      LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)))
+      LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)),
+    )
     val actions = Bundle()
     val icon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
     val notification = Notification.Builder(this, CHANNEL).setSmallIcon(icon)
-      .setContentTitle(LiveIslandCard.title(view)).setContentText(LiveIslandCard.body(view).take(200))
-      // Until a Live session has its conversation there is nothing to open; an empty intent could
-      // reopen an unrelated chat. The capsule is re-posted once the conversation exists.
+      .setContentTitle(labels.title)
       .apply { if (LiveIslandCard.canOpen(view)) setContentIntent(open) }
-      .setVisibility(if (view.locked) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
-      .setPublicVersion(Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle(if (view.zh) "Taku 实时语音" else "Taku Live")
-        .setContentText(if (view.zh) "解锁后可查看对话。" else "Unlock to view the conversation.").build())
-      .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE).setOngoing(true)
-      .setShortCriticalText(LiveIslandCard.status(view)).setRequestPromotedOngoing(true)
-    // Exactly the keys the payload declares: one missing action makes SystemUI reject the capsule.
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL).setOngoing(true)
+      .setRequestPromotedOngoing(true)
+    // Exactly the keys the payload declares: one missing action makes SystemUI reject the card.
     for (id in actionIds) intents.getValue(id).let { (label, intent) ->
       val action = Notification.Action.Builder(null as Icon?, label, intent).build()
       actions.putParcelable(id, action)

@@ -36,6 +36,12 @@ internal class LiveTalkDelivery {
     gatewayReads.add("readSession" to args)
     return LiveHistoryContext.recent(onGateway("readSession", args))
   }
+  val savedCalls = mutableListOf<JSONObject>()
+  var onSaveCall: (JSONObject) -> JSONObject? = { it }
+  suspend fun saveCall(record: JSONObject): JSONObject? {
+    savedCalls.add(JSONObject(record.toString()))
+    return onSaveCall(record)
+  }
   suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null
   /** Read-only receipt lookups (never a resend); the default finds nothing was sent. */
   val reconciled = mutableListOf<LiveRequest>()

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_island_title">Live Talk</string>
+    <string name="live_island_open">打开</string>
+    <string name="live_island_share">共享屏幕</string>
+    <string name="live_island_stop_share">停止共享</string>
+    <string name="live_island_mute">静音</string>
+    <string name="live_island_unmute">取消静音</string>
+    <string name="live_island_stop">挂断</string>
+</resources>

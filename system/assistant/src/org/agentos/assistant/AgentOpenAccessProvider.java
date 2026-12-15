@@ -212,6 +212,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 String thread = input.getString("threadId");
                 result = MessageReactions.INSTANCE.list(getContext(), thread)
                         .put("messages", MessageReactions.INSTANCE.messages(getContext(), thread, 20));
+            } else if (method.equals("live/calls")) {
+                only(input, "threadId");
+                AgentGatewayProtocol.requireId(input, "threadId");
+                result = LiveCallStore.INSTANCE.list(getContext(), input.getString("threadId"));
             } else if (method.equals("reactions/set")) {
                 only(input, "threadId", "turnId", "itemId", "reaction");
                 if (!input.has("reaction") || !input.isNull("reaction") && !(input.get("reaction") instanceof String)) throw new IOException("INVALID_ARGUMENT");
@@ -246,7 +250,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/status")) { only(input); result = AiConnections.jevStatus(getContext()); }
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
-            else if (method.equals("sessions/removals")) result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            else if (method.equals("sessions/removals")) {
+                if ("submit".equals(input.optString("action")) && "delete".equals(input.optString("target"))) {
+                    String removedThread = input.optString("threadId", "");
+                    if (!removedThread.isEmpty()) LiveCallStore.INSTANCE.deleteThread(context, removedThread);
+                }
+                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
             else if (method.startsWith("accounts/")) {

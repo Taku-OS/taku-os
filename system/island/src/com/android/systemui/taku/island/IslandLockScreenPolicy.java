@@ -24,6 +24,8 @@ public final class IslandLockScreenPolicy {
     public static final String MEDIA = "media";
     /** Notification tag of Taku Agent's Live Talk capsule (`LiveIslandCard.TAG`). */
     public static final String LIVE_TAG = "taku-island:live";
+    /** Action ID that mutes/unmutes an active Live Talk session (`LiveIslandCard.MUTE`). */
+    public static final String LIVE_MUTE_ACTION = "live_mute";
     /** Action ID that ends an active Live Talk session (`LiveIslandCard.STOP`). */
     public static final String LIVE_STOP_ACTION = "live_stop";
 
@@ -95,20 +97,27 @@ public final class IslandLockScreenPolicy {
     }
 
     /**
-     * Narrow contract for Taku Agent's Live Talk End action while locked: ending Live Talk stops
-     * capture and playback without reading, showing or modifying user data. All identity inputs come
-     * from Android ({@code takuPublisher} from PackageManager platform signature, {@code notificationTag}
-     * from {@code StatusBarNotification.getTag}, {@code activityIntent} from {@code PendingIntent.isActivity}),
-     * never from payload JSON.
+     * Narrow contract for Taku Agent's Live Talk call controls while locked (Spec B 2.5):
+     * Mic mute/unmute (`live_mute`) and Hangup (`live_stop`) act directly without unlocking,
+     * while screen share and opening chat never bypass lock. All identity inputs come from
+     * Android (`takuPublisher`, `notificationTag`, `activityIntent`), never from payload JSON.
      */
-    public static boolean trustedLiveStopWhileLocked(boolean takuPublisher, String source,
+    public static boolean trustedLiveCallActionWhileLocked(boolean takuPublisher, String source,
             String notificationTag, String actionId, boolean activityIntent, boolean authenticationRequired) {
+        boolean allowedAction = LIVE_STOP_ACTION.equals(actionId) || LIVE_MUTE_ACTION.equals(actionId);
         return takuPublisher
                 && "custom".equals(source)
                 && LIVE_TAG.equals(notificationTag)
-                && LIVE_STOP_ACTION.equals(actionId)
+                && allowedAction
                 && !activityIntent
                 && !authenticationRequired;
+    }
+
+    /** Backwards-compatible alias for tests targeting `live_stop` while locked. */
+    public static boolean trustedLiveStopWhileLocked(boolean takuPublisher, String source,
+            String notificationTag, String actionId, boolean activityIntent, boolean authenticationRequired) {
+        return LIVE_STOP_ACTION.equals(actionId) && trustedLiveCallActionWhileLocked(
+                takuPublisher, source, notificationTag, actionId, activityIntent, authenticationRequired);
     }
 
     /**

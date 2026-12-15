@@ -90,7 +90,13 @@ internal object AssistantManagement {
         if (params.has("cursor")) text(params, "cursor", 1024)
 
         val result = when (operation) {
-            "sessions/removals" -> NativeClient.exchange(params.put("op", "sessionRemovals"))
+            "sessions/removals" -> {
+                if (params.optString("action") == "submit" && params.optString("target") == "delete") {
+                    val removedThread = params.optString("threadId", "")
+                    if (removedThread.isNotEmpty()) LiveCallStore.deleteThread(context, removedThread)
+                }
+                NativeClient.exchange(params.put("op", "sessionRemovals"))
+            }
             // The chat sidebar's own list and read mark (ThreadActivity), not a copy.
             "threads/list" -> AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
             // TAKU's conversation, the same record the chat, Home and the side-key overlay use.

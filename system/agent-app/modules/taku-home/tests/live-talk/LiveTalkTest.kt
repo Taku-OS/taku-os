@@ -38,64 +38,29 @@ fun main() {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val talk = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {})
 
-  // CON-477: MOSS-Live reconnects inside the Audio Engine. Live Talk shows its `reconnecting` phase
-  // while staying active, and an engine close (its retries used up) is final: no second retry layer.
+  // Spec B 2.1: all providers reconnect inside Audio Engine; Live Talk shows `reconnecting` while active,
+  // and once the engine closes (retries exhausted), the call ends cleanly (`closed`, `call_interrupted`) with no app retry.
+  for (provider in listOf("moss-live", "grok-live", "gemini-live")) {
+    talk.begin(null)
+    open(talk, provider)
+    check(talk.snapshot!!.capabilities.screenShare == (provider == "moss-live")) { "$provider capabilities=${talk.snapshot!!.capabilities}" }
+    val firstConnectedAt = talk.snapshot!!.connectedAt
+    check(firstConnectedAt > 0L)
+    live(AudioClient.latest, JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+    check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.connection.phase == "reconnecting" && talk.snapshot!!.connection.attempt == 0)
+    live(AudioClient.latest, JSONObject().put("kind", "Connection").put("phase", "connected").put("rttMs", 80))
+    check(talk.snapshot!!.connection.phase == "connected" && talk.snapshot!!.connectedAt == firstConnectedAt)
+    val client = AudioClient.latest
+    closed(client, "NETWORK_FAILED")
+    check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.error == "NETWORK_FAILED" && talk.snapshot!!.endReason == "call_interrupted")
+    runBlocking { delay(200) }
+    check(AudioClient.latest === client) { "$provider: Live Talk must not reopen after engine closed" }
+  }
+  println("PASS Spec B 2.1: all 3 providers use engine-side reconnect, preserve connectedAt, and end cleanly on engine close")
+
+  // Start a fresh session for the live-text checks below.
   talk.begin(null)
   open(talk)
-  live(AudioClient.latest, JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
-  check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.connection.phase == "reconnecting" && talk.snapshot!!.connection.attempt == 0)
-  live(AudioClient.latest, JSONObject().put("kind", "Connection").put("phase", "connected").put("rttMs", 80))
-  check(talk.snapshot!!.connection.phase == "connected")
-  val mossClient = AudioClient.latest
-  closed(mossClient, "NETWORK_FAILED")
-  check(talk.snapshot!!.lifecycle == "disconnected" && talk.snapshot!!.error == "NETWORK_FAILED" && talk.snapshot!!.connection.phase == "disconnected")
-  runBlocking { delay(1_700) }
-  check(AudioClient.latest === mossClient) { "Live Talk must not reopen a MOSS-Live session the engine closed" }
-  println("PASS CON-477: MOSS-Live engine reconnecting is shown as-is; an engine close is not retried again")
-
-  // M2: providers without engine-side reconnect: quick handshake-then-drop cycles share one budget
-  // and end in an actionable terminal state.
-  talk.begin(null)
-  open(talk, "gemini-live")
-  val attempts = mutableListOf<Int>()
-  while (true) {
-    closed(AudioClient.latest, "NETWORK_FAILED")
-    if (talk.snapshot!!.lifecycle != "connecting") break
-    attempts.add(talk.snapshot!!.connection.attempt)
-    check(talk.snapshot!!.connection.phase == "reconnecting")
-    open(talk, "gemini-live")
-    check(talk.snapshot!!.connection.phase == "connected")
-  }
-  check(attempts == listOf(1, 2, 3)) { "attempts $attempts" }
-  check(talk.snapshot!!.lifecycle == "disconnected" && talk.snapshot!!.error == "NETWORK_FAILED")
-  println("PASS M2: handshake-then-drop cycles => attempts=$attempts, then disconnected/NETWORK_FAILED")
-  // A user's reconnect restores the budget; a connection stable for 60 s restores it too.
-  talk.begin(null)
-  open(talk, "gemini-live")
-  closed(AudioClient.latest, "NETWORK_FAILED"); check(talk.snapshot!!.connection.attempt == 1)
-  open(talk, "gemini-live")
-  closed(AudioClient.latest, "NETWORK_FAILED"); check(talk.snapshot!!.connection.attempt == 2)
-  open(talk, "gemini-live")
-  SystemClock.now += 61_000L
-  closed(AudioClient.latest, "NETWORK_FAILED"); check(talk.snapshot!!.connection.attempt == 1) { "stable reset ${talk.snapshot!!.connection}" }
-  open(talk, "gemini-live")
-  closed(AudioClient.latest, "PROVIDER_BILLING"); check(talk.snapshot!!.lifecycle == "failed" && talk.snapshot!!.connection.attempt == 1)
-  println("PASS M2: manual reconnect and a 60 s stable connection restore the budget; billing never retries")
-
-  // M3: the user's video choice reaches the replacement engine session before capture starts.
-  talk.begin(null)
-  val first = open(talk)
-  check(!first.params.has("video")) { "a new conversation uses the engine default" }
-  talk.setVideo("none")
-  closed(AudioClient.latest, "NETWORK_FAILED")
-  talk.begin(null) // MOSS-Live: the user reconnects after the engine gave up
-  val again = open(talk)
-  check(again.params.optString("video") == "none") { again.params.toString() }
-  talk.setVideo("screen")
-  closed(AudioClient.latest, "PROVIDER_DISCONNECTED")
-  talk.begin(null)
-  check(open(talk).params.optString("video") == "screen")
-  println("PASS M3: none and screen choices are sent with the replacement audio.session.open")
 
   // m1: 12,000-character bound, the engine's actual reply, and LIVE_CONNECTING while reconnecting.
   suspend fun attempt(text: String): String = try { talk.sendText(text); "ok" } catch (e: AssistantException) { e.code }

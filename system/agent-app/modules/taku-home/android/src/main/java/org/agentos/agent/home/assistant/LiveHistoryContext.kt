@@ -140,6 +140,27 @@ internal class LiveHistoryContext {
             val text = (replyId?.let { replies?.optJSONObject(it)?.optString("readableText") } ?: item.optString("text")).trim()
             if (text.isNotBlank() && !text.startsWith("@taku.reply/")) out.add("model" to text)
           }
+          "liveCall" -> {
+            val title = item.optString("title").trim()
+            val transcript = item.optJSONArray("transcript")
+            val entries = ArrayList<Pair<String, String>>()
+            var remaining = 8_000
+            if (transcript != null) {
+              for (k in transcript.length() - 1 downTo 0) {
+                val entry = transcript.optJSONObject(k) ?: continue
+                val text = entry.optString("text").trim()
+                if (text.isEmpty()) continue
+                val role = if (entry.optString("role") == "assistant") "model" else "user"
+                val bounded = if (text.length > remaining) text.takeLast(remaining) else text
+                entries.add(role to bounded)
+                remaining -= bounded.length
+                if (remaining <= 0) break
+              }
+              entries.reverse()
+            }
+            if (title.isNotEmpty()) out.add("model" to "[Voice call: $title]")
+            out.addAll(entries)
+          }
         }
       }
       return out

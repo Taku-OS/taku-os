@@ -2,6 +2,16 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {requireOptionalNativeModule} from 'expo';
 
 type Caption = {text: string; final: boolean};
+export type LiveTranscriptEntry = {
+  id: string;
+  role: 'assistant' | 'user';
+  text: string;
+  final: boolean;
+  at: number;
+};
+export type LiveCapabilities = {
+  screenShare: boolean;
+};
 export type LiveVideoState = {
   source: 'none' | 'screen';
   active: boolean;
@@ -22,14 +32,22 @@ export type LiveTalkState = {
   sequence: number;
   generation: number;
   threadId: string | null;
-  lifecycle: 'connecting' | 'active' | 'disconnected' | 'closed' | 'failed';
+  lifecycle: 'connecting' | 'active' | 'closed';
   provider: string | null;
+  /** Wall-clock epoch ms when this call first connected (0 while connecting); persists across reconnects. */
+  connectedAt?: number;
+  /** Single provider capability declaration (Spec B 2.1). */
+  capabilities?: LiveCapabilities;
+  /** Reason the call ended: user_hangup, model_stop, idle_timeout, call_interrupted, connect_failed. */
+  endReason?: string | null;
   muted: boolean;
   capturing: boolean;
   speech: boolean;
   playback: {state: 'speaking' | 'stopped' | 'interrupted'; responseId: string | null};
   input: (Caption & {itemId: string}) | null;
   output: (Caption & {responseId: string; source: 'generated'}) | null;
+  /** Ordered voice-call transcript (agent + user), used by the fullscreen Live UI (Spec B 2.2). */
+  transcript?: LiveTranscriptEntry[];
   levels: number[];
   task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null} | null;
   /** All tasks this session tracks (older ones keep running beside the newest, at most 8). */
@@ -59,11 +77,20 @@ const native = requireOptionalNativeModule<Bridge>('TakuVoice');
 
 export function useLiveTalk(threadId: string, loading: boolean, selectThread: (id: string) => void) {
   const [state, setState] = useState<LiveTalkState | null>(null);
+  const [minimized, setMinimized] = useState(false);
   const latest = useRef<LiveTalkState | null>(null);
+  const lastSessionId = useRef<string | null>(null);
   const accept = useCallback((snapshot: Snapshot) => {
     const next = snapshot?.liveTalk;
     if (!next || (latest.current && next.sequence <= latest.current.sequence)) return;
     latest.current = next;
+    // A brand new open session starts fullscreen; closing resets minimized state.
+    if (next.lifecycle === 'closed') {
+      setMinimized(false);
+    } else if (lastSessionId.current !== next.sessionId) {
+      lastSessionId.current = next.sessionId;
+      setMinimized(false);
+    }
     setState(next);
   }, []);
   const action = useCallback(async (method: string, params: object) => {
@@ -86,15 +113,24 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   useEffect(() => {
     if (!loading && !threadId && open && state?.threadId) selectThread(state.threadId);
   }, [loading, open, state?.threadId, threadId, selectThread]);
-  // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
+  // Switching conversations keeps Live Talk running for its own thread; floating card remains visible across threads.
   const active = open && (!threadId || state?.threadId === threadId);
+  const fullscreen = active && !minimized;
+  const floating = open && (!active || minimized);
+  const minimize = useCallback(() => { if (open) setMinimized(true); }, [open]);
+  const expand = useCallback(() => {
+    if (!open || !state) return;
+    if (state.threadId && state.threadId !== threadId) selectThread(state.threadId);
+    setMinimized(false);
+  }, [open, state, threadId, selectThread]);
   return {
-    state, active,
-    start: () => action('assistant/live-start', {threadId}),
-    stop: () => { if (active && state) stopSession(state.sessionId); },
-    setVideo: (source: 'none' | 'screen') => state && active
+    state, open, active, minimized, fullscreen, floating,
+    minimize, expand,
+    start: () => { setMinimized(false); return action('assistant/live-start', {threadId}); },
+    stop: () => { if (open && state) stopSession(state.sessionId); },
+    setVideo: (source: 'none' | 'screen') => state && open
       ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),
-    toggleMic: () => state && active
+    toggleMic: () => state && open
       ? action('assistant/live-set-mic', {sessionId: state.sessionId, muted: !state.muted}) : Promise.resolve(),
   };
 }

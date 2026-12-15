@@ -26,6 +26,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
     private var activity: IslandActivity? = null
     private var kind = ""
     private var assistant: IslandAssistantCard? = null
+    private var liveCall: IslandLiveCallCard? = null
     private var progress: IslandProgressCard? = null
     private var template: IslandTemplateCard? = null
     private val fill = GradientDrawable().apply { cornerRadius = IslandStyle.CORNER_DP * density }
@@ -61,6 +62,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
         kind = ""
         removeAllViews()
         assistant = null
+        liveCall = null
         progress = null
         template = null
         visibility = View.GONE
@@ -74,16 +76,18 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
             visibility = View.GONE
             return
         }
-        val wanted = (if (next.nativeAssistant) "assistant" else if (next.nativeProgressCard) "progress" else "template") + "|" + next.key
+        val wanted = (if (next.nativeAssistant) "assistant" else if (next.nativeLiveCall) "call" else if (next.nativeProgressCard) "progress" else "template") + "|" + next.key
         if (wanted != kind) {
             kind = wanted
             removeAllViews()
             assistant = null
+            liveCall = null
             progress = null
             template = null
             val collapse: (String) -> Unit = { fold() }
             val content: View = when {
                 next.nativeAssistant -> IslandAssistantCard(context, command, collapse).also { assistant = it }
+                next.nativeLiveCall -> IslandLiveCallCard(context, command, collapse, lockScreen = true).also { liveCall = it }
                 next.nativeProgressCard -> IslandProgressCard(context, command, collapse).also { progress = it }
                 else -> IslandTemplateCard(context, command, collapse).also { template = it }
             }
@@ -91,6 +95,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
         }
         fill.setColor(IslandStyle.cardFill(next))
         assistant?.update(next)
+        liveCall?.update(next)
         progress?.update(next)
         template?.update(next)
         failedKey = null
@@ -106,6 +111,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
             when {
                 current == null -> 0
                 assistant != null -> assistant!!.desiredHeight(current, width)
+                liveCall != null -> liveCall!!.desiredHeight()
                 progress != null -> progress!!.desiredHeight(current, width)
                 else -> template!!.heightFor(width)
             }
@@ -124,6 +130,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
         .put("layout", kind.substringBefore('|')).put("renderer", "systemui-native")
         .put("width", width).put("height", height)
         .put("assistant", assistant?.state() ?: JSONObject.NULL)
+        .put("call", liveCall?.state() ?: JSONObject.NULL)
         .put("template", template?.state() ?: JSONObject.NULL)
         .put("progress", progress?.state() ?: JSONObject.NULL)
 

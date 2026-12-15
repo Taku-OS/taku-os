@@ -44,6 +44,10 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_CANCEL = "live/task-cancel"
         /** `sendMessage` from Live Talk with the shared screen as a read-only PNG descriptor in extras `screenshot`. */
         const val LIVE_SEND_MESSAGE = "live/sendMessage"
+        /** Persist a completed Live Talk voice call record to the starting conversation (Spec B 2.8). */
+        const val LIVE_SAVE_CALL = "live/saveCall"
+        /** Read Live Talk call records belonging to a conversation. */
+        const val LIVE_CALLS = "live/calls"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readMainThread", "setMainThread", "readSession", "createThread",
@@ -62,7 +66,7 @@ internal class AgentGatewayProtocol private constructor() {
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
-            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE,
+            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_SAVE_CALL, LIVE_CALLS,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
         /**
          * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
@@ -236,6 +240,17 @@ internal class AgentGatewayProtocol private constructor() {
                     }
                     return input
                 }
+            }
+            if (action == LIVE_SAVE_CALL) {
+                PanelProtocol.exact(input, setOf("callId", "threadId", "title", "startedAt", "endedAt", "durationSec", "provider", "endReason", "transcript"))
+                requireId(input, "threadId")
+                text(input, "callId", 128)
+                return input
+            }
+            if (action == LIVE_CALLS) {
+                PanelProtocol.exact(input, setOf("threadId"))
+                requireId(input, "threadId")
+                return input
             }
             if (action == LIVE_TASK_READ || action == LIVE_TASK_REPLACE || action == LIVE_TASK_CANCEL) {
                 PanelProtocol.exact(input, setOf("threadId", "taskId", "requestId", "text"))

@@ -17,9 +17,10 @@ import org.json.JSONObject
 class IslandActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val session = AssistantSession.get(context)
-    if (intent.action == LiveIslandCard.MUTE || intent.action == LiveIslandCard.STOP) {
-      // Live capsule actions act on whichever Live Talk session is open now.
-      runCatching { session.liveIslandAction(intent.action!!) }
+    if (intent.action == LiveIslandCard.SHARE || intent.action == LiveIslandCard.MUTE || intent.action == LiveIslandCard.STOP) {
+      // Live call card actions carry sessionId so stale clicks after hangup/restart are ignored.
+      val sid = intent.getStringExtra(LiveIslandCard.EXTRA_SESSION_ID)
+      runCatching { session.liveIslandAction(intent.action!!, sid) }
         .onFailure { android.util.Log.w("TakuIsland", "Live action rejected", it) }
       return
     }

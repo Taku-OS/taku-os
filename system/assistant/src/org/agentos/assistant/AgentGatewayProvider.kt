@@ -91,6 +91,7 @@ class AgentGatewayProvider : ContentProvider() {
         // A reaction decided after its message was shown reaches open chat streams at once. Pushes
         // run on their own thread: a stalled stream must not hold Jev or an Agent's reactions/set.
         MessageReactions.listener = { thread, turn, item, emoji -> reactionPushes.execute { pushReaction(thread, turn, item, emoji) } }
+        LiveCallStore.listener = { thread, call -> reactionPushes.execute { pushLiveCall(thread, call) } }
         return true
     }
 
@@ -98,6 +99,19 @@ class AgentGatewayProvider : ContentProvider() {
      * `session/reaction` on every open stream of [thread]: out of band, it repeats the stream's
      * last epoch and sequence instead of taking a new one, and the chat applies it in place.
      */
+    private fun pushLiveCall(thread: String, call: JSONObject) {
+        val targets = synchronized(this) { streams.values.filter { it.opened && !it.closed && it.request.optString("threadId") == thread } }
+        for (stream in targets) try {
+            synchronized(stream.writeLock) {
+                if (stream.lastSeq < 0 || stream.lastEpoch.isEmpty()) return@synchronized
+                val event = JSONObject().put("schema", "taku.session-events/1").put("threadId", thread)
+                    .put("brokerEpoch", stream.lastEpoch).put("seq", stream.lastSeq).put("method", "session/liveCall")
+                    .put("params", JSONObject().put("call", JSONObject(call.toString())))
+                writeEvent(stream, (event.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun pushReaction(thread: String, turn: String, item: String, emoji: String) {
         val targets = synchronized(this) { streams.values.filter { it.opened && !it.closed && it.request.optString("threadId") == thread } }
         for (stream in targets) try {
@@ -312,6 +326,8 @@ class AgentGatewayProvider : ContentProvider() {
             "interrupt" -> return TaskRequests.interrupt(thread, input.getString("turnId"))
             AgentGatewayProtocol.LIVE_TASK_READ, AgentGatewayProtocol.LIVE_TASK_REPLACE, AgentGatewayProtocol.LIVE_TASK_CANCEL ->
                 return TaskRequests.liveTask(submissions, input, action)
+            AgentGatewayProtocol.LIVE_SAVE_CALL -> return LiveCallStore.saveCall(context!!, input)
+            AgentGatewayProtocol.LIVE_CALLS -> return LiveCallStore.list(context!!, thread)
             "answer" -> {
                 AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
                 // The broker validates the current request/turn and consumes the answer atomically.
@@ -455,6 +471,7 @@ class AgentGatewayProvider : ContentProvider() {
             MessageReactions.observe(context!!, thread)
             val view = AgentGatewayProtocol.threadView(thread)
             MessageReactions.decorate(context!!, view)
+            LiveCallStore.decorate(context!!, view)
             result = JSONObject().put("thread", view)
                 .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId))
                 .put("historyComplete", complete).put("historyStatus", if (complete) "complete" else "unknown")
@@ -744,7 +761,9 @@ class AgentGatewayProvider : ContentProvider() {
                                 val threadId = stream.request.getString("threadId")
                                 when (event.optString("method")) {
                                     "session/snapshot" -> params.getJSONObject("thread").let {
-                                        MessageReactions.observe(context!!, it); MessageReactions.decorate(context!!, it)
+                                        MessageReactions.observe(context!!, it)
+                                        MessageReactions.decorate(context!!, it)
+                                        LiveCallStore.decorate(context!!, it)
                                     }
                                     "item/started", "item/completed" -> params.getJSONObject("item").let {
                                         MessageReactions.observeItem(context!!, threadId, params.getString("turnId"), it)

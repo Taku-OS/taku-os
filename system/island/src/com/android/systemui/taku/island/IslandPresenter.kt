@@ -80,6 +80,8 @@ class IslandPresenter @Inject constructor(
     val lockScreen: StateFlow<LockScreen> = lockScreenState.asStateFlow()
     /** Lock-screen cards the user folded; they stay folded until the keyguard goes or a new alert. */
     private val folded = mutableSetOf<String>()
+    /** Stay-expanded activities (Live Talk call) that the user manually collapsed to the capsule (Spec B 2.4). */
+    private val manuallyCollapsed = mutableSetOf<String>()
 
     private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCapsule() }
 
@@ -95,6 +97,7 @@ class IslandPresenter @Inject constructor(
             override fun onKeyguardShowingChanged() {
                 if (keyguard.isShowing) collapse("keyguard")
                 layoutCapsule()
+                if (!keyguard.isShowing) maybeExpandSticky()
             }
             // Authentication changes what the lock screen may show.
             override fun onUnlockedChanged() = layoutCapsule()
@@ -168,7 +171,8 @@ class IslandPresenter @Inject constructor(
         }
         arbiterPrimary = first?.key
         knownKeys = items.map { it.key }.toSet()
-        alertedUntil.keys.retainAll(items.map { it.key }.toSet())
+        alertedUntil.keys.retainAll(knownKeys)
+        manuallyCollapsed.retainAll(knownKeys)
         val expanded = items.find { it.key == cardKey }
         if (card != null && expanded == null) collapse("source_ended")
         if (automatic && expanded != null && expanded.alertUntil <= SystemClock.elapsedRealtime()) collapse("alert_timeout")
@@ -181,6 +185,7 @@ class IslandPresenter @Inject constructor(
             }
         }
         layoutCapsule()
+        maybeExpandSticky()
         if (first != null && first.alertUntil > SystemClock.elapsedRealtime() && alertedUntil[first.key] != first.alertUntil) {
             alertedUntil[first.key] = first.alertUntil
             // On the lock screen an alert pins the activity's card again; nothing times it out there.
@@ -242,6 +247,7 @@ class IslandPresenter @Inject constructor(
             return lockScreenState.value.card?.key == key
         }
         if (!canExpand()) return false
+        manuallyCollapsed.remove(key)
         selected = key
         if (cardKey == key && card != null) { automatic = false; return true }
         collapse("switch")
@@ -280,10 +286,20 @@ class IslandPresenter @Inject constructor(
     }
 
     override fun collapse(reason: String) {
+        if (reason in setOf("user", "tap", "agent")) cardKey?.let { manuallyCollapsed.add(it) }
         closeCard(reason)
         // An Agent's collapse folds the lock screen's pinned card, as the card's own handle does.
         if (reason == "agent") lockScreenState.value.card?.let { folded.add(it.key) }
         layoutCapsule()
+    }
+
+    /** Spec B 2.4/2.5: Live Talk call cards stay expanded by default (and restore after unlock) unless manually collapsed. */
+    private fun maybeExpandSticky() {
+        if (card != null || !canExpand()) return
+        val sticky = items.firstOrNull { it.data.stayExpanded && it.key !in manuallyCollapsed && !foreground.suppresses(it.data) }
+            ?: return
+        selected = sticky.key
+        open(sticky, cover = covers(sticky.data), isAlert = false)
     }
 
     /** The lock screen card's handle, swipe up or Close button. */

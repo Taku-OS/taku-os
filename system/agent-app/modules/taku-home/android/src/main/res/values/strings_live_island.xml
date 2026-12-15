@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_island_title">Live Talk</string>
+    <string name="live_island_open">Open</string>
+    <string name="live_island_share">Share screen</string>
+    <string name="live_island_stop_share">Stop sharing</string>
+    <string name="live_island_mute">Mute</string>
+    <string name="live_island_unmute">Unmute</string>
+    <string name="live_island_stop">Hang up</string>
+</resources>

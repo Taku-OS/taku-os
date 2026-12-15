@@ -1,5 +1,5 @@
 import type {ChatTextKey} from './chatText';
-import type {LiveTalkState, LiveVideoState} from './useLiveTalk';
+import type {LiveCapabilities, LiveTalkState} from './useLiveTalk';
 
 export type LiveVideoSource = 'none' | 'screen';
 
@@ -8,9 +8,16 @@ export function nextVideoSource(current: LiveVideoSource): LiveVideoSource {
   return current === 'none' ? 'screen' : 'none';
 }
 
-/** Stop a requested share even while its connection or capture is changing. */
-export function liveVideoSupported(provider: string | null | undefined, lifecycle: string | undefined, muted: boolean | undefined, source: LiveVideoSource = 'none'): boolean {
-  return provider === 'moss-live' && (source === 'screen' || (lifecycle === 'active' && !muted));
+/** Single capability declaration: screen sharing is supported when the provider declares it (MOSS-Live). */
+export function liveVideoSupported(
+  provider: string | null | undefined,
+  lifecycle: string | undefined,
+  _muted: boolean | undefined = false,
+  source: LiveVideoSource = 'none',
+  capabilities?: LiveCapabilities | null,
+): boolean {
+  const capable = capabilities ? capabilities.screenShare : provider === 'moss-live';
+  return capable && (source === 'screen' || lifecycle === 'active');
 }
 
 /** Accessibility label key describing what the next press does. */
@@ -19,92 +26,75 @@ export function liveVideoLabel(current: LiveVideoSource, supported: boolean) {
   return current === 'none' ? 'liveVideoShareScreen' as const : 'liveVideoStop' as const;
 }
 
-/** Human-visible status for the current Live video state, including switching, throttle, privacy mask and errors. */
-export function liveVideoStatus(video: LiveVideoState | null | undefined): {key: ChatTextKey; tone: 'normal' | 'warn' | 'error'} | null {
-  if (!video) return null;
-  const phase = video.phase ?? (video.active ? 'active' : video.masked ? 'masked' : video.reason === 'NETWORK_THROTTLED' ? 'paused' : video.reason ? 'error' : 'off');
-  if (phase === 'switching') {
-    return {key: 'liveVideoSwitchingScreen', tone: 'normal'};
+/** Formats call duration in seconds: m:ss under 1 hour, h:mm:ss at or over 1 hour (Spec B 2.1/2.2/2.8). */
+export function formatCallDuration(totalSeconds: number, padMinutes = false): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const ss = String(seconds).padStart(2, '0');
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
   }
-  if (phase === 'paused' || video.reason === 'NETWORK_THROTTLED') {
-    return {key: 'liveVideoThrottled', tone: 'warn'};
-  }
-  if (phase === 'masked' || video.masked) {
-    if (video.reason === 'FLAG_SECURE') return {key: 'liveVideoMaskedSecure', tone: 'warn'};
-    return {key: 'liveVideoMasked', tone: 'normal'};
-  }
-  if (phase === 'error' || (video.source === 'none' && !!video.reason)) {
-    if (video.reason === 'PERMISSION_DENIED') return {key: 'liveVideoPermissionDenied', tone: 'error'};
-    return {key: 'liveVideoFailed', tone: 'error'};
-  }
-  if (phase === 'active' && video.source !== 'none') {
-    return {key: 'liveVideoSharingScreen', tone: 'normal'};
-  }
-  return null;
+  const mm = padMinutes ? String(minutes).padStart(2, '0') : String(minutes);
+  return `${mm}:${ss}`;
 }
 
-export type LiveConnectionBanner = {
+export type LiveToastInfo = {
   key: ChatTextKey;
-  params?: Record<string, string | number>;
-  tone: 'normal' | 'warn' | 'error';
-  action: 'fal' | 'audioSettings' | 'reconnect' | null;
+  action: 'fal' | 'audioSettings' | null;
 };
 
-/** Maps authoritative LiveTalkState (connecting, reconnecting, signal quality, errors) to visible UI copy and action. */
-export function liveConnectionBanner(state: LiveTalkState | null | undefined): LiveConnectionBanner | null {
-  if (!state || state.lifecycle === 'closed') return null;
-  if (state.setup === 'fal') {
-    return {key: 'liveFalKeyMissing', tone: 'error', action: 'fal'};
+/** Maps Live Talk error codes to short iOS-style pill toast copy + optional tap-to-fix target (Spec B 2.1/2.2). */
+export function liveToastForError(
+  error: string | null | undefined,
+  setup?: 'fal' | null,
+): LiveToastInfo | null {
+  if (setup === 'fal') return {key: 'liveFalKeyMissing', action: 'fal'};
+  if (!error) return null;
+  switch (error) {
+    case 'PERMISSION_DENIED':
+    case 'MIC_PERMISSION_DENIED':
+    case 'FOREGROUND_REQUIRED':
+      return {key: 'liveErrPermission', action: 'audioSettings'};
+    case 'PROVIDER_BILLING':
+      return {key: 'liveErrBilling', action: 'audioSettings'};
+    case 'PROVIDER_AUTH_FAILED':
+      return {key: 'liveErrAuth', action: 'audioSettings'};
+    case 'PROVIDER_NOT_CONFIGURED':
+    case 'PROVIDER_REMOVED':
+      return {key: 'liveErrNotConfigured', action: 'audioSettings'};
+    case 'PROVIDER_REJECTED':
+      return {key: 'liveErrRejected', action: 'audioSettings'};
+    case 'PROVIDER_RATE_LIMITED':
+      return {key: 'liveErrRateLimited', action: null};
+    case 'CONNECT_TIMEOUT':
+      return {key: 'liveErrTimeout', action: null};
+    case 'NETWORK_FAILED':
+    case 'PROVIDER_DISCONNECTED':
+    case 'SESSION_EXPIRED':
+      return {key: 'liveErrNetwork', action: null};
+    case 'DEVICE_LOCKED':
+      return {key: 'liveErrLocked', action: null};
+    case 'SCREEN_SHARE_DISABLED':
+    case 'ASSIST_SCREENSHOT_DISABLED':
+      return {key: 'liveScreenShareDisabled', action: null};
+    case 'VIDEO_UNSUPPORTED':
+      return {key: 'liveVideoUnavailable', action: null};
+    default:
+      return {key: 'liveFailed', action: null};
   }
-  if (state.lifecycle === 'connecting') {
-    const conn = state.connection;
-    if (conn?.phase === 'reconnecting' && conn.attempt > 0) {
-      return {key: 'liveReconnecting', params: {attempt: conn.attempt, max: conn.maxAttempts || 3}, tone: 'warn', action: null};
-    }
-    if (conn?.phase === 'handshaking') {
-      return {key: 'liveHandshaking', tone: 'normal', action: null};
-    }
-    return {key: 'liveConnecting', tone: 'normal', action: null};
-  }
-  if (state.lifecycle === 'disconnected' || state.lifecycle === 'failed') {
-    switch (state.error) {
-      case 'PROVIDER_BILLING': return {key: 'liveErrBilling', tone: 'error', action: 'audioSettings'};
-      case 'PROVIDER_AUTH_FAILED': return {key: 'liveErrAuth', tone: 'error', action: 'audioSettings'};
-      case 'PROVIDER_NOT_CONFIGURED':
-      case 'PROVIDER_REMOVED': return {key: 'liveErrNotConfigured', tone: 'error', action: 'audioSettings'};
-      case 'PROVIDER_RATE_LIMITED': return {key: 'liveErrRateLimited', tone: 'warn', action: 'reconnect'};
-      case 'PROVIDER_PROTOCOL_ERROR': return {key: 'liveErrProtocol', tone: 'error', action: 'reconnect'};
-      case 'PROVIDER_REJECTED': return {key: 'liveErrRejected', tone: 'error', action: 'audioSettings'};
-      case 'CONNECT_TIMEOUT': return {key: 'liveErrTimeout', tone: 'error', action: 'reconnect'};
-      case 'NETWORK_FAILED':
-      case 'PROVIDER_DISCONNECTED':
-      case 'SESSION_EXPIRED': return {key: 'liveErrNetwork', tone: 'error', action: 'reconnect'};
-      case 'PERMISSION_DENIED': return {key: 'liveErrPermission', tone: 'error', action: 'audioSettings'};
-      case 'AEC_UNAVAILABLE': return {key: 'liveErrAec', tone: 'error', action: null};
-      case 'DEVICE_LOCKED': return {key: 'liveErrLocked', tone: 'warn', action: 'reconnect'};
-      default: return {key: state.lifecycle === 'disconnected' ? 'liveDisconnected' : 'liveFailed', tone: 'error', action: 'reconnect'};
-    }
-  }
-  if (state.lifecycle === 'active' && !state.muted) {
-    const conn = state.connection;
-    // MOSS-Live reconnects inside the Audio Engine; the session stays active meanwhile, through the
-    // new connection's handshake, and the last RTT is stale until it is connected again.
-    if (conn?.phase === 'reconnecting' || conn?.phase === 'connecting' || conn?.phase === 'handshaking') {
-      return {key: 'liveReconnectingEngine', tone: 'warn', action: null};
-    }
-    if (conn?.quality === 'poor') {
-      return conn.rttMs != null
-        ? {key: 'liveSignalWeak', params: {rtt: conn.rttMs}, tone: 'warn', action: null}
-        : {key: 'liveSignalPoor', tone: 'warn', action: null};
-    }
-    if (conn?.rttMs != null) {
-      return {key: 'liveSignalGood', params: {rtt: conn.rttMs}, tone: 'normal', action: null};
-    }
-  }
-  return null;
 }
 
-export function formatLiveTemplate(template: string, params?: Record<string, string | number>): string {
-  if (!params) return template;
-  return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), template);
+/** Returns whether a LiveTalkState represents a screen-share error toast worth surfacing. */
+export function liveVideoErrorToast(state: LiveTalkState | null | undefined): LiveToastInfo | null {
+  const video = state?.video;
+  if (!video) return null;
+  const isError = video.phase === 'error' || (video.source === 'none' && !!video.reason);
+  if (!isError || !video.reason) return null;
+  if (video.reason === 'PERMISSION_DENIED') return {key: 'liveVideoPermissionDenied', action: null};
+  if (video.reason === 'SCREEN_SHARE_DISABLED' || video.reason === 'ASSIST_SCREENSHOT_DISABLED') {
+    return {key: 'liveScreenShareDisabled', action: null};
+  }
+  return {key: 'liveVideoFailed', action: null};
 }

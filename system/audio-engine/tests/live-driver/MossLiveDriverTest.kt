@@ -160,8 +160,8 @@ fun main() {
   val resumeLog = readyDriver("none")
   resumeLog.set("handshake", resumeLog.javaClass.declaredClasses.single { it.simpleName == "Handshake" }.enumConstants.first())
   resumeLog.set("attachRequested", "prior-session")
-  // Paused so the fresh connection the fallback opens stays closed (the harness has no credentials).
-  (resumeLog.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(true)
+  // Stopped so the fresh connection the fallback opens stays closed (the harness has no credentials).
+  (resumeLog.get("stopped") as java.util.concurrent.atomic.AtomicBoolean).set(true)
   resumeLog.invoke("handleEvent", MossWireProtocol.Event.Failure("REMOTE-CODE-SECRET", "REMOTE-TYPE-SECRET", "REMOTE-MESSAGE-SECRET"))
   val fatalLog = readyDriver("none")
   runCatching { fatalLog.invoke("handleEvent", MossWireProtocol.Event.Failure("REMOTE-CODE-SECRET", "REMOTE-TYPE-SECRET", "REMOTE-MESSAGE-SECRET")) }
@@ -298,11 +298,22 @@ fun main() {
   dropped.invoke("conversation", MossWireProtocol.Event.ToolCall("status-dropped", "taku_agent", """{"action":"status"}"""))
   val droppedSocket = dropped.get("socket") as WebSocket
   dropped.live(LiveAudioCommand.ToolResult("status-dropped", """{"state":"status"}"""))
+  // Spec B 2.1: in-call mute keeps the connection alive so pending tool results still deliver.
   dropped.live(LiveAudioCommand.Mute(true)); dropped.drain()
-  check(droppedSocket.messages.map(::JSONObject).none { it.toString().contains("status-dropped") && it.optString("action") == "conversation.item.create" })
+  check(droppedSocket.messages.map(::JSONObject).any { it.toString().contains("status-dropped") && it.optString("action") == "conversation.item.create" })
   dropped.invoke("conversation", MossWireProtocol.Event.ItemCreated("status-dropped")); dropped.drain()
-  check(liveEvents.none { it is LiveAudioEvent.ToolDelivered }) { "a dropped reply was confirmed" }
-  println("PASS R10-M1: ToolDelivered only after the provider confirms a sent tool output; never for one dropped by a mute")
+  check(liveEvents.filterIsInstance<LiveAudioEvent.ToolDelivered>().map { it.callId } == listOf("status-dropped"))
+  // Spec B 2.7: model video tool is close-only (screen rejected, none accepted); mute tool rejected.
+  liveEvents.clear()
+  val videoTool = readyDriver()
+  videoTool.invoke("conversation", MossWireProtocol.Event.InputTranscript("v1", "share my screen", true))
+  videoTool.invoke("conversation", MossWireProtocol.Event.ToolCall("vid-on", "taku_agent", """{"action":"video","videoSource":"screen"}"""))
+  check(liveEvents.none { it is LiveAudioEvent.Tool && it.callId == "vid-on" }) { "model must not turn screen sharing on" }
+  videoTool.invoke("conversation", MossWireProtocol.Event.ToolCall("vid-off", "taku_agent", """{"action":"video","videoSource":"none"}"""))
+  check(liveEvents.any { it is LiveAudioEvent.Tool && it.callId == "vid-off" }) { "model may turn screen sharing off" }
+  videoTool.invoke("conversation", MossWireProtocol.Event.ToolCall("mute-call", "taku_agent", """{"action":"mute"}"""))
+  check(liveEvents.none { it is LiveAudioEvent.Tool && it.callId == "mute-call" }) { "mute tool must be rejected" }
+  println("PASS R10-M1 + Spec B 2.1/2.7: ToolDelivered survives in-call mute; model video tool is close-only; mute tool rejected")
   // Ending Live Talk: silent rides along only on stop, and a silent stop does not wait for the user's
   // speech to be reported over; a goodbye still does.
   liveEvents.clear()

@@ -53,6 +53,11 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
     LiveHistoryContext.recent(gateway.call("readSession", JSONObject().put("threadId", threadId).put("refresh", true)))
   }
 
+  /** Persists a connected Live Talk call record to the starting conversation (Spec B 2.8). */
+  suspend fun saveCall(record: JSONObject): JSONObject? = withContext(worker) {
+    runCatching { gateway.call("live/saveCall", record) }.getOrNull()
+  }
+
   suspend fun createThread(): String = withContext(worker) { HomeComposer.createThread(gateway) }
 
   suspend fun reconcileArchived(threadId: String, sessionId: String): LiveRequest? = withContext(worker) {

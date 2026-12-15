@@ -104,18 +104,18 @@ fun main() = runBlocking {
     } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
   }
 
-  // 3. An app-side reconnect opens with the earlier conversation and what was said in this Live Talk.
+  // 3. Engine close ends the call (`closed`, `call_interrupted`) and persists the call record; a new call reads session history.
   HistoryFixture().run {
     try {
       input("u1", "What time is dinner?")
       AudioClient.latest.listener.event(JSONObject().put("type", "event").put("data", JSONObject()
         .put("sessionId", "engine").put("kind", "Closed").put("reason", "ENGINE_UNAVAILABLE")).toString())
-      check(talk.snapshot!!.lifecycle == "disconnected") { "${talk.snapshot}" }
+      check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.endReason == "call_interrupted") { "${talk.snapshot}" }
+      check(delivery.savedCalls.size == 1 && delivery.savedCalls.single().getString("endReason") == "call_interrupted")
       talk.begin(thread); connect()
       val texts = (0 until open.getJSONArray("history").length()).map { open.getJSONArray("history").getJSONObject(it).getString("text") }
-      check(texts == listOf("Book dinner for two", "Booked Luigi's at 7pm", "What time is dinner?")) { "$texts" }
-      check(delivery.gatewayReads.count { it.first == "readSession" } == 1) { "the conversation is read once per Live Talk" }
-      println("PASS reconnect: the new open restores the chat's turns and this Live Talk's turns, in order")
+      check(texts == listOf("Book dinner for two", "Booked Luigi's at 7pm")) { "$texts" }
+      println("PASS engine close + new call: interrupted call saved once; fresh call reloads chat history")
     } finally { close() }
   }
 
@@ -250,7 +250,8 @@ fun main() = runBlocking {
         talk.refreshLock()
         check(contexts().single { it.startsWith("Earlier conversation") }.contains("User: Book dinner for two\nAssistant: Booked Luigi's at 7pm")) {
           "$provider: ${contexts()}" }
-        check(contexts().none { it.startsWith("Delegated Taku Agent tasks") }) { "$provider was told to use tools it does not have: ${contexts()}" }
+        // Spec B 2.7: all 3 providers share status/history tools, so delegated task context reaches them too.
+        check(contexts().any { it.startsWith("Delegated Taku Agent tasks") }) { "$provider missing delegated task context: ${contexts()}" }
         println("PASS CON509-M2 $provider: a late preload is withheld while locked and reaches the open connection after unlock")
       } finally { org.agentos.agent.home.ScreenState.isUsable = true; close() }
     }

@@ -130,18 +130,28 @@ test('inactive and loading empty chats do not adopt stale conversations', async 
   assert.deepEqual(env.selected, ['new']);
 });
 
-test('switching conversations keeps Live Talk running for its own thread', async t => {
+test('switching conversations shows floating card and keeps Live controls usable across threads', async t => {
   const env = environment(t, 'current');
   env.emit(snapshot('current')); await env.settle();
+  assert.equal(env.host.result.fullscreen, true);
+  assert.equal(env.host.result.floating, false);
+  env.host.result.minimize(); await env.settle();
+  assert.equal(env.host.result.fullscreen, false);
+  assert.equal(env.host.result.floating, true);
   await env.host.result.toggleMic();
   env.host.threadId = 'next'; env.host.render(); await env.settle();
   assert.equal(env.host.result.active, false);
-  // Another conversation cannot stop or mute a session it does not own.
-  env.host.result.stop(); await env.host.result.toggleMic(); await env.settle();
-  assert.deepEqual(env.actions, [['assistant/live-set-mic', {sessionId: 'live-1', muted: true}]]);
-  env.host.threadId = 'current'; env.host.render(); await env.settle();
-  assert.equal(env.host.result.active, true);
-  assert.equal(env.host.result.state.sessionId, 'live-1');
+  assert.equal(env.host.result.open, true);
+  assert.equal(env.host.result.floating, true);
+  // Floating card controls act on the open call even while viewing another thread.
+  env.host.result.expand(); await env.settle();
+  assert.deepEqual(env.selected, ['current']);
+  assert.equal(env.host.result.fullscreen, true);
+  env.host.result.stop(); await env.settle();
+  assert.deepEqual(env.actions, [
+    ['assistant/live-set-mic', {sessionId: 'live-1', muted: true}],
+    ['assistant/live-stop', {sessionId: 'live-1'}],
+  ]);
 });
 
 test('a late closed snapshot cannot overwrite a newer session', async t => {

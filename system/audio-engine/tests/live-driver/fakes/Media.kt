@@ -11,7 +11,8 @@ internal open class LiveOutputTurn(val id: String, val inputId: String?) {
   var pendingBytes = 0; var startFrame = -1L
 }
 internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, stopped: AtomicBoolean,
-  allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000) {
+  allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000,
+  playbackAllowed: () -> Boolean = allowed) {
   interface Listener {
     fun emit(event: LiveAudioEvent); fun level(level: Float, frames: Int); fun upload(bytes: ByteArray, count: Int): Boolean
     fun localSpeechStarted(); fun localSpeechMayEnd(): Boolean = true; fun speechChanged(active: Boolean) {}

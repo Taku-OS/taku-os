@@ -126,21 +126,18 @@ fun main() = runBlocking {
     resumed.delivery.onTask = { _, _, id ->
       if (nextRead) { nextRead = false; pending.await() } else resumed.states.getValue(id)
     }
-    val beforeGeneration = resumed.talk.snapshot!!.generation
     tool("old-status", "a", "status", "")
     check(statusReply("old-status") == null)
-    resumed.talk.setMuted(true)
-    event(JSONObject().put("kind", "Mic").put("muted", true))
-    resumed.talk.setMuted(false)
+    event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
     event(JSONObject().put("kind", "Mic").put("muted", false))
-    check(resumed.talk.snapshot!!.generation > beforeGeneration)
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
     resumed.states["t-1"] = terminalResult("Result that nobody heard")
     pending.complete(resumed.states.getValue("t-1"))
     check(statusReply("old-status") == null) { "a status reply was sent for a call the reconnect ended" }
     repeat(2) { resumed.talk.step("observe"); resumed.talk.step("observeBackground") }
     check(resumed.talk.snapshot!!.task!!.state == "completed")
     check(results().single().params.getString("text") == "Result that nobody heard") { "completion not announced: ${results().size}" }
-    println("PASS R9-M1: a status query across mute/resume sends nothing for the ended call; the completion is announced")
+    println("PASS R9-M1: a status query across engine reconnect sends nothing for the ended call; the completion is announced")
   } finally { resumed.close() }
 
   // A lock during a refresh must be rechecked before the result leaves Home.
@@ -201,9 +198,9 @@ fun main() = runBlocking {
     check(results().single().params.getString("text") == "Refused reply result") { "refused status swallowed the result" }
     println("PASS R9-M1: a refused status reply keeps its result unreported, and it is announced")
   } finally { refused.close() }
-  // R10-M1: engine IPC "ok" only means queued. A mute/resume before the provider confirms releases the
-  // held result, whether the ok came before the mute, after the resume, or the reply was refused.
-  for (timing in listOf("ok-before-mute", "ok-after-resume", "refused-after-resume")) {
+  // R10-M1: engine IPC "ok" only means queued. An engine reconnect before the provider confirms releases the
+  // held result, whether the ok came before the reconnect, after it, or the reply was refused.
+  for (timing in listOf("ok-before-reconnect", "ok-after-reconnect", "refused-after-reconnect")) {
     val f = StatusFixture()
     try {
       f.submit("a"); f.talk.step("observe")
@@ -213,16 +210,15 @@ fun main() = runBlocking {
       fun ipc(ok: Boolean) = AudioClient.latest.listener.event(JSONObject().put("type", "response")
         .put("id", reply.id).put("ok", ok).put("result", JSONObject())
         .put("error", JSONObject().put("code", "SESSION_CHANGED")).toString())
-      if (timing == "ok-before-mute") ipc(true)
-      f.talk.setMuted(true)
-      event(JSONObject().put("kind", "Mic").put("muted", true))
-      f.talk.setMuted(false)
+      if (timing == "ok-before-reconnect") ipc(true)
+      event(JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
       event(JSONObject().put("kind", "Mic").put("muted", false))
-      if (timing != "ok-before-mute") ipc(timing == "ok-after-resume")
+      event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+      if (timing != "ok-before-reconnect") ipc(timing == "ok-after-reconnect")
       repeat(2) { f.talk.step("observe"); f.talk.step("observeBackground") }
       check(results().size == 1 && results().single().params.getString("text") == "Completion before provider delivery") {
         "$timing: completion offers ${results().size}" }
-      println("PASS R10-M1: status reply with $timing, then mute/resume before provider confirmation: completion announced once")
+      println("PASS R10-M1: status reply with $timing, then engine reconnect before provider confirmation: completion announced once")
     } finally { f.close() }
   }
   // A task whose delivery receipt is still unknown when the next request moves it to the background

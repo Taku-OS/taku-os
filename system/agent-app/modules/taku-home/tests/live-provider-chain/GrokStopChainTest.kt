@@ -22,7 +22,7 @@ private class Chain(silent: Boolean) {
   lateinit var talk: LiveTalk
   val driver = GrokLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "fal-grok"))
   init {
-    talk = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {}, endRequested = { ends++; talk.close() })
+    talk = LiveTalk(Context(), scope, LiveTalkDelivery(), {}, {}, endRequested = { talk.close(); ends++ })
     talk.begin(null); talk.connect(talk.snapshot!!.sessionId)
     val client = AudioClient.latest
     client.listener.connected()

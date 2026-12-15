@@ -53,9 +53,20 @@ fun main() {
   LiveAudioIo.emitSpeech = true
 
   // Gemini (plan B): late context never goes out on the open connection. It is kept in the history the
-  // next normal connection opens with (goAway replacement, reconnect after a mute), once.
+  // next normal connection opens with (goAway replacement), once. Opening greeting fires once on first connect.
   fun GeminiLiveDriver.message(json: String) = invoke("handleMessage", JSONObject(json))
-  fun GeminiLiveDriver.historyFrames() = socket().messages.count { JSONObject(it).has("clientContent") }
+  fun GeminiLiveDriver.historyFrames() = socket().messages.count {
+    val o = JSONObject(it)
+    o.has("clientContent") && !o.getJSONObject("clientContent").optBoolean("turnComplete", false)
+  }
+  fun GeminiLiveDriver.greetingFrames() = socket().messages.count {
+    val o = JSONObject(it)
+    o.has("clientContent") && o.getJSONObject("clientContent").optBoolean("turnComplete", false)
+  }
+  fun GeminiLiveDriver.rotate() {
+    message("""{"goAway":{"timeLeft":"0s"}}""")
+    invoke("step")
+  }
   // The worker loop's idle work runs between items; any per-loop sender a driver has is run here too, so a
   // driver that sent history live would show it.
   fun GeminiLiveDriver.tick() { javaClass.declaredMethods.filter { it.name == "flushContext" }.forEach { it.isAccessible = true; it.invoke(this) } }
@@ -96,34 +107,60 @@ fun main() {
 
   EngineConfig.credential = "test-fixture"
   try {
-    for (order in listOf("before", "during")) gemini().let { (driver, _) ->
+    for (order in listOf("before", "during")) gemini().let { (driver, events) ->
+      check(driver.greetingFrames() == 1 && events.none { it is LiveAudioEvent.Input }) { "first connect must send 1 hidden greeting" }
       if (order == "before") { driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.live(LiveAudioCommand.Text("stale question")) }
-      driver.invoke("reconnect")
+      driver.rotate()
       if (order == "during") driver.live(LiveAudioCommand.ContextNote(NOTE))
       driver.drain()
       driver.message("""{"setupComplete":{}}""")
       val sent = driver.socket().messages.map(::JSONObject)
       val replay = sent.filter { it.has("clientContent") }
       check(replay.size == 1 && replay.single().toString().contains("book the 7pm table")) { "$order: $sent" }
+      check(driver.greetingFrames() == 0) { "$order: reconnect must not repeat opening greeting" }
       check(sent.none { it.optJSONObject("realtimeInput")?.optString("text") == "stale question" }) { "$order: a stale command crossed connections" }
       // The same note again on the new connection is not repeated, and still not sent live.
       driver.note()
       check(driver.kept() == 1 && driver.historyFrames() == 1)
       driver.close()
     }
-    gemini().let { (driver, _) ->
-      // A note accepted earlier rides the reconnect after a mute; one still queued when the mute lands is dropped.
-      driver.note()
-      driver.live(LiveAudioCommand.ContextNote(NOTE + " (queued)"))
+    gemini().let { (driver, events) ->
+      // Spec B 2.1: mute keeps Gemini connected and lets AI keep speaking; does not drop connection.
+      val ws = driver.socket()
       driver.live(LiveAudioCommand.Mute(true)); driver.drain()
+      check(driver.get("connected") == true && driver.socket() === ws) { "Gemini mute must keep connection alive" }
+      check(events.lastOrNull() == LiveAudioEvent.Mic(true))
+      driver.message("""{"serverContent":{"outputTranscription":{"text":"Still speaking while muted"}}}""")
+      check(events.any { it is LiveAudioEvent.Output && it.text == "Still speaking while muted" }) { "AI must keep speaking while Gemini is muted" }
       driver.live(LiveAudioCommand.Mute(false)); driver.drain()
-      driver.message("""{"setupComplete":{}}""")
-      val replay = driver.socket().messages.filter { JSONObject(it).has("clientContent") }
-      check(replay.size == 1 && replay.single().contains("book the 7pm table") && !replay.single().contains("(queued)")) { "$replay" }
+      check(driver.get("connected") == true && driver.socket() === ws) { "Gemini unmute must reuse connection" }
+      driver.close()
+    }
+    grok().let { (driver, events) ->
+      // Spec B 2.1: Grok greeting fires once on first connect (not in transcript), mute keeps connection & AI speaking.
+      val initialGreetings = driver.sent().count { it.optString("type") == "response.create" && it.optJSONObject("response")?.has("instructions") == true }
+      check(initialGreetings == 1 && events.none { it is LiveAudioEvent.Input }) { "Grok must send 1 hidden greeting on first connect" }
+      val ws = driver.socket()
+      driver.live(LiveAudioCommand.Mute(true)); driver.drain()
+      check(driver.get("connected") == true && driver.socket() === ws) { "Grok mute must keep connection alive" }
+      check(events.lastOrNull() == LiveAudioEvent.Mic(true))
+      driver.message("""{"type":"response.created","response":{"id":"r-muted"}}""")
+      driver.message("""{"type":"response.output_audio_transcript.delta","response_id":"r-muted","delta":"AI keeps talking"}""")
+      check(events.any { it is LiveAudioEvent.Output && it.text == "AI keeps talking" }) { "AI must keep speaking while Grok is muted" }
+      driver.live(LiveAudioCommand.Mute(false)); driver.drain()
+      check(driver.get("connected") == true && driver.socket() === ws) { "Grok unmute must reuse connection" }
+      // Transient loss triggers in-engine reconnect via LiveLink without dropping session, and does NOT re-greet.
+      driver.invoke("connectionLost", "NETWORK_FAILED")
+      check(driver.get("link") is LiveLink.State.Retrying) { "Grok must retry transient drop via LiveLink" }
+      android.os.SystemClock.now += 1_000
+      driver.invoke("step")
+      driver.invoke("ready")
+      val reconnectGreetings = driver.sent().count { it.optString("type") == "response.create" && it.optJSONObject("response")?.has("instructions") == true }
+      check(reconnectGreetings == 0) { "Grok reconnect must not repeat opening greeting" }
       driver.close()
     }
   } finally { EngineConfig.credential = null }
-  println("PASS Gemini plan B: a goAway replacement (note before or during) and the reconnect after a mute open with the late history once; a mute drops a still-queued note; Text does not cross")
+  println("PASS Gemini & Grok Spec B: hidden greeting once, mute keeps connection & playback, goAway/LiveLink reconnect")
 
   // R10-m3: when Gemini Live replaces its connection (goAway) or the provider cancels calls, Live Talk is
   // told which calls it was handed and has not answered ended (ToolCancelled), so it sends them nothing more.
@@ -137,7 +174,7 @@ fun main() {
       check(handed == setOf("open", "answered")) { "calls not handed to Live Talk: $events" }
       driver.live(LiveAudioCommand.ToolResult("answered", "{\"state\":\"accepted\"}")); driver.drain()
       events.clear()
-      driver.invoke("reconnect")
+      driver.rotate()
       check(events.filterIsInstance<LiveAudioEvent.ToolCancelled>() == listOf(LiveAudioEvent.ToolCancelled("open", "retired"))) { "retired: $events" }
       val late = runCatching { driver.live(LiveAudioCommand.ToolResult("open", "{\"state\":\"accepted\"}")) }.exceptionOrNull() as? AudioFailure
       check(late?.code == "SESSION_CHANGED" || late?.code == "LIVE_CONNECTING") { "late reply to a retired call: $late" }
@@ -156,6 +193,7 @@ fun main() {
 
   // Grok: a conversation item with no response.create, added only between turns.
   grok().let { (driver, events) ->
+    driver.socket().binary.clear() // ignore the first-connect opening greeting tested above
     driver.message("""{"type":"input_audio_buffer.speech_started","item_id":"u1"}""")
     driver.live(LiveAudioCommand.ContextNote(NOTE)); driver.drain()
     driver.invoke("flushContext")

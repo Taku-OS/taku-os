@@ -345,60 +345,60 @@ fun main() = runBlocking {
     println("PASS R9-m2: a confirm answered across an engine reconnect reaches the task; the retired call gets no reply")
   } finally { answer.close() }
 
-  // Video: the reply waits for the engine's Video event; a reconnect meanwhile ends the call.
+  // Spec B 2.7 Video: model `video` tool is close-only (`none`); opening screen via tool is refused,
+  // and closing waits for the engine's Video(none) event unless the engine reconnects first.
   val video = AsyncFixture()
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))
     input("v1", "Share my screen")
-    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "screen"))
+    tool("video-open", "v1", "video", "", JSONObject().put("videoSource", "screen"))
+    val openReply = JSONObject(replies("video-open").single().params.getString("result"))
+    check(openReply.getString("state") == "notSent") { "$openReply" }
+
+    // User enables screen share, then model closes it (`videoSource: "none"`).
     event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
-    delay(300)
-    check(replies("video-1").size == 1) { "control: the video call was not answered" }
-    // Sharing stopped by the user; the model then asks for the screen again and the engine reconnects
-    // before the new share is up.
+    input("v2", "Stop sharing")
+    tool("video-close-1", "v2", "video", "", JSONObject().put("videoSource", "none"))
     event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
-    input("v2", "Share it again")
-    tool("video-2", "v2", "video", "", JSONObject().put("videoSource", "screen"))
-    check(replies("video-2").isEmpty()) { "answered before the video settled" }
-    video.reconnect()
-    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
     delay(300)
-    check(replies("video-2").isEmpty()) { "the retired video call was answered" }
-    println("PASS R9-m2: a video call still settling when the engine reconnects is not answered on the new connection (control answered)")
+    check(replies("video-close-1").size == 1) { "control: the close-video call was not answered" }
+
+    // User enables screen share again; model asks to close it, and engine reconnects before it settles.
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    input("v3", "Stop sharing again")
+    tool("video-close-2", "v3", "video", "", JSONObject().put("videoSource", "none"))
+    check(replies("video-close-2").isEmpty()) { "answered before the video settled" }
+    video.reconnect()
+    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
+    delay(300)
+    check(replies("video-close-2").isEmpty()) { "the retired video call was answered" }
+    println("PASS Spec B 2.7 + R9-m2: video tool is close-only; settling close call is retired on engine reconnect")
   } finally { video.close() }
 
-  // R10-m1: a mute closes the provider connection and an unmute opens a new one; a full release and
-  // reconnect replaces it too. Calls of the old connection end with it, exactly as for an engine reconnect.
-  val pausedVideo = AsyncFixture()
+  // Spec B 2.1: call-style mute keeps the connection alive (does NOT retire pending video close call).
+  val mutedVideo = AsyncFixture()
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))
-    input("v1", "Share my screen")
-    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "screen"))
-    check(replies("video-1").isEmpty()) { "answered before the video settled" }
-    pausedVideo.pauseResume()
-    check(pausedVideo.talk.snapshot!!.lifecycle == "active" && !pausedVideo.talk.snapshot!!.muted) { "not resumed" }
     event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
-    delay(300)
-    check(replies("video-1").isEmpty()) { "a video call of the connection closed by the mute was answered on the new one" }
-    // Control: a video call made after the resume is answered on its own connection.
-    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
-    input("v2", "Share it again")
-    tool("video-2", "v2", "video", "", JSONObject().put("videoSource", "screen"))
-    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
-    delay(300)
-    check(replies("video-2").size == 1) { "control: a video call after the resume was not answered" }
-    println("PASS R10-m1: a video call still settling across a pause/resume is not answered on the new connection (control answered)")
-  } finally { pausedVideo.close() }
+    mutedVideo.talk.setMuted(true)
+    event(JSONObject().put("kind", "Mic").put("muted", true))
+    check(mutedVideo.talk.snapshot!!.lifecycle == "active" && mutedVideo.talk.snapshot!!.muted && mutedVideo.talk.snapshot!!.video.active)
+    mutedVideo.talk.setMuted(false)
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(mutedVideo.talk.snapshot!!.lifecycle == "active" && !mutedVideo.talk.snapshot!!.muted)
+    println("PASS Spec B 2.1: mute/unmute keeps the call connection and screen share alive")
+  } finally { mutedVideo.close() }
   val rebuilt = AsyncFixture()
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))
-    input("v1", "Share my screen")
-    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "screen"))
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    input("v1", "Stop sharing")
+    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "none"))
     val old = AudioClient.latest
     old.listener.event(JSONObject().put("type", "event").put("data", JSONObject()
       .put("sessionId", "engine").put("kind", "Closed").put("reason", "NETWORK_FAILED")).toString())
-    check(rebuilt.talk.snapshot!!.lifecycle == "disconnected") { "engine close: ${rebuilt.talk.snapshot!!.lifecycle}" }
-    // The user reconnects: a new engine session and provider connection.
+    check(rebuilt.talk.snapshot!!.lifecycle == "closed") { "engine close: ${rebuilt.talk.snapshot!!.lifecycle}" }
+    // Starting a new call creates a fresh engine session; late events do not answer old calls.
     rebuilt.talk.begin(null)
     rebuilt.talk.connect(rebuilt.talk.snapshot!!.sessionId)
     AudioClient.latest.listener.connected()
@@ -406,10 +406,10 @@ fun main() = runBlocking {
       .put("ok", true).put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
     event(JSONObject().put("kind", "Mic").put("muted", false))
     check(AudioClient.latest !== old && rebuilt.talk.snapshot!!.lifecycle == "active") { "not rebuilt: same=${AudioClient.latest === old} ${rebuilt.talk.snapshot}" }
-    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
     delay(300)
     check(replies("video-1").isEmpty() && old.calls.none { it.method == "audio.live.tool" }) { "a call of the released connection was answered" }
-    println("PASS R10-m1: after a full release and reconnect a call of the old connection gets no reply")
+    println("PASS R10-m1: after engine close and a new call, a call of the old connection gets no reply")
   } finally { rebuilt.close() }
 
   // R10-m2: the provider cancels an async call while the Agent gateway is still taking it. The task runs,

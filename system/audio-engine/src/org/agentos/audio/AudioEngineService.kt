@@ -23,10 +23,12 @@ class AudioEngineService : Service(), LiveVideoHost {
     private val runtime = AudioRuntime(clock={SystemClock.elapsedRealtime()}) { request ->
         when (request.purpose) {
             "LIVE_TALK" -> when (request.profileId) {
-                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
-                AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
+                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request, liveHttp, LiveConnectCue(this),
+                    allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
+                AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request, liveHttp, LiveConnectCue(this),
+                    allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
                 AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, liveHttp, LiveConnectCue(this),
-                    shareScreenByDefault = { LivePrivacy.allows(this, LivePrivacy.SHARE_SCREEN_BY_DEFAULT) },
+                    shareScreenByDefault = { false },
                     allowLockedRead = { LivePrivacy.allows(this, LivePrivacy.ALLOW_LOCKED_READ) })
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }

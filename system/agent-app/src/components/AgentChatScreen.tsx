@@ -6,16 +6,17 @@ import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
-import {VoiceEffect} from '../native/VoiceEffect';
-import {VoiceIcon} from '../chat/VoiceIcon';
 import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
-import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
-import {formatLiveTemplate, liveConnectionBanner, liveVideoLabel, liveVideoStatus, liveVideoSupported, nextVideoSource} from '../chat/liveVideo';
+import {liveToastForError, liveVideoErrorToast} from '../chat/liveVideo';
+import {LiveCallScreen} from '../chat/LiveCallScreen';
+import {LiveFloatingCard} from '../chat/LiveFloatingCard';
+import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
+import {LiveCallDetailSheet, LiveCallRecordRow} from '../chat/LiveCallRecord';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, projectWorkspaces, record, sentImageId, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {list, projectWorkspaces, record, sentImageId, string, type Json, type LiveCallRecord, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
@@ -245,7 +246,7 @@ function WorkStatus({text}: {text: string}) {
   </View>;
 }
 
-function Message({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+function Message({block, language, renderMarkdown, renderCard, demand, onLongPressReply, onOpenLiveCall}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; onOpenLiveCall?: (record: LiveCallRecord) => void}) {
   const mine = useRef<ViewHandle>(null);
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
@@ -267,6 +268,9 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
     const timer = setTimeout(() => setTimedOutBlock(id), FIRST_RESPONSE_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [block.id, untrackedPending]);
+  if (block.liveCall) {
+    return <LiveCallRecordRow record={block.liveCall} language={language} onPress={call => onOpenLiveCall?.(call)}/>;
+  }
   if (block.role === 'user') {
     // A turn the event bus started has no message from the user: the stream marks what woke TAKU.
     if (block.eventWake) return <EventWakeMarker frame={block.eventWake} language={language}/>;
@@ -617,7 +621,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Issue #32 C2: the greeting is the empty state of a new conversation, not a line above messages.
   const greeting = visibleBlocks.length === 0 && !!newConversation && !props.panelTarget;
   // The Task row and the Task cards belong to TAKU's own page only.
-  const onMainPage = isMainChat && !live.active;
+  const onMainPage = isMainChat && !live.fullscreen;
   const stripShown = onMainPage && pinned.length > 0;
   // A pinned Task opened in place (1-1 / 1-2): gone with the row, under the sidebar, or once it stops working.
   // It belongs to the run it was opened on: once that run ends, the same Task working again later
@@ -723,7 +727,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     scroll.current?.scrollToOffset({offset: y, animated: false});
   }, [stripShown, viewKey]);
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
-  const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
+  const pageTitle = isMainChat ? chatTitle
     : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -840,26 +844,77 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       ToastAndroid.show(chatText(language)('replySpeechUnavailable'), ToastAndroid.SHORT);
   }, [speech, props.draftSessionId, language]);
   const stopReading = () => { if (speaking) void stopReplySpeech(speaking.threadId, speaking.replyId).catch(() => {}); };
-  const voice = live.active ? live.state : null;
-  const liveLevel = voice?.capturing ? voice.levels.at(-1) ?? 0 : 0;
-  const liveFalKeyMissing = voice?.setup === 'fal';
-  const liveStatus = liveFalKeyMissing ? 'liveFalKeyMissing'
-    : voice?.lifecycle === 'connecting' ? 'liveConnecting'
-    : voice?.lifecycle === 'disconnected' ? 'liveDisconnected'
-    : voice?.lifecycle === 'failed' ? 'liveFailed'
-    : voice?.muted ? 'liveMicPaused' : voice?.playback.state === 'speaking' ? 'liveSpeaking'
-    : voice?.capturing ? 'listening' : 'liveReady';
-  const liveDisconnected = voice?.lifecycle === 'disconnected' || voice?.lifecycle === 'failed';
-  const liveBanner = liveConnectionBanner(voice);
-  const liveVideoInfo = liveVideoStatus(voice?.video);
-  const videoSupported = liveVideoSupported(voice?.provider, voice?.lifecycle, voice?.muted, voice?.video?.source);
-  const selectVideoSource = (target: 'none' | 'screen') => {
-    void live.setVideo(target).catch(error => onVoiceFailure(failureOf(error?.code)));
+  const voice = live.open ? live.state : null;
+  const [manualToast, setManualToast] = useState<LiveToastPayload | null>(null);
+  const [dismissedToastId, setDismissedToastId] = useState<string | null>(null);
+  const [selectedCall, setSelectedCall] = useState<LiveCallRecord | null>(null);
+  const toastSeq = useRef(0);
+  const showLiveToast = (message: string, actionLabel?: string, onAction?: () => void) => {
+    setManualToast({id: ++toastSeq.current, message, actionLabel, onAction});
   };
-  const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
+  const surfaceLiveError = (code: string | null | undefined, setup?: 'fal' | null) => {
+    const info = liveToastForError(code, setup);
+    if (!info) return;
+    const tChat = chatText(language);
+    if (info.action === 'fal') {
+      showLiveToast(tChat(info.key), tChat('addFalKey'), () => { openAiSetup('fal'); });
+    } else if (info.action === 'audioSettings') {
+      showLiveToast(tChat(info.key), tChat('liveOpenAudioSettings'), () => {
+        void openAudioSettings().catch(() => onVoiceFailure('unavailable'));
+      });
+    } else {
+      showLiveToast(tChat(info.key));
+    }
+  };
+  const derivedToast: {key: string; payload: LiveToastPayload} | null = (() => {
+    const s = live.state;
+    if (!s) return null;
+    if (s.lifecycle === 'closed' && (s.error || s.setup === 'fal')) {
+      const info = liveToastForError(s.error, s.setup);
+      if (!info) return null;
+      const key = `close:${s.sessionId}:${s.sequence}`;
+      if (dismissedToastId === key) return null;
+      const tChat = chatText(language);
+      return {
+        key,
+        payload: {
+          id: s.sequence,
+          message: tChat(info.key),
+          actionLabel: info.action === 'fal' ? tChat('addFalKey') : info.action === 'audioSettings' ? tChat('liveOpenAudioSettings') : undefined,
+          onAction: info.action === 'fal' ? () => { openAiSetup('fal'); }
+            : info.action === 'audioSettings' ? () => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }
+            : undefined,
+        },
+      };
+    }
+    const videoInfo = liveVideoErrorToast(s);
+    if (videoInfo) {
+      const key = `video:${s.sessionId}:${s.video?.reason ?? ''}:${s.sequence}`;
+      if (dismissedToastId === key) return null;
+      return {
+        key,
+        payload: {id: s.sequence + 100_000, message: chatText(language)(videoInfo.key)},
+      };
+    }
+    return null;
+  })();
+  const liveToast = manualToast ?? derivedToast?.payload ?? null;
+  const dismissLiveToast = (id: number) => {
+    if (manualToast?.id === id) setManualToast(null);
+    else if (derivedToast?.payload.id === id) setDismissedToastId(derivedToast.key);
+  };
+  const selectVideoSource = (target: 'none' | 'screen') => {
+    void live.setVideo(target).catch(err => surfaceLiveError(err?.code ?? 'VIDEO_FAILED'));
+  };
+  const beginLiveTalk = () => {
+    void live.start().catch(err => {
+      if (err?.code) surfaceLiveError(err.code);
+      else onVoiceFailure(failureOf(err?.code));
+    });
+  };
   // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
   const falPrompted = useRef<string | null>(null);
-  const falAttempt = liveFalKeyMissing && voice ? `${voice.sessionId}:${voice.generation}` : null;
+  const falAttempt = live.state?.setup === 'fal' ? `${live.state.sessionId}:${live.state.generation}` : null;
   useEffect(() => {
     if (!falAttempt || falPrompted.current === falAttempt) return;
     falPrompted.current = falAttempt;
@@ -868,7 +923,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const caret = insertedCaret?.threadId === props.draftSessionId && insertedCaret.text === props.draft ? insertedCaret.caret : null;
   // Figma 1-2: an `@` at a word start in the focused composer opens the plugin suggestions.
   const caretNow = caretAt?.threadId === props.draftSessionId ? Math.min(caretAt.caret, props.draft.length) : props.draft.length;
-  const typedMention = inputFocused && !dictating && !voice && !props.loading && !props.busy ? mentionAt(props.draft, caretNow) : null;
+  const typedMention = inputFocused && !dictating && !live.fullscreen && !props.loading && !props.busy ? mentionAt(props.draft, caretNow) : null;
   const mentionKey = typedMention ? `${props.draftSessionId}/${typedMention.start}` : null;
   const mention = typedMention && mentionKey !== dismissedMention ? typedMention : null;
   const placeCaret = (text: string, at: number) => {
@@ -902,8 +957,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     return () => back.remove();
   }, [dictating, cancelDictation]);
   useEffect(() => {
-    if (!live.active) return;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { live.stop(); return true; });
+    if (!live.fullscreen) return;
+    // Spec B 2.2: hardware Back minimizes fullscreen Live into the floating card instead of hanging up.
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { live.minimize(); return true; });
     return () => back.remove();
   }, [live]);
   // Back: the drawer closes itself first (TaskDrawer), then Taku Home returns to the conversation.
@@ -1025,13 +1081,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   </>;
   return <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
-    <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
+    <StatusBar style={live.fullscreen || getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
     <View style={[styles.host, nativeIme && {paddingBottom: space.bottom}]}
       onLayout={event => {if (!nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <View style={StyleSheet.absoluteFill} pointerEvents={layer ? 'none' : 'box-none'} importantForAccessibility={layer ? 'no-hide-descendants' : 'auto'}>
     <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [0, dimensions.width]})}]}]} pointerEvents="box-none">
-    {shouldShowLiveLight(live.active) && <VoiceEffect kind="light" target="live" level={liveLevel}
-      style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
         the Task row it is gone by the capsules' lower edge, so a message never shows through them.
         Both backgrounds use the same bands: the light one's (full only at the screen's very top,
@@ -1039,7 +1093,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
-      glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
+      glass={live.fullscreen ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
       contentContainerStyle={[styles.messages,
@@ -1087,7 +1141,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderItem={({item: block, index}) => {
         // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
         const messageNode = <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
-        demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
+        demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu} onOpenLiveCall={setSelectedCall}/>;
         if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
           const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
           return <View onLayout={event => {
@@ -1155,7 +1209,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
           a status disc; its eyes look down at the work while TAKU runs. A Task and Live Talk keep their words. */}
-      {isMainChat && !live.active
+      {isMainChat
         ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
           <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
         </View>
@@ -1195,50 +1249,31 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         <Label selectable role="caption" style={styles.errorText}>{banner.detail}</Label>
       </ScrollView>}
     </View>}
-    {voice ? <View style={[styles.livePanel, {bottom: composerBottom}]} onLayout={event => setComposerBox(event.nativeEvent.layout.height)}>
-      <View style={styles.liveTranscript}>
-        {/* Waveform plus visible connection, signal, video and actionable error status. */}
-        <View accessible accessibilityLabel={ct(liveStatus)} accessibilityLiveRegion="polite">
-          <VoiceEffect kind="wave" target="live" level={liveLevel} flat={!voice.capturing} style={{width: 66, height: 28, opacity: voice.capturing ? 1 : 0.45}}/>
-        </View>
-        {liveBanner && <Label testID="live-talk-status" role="meta" style={[styles.center,
-          liveBanner.tone === 'error' ? {color: colors.error} : styles.secondary]}>
-          {formatLiveTemplate(ct(liveBanner.key), liveBanner.params)}
-        </Label>}
-        {!!voice.input?.text && <Text numberOfLines={2} style={[chatType.bodyMd(language === 'zh'), styles.center]}>{voice.input.text}</Text>}
-        {!!voice.output?.text && <Text numberOfLines={3} style={[chatType.bodyMd(language === 'zh'), styles.center, styles.secondary]}>{voice.output.text}</Text>}
-        {voice.duplex === 'turn-taking' &&
-          <Label testID="live-talk-turn-taking" role="meta" style={[styles.center, styles.secondary]}>{ct('liveTurnTaking')}</Label>}
-        {liveFalKeyMissing &&
-          <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }}><Label role="label">{ct('addFalKey')}</Label></Pressable>}
-        {liveBanner?.action === 'audioSettings' &&
-          <Pressable testID="live-talk-open-audio-settings" accessibilityRole="button" onPress={() => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }} style={styles.liveActionPill}>
-            <Label role="label">{ct('liveOpenAudioSettings')}</Label>
-          </Pressable>}
-        {liveVideoInfo &&
-          <Label testID="live-talk-video-status" role="meta" style={[styles.center,
-            liveVideoInfo.tone === 'error' ? {color: colors.error} : styles.secondary]}>
-            {ct(liveVideoInfo.key)}
-          </Label>}
-        {liveDisconnected &&
-          <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk} style={styles.liveActionPill}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
-      </View>
-      <View style={styles.liveControls}>
-        <View style={styles.liveControlGroup}>
-          <Pressable accessibilityRole="button" accessibilityLabel="More tools" onPress={openSidebar} style={styles.liveControl}><VoiceIcon name="plusLive"/></Pressable>
-          <Pressable testID="live-talk-video" accessibilityRole="button" accessibilityLabel={ct(liveVideoLabel(voice.video?.source ?? 'none', videoSupported))}
-            accessibilityState={{disabled: !videoSupported, selected: !!voice.video?.active}} disabled={!videoSupported}
-            onPress={() => selectVideoSource(nextVideoSource(voice.video?.source ?? 'none'))}
-            style={[styles.liveControl, (!videoSupported) && {opacity: 0.45}, !!voice.video?.active && {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="video"/></Pressable>
-        </View>
-        <View style={styles.liveControlGroup}>
-          <Pressable testID="live-talk-mic" accessibilityRole="button" accessibilityLabel={ct(voice.muted ? 'liveMicResume' : 'liveMicPause')}
-            accessibilityState={{disabled: liveDisconnected, selected: !voice.muted && !liveDisconnected}} disabled={liveDisconnected}
-            onPress={() => { void live.toggleMic().catch(error => onVoiceFailure(failureOf(error?.code))); }} style={[styles.liveControl, (voice.muted || liveDisconnected) && {opacity: 0.5}]}><VoiceIcon name="micLive"/></Pressable>
-          <Pressable testID="live-talk-close" accessibilityRole="button" accessibilityLabel={ct('liveStop')} onPress={live.stop} style={[styles.liveControl, {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="close"/></Pressable>
-        </View>
-      </View>
-    </View> : <>
+    {live.floating && voice && (
+      <LiveFloatingCard
+        voice={voice}
+        language={language}
+        top={headerBottom + 6}
+        onExpand={live.expand}
+        onToggleVideo={selectVideoSource}
+        onToggleMic={() => { void live.toggleMic().catch(err => surfaceLiveError(err?.code)); }}
+        onHangup={live.stop}
+      />
+    )}
+    {live.fullscreen && voice ? (
+      <LiveCallScreen
+        voice={voice}
+        language={language}
+        insetTop={insets.top}
+        insetBottom={insets.bottom}
+        screenWidth={dimensions.width}
+        onOpenSidebar={openSidebar}
+        onMinimize={live.minimize}
+        onToggleVideo={selectVideoSource}
+        onToggleMic={() => { void live.toggleMic().catch(err => surfaceLiveError(err?.code)); }}
+        onHangup={live.stop}
+      />
+    ) : <>
     {scrollState.showToBottom && visibleBlocks.length > 0 && (
       <Pressable testID="scroll-to-bottom" accessibilityRole="button"
         accessibilityLabel={language === 'zh' ? '回到底部' : 'Scroll to bottom'}
@@ -1286,8 +1321,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </>}
     {replyMenu?.threadId === props.draftSessionId && <ReplyMenu target={replyMenu} language={language} top={contentTop} bottom={composerTop} screenWidth={dimensions.width}
       renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
+    <LiveToast toast={liveToast} top={insets.top + 60} onDismiss={dismissLiveToast}/>
     </Animated.View>
     </View>
+    <LiveCallDetailSheet record={selectedCall} language={language} insetBottom={insets.bottom} onClose={() => setSelectedCall(null)}/>
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
         mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
@@ -1317,12 +1354,6 @@ function slideSidebarOut(drawer: Animated.Value, done: () => void) {
 
 const styles = themedStyles(() => StyleSheet.create({
   host: {flex: 1},
-  livePanel: {position: 'absolute', left: 16, right: 16},
-  liveTranscript: {alignItems: 'center', gap: 14, marginBottom: 20},
-  liveActionPill: {paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.12)'},
-  liveControls: {flexDirection: 'row', justifyContent: 'space-between'},
-  liveControlGroup: {flexDirection: 'row', gap: 16},
-  liveControl: {width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)'},
   root: {flex: 1, backgroundColor: colors.page}, flex: {flex: 1}, center: {textAlign: 'center'}, secondary: {color: colors.secondary},
   // Figma 2-1: 64 dp title row (16 dp padding around 32 dp buttons), title centred.
   header: {position: 'absolute', left: 0, right: 0, height: chatMetrics.header, paddingHorizontal: chatMetrics.side, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
