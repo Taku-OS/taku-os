@@ -30,7 +30,7 @@ class AudioStringsTest(unittest.TestCase):
 
     def test_home_labels_come_from_resources(self):
         home = (ROOT / 'system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt').read_text(encoding='utf-8')
-        # An English phrase such as "Standby timing" passed straight to a row.
+        # An English phrase such as "Reading speed" passed straight to a row.
         self.assertNotRegex(home, r'ui\.(section|action|navigation)\([^,]+,\s*"[A-Za-z][a-z]+(?: [a-z]+)+')
 
 
