@@ -5,10 +5,15 @@ source ../../scripts/android-env.sh
 MARKDOWN_CP=$(python3 ../../scripts/prepare-markdown.py)
 IFS=: read -r -a MARKDOWN_JARS <<< "$MARKDOWN_CP"
 OUTPUT=out/tests
-rm -rf "$OUTPUT/classes" "$OUTPUT/dex"
+rm -rf "$OUTPUT/classes" "$OUTPUT/dex" "$OUTPUT/lib"
 mkdir -p "$OUTPUT/classes" "$OUTPUT/dex" "$OUTPUT/generated" "$OUTPUT/ort"
 "$TOOLS/aapt2" compile --dir res -o "$OUTPUT/resources.zip"
-"$TOOLS/aapt2" link -o "$OUTPUT/resources.apk" -I "$ANDROID_JAR" --manifest tests/AndroidManifest.xml --custom-package org.agentos.memory --java "$OUTPUT/generated" "$OUTPUT/resources.zip"
+# The optional hybrid suite uses the same model and runtime as the app.
+ASSETS=()
+if [ "${TAKU_TEST_VECTORS:-0}" = 1 ]; then
+  ASSETS=(-A downloads/assets -0 bin -0 onnx)
+fi
+"$TOOLS/aapt2" link "${ASSETS[@]}" -o "$OUTPUT/resources.apk" -I "$ANDROID_JAR" --manifest tests/AndroidManifest.xml --custom-package org.agentos.memory --java "$OUTPUT/generated" "$OUTPUT/resources.zip"
 # Storage tests compile real store, delta, retrieval, organization, privacy, and presentation code; observation/analysis jobs use fixture stand-ins.
 ORT_AAR=${TAKU_ORT_AAR:-downloads/onnxruntime-android-1.29.0.aar}
 unzip -q -o -j "$ORT_AAR" classes.jar -d "$OUTPUT/ort"
@@ -19,6 +24,11 @@ printf 'package org.agentos.memory;\nfinal class BuildFlags{static final boolean
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$OUTPUT/dex" "$OUTPUT/classes.jar" "${MARKDOWN_JARS[@]}" "$OUTPUT/ort/classes.jar"
 cp "$OUTPUT/resources.apk" "$OUTPUT/unsigned.apk"
 (cd "$OUTPUT/dex" && zip -q ../unsigned.apk classes.dex)
+if [ "${TAKU_TEST_VECTORS:-0}" = 1 ]; then
+  mkdir -p "$OUTPUT/lib/arm64-v8a"
+  unzip -q -o -j "$ORT_AAR" 'jni/arm64-v8a/*' -d "$OUTPUT/lib/arm64-v8a"
+  (cd "$OUTPUT" && zip -q -r unsigned.apk lib)
+fi
 python3 ../../scripts/package-markdown-resources.py "$OUTPUT/unsigned.apk"
 "$TOOLS/zipalign" -f 4 "$OUTPUT/unsigned.apk" "$OUTPUT/aligned.apk"
 if [ ! -f "$OUTPUT/untrusted.jks" ]; then "$JDK/bin/keytool" -genkeypair -keystore "$OUTPUT/untrusted.jks" -storepass development-only -keypass development-only -alias test -dname CN=TakuSyntheticUntrusted -keyalg RSA -validity 3650 -noprompt >/dev/null 2>&1; fi

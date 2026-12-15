@@ -85,12 +85,13 @@ final class Proactive {
  static final Pattern ALNUM=Pattern.compile("[A-Za-z]{1,3}\\d{2,}|\\d+-\\d+-\\d+|\\d{4,}");
  static final Set<String> STOP2=Set.of("明天","今天","后天","晚上","上午","下午","中午","早上","需要","一下","已经","可以","时候","这个","那个","我们","你们","他们","没有","还是","就是","一起","记得","知道","现在","一个","东西","时间","问题","谢谢","哈哈","好的","收到","周末","这周","下周");
  /** NotificationTap prefixes the sender. Only classify the actual message. */
- static boolean request(MemoryStore store, String title, String text) throws Exception {
+ static boolean request(MemoryIntents intents, String title, String text) {
     if (title != null && !title.isEmpty() && text.startsWith(title + "\n")) {
         text = text.substring(title.length() + 1);
     }
-    String body = MemoryStore.bounded(text.trim(), 400);
-    return !body.isEmpty() && store.intents.classify(MemoryIntents.Task.REQUEST, body, Recall.embedder(store.context));
+    String body = text.trim();
+    return !body.isEmpty() && intents.classify(MemoryIntents.Task.REQUEST,
+            body.substring(0, Math.min(400, body.length())));
  }
  /**
   * Local association between a new message and memory. wake=true when something remembered is touched; input is what the
@@ -118,7 +119,7 @@ final class Proactive {
   for(String l:sec.getOrDefault("Potentially relevant to this matter",List.of()))if(!l.startsWith("["))names.add(l.split("（",2)[0].trim());
   int mentioned=0;for(String n:names)if(n.length()>=2&&msg.contains(n))mentioned++;
   boolean list=mentioned>=3;                       // Several people on one screen indicates a chat list/group overview; do not trigger by person.
-  boolean ask = request(s, title, text);
+  boolean ask = request(s.intents, title, text);
   r.put("request", ask);
   for(String l:sec.getOrDefault("Potentially relevant to this matter",List.of())){
    boolean habit=l.startsWith("[Your habits]");String name=habit?"":l.split("（",2)[0].trim();

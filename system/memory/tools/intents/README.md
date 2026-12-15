@@ -10,6 +10,8 @@
 
 在模型运行前，ChatTurn 检查采集开关、敏感信息和记忆回传内容。入库前再次确认对话开关。原始文本不会发送给额外服务。短句分类与通知分类各自可能多做一次本地编码，不缓存被过滤的短消息。系统原有的模型分析、整理、主动提醒仍按各自设置执行。
 
+单条输入编码抛出异常时，该次分类用同一组权重的词法特征计算。每个分类器只记录一次异常类型，不记录消息内容或异常正文。下一条仍会尝试向量编码。主机测试向两条短消息和两条通知注入连续故障，检查正反例和后续调用。
+
 ## 本次实验
 
 旧版取自主线 `8407ca4`。对同一句输入运行旧版 Recall.asksTaku、Proactive.asks 或原有长度门槛。cases.tsv 和 holdout.tsv 的列依次为任务、期望标签、旧版实际输出、文本，1 表示正类。两组均为人工编写的中英文合成数据。测试只比较单项意图，不能推算真实使用时的准确率、最终回答或通知打扰率。
@@ -46,11 +48,32 @@ bash build.sh
 bash build-tests.sh
 ```
 
-以下命令仅在已选定的隔离 Android 16 模拟器执行。专项测试会清理测试包自己的合成数据。默认 StoreTests 仍保留对完整助手网关的依赖。
+## Android 回归
+
+以下命令在 `system/memory` 下执行，目标为隔离的 Android 16 ARM64 模拟器。测试会重置测试包的合成数据。默认套件需要已安装配套的 Assistant 和 Memory，以验证不同签名的应用不能访问两个受保护的 Provider。先在仓库根目录构建 Assistant（`bash system/assistant/build-audio-client.sh` 和 `bash system/assistant/build.sh`）。
 
 ```bash
+adb install -r ../assistant/out/AgentOSAssistant.apk
+TAKU_DEBUG_HOOKS=1 bash build.sh
+adb install -r out/TakuMemory.apk
+TAKU_DEBUG_HOOKS=1 bash build-tests.sh
 adb install -r out/tests/TakuMemoryTests.apk
+adb shell am instrument -w org.agentos.memorytests/org.agentos.memory.StoreTests
 adb shell am instrument -w -e suite intents org.agentos.memorytests/org.agentos.memory.StoreTests
+TAKU_DEBUG_HOOKS=1 TAKU_TEST_VECTORS=1 bash build-tests.sh
+adb install -r out/tests/TakuMemoryTests.apk
+adb shell am instrument -w -e suite hybrid org.agentos.memorytests/org.agentos.memory.StoreTests
 ```
 
-本次主机对照使用与 APK 相同的 Java 分类、分词和编码代码及桌面 ONNX Runtime。模拟器专项通过 321 个断言，测试包走纯关键词路径。另外安装开发签名、关闭调试入口的独立 APK，直接用 Memory Provider 确认真正的端侧编码、短句入库、敏感内容排除、追问和显式开关。未运行完整助手联调、真机功耗或长期问答评测。
+默认套件通过 494 项断言，纯词法意图专项通过 321 项。混合专项通过 13 项，使用随应用分发的 Bekko 和 ONNX Runtime。用当前权重只算词法时，“换明早”和 “Invite Mark to the meeting please” 均判为负类。混合专项先确认这两个对照结果，再验证前者入库、后者触发请求并生成起草回复按钮。这两个样例来自已有留出集，用于检查执行路径，不计作新增准确率样本。
+
+在同一模拟器上，向编译出的 `task-broker.jar` 中的 `TakuChatMemory.taskTurn` 和 `event` 传入合成轮次。实际 `MemoryBridge` 调用已安装的 Memory Provider，保存“换明早”、助手回复和“已付款”，过滤“好的”。未运行完整聊天界面。
+
+用相同的合成联系人和通知正文，在调试版 Memory 上调用 `proactive`（`deliver=true`、`card=true`、`run=false`）检查本地触发。关闭远程生成时该接口不会生成提醒文案，另用 `feedPreview` 和 `deliverNudge` 提供合成文案，再从测试包 `TakuHomeFeedStub.apk` 的 `feed/get` 读回发布的卡片。
+
+| 通知正文 | request | wake | 预览和发布后的 go 按钮 |
+|---|---|---|---|
+| Invite Mark to the meeting please | true | true | Draft a reply |
+| The package was delivered | false | false | Ask Taku |
+
+第二条通知不会自行唤起提醒，按钮通过独立的调试投递验证。测试未覆盖系统事件服务、完整首页界面、远程生成、真机功耗或长期问答。

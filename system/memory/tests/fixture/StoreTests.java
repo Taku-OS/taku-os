@@ -9,14 +9,15 @@ import java.util.*;
 public final class StoreTests extends Instrumentation {
  int checks;
  boolean matches(MemoryStore store, MemoryIntents.Task intent, String text) throws Exception {
-  return store.intents.classify(intent, text, Recall.embedder(store.context));
+  return store.intents.classify(intent, text);
  }
  void check(boolean b,String name){checks++;if(!b)throw new AssertionError(name);}
  interface Failure{void run()throws Exception;}
  void fails(Failure f,String name)throws Exception{boolean failed=false;try{f.run();}catch(Exception expected){failed=true;}check(failed,name);}
- private boolean intentsOnly;
+ private boolean intentsOnly, hybridOnly;
  @Override public void onCreate(Bundle b){
   super.onCreate(b);
+  hybridOnly = b != null && "hybrid".equals(b.getString("suite"));
   intentsOnly = b != null && "intents".equals(b.getString("suite"));
   start();
  }
@@ -178,6 +179,37 @@ public final class StoreTests extends Instrumentation {
   check(!String.join("\n",Recall.changes(s,now-5400000L,now,5)).contains("读书会"),"a weekly meeting rolling on after it took place is not reported as a reschedule");
   check(Proactive.eveningInput(s,now).contains("Things that changed today"),"the bedtime brief sees what changed");
  }
+ /** The two positive examples require semantic features with the committed weights. */
+ void hybrid(MemoryStore s) throws Exception {
+  check(Recall.embedder(s.context) != null, "hybrid suite requires TAKU_TEST_VECTORS=1");
+  String change = "换明早", request = "Invite Mark to the meeting please";
+  check(!s.intents.matches(MemoryIntents.Task.SHORT, change, null), "short control without vectors");
+  check(!s.intents.matches(MemoryIntents.Task.REQUEST, request, null), "request control without vectors");
+  s.configure(new JSONObject().put("takuChats", true));
+  JSONObject turn = new JSONObject().put("thread", "hybrid").put("turn", "move")
+          .put("speaker", "user").put("text", change);
+  check(s.chat(turn).getBoolean("stored"), "semantic short message stored");
+  check(!s.chat(turn.put("turn", "ack").put("text", "好的")).getBoolean("stored"), "acknowledgement excluded");
+
+  long now = s.now();
+  JSONObject contact = new JSONObject().put("name", "Sheila").put("relation", "colleague")
+          .put("closeness", "常联系").put("notes", new JSONArray().put("Organizes the weekly design meeting"));
+  s.saveProfile(now - 1, new JSONObject().put("people", new JSONArray().put(contact)).put("me", new JSONArray()));
+  for (String body : List.of(request, "The package was delivered")) {
+   boolean expected = body.equals(request);
+   String text = "Sheila\n" + body;
+   JSONObject trigger = Proactive.message(s, "Sheila", text, now, false);
+   check(trigger.getBoolean("request") == expected, "request flag: " + trigger);
+   check(trigger.getBoolean("wake") == expected, "only the request wakes on the contact alone");
+   FeedCards.MessageKind kind = FeedCards.MessageKind.of(trigger.optBoolean("conflict"), trigger.getBoolean("request"));
+   JSONObject card = FeedCards.message(s.context, "memory.nudge.preview", "Sheila", text,
+           "Team meeting", kind, "", now);
+   String label = card.getJSONObject("actions").getJSONObject("go").getString("label");
+   check(label.equals(s.context.getString(expected ? R.string.feed_reply : R.string.feed_ask)),
+           "primary notification action: " + label);
+  }
+ }
+
  /** Speaking up: the local check wakes the model only when a new message touches something remembered. */
  void proactive(MemoryStore s)throws Exception{
   long now=System.currentTimeMillis();
@@ -234,9 +266,9 @@ public final class StoreTests extends Instrumentation {
   check(Proactive.slot("dinner at 7:30pm")[0]==19*60+30-90&&Proactive.slot("call at 7am")[0]==7*60-90&&Proactive.slot("lunch at noon")[0]==12*60-90&&Proactive.slot("drinks at 7 tonight")[0]==19*60-90&&Proactive.slot("table for 4 at 8:15")[0]==8*60+15-90,"English times are read from a message");
   check(Proactive.slot("dinner tomorrow?")[0]==17*60+30&&Proactive.slot("lunch?")[0]==11*60+30&&Proactive.slot("room for 3 people")==null&&Proactive.slot("下午3点开会")[0]==15*60-90,"English time words give a slot; Chinese is read as before");
   check(matches(s, MemoryIntents.Task.REQUEST, "Are you free tomorrow")&&matches(s, MemoryIntents.Task.REQUEST, "let's grab lunch")&&matches(s, MemoryIntents.Task.REQUEST, "明晚一起去看电影吗")&&!matches(s, MemoryIntents.Task.REQUEST, "The package was delivered"),"requests are recognised in both languages");
-  check(!Proactive.request(s, "Are you free tomorrow", "Are you free tomorrow\nThe package was delivered"),
+  check(!Proactive.request(s.intents, "Are you free tomorrow", "Are you free tomorrow\nThe package was delivered"),
         "sender label is not part of request inference");
-  check(Proactive.request(s, "Sheila", "Sheila\nAre you free tomorrow"), "requests in prefixed bodies survive");
+  check(Proactive.request(s.intents, "Sheila", "Sheila\nAre you free tomorrow"), "requests in prefixed bodies survive");
   Set<String> g=Proactive.grams("Can you review my PR for the payment retry fix","Alex");
   check(g.contains("review")&&g.contains("payment")&&g.contains("retry")&&!g.contains("can")&&!g.contains("you")&&Proactive.overlap(g,"Review the Payment Retry PR by Thursday")==3,"English words count toward topic overlap, case-insensitively");
   check(Recall.dayOffsets("Ana's birthday is Dec 5",d).contains(17L)&&Recall.dayOffsets("5 December dentist",d).contains(17L)&&Recall.soon("Report due Nov 20",d,3),"English dates in card notes are understood");
@@ -467,6 +499,12 @@ public final class StoreTests extends Instrumentation {
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
+  if (hybridOnly) {
+   hybrid(s);
+   out.putString("result", new JSONObject().put("suite","hybrid").put("passed",true).put("checks",checks).toString());
+   finish(-1,out);
+   return;
+  }
   if (intentsOnly) {
    // Stock Android emulator. The default integration suite still requires both signed providers.
    agenda(s, source);
@@ -520,22 +558,24 @@ public final class StoreTests extends Instrumentation {
   s.configure(new JSONObject().put("retentionDays",1));s.prune();check(s.search("",10).length()==0,"expired evidence removed under a user-chosen limit");s.configure(new JSONObject().put("retentionDays",0));
   String other="org.agentos.memorytests.other";
   current=s.configure(new JSONObject().put("analysisEnabled",true).put("sources",new JSONArray().put(source).put(other))).getLong("generation");
-  for(int i=0;i<25;i++){JSONObject item=s.ingest(i%2==0?source:other,"library","Library "+i,"Synthetic library item "+i+" with literal 100%_value",current);s.analyzed(item.getString("id"),1,current,"real-catalog-model",i%2==0?"工作":"生活",.5,"none",0,"");}
+  for(int i=0;i<51;i++){JSONObject item=s.ingest(i%2==0?source:other,"library","Library "+i,"Synthetic library item "+i+" with literal 100%_value",current);s.analyzed(item.getString("id"),1,current,"real-catalog-model",i%2==0?"工作":"生活",.5,"none",0,"");}
   s.getWritableDatabase().execSQL("UPDATE memories SET last_seen=?",new Object[]{System.currentTimeMillis()});
-  JSONObject page=s.browse("Synthetic","","",20,0),next=s.browse("Synthetic","","",20,20);
-  check(page.getInt("total")==25&&page.getJSONArray("items").length()==20&&next.getJSONArray("items").length()==5,"library reaches records beyond first twenty");
-  Set<String> ids=new HashSet<>();for(JSONObject part:new JSONObject[]{page,next}){JSONArray a=part.getJSONArray("items");for(int i=0;i<a.length();i++)check(ids.add(a.getJSONObject(i).getString("id")),"stable pagination has no duplicate");}
-  check(s.search("",1000).length()==20,"Agent search remains capped at twenty");
+  JSONObject page=s.browse("Synthetic","","",20,0),next=s.browse("Synthetic","","",20,20),last=s.browse("Synthetic","","",20,40);
+  check(page.getInt("total")==51&&page.getJSONArray("items").length()==20&&next.getJSONArray("items").length()==20&&last.getJSONArray("items").length()==11,"library reaches records beyond first twenty");
+  Set<String> ids=new HashSet<>();for(JSONObject part:new JSONObject[]{page,next,last}){JSONArray a=part.getJSONArray("items");for(int i=0;i<a.length();i++)check(ids.add(a.getJSONObject(i).getString("id")),"stable pagination has no duplicate");}
+  check(s.query("search", new JSONObject().put("limit", 1000), true, false).getJSONArray("items").length()==50,
+        "Agent search caps a larger request at fifty records");
   long[] times=new long[10];s.search("Hangzhou",5,times);check(times[7]>0&&times[0]>0&&times[7]>=times[0],"a search can report its stage times");
-  s.lastPrune=System.currentTimeMillis();s.configure(new JSONObject());check(s.lastPrune==0,"changing settings makes the next search prune first");
-  check(s.browse("100%_value","工作",source,20,0).getInt("total")==13,"literal wildcard text and exact category/source combine");
+  s.lastPrune=System.currentTimeMillis();current=s.configure(new JSONObject()).getLong("generation");check(s.lastPrune==0,"changing settings makes the next search prune first");
+  check(s.browse("100%_value","工作",source,20,0).getInt("total")==26,"literal wildcard text and exact category/source combine");
   check(s.browse("Synthetic","工作",other,20,0).getInt("total")==0,"filters intersect rather than union");
   check(s.browse("' OR 1=1 --","","",20,0).getInt("total")==0,"library query does not interpolate SQL");
   check(s.browse("","","",20,1000).getJSONArray("items").length()==0,"past final page is empty");
   check(s.recordedSources().equals(List.of(source,other)),"source filter comes from retained records");
   check(s.suggestionRecords().length()==0,"ordinary memories do not appear as suggestions");
   JSONObject older=s.browse("","","",100,0).getJSONArray("items").getJSONObject(24);String olderId=older.getString("id");
-  s.analyzed(olderId,1,current,"real-catalog-model","工作",.9,"organize",.9,"");s.reserve(olderId,1,"1792586193503");
+  check(s.analyzed(olderId,1,current,"real-catalog-model","工作",.9,"organize",.9,""),"fresh suggestion accepted under current settings");
+  s.reserve(olderId,1,"1792586193503");
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);

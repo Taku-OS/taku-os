@@ -31,7 +31,10 @@ final class MemoryStore extends SQLiteOpenHelper {
     super(c, "memories.db", null, 3);
     context = c;
     this.notification = notification;
-    intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents));
+    intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents), text -> {
+        Embedder encoder = Recall.embedder(context);
+        return encoder == null ? null : encoder.encode(text);
+    });
     prefs = c.getSharedPreferences("memory", 0);
     setWriteAheadLoggingEnabled(true);
  }
@@ -237,7 +240,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  JSONObject chat(JSONObject input) throws Exception {
     ChatTurn turn = ChatTurn.read(input, context);
     String excluded = turn.exclusion(this);
-    boolean keep = excluded == null && turn.worthKeeping(this);
+    boolean keep = excluded == null && turn.worthKeeping(intents);
     return recordChat(turn, excluded, keep);
  }
  /** Conversation memory is on: "Remember Taku conversations" and capture. The Broker is told when this changes (tellBroker). */

@@ -12,10 +12,11 @@ public final class CompareIntents {
 
     public static void main(String[] args) throws Exception {
         Path dir = Path.of("downloads/assets/embed");
-        MemoryIntents heads = new MemoryIntents(Files.newInputStream(Path.of("res/raw/memory_intents.tsv")));
         var counts = new EnumMap<MemoryIntents.Task, Counts>(MemoryIntents.Task.class);
         try (Embedder encoder = new Embedder(Bpe.open(dir.resolve("tokenizer.bin").toFile()),
                                             dir.resolve("model.onnx").toString())) {
+            MemoryIntents heads = new MemoryIntents(
+                    Files.newInputStream(Path.of("res/raw/memory_intents.tsv")), encoder::encode);
             for (String line : Files.readAllLines(Path.of(args[0]))) {
                 String[] row = line.split("\t");
                 var task = MemoryIntents.Task.valueOf(row[0]);
@@ -23,7 +24,7 @@ public final class CompareIntents {
                 boolean old = row[2].equals("1");
                 String text = row[3];
                 boolean lexical = heads.matches(task, text, null);
-                boolean current = heads.classify(task, text, encoder);
+                boolean current = heads.classify(task, text);
                 Counts c = counts.computeIfAbsent(task, ignored -> new Counts());
                 c.total++;
                 if (old == expected) c.before++;

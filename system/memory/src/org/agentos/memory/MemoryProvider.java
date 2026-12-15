@@ -53,7 +53,7 @@ public final class MemoryProvider extends ContentProvider {
        String title = p.optString("title"), text = p.optString("text");
        boolean evening = kind.equals("evening");
        JSONObject extra = new JSONObject().put("message", text).put("conflict", p.optBoolean("conflict"))
-               .put("request", !evening && Proactive.request(s, title, text)).put("package", p.optString("package"));
+               .put("request", !evening && Proactive.request(s.intents, title, text)).put("package", p.optString("package"));
        String body = evening ? String.join("\n", Proactive.strings(p.optJSONArray("items"))) : p.getString("say");
        long id = ProactiveNotice.deliver(getContext(), s, kind, title, body, "", "", at, extra);
        r=new JSONObject().put("id",id).put("nudge",s.nudge(id));break;}
@@ -74,7 +74,7 @@ public final class MemoryProvider extends ContentProvider {
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");long at=p.optLong("now",s.now());boolean evening=p.optString("kind").equals("evening");
        String title = p.optString("title"), text = p.optString("text"), pkg = p.optString("package");
        FeedCards.MessageKind kind = FeedCards.MessageKind.of(p.optBoolean("conflict"),
-               !evening && Proactive.request(s, title, text));
+               !evening && Proactive.request(s.intents, title, text));
        if (p.optBoolean("describe")) {
            r = (evening
                    ? FeedCards.describeEvening(getContext(), title, Proactive.strings(p.optJSONArray("items")), at)

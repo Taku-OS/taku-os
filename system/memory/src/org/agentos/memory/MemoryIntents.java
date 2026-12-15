@@ -12,23 +12,33 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Local, immutable classifier shared by chat intake, search and notification matching.
+ * Local classifier shared by chat intake, search and notification matching.
  * The fitted coefficients live in res/raw/memory_intents.tsv. See tools/intents/train.py.
  * The model never grants access, identifies the speaker or bypasses a privacy check.
  */
 final class MemoryIntents {
     enum Task { REPLY, REQUEST, SHORT }
 
+    @FunctionalInterface
+    interface Encoder {
+        float[] encode(String text) throws Exception;
+    }
+
+    private final Encoder encoder;
+    private final AtomicBoolean warned = new AtomicBoolean();
     private static final Pattern TOKEN = Pattern.compile("[a-z]+(?:'[a-z]+)*|[\\u3400-\\u9fff]|\\?");
     private final Map<String, float[]> words = new HashMap<>();
     private final float[][] semantic = new float[Task.values().length][384];
     private final float[] bias;
 
-    MemoryIntents(InputStream input) {
+    MemoryIntents(InputStream input, Encoder encoder) {
+        this.encoder = encoder;
         try (BufferedReader in = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             StringBuilder header = new StringBuilder(Embedder.MODEL_ID);
             for (Task task : Task.values()) header.append('\t').append(task);
@@ -89,7 +99,18 @@ final class MemoryIntents {
     }
 
     // The caller has already applied policy checks. Never cache unrecorded messages.
-    boolean classify(Task task, String text, Embedder encoder) throws Exception {
-        return matches(task, text, encoder == null ? null : encoder.encode(text));
+    boolean classify(Task task, String text) {
+        float[] vector = null;
+        try {
+            vector = encoder.encode(text);
+        } catch (Exception failure) {
+            // Only this observation lost its semantic features. Do not disable
+            // the encoder or log input text from the exception.
+            if (warned.compareAndSet(false, true)) {
+                Logger.getLogger("TakuMemory").warning("Intent encoding failed ("
+                        + failure.getClass().getSimpleName() + "), using lexical features");
+            }
+        }
+        return matches(task, text, vector);
     }
 }

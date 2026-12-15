@@ -37,11 +37,11 @@ record ChatTurn(String key, String speaker, String text) {
         return null;
     }
 
-    boolean worthKeeping(MemoryStore store) throws Exception {
+    boolean worthKeeping(MemoryIntents intents) {
         if (weight(text) >= 8) return true;
         // Bare numbers, symbols and short assistant replies are never promoted.
         if (!user() || text.codePoints().noneMatch(Character::isLetter)) return false;
-        return store.intents.classify(MemoryIntents.Task.SHORT, text, Recall.embedder(store.context));
+        return intents.classify(MemoryIntents.Task.SHORT, text);
     }
 
     // Used for short-message routing and the minimum identifying length of a reminder.
