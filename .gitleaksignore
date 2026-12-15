@@ -31,5 +31,6 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 # PR #138 review-fix commit: FalKeyStore passed the matting preferences file name and Keystore alias
 # inline (names, not secrets). The next commit restores the named constants.
 1f368f6bbb098f7bca1bd62a0a051118f58b63f1:system/tryon/app/src/org/taku/tryon/data/FalKeyStore.java:generic-api-key:17
-# Live Talk open fixture: `requestKey` is a synthetic RFC 4122 example UUID, not a credential.
-f41c82e5cb260df9a6559be95da3e3ac4a0ecf4b:system/audio-engine/tests/AudioParametersLiveTest.kt:generic-api-key:59
+# Live task progress test: `alice:hunter2` is a made-up curl credential, the input whose arguments
+# the progress text must drop. It is test data, not a secret.
+4d5d975bb52babeac77d37fd25f9d0cdca1a26c1:system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java:curl-auth-user:33

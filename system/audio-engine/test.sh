@@ -12,18 +12,10 @@ mkdir -p system/audio-engine/out/tests
 "$JDK/bin/java" -cp system/audio-engine/out/tests/runtime.jar org.agentos.audio.DictationPolicyTestKt
 "$JDK/bin/java" -cp system/audio-engine/out/tests/runtime.jar org.agentos.audio.FalDictationRealtimeTestKt
 # MOSS-Live wire format uses org.json; host runs pin the same JSON jar as the assistant host tests.
-python3 - system/audio-engine/out/tests <<'PY'
-import hashlib,pathlib,sys,urllib.request
-p=pathlib.Path(sys.argv[1])/'json-20240303.jar'
-digest='3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
-if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:
- b=urllib.request.urlopen('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar',timeout=30).read()
- assert hashlib.sha256(b).hexdigest()==digest
- p.write_bytes(b)
-PY
-"$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/moss.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossWireProtocolTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioParametersLiveTestKt
+JSON_JAR=$(python3 scripts/pinned_json_jar.py)
+"$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/moss.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:"$JSON_JAR" org.agentos.audio.MossWireProtocolTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss.jar:"$JSON_JAR" org.agentos.audio.AudioParametersLiveTestKt
 # Live communication-route rules: headset arrival, removal fallback, platform switches (device types only).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt system/audio-engine/tests/LiveAudioRouteTest.kt \
   -classpath "$ANDROID_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-route.jar
@@ -35,9 +27,9 @@ PY
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/LiveAudioIo.kt system/audio-engine/src/org/agentos/audio/LiveCaptureClock.kt \
   system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   system/audio-engine/src/org/agentos/audio/AudioCapabilities.kt \
-  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-audio-io.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LiveAudioIoRouteTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.LiveAudioIoCaptureTestKt
+  -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/live-audio-io.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar:"$JSON_JAR" org.agentos.audio.LiveAudioIoRouteTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/live-audio-io.jar:"$JSON_JAR" org.agentos.audio.LiveAudioIoCaptureTestKt
 # Live connect timing hooks against the real OkHttp 4.12 jar (WebSocket calls ignore EventListener).
 python3 system/audio-engine/network/prepare.py
 LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-engine/out/network/okio-jvm-3.6.0.jar"
@@ -52,19 +44,19 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/live-driver/MossLiveCueTest.kt \
-  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveDriverTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveConnectTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveReconnectTestKt
-"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.MossLiveCueTestKt
+  -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/moss-driver.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:"$JSON_JAR" org.agentos.audio.MossLiveDriverTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:"$JSON_JAR" org.agentos.audio.MossLiveConnectTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:"$JSON_JAR" org.agentos.audio.MossLiveReconnectTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/moss-driver.jar:"$JSON_JAR" org.agentos.audio.MossLiveCueTestKt
 # Gemini Live and Grok Voice: late silent context and silent stop against the same socket/media fakes (CON509-M2/M3).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver-basic/fakes/*.kt \
   system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt \
   system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
-  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/basic-driver.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/basic-driver.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.BasicLiveContextTestKt
+  -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/basic-driver.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/basic-driver.jar:"$JSON_JAR" org.agentos.audio.BasicLiveContextTestKt
 # Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/tests/LiveConnectCuePolicyTest.kt -include-runtime -jvm-target 17 -d system/audio-engine/out/tests/connect-cue.jar
 "$JDK/bin/java" -cp system/audio-engine/out/tests/connect-cue.jar org.agentos.audio.LiveConnectCuePolicyTestKt
@@ -86,7 +78,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
   system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt \
-  -classpath system/audio-engine/out/tests/json-20240303.jar -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/open-access.jar
-"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioOpenAccessProviderTestKt
+  -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d system/audio-engine/out/tests/open-access.jar
+"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioOpenAccessProviderTestKt
 # The Taku Audio page's request order: a focus refresh that arrives during a request is read once after it.
-"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:system/audio-engine/out/tests/json-20240303.jar org.agentos.audio.AudioHomeRequestsTestKt
+"$JDK/bin/java" -cp system/audio-engine/out/tests/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioHomeRequestsTestKt
