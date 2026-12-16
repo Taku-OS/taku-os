@@ -50,7 +50,25 @@ public final class EmbedderFallbackHostTests {
   check(propagated&&!Recall.embedderUnlinkable&&Log.level==0,"OutOfMemoryError propagates untouched");
 
   reset();
+  intentEncodingFailure();
   System.out.println("EmbedderFallbackHostTests passed ("+checks+" checks)");
+ }
+ /** A failed inference belongs to one message, not the chat provider or the next notification. */
+ static void intentEncodingFailure() throws Exception {
+  var calls = new java.util.ArrayList<String>();
+  MemoryIntents intents = new MemoryIntents(new FileInputStream("res/raw/memory_intents.tsv"), text -> {
+   calls.add(text);
+   if (calls.size() <= 4) throw new IOException("synthetic encoder failure: " + text);
+   return new float[384];
+  });
+  check(new ChatTurn("1", "user", "改周五").worthKeeping(intents), "lexical short update accepted");
+  check(!new ChatTurn("2", "user", "好的").worthKeeping(intents), "lexical acknowledgement rejected");
+  check(Proactive.request(intents, "Sheila", "Sheila\nAre you free tomorrow"), "lexical request accepted");
+  check(!Proactive.request(intents, "Sheila", "Sheila\nThe package was delivered"), "lexical notice rejected");
+  check(calls.equals(java.util.List.of("改周五", "好的", "Are you free tomorrow", "The package was delivered")),
+        "both paths use the encoder without passing the sender label");
+  check(new ChatTurn("3", "user", "已付款").worthKeeping(intents) && calls.size() == 5,
+        "the next turn still tries its own encoding");
  }
  /** The smallest valid tokenizer table: no added tokens, characters or merges (tools/tokenizer_bin.py layout). */
  static java.nio.ByteBuffer emptyTable(){
