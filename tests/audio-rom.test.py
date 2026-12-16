@@ -35,13 +35,19 @@ class AudioRom(unittest.TestCase):
                 folder.mkdir(parents=True)
                 (folder / 'fixture').write_bytes(b'fixture')
             (notices / 'retired').write_text('obsolete')
+            # A warm cache from before the split: models extracted straight into the payload,
+            # including retired wake models.
             for role in ('asr', 'tts', 'kws', 'vad'):
                 (pack / role).mkdir(parents=True)
                 (pack / role / 'tokens.txt').write_text(role)
-            for flags, expected in [(['--with-tts'], ['asr', 'tts']), ([], ['asr'])]:
+            for flags, expected in [(['--with-tts'], ['asr', 'tts']), ([], ['asr']), ([], ['asr'])]:
                 subprocess.run([sys.executable, script, *flags], check=True, capture_output=True)
                 files = json.loads((pack / 'manifest.json').read_text())['files']
                 self.assertEqual([item['path'] for item in files], [r + '/tokens.txt' for r in expected])
+                # install.py pushes the whole payload, so it must hold exactly the manifest's files.
+                staged = sorted(str(path.relative_to(pack)) for path in pack.rglob('*') if path.is_file())
+                self.assertEqual(staged, sorted(['manifest.json', *(item['path'] for item in files)]))
+            self.assertEqual((root / 'out/model-cache/tts/tokens.txt').read_text(), 'tts')
             self.assertFalse((notices / 'retired').exists())
             self.assertTrue((notices / 'network/fixture').exists())
             self.assertTrue((notices / 'fixture').exists())
