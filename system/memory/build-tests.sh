@@ -9,11 +9,11 @@ rm -rf "$OUTPUT/classes" "$OUTPUT/dex" "$OUTPUT/lib"
 mkdir -p "$OUTPUT/classes" "$OUTPUT/dex" "$OUTPUT/generated" "$OUTPUT/ort"
 "$TOOLS/aapt2" compile --dir res -o "$OUTPUT/resources.zip"
 # The optional hybrid suite uses the same model and runtime as the app.
-ASSETS=()
+LINK_ARGS=(link -o "$OUTPUT/resources.apk" -I "$ANDROID_JAR" --manifest tests/AndroidManifest.xml)
 if [ "${TAKU_TEST_VECTORS:-0}" = 1 ]; then
-  ASSETS=(-A downloads/assets -0 bin -0 onnx)
+  LINK_ARGS+=(-A downloads/assets -0 bin -0 onnx)
 fi
-"$TOOLS/aapt2" link "${ASSETS[@]}" -o "$OUTPUT/resources.apk" -I "$ANDROID_JAR" --manifest tests/AndroidManifest.xml --custom-package org.agentos.memory --java "$OUTPUT/generated" "$OUTPUT/resources.zip"
+"$TOOLS/aapt2" "${LINK_ARGS[@]}" --custom-package org.agentos.memory --java "$OUTPUT/generated" "$OUTPUT/resources.zip"
 # Storage tests compile real store, delta, retrieval, organization, privacy, and presentation code; observation/analysis jobs use fixture stand-ins.
 ORT_AAR=${TAKU_ORT_AAR:-downloads/onnxruntime-android-1.29.0.aar}
 unzip -q -o -j "$ORT_AAR" classes.jar -d "$OUTPUT/ort"
