@@ -51,10 +51,13 @@ Remove it with `taku-plugin godmode remove org.taku.focus-mode`.
 bash examples/godmode/focus-mode/build.sh /tmp/taku-focus-mode
 ```
 
-## Development checks
+## Manual checks
+
+Run both checks from the repository root. The protocol test uses local stubs
+for Android commands and leaves the device's Do Not Disturb setting unchanged.
 
 ```sh
-node sdk/plugins/validate.mjs examples/godmode/focus-mode/manifest.json
+node --test system/plugins/tests/focus-mode-manifest.mjs
 python3 system/plugins/tests/focus-mode-test.py
 ```
 

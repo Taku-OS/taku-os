@@ -20,13 +20,6 @@ test('v1 accepts the installable Hello World example', async () => {
   assert.equal(manifest.skills[0], 'skills/hello-world/SKILL.md');
 });
 
-test('v1 accepts the Focus Mode example', async () => {
-  const manifest = JSON.parse(await readFile(new URL('../examples/godmode/focus-mode/manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(validateManifest(manifest), []);
-  assert.equal(manifest.id, 'org.taku.focus-mode');
-  assert.equal(manifest.skills[0], 'skills/focus-mode/SKILL.md');
-});
-
 test('roles support check providers without legacy type', async () => {
   const manifest = JSON.parse(await readFile(new URL('../examples/godmode/tool-provider/manifest.json', import.meta.url), 'utf8'));
   delete manifest.type;
