@@ -12,6 +12,7 @@ final class AgentSkills {
             "taku-open-access","taku-google-maps","taku-reddit","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
             "taku-music-widgets","taku-calendar","taku-tiktok","taku-hyper3d", "taku-venmo", "taku-spotify", "taku-slack", "taku-gmail", "taku-instagram");
     private static JSONArray discovered=new JSONArray();
+    private static Map<String,String> discoveredReferences=Map.of();
     static File staging() throws Exception {
         File parent=new File(HOME.getParentFile(),"taku-skill-staging");parent.mkdirs();
         android.system.Os.chmod(parent.getPath(),0700);
@@ -52,12 +53,12 @@ final class AgentSkills {
     }
     private static void ensureBuiltin(String name) throws Exception {
         File directory=new File(HOME,name);
+        if(name.equals(BuiltinSkillUpdate.NAME)) {
+            BuiltinSkillUpdate.ensure(new File(directory,"SKILL.md"),builtinReceipt(name),openAccessBundle());
+            return;
+        }
         if(directory.exists()) {
-            if(name.equals(BuiltinSkillUpdate.NAME)) {
-                BuiltinSkillUpdate.ensure(new File(directory,"SKILL.md"),
-                        new File(HarnessContext.store().root,"installed-skills/"+name+".json"),
-                        HarnessCatalog.asset("assets/skills/"+name+"/SKILL.md"));
-            } else upgradeBuiltin(name,directory);
+            upgradeBuiltin(name,directory);
             return;
         }
         File stage=staging();
@@ -65,6 +66,21 @@ final class AgentSkills {
         if(!new File(stage,"SKILL.md").isFile())throw new IOException("Builtin development skill missing");
         HOME.mkdirs();if(!stage.renameTo(directory))throw new IOException("Builtin skill activation failed");
         reconcileBuiltinReceipt(name,directory);
+    }
+    private static Map<String,String> openAccessBundle() throws Exception {
+        String prefix="assets/skills/"+BuiltinSkillUpdate.NAME+"/";
+        Map<String,String> files=new TreeMap<>();
+        try(ZipFile apk=new ZipFile(HarnessCatalog.apk())) {
+            Enumeration<? extends ZipEntry> entries=apk.entries();
+            while(entries.hasMoreElements()) {
+                ZipEntry entry=entries.nextElement();
+                if(entry.isDirectory()||!entry.getName().startsWith(prefix))continue;
+                String path=entry.getName().substring(prefix.length());
+                if(files.put(path,HarnessCatalog.asset(apk,entry.getName()))!=null)
+                    throw new IOException("Duplicate builtin skill asset: "+path);
+            }
+        }
+        return files;
     }
     /** Bundled instructions replace only a body the managed receipt still proves we wrote. */
     private static void upgradeBuiltin(String name,File directory) throws Exception {
@@ -131,7 +147,8 @@ final class AgentSkills {
                 .put("repo","assistant-apk").put("commit","builtin-1").put("bodySha256",HarnessStore.hash(text)));
         if(!receipt.exists()||!desired.equals(TaskBroker.read(receipt)))TaskBroker.write(receipt,desired);
     }
-    private static boolean builtinChanged() throws Exception {
+    private static boolean builtinChanged(Map<String,String> references) throws Exception {
+        if(!references.equals(discoveredReferences))return true;
         Map<String,String> cached=new HashMap<>();
         for(int i=0;i<discovered.length();i++) {
             JSONObject row=discovered.getJSONObject(i);
@@ -147,7 +164,8 @@ final class AgentSkills {
     }
     static JSONArray refresh(CodexAppServer server,boolean force) throws Exception {
         ensureBuiltin();
-        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||builtinChanged()));
+        Map<String,String> references=BuiltinSkillUpdate.references(new File(HOME,BuiltinSkillUpdate.NAME));
+        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||builtinChanged(references)));
         JSONArray all=response.getJSONArray("data"),result=new JSONArray();
         for(int i=0;i<all.length();i++) {
             JSONArray skills=all.getJSONObject(i).optJSONArray("skills");if(skills==null)continue;
@@ -177,7 +195,7 @@ final class AgentSkills {
         }
         List<JSONObject> ordered=new ArrayList<>();for(int i=0;i<result.length();i++)ordered.add(result.getJSONObject(i));
         ordered.sort(Comparator.comparing(row->row.optString("path")));result=new JSONArray();for(JSONObject row:ordered)result.put(row);
-        discovered=result;return result;
+        discovered=result;discoveredReferences=references;return result;
     }
     static JSONArray manifest() throws Exception {
         JSONArray output=new JSONArray();
