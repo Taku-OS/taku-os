@@ -6,6 +6,22 @@ One standalone Android APK, `org.agentos.memory`, combines automatic local memor
 
 Across `0.8.0`–`0.16.0`, Taku Memory adds quantized on-device vector search (~37 MB APK) with parallelized recall (`0.16.0`), English privacy rules, selectable low-cost nightly consolidation, experimental proactive bedtime/message reminders with deadline/attendance conflict checks and pre-delivery recheck, "Hand to Agent" read-only tasks, and optional Home Feed cards (`feed/publish` and `feed/generate`) with lifecycle retraction and reaction read-back (`nudges`). Build and install the matching Broker from the same commit (`agentos-task-broker`: `MemoryGen` and `HarnessContext`); updating only the Memory APK leaves nightly organizing retrying every 30 minutes without affecting capture, retrieval, or per-record analysis. Before ROM builds, run `python3 scripts/prepare-memory-vectors.py` to fetch the pinned vector dependencies.
 
+## Saved memories (in development)
+
+Open **Saved memories** from the library or run `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`. Manual entries start private by default. You can edit, allow use, stop use or forget an entry. Forgetting removes the body and keeps identifiers to prevent replay. Original conversations and previous answers stay in the chat app. The configured retention period applies to saved memories.
+
+In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. Choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. The `memory_manage` tool asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
+
+Individual consent allows first-party Agent retrieval and may share that entry with your chosen model for relevant answers. It leaves automatic capture, conversation recording and general history access unchanged. Switching off general access also revokes current individual grants. Switching it on keeps private entries private. Saved entries use keyword search and stay outside automatic organization. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory) documents commands, parameters and errors.
+
+From the repository root, run the following against an isolated emulator. The test uses a separate app data directory.
+
+```bash
+TAKU_TEST_VECTORS=1 bash system/memory/build-tests.sh
+adb install -r system/memory/out/tests/TakuMemoryTests.apk
+adb shell am instrument -w -e suite explicit org.agentos.memorytests/org.agentos.memory.StoreTests
+```
+
 ## On-device intent classification (in development)
 
 Short user messages, questions about earlier Taku replies and requests in notifications use three heads on the existing local encoder. Explicit `takuReplies` settings take precedence. Home cards reuse the notification decision. Privacy, permission checks, date parsing and notification review remain separate.
@@ -280,7 +296,7 @@ The library screen searches by keyword; the Agent also gets on-device vector and
 
 Authority: `content://org.agentos.memory` (schema `taku.memory/2`). Call `ContentResolver.call(uri, method, jsonArg, null)`; the returned Bundle's `result` string is `{"ok":true,"result":{...}}` or an explicit error object.
 
-Taku OS also exposes `content://org.agentos.memory.open-access` sharing the same store and validation as the GUI. Read methods (`search`, `get`, `board`, `profile`, `agenda`, `nudges`, `graph`, `browse`) share the signed-consumer implementation and enforce `queryEnabled` (failing closed when disabled). Management methods (`status`, `configure`) match GUI controls; when queries are off, `update` returns only `id`/`revision` without prior body or history. Broker-internal methods (`batch`, `evidence`, `reserve`, `task`, `genInput`, `genResult`, `nudge`, `nudgeTask`) remain outside the open-access allowlist. Ordinary third-party apps (`UID >= 10000`) are governed by the central App Permission Center (`content://org.agentos.assistant.permissions`, default `deny`).
+Taku OS also exposes `content://org.agentos.memory.open-access` sharing the same store and validation as the GUI. Reading general history, profiles and boards requires `queryEnabled`. First-party `search` and `get` also honor individual grants. Only individually granted entries appear in `explicitList`. Management methods (`status`, `configure`) match GUI controls; when queries are off, `update` returns only `id`/`revision` without prior body or history. Broker-internal methods (`batch`, `evidence`, `reserve`, `task`, `genInput`, `genResult`, `nudge`, `nudgeTask`) remain outside the open-access allowlist. Ordinary third-party apps (`UID >= 10000`) are governed by the central App Permission Center (`content://org.agentos.assistant.permissions`, default `deny`).
 
 | Method | Parameters | Access |
 | --- | --- | --- |

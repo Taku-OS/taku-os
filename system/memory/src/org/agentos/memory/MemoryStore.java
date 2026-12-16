@@ -23,6 +23,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  static MemoryStore instance;
  static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
  final MemoryIntents intents;
+ final ExplicitMemory explicit = new ExplicitMemory(this);
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
  ContentObserver systemSettingsObserver;
@@ -103,7 +104,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   // Legacy whole-page records: first line becomes head, the rest incremental content; maintenance computes missing vectors.
   d.execSQL("UPDATE memories SET head=CASE WHEN instr(body,char(10))>0 THEN substr(body,1,instr(body,char(10))-1) ELSE body END,fresh=CASE WHEN instr(body,char(10))>0 THEN substr(body,instr(body,char(10))+1) ELSE '' END");
  }
- @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
+ @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
   Set<String> nc=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(nudges)",null)){while(c.moveToNext())nc.add(c.getString(1));}
   for(String col:new String[]{"context","task","card","feedback"})if(!nc.contains(col))d.execSQL("ALTER TABLE nudges ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''");}}
  static void createQueue(SQLiteDatabase d){d.execSQL("CREATE TABLE analysis_queue(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,queued_at INTEGER NOT NULL,due_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)");}
@@ -112,6 +113,47 @@ final class MemoryStore extends SQLiteOpenHelper {
   JSONArray sources=new JSONArray();for(String s:new TreeSet<>(prefs.getStringSet("sources",Set.of())))sources.put(s);
   return new JSONObject().put("neverObserved",new JSONArray(new TreeSet<>(NEVER_OBSERVED))).put("languages",new JSONArray(new TreeSet<>(Lang.SUPPORTED))).put("vectorModel",Embedder.MODEL_ID).put("enabled",prefs.getBoolean("enabled",false)).put("takuChats",prefs.getBoolean("takuChats",false)).put("analysisEnabled",prefs.getBoolean("analysisEnabled",false)).put("analysisGeneration",prefs.getLong("analysisGeneration",0)).put("queryEnabled",prefs.getBoolean("queryEnabled",false)).put("proactive",prefs.getBoolean("proactive",true)).put("nudges",prefs.getBoolean("nudges",false)).put("feedCards",prefs.getBoolean("feedCards",false)).put("feedDescribe",prefs.getBoolean("feedDescribe",false)).put("model",effectiveModel()).put("modelOverride",prefs.getString("model","")).put("followsSystem",followsSystem()).put("sources",sources).put("generation",prefs.getLong("generation",0)).put("retentionDays",prefs.getInt("retentionDays",0)).put("userName",userName()).put("autoOrganize",prefs.getBoolean("autoOrganize",true)).put("organizeModel",organizeModel()).put("agentBoard",prefs.getBoolean("agentBoard",true)).put("agentProfile",prefs.getBoolean("agentProfile",true)).put("debugHooks",BuildFlags.DEBUG).put("testNow",BuildFlags.DEBUG?prefs.getLong("testNow",0):0);
  }
+ /** Only the first-party reader can use per-entry grants. An allow decision never
+  * changes queryEnabled or expands access to old captures, profiles, or graphs. */
+ synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    pruneSoon();
+    if (method.equals("get") && p.optString("id").startsWith("m-"))
+        return explicit.get(p.getString("id"), false, true);
+    if (method.equals("explicitList")) {
+        int limit = Math.max(1, Math.min(50, p.optInt("limit", 20)));
+        return new JSONObject().put("items", explicit.list(false, p.optString("query"), scope(p),
+                limit, Math.max(0, p.optInt("offset")))).put("revokedAt", revokedAt());
+    }
+    if (method.equals("search") && explicit.shared()) {
+        int limit = Math.max(1, Math.min(50, p.optInt("limit", 10)));
+        String text = p.optString("query");
+        Recall.Scope window = scope(p);
+        JSONArray items = explicit.list(false, text, window, limit, 0);
+        if (prefs.getBoolean("queryEnabled", false) && items.length() < limit) {
+            JSONArray history = search(text, limit - items.length(), window, null);
+            for (int i = 0; i < history.length(); i++) items.put(history.get(i));
+        }
+        return new JSONObject().put("items", items).put("revokedAt", revokedAt());
+    }
+    return query(method, p, true, true);
+ }
+
+ synchronized JSONArray explicitPage(int limit) throws Exception {
+    prune();
+    return explicit.list(true, "", Recall.Scope.AUTO, limit, 0);
+ }
+
+ synchronized JSONObject explicitAction(String method, JSONObject p, boolean local) throws Exception {
+    prune();
+    return switch (method) {
+        case "remember" -> explicit.fromTurn(p);
+        case "explicitSave" -> explicit.manual(p.getString("operationId"), p.getString("text"), p.getBoolean("allowUse"));
+        case "manageExplicit" -> explicit.manageTurn(p);
+        case "explicitManage" -> explicit.manage(p, local);
+        default -> throw new IllegalArgumentException("Unknown memory action");
+    };
+ }
+
  /** Content reads share the same live switch across the signed and open Android APIs. */
  static final Set<String> QUERY_METHODS=Set.of("search","get","board","profile","agenda","nudges","graph","browse");
  synchronized JSONObject query(String method,JSONObject p,boolean requireEnabled,boolean managementView)throws Exception{
@@ -151,6 +193,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
+  if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();
@@ -190,6 +233,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   SQLiteDatabase d=getWritableDatabase();d.delete("forgotten","until_at<?",new String[]{""+System.currentTimeMillis()});
   int days=prefs.getInt("retentionDays",0);if(days<=0)return;
   long until=System.currentTimeMillis()-days*86400000L;List<String> old=new ArrayList<>();
+  explicit.expire(until);
   d.delete("boards","t<?",new String[]{""+until});d.delete("profiles2","t<?",new String[]{""+until});
   try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE first_seen<?",new String[]{""+until})){while(c.moveToNext())old.add(c.getString(0));}
   for(String id:old)try{remove(id,false);}catch(Exception ignored){}
@@ -284,7 +328,8 @@ final class MemoryStore extends SQLiteOpenHelper {
     if (!keep) return no.put("reason", "short");
 
     String text = Privacy.mask(turn.text(), Privacy.CARD_NUMBER);
-    String hash = digest(ChatTurn.SOURCE + "\n" + turn.page() + "\n" + text);
+    String hash = turn.digest();
+    if (explicit.owns(turn, hash)) return no.put("reason", "explicit");
     prune();
     SQLiteDatabase db = getWritableDatabase();
     try (Cursor known = db.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL "

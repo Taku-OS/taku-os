@@ -35,6 +35,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/LocationBridge.java \
  system/assistant/broker/org/agentos/lab/TravelPlan.java \
  system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
+ system/assistant/broker/org/agentos/lab/MemoryChoice.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
@@ -113,6 +114,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/LocationBridge.java \
  system/assistant/broker/org/agentos/lab/TravelPlan.java \
  system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
+ system/assistant/broker/org/agentos/lab/MemoryChoice.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \

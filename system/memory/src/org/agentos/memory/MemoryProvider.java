@@ -14,9 +14,10 @@ public final class MemoryProvider extends ContentProvider {
    boolean own=Binder.getCallingUid()==android.os.Process.myUid(),root=Binder.getCallingUid()==0;
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
    switch(method){
-    case "status":r=s.status();break;
+    case "status":r=s.status().put("explicitSharing",s.explicit.shared());break;
+    case "explicitList":r=s.agentQuery(method,p);break;
     case "search":case "get":case "board":case "profile":case "agenda":case "nudges":
-     r=s.query(method,p,!own,own||root);break;
+     r=root?s.agentQuery(method,p):s.query(method,p,!own,own);break;
     default:
      if(!own&&!root)throw new SecurityException("Memory management is limited to this app");
      switch(method){
@@ -96,6 +97,16 @@ public final class MemoryProvider extends ContentProvider {
          out.write(x.put("row",c.getLong(0)).put("at",c.getLong(1)).put("title",c.getString(3)).put("text",text.length()>400?text.substring(0,400):text).toString());out.write("\n");}
        }
        r=new JSONObject().put("checked",n).put("woke",w);break;}
+      case "manageExplicit":
+       if(!root)throw new SecurityException("Only TaskBroker may confirm changes from a conversation");
+       r=s.explicitAction(method,p,false);break;
+      case "remember":{
+       if(!root)throw new SecurityException("Only TaskBroker may bind a saved chat turn");
+       r=s.explicitAction(method,p,false);
+       int label=r.getBoolean("allowUse")?R.string.explicit_saved_shared:R.string.explicit_saved_private;
+       new Handler(Looper.getMainLooper()).post(()->android.widget.Toast.makeText(getContext(),label,android.widget.Toast.LENGTH_SHORT).show());
+       break;
+      }
       case "chat":if(!root)throw new SecurityException("Only TaskBroker may record Taku conversations");r=s.chat(p);break;
       case "nudge":if(!root)throw new SecurityException("Only TaskBroker may read reminders");r=s.nudge(p.getLong("id"));break;
       case "nudgeTask":if(!root)throw new SecurityException("Only TaskBroker may record reminder tasks");s.nudgeTask(p.getLong("id"),p.getString("taskId"));ProactiveNotice.handedOff(getContext(),s,p.getLong("id"));r=new JSONObject();break;

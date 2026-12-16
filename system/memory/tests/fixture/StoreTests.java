@@ -14,9 +14,10 @@ public final class StoreTests extends Instrumentation {
  void check(boolean b,String name){checks++;if(!b)throw new AssertionError(name);}
  interface Failure{void run()throws Exception;}
  void fails(Failure f,String name)throws Exception{boolean failed=false;try{f.run();}catch(Exception expected){failed=true;}check(failed,name);}
- private boolean intentsOnly, hybridOnly;
+ private boolean intentsOnly, hybridOnly, explicitOnly;
  @Override public void onCreate(Bundle b){
   super.onCreate(b);
+  explicitOnly = b != null && "explicit".equals(b.getString("suite"));
   hybridOnly = b != null && "hybrid".equals(b.getString("suite"));
   intentsOnly = b != null && "intents".equals(b.getString("suite"));
   start();
@@ -179,6 +180,94 @@ public final class StoreTests extends Instrumentation {
   check(!String.join("\n",Recall.changes(s,now-5400000L,now,5)).contains("读书会"),"a weekly meeting rolling on after it took place is not reported as a reschedule");
   check(Proactive.eveningInput(s,now).contains("Things that changed today"),"the bedtime brief sees what changed");
  }
+ /** Run with and without the real encoder. Private rows must never become vector candidates. */
+ void explicitMemories(MemoryStore s) throws Exception {
+  s.configure(new JSONObject().put("enabled",false).put("queryEnabled",false).put("takuChats",false));
+  JSONObject p=new JSONObject().put("thread","restaurant").put("turn","t1").put("speaker","user")
+          .put("text","记住，选餐厅时我喜欢安静的地方").put("quote","我喜欢安静的地方").put("allowUse",true);
+  JSONObject first=s.explicitAction("remember",p,false);
+  String id=first.getString("id");
+  check(!s.chatsOn() && !s.config().getBoolean("queryEnabled"),"per-entry opt-in does not enable automatic capture or global reads");
+  check(first.getBoolean("created") && first.getInt("revision")==1 && !first.has("body"),"minimal write receipt");
+  check(!s.explicitAction("remember",p,false).getBoolean("created") && s.explicitPage(10).length()==1,"retry stable across calls");
+  JSONObject get=new JSONObject().put("id",id);
+  check(s.agentQuery("get",get).getString("body").equals("我喜欢安静的地方"),"only the confirmed span is stored");
+  JSONObject q=new JSONObject().put("query","安静");
+  check(s.agentQuery("search",q).getJSONArray("items").length()==1,"selected read while automatic queries disabled");
+  testsRejectOtherReads(s,get);
+  JSONObject local=new JSONObject().put("text","Keep this only on my device").put("allowUse",false).put("operationId","local-1");
+  String privateId=s.explicitAction("explicitSave",local,true).getString("id");
+  check(s.explicitPage(10).length()==2 && s.agentQuery("explicitList",new JSONObject()).getJSONArray("items").length()==1,
+          "the local library includes unshared entries, the agent list excludes them");
+  fails(()->s.agentQuery("get",new JSONObject().put("id",privateId)),"private read denied");
+  fails(()->s.explicitAction("remember",new JSONObject(p.toString()).put("quote","not in this turn"),false),"invented quote");
+  fails(()->s.explicitAction("remember",new JSONObject(p.toString()).put("speaker","assistant"),false),"assistant source refused");
+  fails(()->s.explicitAction("remember",new JSONObject(p.toString()).put("text","验证码123456").put("quote","123456"),false),"sensitive original refused");
+  JSONObject edit=new JSONObject().put("action","edit").put("id",id).put("revision",1).put("text","优先近的餐厅");
+  fails(()->s.explicitAction("manageExplicit",new JSONObject(edit.toString()).put("previous","wrong"),false),"wrong confirmation target refused");
+  check(s.explicitAction("explicitManage",edit,true).getInt("revision")==2,"edit advances version");
+  fails(()->s.explicitAction("explicitManage",edit,true),"stale edit refused");
+  fails(()->s.explicitAction("remember",p,false),"an old save cannot overwrite an edit");
+  check(s.agentQuery("search",q).getJSONArray("items").length()==0,"old text gone immediately");
+  JSONObject stop=new JSONObject().put("id",id).put("revision",2).put("action","use").put("allowUse",false);
+  s.explicitAction("explicitManage",stop,false);
+  fails(()->s.agentQuery("get",get),"stop takes effect immediately");
+  check(s.explicitPage(10).length()==2 && !s.explicit.shared(),"stop keeps local copies");
+  s.explicitAction("explicitManage",stop.put("revision",3).put("allowUse",true),true);
+  s.configure(new JSONObject().put("queryEnabled",false));
+  check(!s.explicit.shared(),"global disable also revokes individual grants");
+  s.configure(new JSONObject().put("enabled",true).put("queryEnabled",true).put("takuChats",true));
+  fails(()->s.agentQuery("get",get),"general enable never resurrects private entries");
+  p.put("turn","t2").put("allowUse",false);
+  String autoId=s.chat(p).getString("id");
+  JSONObject confirmed=s.explicitAction("remember",p,false);
+  fails(()->s.read(autoId,false),"promotion removes auto capture");
+  check(s.search("安静",10).length()==0,"private copy unavailable to general search");
+  check(!s.chat(p).getBoolean("stored"),"delayed automatic insert cannot duplicate a private save");
+  check(!s.chat(new JSONObject(p.toString()).put("speaker","assistant").put("text","已保存安静的餐厅偏好"))
+          .getBoolean("stored"),"no capture of an answer that might quote private data");
+  check(s.chat(new JSONObject(p.toString()).put("text","This is a separate user steer in the same turn"))
+          .getBoolean("stored"),"other user steers remain independent");
+  JSONObject forget=new JSONObject().put("id",confirmed.getString("id")).put("revision",1).put("action","forget");
+  s.explicitAction("explicitManage",forget,true);
+  fails(()->s.explicitAction("remember",p,false),"deleted request cannot return after retry");
+  check(!s.chat(p).getBoolean("stored"),"late automatic save remains suppressed");
+  check(!s.explicitPage(10).toString().contains("安静"),"local views forget the entry");
+  p.put("turn","t3");
+  long before=s.derivedGen();
+  JSONObject auto=s.chat(p);
+  JSONObject raw=s.read(auto.getString("id"),false);
+  s.explicitAction("remember",p,false);
+  check(s.derivedGen()>before,"promotion invalidates running organization");
+  JSONObject pending=new JSONObject().put("id","new:x").put("type","event").put("status","active")
+          .put("title","obsolete").put("evidence",new JSONArray().put(raw.getString("ref")));
+  fails(()->s.applyGraph(new JSONArray().put(pending),List.of(raw),s.now(),before),"late derived write refused");
+  p.put("turn","t4").put("allowUse",true);
+  JSONObject selected=s.explicitAction("remember",p,false);
+  JSONObject command=new JSONObject().put("thread","restaurant").put("turn","t5")
+          .put("speaker","user").put("text","别再使用我喜欢安静的地方这条记忆");
+  String commandId=s.chat(command).getString("id");
+  JSONObject change=new JSONObject().put("action","use").put("allowUse",false)
+          .put("previous",p.getString("quote")).put("id",selected.getString("id"))
+          .put("revision",1).put("sourceTurn",command);
+  check(!s.explicitAction("manageExplicit",change,false).getBoolean("allowUse"),"stop on the reviewed body");
+  fails(()->s.read(commandId,false),"automatically captured command removed with the grant");
+  check(!s.chat(command).getBoolean("stored"),"late recording of command blocked");
+  check(!s.agentQuery("search",q).getJSONArray("items").toString().contains("安静"),"no duplicate via full search");
+  s.getWritableDatabase().execSQL("UPDATE explicit_memory SET created=0");
+  s.configure(new JSONObject().put("retentionDays",1));
+  check(s.explicitPage(20).length()==0,"retention applies to confirmed entries");
+  Bundle response=getTargetContext().getContentResolver().call(Uri.parse("content://org.agentos.memory.open-access"),
+          "explicitSave",local.toString(),null);
+  check(!new JSONObject(response.getString("result")).getBoolean("ok"),"ordinary fixture UID cannot write explicit entries");
+ }
+
+ void testsRejectOtherReads(MemoryStore s, JSONObject get) throws Exception {
+  fails(()->s.query("get",get,true,true),"general API stays closed");
+  for(String name:List.of("board","profile","browse","agenda","graph","nudges"))
+   fails(()->s.agentQuery(name,new JSONObject()),"scope did not open "+name);
+ }
+
  /** The two positive examples require semantic features with the committed weights. */
  void hybrid(MemoryStore s) throws Exception {
   check(Recall.embedder(s.context) != null, "hybrid suite requires TAKU_TEST_VECTORS=1");
@@ -499,6 +588,12 @@ public final class StoreTests extends Instrumentation {
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
+  if (explicitOnly) {
+   explicitMemories(s);
+   out.putString("result",new JSONObject().put("suite","explicit").put("checks",checks).put("passed",true).toString());
+   finish(-1,out);
+   return;
+  }
   if (hybridOnly) {
    hybrid(s);
    out.putString("result", new JSONObject().put("suite","hybrid").put("passed",true).put("checks",checks).toString());

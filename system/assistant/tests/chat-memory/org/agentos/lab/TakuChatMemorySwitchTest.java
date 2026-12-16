@@ -81,6 +81,15 @@ public final class TakuChatMemorySwitchTest {
         send("probe");
         drain();
         send("muted");
+        JSONObject request=new JSONObject().put("threadId",THREAD).put("turnId","muted")
+                .put("arguments",new JSONObject().put("text","Sample message muted"));
+        MemoryChoice manual=new MemoryChoice(request,true);
+        if(!manual.approved(1).getJSONObject("arguments").getString("turn").equals("muted"))throw new AssertionError("missing source while off");
+        checks++;
+        TakuChatMemory.event(new JSONObject().put("method","turn/completed").put("params",new JSONObject()
+                .put("threadId",THREAD).put("turn",new JSONObject().put("id","muted"))));
+        try { manual.approved(0); throw new AssertionError("completed source retained"); }
+        catch(IOException expected){checks++;}
         expect("off with no newer notice", "probe");
         now[0] += TakuChatMemory.OFF_TRUST_MS + 1;
         send("retry");

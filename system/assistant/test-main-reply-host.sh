@@ -54,6 +54,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
 chat_cp="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar"
 "$JDK/bin/javac" --release 17 -cp "$chat_cp" -d "$task_out/chat" \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
+ system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
+ system/assistant/broker/org/agentos/lab/MemoryChoice.java \
  system/assistant/broker/org/agentos/lab/TakuChatMemory.java \
  system/assistant/tests/chat-memory/org/agentos/lab/TakuChatMemorySwitchTest.java
 "$JDK/bin/java" -cp "$task_out/chat:$chat_cp" org.agentos.lab.TakuChatMemorySwitchTest
