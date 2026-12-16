@@ -38,7 +38,18 @@ final class HarnessStore {
         return hash(text.getBytes(StandardCharsets.UTF_8));
     }
     static String hash(byte[] input) throws Exception {
-        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(input);
+        return hex(MessageDigest.getInstance("SHA-256").digest(input));
+    }
+    static String hash(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = in.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        return hex(digest.digest());
+    }
+    private static String hex(byte[] bytes) {
         StringBuilder out = new StringBuilder(); for(byte b:bytes) out.append(String.format(Locale.ROOT,"%02x",b & 255));
         return out.toString();
     }
