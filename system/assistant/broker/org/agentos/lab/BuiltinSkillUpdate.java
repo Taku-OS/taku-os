@@ -2,9 +2,12 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AccessMode;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -114,7 +117,7 @@ final class BuiltinSkillUpdate {
                 return;
             }
         }
-        if (stage.exists()) SkillUninstall.deleteTree(stage.toPath());
+        if (stage.exists()) deleteTree(stage);
         Map<String,String> baseline = trusted() ? manifest(record, "bodySha256") : null;
         if (!directory.exists() && (!record.has("repo") || baseline != null)) {
             baseline = Map.of();
@@ -178,13 +181,14 @@ final class BuiltinSkillUpdate {
             if (!baseline.isEmpty()) move(directory, previous);
             try {
                 String reason = check(baseline.isEmpty() ? directory : previous, baseline, target);
+                if (reason == null && !baseline.isEmpty()) reason = preserveExtras(previous, stage, "", baseline);
                 if (reason != null) {
-                    if (previous.exists()) move(previous, directory);
+                    // Only clear the transaction once the original installation is back in place.
+                    if (!baseline.isEmpty()) move(previous, directory);
                     record.remove(PENDING);
                     notice(reason);
                     return;
                 }
-                if (previous.exists()) preserveExtras(previous, stage, "", baseline);
                 directory.getParentFile().mkdirs();
                 move(stage, directory);
             } catch (Exception failure) {
@@ -194,21 +198,24 @@ final class BuiltinSkillUpdate {
             save(official(target));
             retire(previous);
         } finally {
-            if (!previous.exists() && stage.exists()) SkillUninstall.deleteTree(stage.toPath());
+            if (!previous.exists() && stage.exists()) deleteTree(stage);
         }
     }
 
     // Best-effort cleanup of the parked backup after the new official receipt is durable.
-    // Unlock read-only directories inside the backup without following symlinks so user
-    // mode bits (e.g. 0555) cannot block subsequent turns or recovery.
     private static void retire(File tree) {
         if (!tree.exists()) return;
         try {
-            makeWritableForDelete(tree);
-            SkillUninstall.deleteTree(tree.toPath());
+            deleteTree(tree);
         } catch (IOException ignored) {
             // Leave cleanup for the next cycle; the activated bundle and receipt are already durable.
         }
+    }
+
+    // Both a partial stage and a retired backup can contain read-only user directories.
+    private static void deleteTree(File tree) throws IOException {
+        makeWritableForDelete(tree);
+        SkillUninstall.deleteTree(tree.toPath());
     }
 
     private static void makeWritableForDelete(File file) {
@@ -226,7 +233,7 @@ final class BuiltinSkillUpdate {
 
     // Preserve unrelated files without following symlinks or requiring SELinux hard-link permission.
     // Only previously receipted paths are dropped, including references removed in this version.
-    private static void preserveExtras(File from, File to, String prefix, Map<String,String> baseline)
+    private static String preserveExtras(File from, File to, String prefix, Map<String,String> baseline)
             throws IOException {
         File[] children = from.listFiles();
         if (children == null) throw new IOException("BUILTIN_SKILL_DIRECTORY_UNREADABLE");
@@ -234,15 +241,31 @@ final class BuiltinSkillUpdate {
             String path = prefix + child.getName();
             if (baseline.containsKey(path)) continue;
             File dest = new File(to, child.getName());
-            if (!Files.isSymbolicLink(child.toPath()) && child.isDirectory()) {
-                if (!dest.mkdir() && !dest.isDirectory()) throw new IOException("BUILTIN_SKILL_DIRECTORY_CONFLICT");
-                preserveExtras(child, dest, path + "/", baseline);
+            var source = child.toPath();
+            var attrs = Files.readAttributes(source, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (attrs.isOther()) return "UNSUPPORTED_FILE";
+            // Only a source permission denial is recoverable. Copy and staging errors must propagate.
+            if (!attrs.isSymbolicLink()) {
+                var provider = source.getFileSystem().provider();
+                try {
+                    if (attrs.isDirectory()) provider.checkAccess(source, AccessMode.READ, AccessMode.EXECUTE);
+                    else provider.checkAccess(source, AccessMode.READ);
+                } catch (AccessDeniedException denied) {
+                    return "UNREADABLE_FILE";
+                }
+            }
+            if (attrs.isDirectory()) {
+                if (!dest.mkdir() && !Files.isDirectory(dest.toPath(), LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("BUILTIN_SKILL_DIRECTORY_CONFLICT");
+                String reason = preserveExtras(child, dest, path + "/", baseline);
+                if (reason != null) return reason;
+                // Keep the staged directory writable until all descendants have been copied.
+                Files.setPosixFilePermissions(dest.toPath(), attrs.permissions());
             } else {
-                if (!Files.isSymbolicLink(child.toPath()) && !child.isFile())
-                    throw new IOException("BUILTIN_SKILL_UNSUPPORTED_FILE");
-                Files.copy(child.toPath(), dest.toPath(), LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
+                Files.copy(source, dest.toPath(), LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
+        return null;
     }
 
     private static String manifestHash(Map<String,String> files) throws Exception {
@@ -304,6 +327,8 @@ final class BuiltinSkillUpdate {
                     case "LOCAL_MODIFIED" -> "Local edits retained; bundled instructions were not applied.";
                     case "MISSING_FILE" -> "Existing skill has no instructions file; installation retained.";
                     case "UNSAFE_SKILL_PATH" -> "Skill path changed; installation retained.";
+                    case "UNSUPPORTED_FILE" -> "A local file cannot be copied safely; installation retained.";
+                    case "UNREADABLE_FILE" -> "Access to a local file was denied; installation retained.";
                     case "INVALID_UPDATE_RECORD" -> "Update record could not be verified; instructions retained.";
                     default -> "Previous official digest is unavailable or untrusted; instructions retained.";
                 }));

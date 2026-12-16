@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
 import org.json.JSONObject;
 
@@ -85,6 +86,39 @@ public final class BuiltinSkillUpdateTest {
             rig.retained("LOCAL_MODIFIED");
             rig.bodyIs(V1, "do not activate a router over a conflicting user reference");
             check(TaskBroker.read(rig.file(AUDIO)).equals("personal"), "unowned collision retained");
+        }
+        try (Rig rig = new Rig()) {
+            rig.install();
+            File note = rig.file("private.txt");
+            TaskBroker.write(note, "mine");
+            Files.setPosixFilePermissions(note.toPath(), PosixFilePermissions.fromString("---------"));
+            // A privileged test runner may still be able to read a mode-000 file.
+            if (!note.canRead()) {
+                rig.sync(SPLIT);
+                rig.retained("UNREADABLE_FILE");
+                rig.bodyIs(V1, "an inaccessible user file retains the old bundle");
+                check(!rig.record().has("pendingBuiltinUpdate"), "no pending update after access denial");
+            }
+            Files.setPosixFilePermissions(note.toPath(), PosixFilePermissions.fromString("rw-------"));
+            rig.sync(SPLIT);
+            rig.installed(SPLIT);
+            check(TaskBroker.read(note).equals("mine"), "user file preserved once access is restored");
+        }
+        try (Rig rig = new Rig()) {
+            rig.install();
+            File note = rig.file("notes.txt");
+            TaskBroker.write(note, "mine");
+            try {
+                BuiltinSkillUpdate.ensure(rig.body, rig.receipt, SPLIT, (file, text) -> {
+                    TaskBroker.write(file, text);
+                    if (file.equals(rig.receipt) && rig.record().has("pendingBuiltinUpdate"))
+                        TaskBroker.write(new File(rig.receipt + ".next", note.getName()), "unexpected");
+                });
+                throw new AssertionError("staging collision was ignored");
+            } catch (java.nio.file.FileAlreadyExistsException expected) {
+                rig.bodyIs(V1, "a copy failure restores the old bundle");
+                check(TaskBroker.read(note).equals("mine"), "copy failure preserves the original note");
+            }
         }
         try (Rig rig = new Rig()) {
             rig.legacy();
@@ -177,16 +211,30 @@ public final class BuiltinSkillUpdateTest {
             check(lockedDir.mkdir(), "create readonly user dir");
             File lockedFile = new File(lockedDir, "keep.txt");
             TaskBroker.write(lockedFile, "keep");
-            check(lockedDir.setWritable(false, false), "lock user dir 0555");
+            File stage = new File(rig.receipt + ".next");
+            File stale = new File(stage, "user-readonly");
+            var readOnly = PosixFilePermissions.fromString("r-xr-xr-x");
+            Files.setPosixFilePermissions(lockedDir.toPath(), readOnly);
             try {
+                var original = Files.getPosixFilePermissions(lockedDir.toPath());
+                check(original.equals(readOnly), "user directory starts at 0555");
                 rig.sync(SPLIT);
                 rig.installed(SPLIT);
                 check(TaskBroker.read(rig.file("user-readonly/keep.txt")).equals("keep"),
                         "readonly user subdir file preserved");
+                check(Files.getPosixFilePermissions(lockedDir.toPath()).equals(original),
+                        "upgrade preserves all user directory permissions");
                 check(!new File(rig.receipt + ".previous").exists(), "parked backup with 0555 subdir retired");
+                Files.createDirectories(stale.toPath());
+                TaskBroker.write(new File(stale, "keep.txt"), "staged");
+                Files.setPosixFilePermissions(stale.toPath(), readOnly);
                 rig.sync(SPLIT);
                 rig.installed(SPLIT);
+                check(!stage.exists(), "interrupted stage with 0555 subdir removed");
+                check(Files.getPosixFilePermissions(lockedDir.toPath()).equals(original),
+                        "cleanup leaves live directory permissions intact");
             } finally {
+                stale.setWritable(true, true);
                 lockedDir.setWritable(true, true);
             }
         }

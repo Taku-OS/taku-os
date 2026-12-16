@@ -3,6 +3,7 @@ package org.agentos.lab;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.*;
@@ -219,6 +220,32 @@ public final class NativeTurnSkillsTest {
             List<JSONObject> scans = rig.requests("skills/list");
             for (int i = 0; i < 4; i++) check(scans.get(i).getJSONObject("params").getBoolean("forceReload") == (i != 2),
                     "reference addition, change and local edit refresh only when needed: " + i);
+        }
+    }
+    private static void unsupportedExtra() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            Path notes = Files.createDirectory(rig.body.getParentFile().toPath().resolve("notes"));
+            Path fifo = notes.resolve("events");
+            check(new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor() == 0, "create user FIFO");
+            Object original = Files.readAttributes(fifo, BasicFileAttributes.class).fileKey();
+            File receipt = new File(HarnessContext.store().root, "installed-skills/" + NAME + ".json");
+            for (int turn = 0; turn < 2; turn++) {
+                rig.start("turn/start");
+                JSONObject record = new JSONObject(TaskBroker.read(receipt));
+                JSONObject notice = rig.skill(rig.thread).getJSONObject("builtinUpdate");
+                check(notice.getString("status").equals("retained") && notice.getString("reason").equals("UNSUPPORTED_FILE"),
+                        "unsupported user file reported to the turn");
+                check(record.getJSONObject("builtinUpdate").similar(notice) && !record.has("pendingBuiltinUpdate"),
+                        "retention is durable and no transaction remains pending");
+                check(TaskBroker.read(rig.body).equals(V1) && record.getString("bodySha256").equals(HarnessStore.hash(V1)),
+                        "turn keeps the previous official version");
+                var kept = Files.readAttributes(fifo, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                check(kept.isOther() && original.equals(kept.fileKey()), "original FIFO preserved");
+            }
+            Files.delete(fifo);
+            rig.start("turn/start");
+            check(TaskBroker.read(rig.body).equals(V2) && !rig.skill(rig.thread).has("builtinUpdate"),
+                    "upgrade resumes when the unsupported file is removed");
         }
     }
     private static void upgrade(String method, boolean existingBase, String retainedReason) throws Exception {
@@ -516,6 +543,7 @@ public final class NativeTurnSkillsTest {
         try {
             installsFigmaMotionFromBundle();
             referenceChanges();
+            unsupportedExtra();
             for (String name : packagedSkills()) if (!BUILTINS.contains(name)) installBuiltinOnNativeTurn(name);
             installBuiltinOnNativeTurn(LIBTV);
             installBuiltinOnNativeTurn(HIGGSFIELD);
