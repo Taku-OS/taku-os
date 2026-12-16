@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import http.server
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -613,6 +614,35 @@ class NightlyPipelineTests(unittest.TestCase):
         self.assertNotIn("datetime.UTC", src)
         self.assertNotRegex(src.split("def _ensure_file_digest", 1)[1].split("def python310_subprocess_env", 1)[1],
                             r"hashlib\.file_digest\(")
+
+    def test_run_host_cmd_tees_output_and_includes_tail_on_error(self):
+        buf = io.StringIO()
+        orig_stdout = sys.stdout
+        sys.stdout = buf
+        try:
+            NP._run_host_cmd([sys.executable, "-c", "import sys; print('out-ok'); print('err-ok', file=sys.stderr)"])
+            self.assertIn("out-ok", buf.getvalue())
+            self.assertIn("err-ok", buf.getvalue())
+
+            with self.assertRaises(NP.NightlyError) as ctx:
+                NP._run_host_cmd([sys.executable, "-c", "import sys; print('boom-line', file=sys.stderr); sys.exit(2)"])
+            self.assertIn("Command failed (2):", str(ctx.exception))
+            self.assertIn("boom-line", str(ctx.exception))
+        finally:
+            sys.stdout = orig_stdout
+
+    def test_cleanup_pending_job_if_owned(self):
+        mock = MockR2Server()
+        try:
+            r2 = NP.R2Client(access_key="ak", secret_key="sk", endpoint=mock.endpoint, bucket="nightly")
+            r2.put_bytes("control/pending-job.json", json.dumps({"runId": "run-1"}).encode("utf-8"))
+            self.assertFalse(NP._cleanup_pending_job_if_owned(r2, "run-2"))
+            self.assertIsNotNone(r2.get_bytes("control/pending-job.json"))
+            self.assertTrue(NP._cleanup_pending_job_if_owned(r2, "run-1"))
+            self.assertIsNone(r2.get_bytes("control/pending-job.json"))
+            self.assertFalse(NP._cleanup_pending_job_if_owned(r2, "run-1"))
+        finally:
+            mock.close()
 
 
 if __name__ == "__main__":
