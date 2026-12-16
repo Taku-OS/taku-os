@@ -23,6 +23,7 @@ APPROVED_PRIVILEGES = frozenset({
     'android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND', 'android.permission.CAPTURE_VIDEO_OUTPUT',
     # A Live screen share masks protected apps: the engine reads the app in front.
     'android.permission.REAL_GET_TASKS',
+    'android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE',
 })
 ASSISTANT_POLICY = 'SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.assistant.audio.xml'
 MODEL_PREFIX = 'SYSTEM_EXT/etc/taku-audio/models/'
@@ -51,7 +52,7 @@ def verify(read, names, lock, aapt2=None):
     policy = read(POLICY)
     if policy != (HERE / 'permissions/org.agentos.audio.xml').read_bytes() or \
             {p.get('name') for p in ET.fromstring(policy).iter('permission')} != APPROVED_PRIVILEGES:
-        raise ValueError('Audio privileges differ from the approved seven permissions')
+        raise ValueError('Audio privileges differ from the approved permission set')
     for name in names:
         if name != POLICY and name.startswith('SYSTEM_EXT/etc/permissions/') and name.endswith('.xml'):
             if any(n.get('package') == 'org.agentos.audio' for n in ET.fromstring(read(name)).iter('privapp-permissions')):

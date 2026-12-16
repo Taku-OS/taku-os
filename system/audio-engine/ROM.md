@@ -1,14 +1,14 @@
 # Audio Engine ROM delivery
 
 The userdebug/eng Taku product includes the platform-signed Audio Engine, its
-six approved privileged audio and video-capture permissions, the assistant's existing
+eight privileged permissions for audio and protected screen sharing, the assistant's existing
 `MODIFY_AUDIO_ROUTING` request, the CLI bridge, and English/Chinese Zipformer
 and multilingual Kokoro resources. Runtime microphone/notification permission
 prompts are unchanged. No credentials or cloud subscription are bundled.
-The six privileges are exactly those in `permissions/org.agentos.audio.xml`
-(`verify-rom.py` checks the list). The platform signature also grants the
-`signature|role` permission `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE`, which needs no
-privapp entry. The engine writes no secure settings: Live Talk's locked-reads
+The eight privileges are exactly those in `permissions/org.agentos.audio.xml`
+(`verify-rom.py` checks the list). The tokay framework marks
+`SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE` as privileged. Its allowlist entry lets Live
+Talk mask the shared screen when the keyguard appears. The engine writes no secure settings: Live Talk's locked-reads
 choice is stored by the root Broker in `audio-settings.json`.
 
 ## Prepare the frozen inputs
