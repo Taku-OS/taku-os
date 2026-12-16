@@ -9,6 +9,7 @@ Ubuntu 22.04 build hosts and Ubuntu 24.04 GitHub Actions runners).
 from __future__ import annotations
 
 import argparse
+import collections
 from contextlib import contextmanager
 import datetime
 import fcntl
@@ -640,11 +641,8 @@ def trigger_build(
         require(not op.get("error") and not op.get("httpErrorStatusCode"),
                 f"GCE start returned error: {op.get('error') or op.get('httpErrorStatusCode')}")
     except Exception as exc:
-        try:
-            existing_raw = r2.get_bytes("control/pending-job.json")
-            existing_job = json.loads(existing_raw.decode("utf-8")) if existing_raw else None
-            if isinstance(existing_job, dict) and existing_job.get("runId") == run_id:
-                r2.delete_object("control/pending-job.json")
+        if _cleanup_pending_job_if_owned(r2, run_id):
+            try:
                 r2.put_bytes(
                     "control/status.json",
                     (json.dumps({**status_doc, "phase": "trigger-failed", "error": str(exc),
@@ -652,8 +650,8 @@ def trigger_build(
                     content_type="application/json",
                     cache_control="no-store",
                 )
-        except Exception:
-            pass
+            except Exception:
+                pass
         raise
     op_name = str(op.get("name", ""))
     public_base = public_url.rstrip("/")
@@ -790,10 +788,41 @@ def _agent_ui_needs_rebuild(repo: Path) -> bool:
     return lock.get("sourceInputs") != agent_ui["source_inputs"](repo)
 
 
+def _cleanup_pending_job_if_owned(r2: R2Client, run_id: str) -> bool:
+    """Delete control/pending-job.json only if its runId matches run_id."""
+    try:
+        existing_raw = r2.get_bytes("control/pending-job.json")
+        existing_job = json.loads(existing_raw.decode("utf-8")) if existing_raw else None
+        if isinstance(existing_job, dict) and existing_job.get("runId") == run_id:
+            r2.delete_object("control/pending-job.json")
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _run_host_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
-    proc = subprocess.run(cmd, cwd=cwd, env=env, text=True)
-    if proc.returncode != 0:
-        raise NightlyError(f"Command failed ({proc.returncode}): {' '.join(cmd)}")
+    print(f"[nightly] $ {' '.join(cmd)}", flush=True)
+    tail: collections.deque[str] = collections.deque(maxlen=30)
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    ) as proc:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            tail.append(line)
+        sys.stdout.flush()
+        returncode = proc.wait()
+    if returncode != 0:
+        snippet = "".join(tail).strip()[-1200:]
+        suffix = f"\n{snippet}" if snippet else ""
+        raise NightlyError(f"Command failed ({returncode}): {' '.join(cmd)}{suffix}")
 
 
 def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
@@ -971,8 +1000,10 @@ def docker_run_checked(
         with log_path.open("ab") as log_file:
             proc = subprocess.run(docker_cmd, stdout=log_file, stderr=subprocess.STDOUT)
         if proc.returncode != 0:
-            tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
-            raise NightlyError(f"Container {container_name} failed ({proc.returncode}):\n{tail}")
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            if tail.strip():
+                print(f"[nightly] Container {container_name} error tail:\n{tail.strip()}", file=sys.stderr)
+            raise NightlyError(f"Container {container_name} failed ({proc.returncode}):\n{tail[-3000:]}")
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -1990,6 +2021,7 @@ def run_build_job(*, job_file: Path) -> int:
             )
             return 1
         finally:
+            _cleanup_pending_job_if_owned(r2, run_id)
             sys.stdout = orig_stdout
             sys.stderr = orig_stderr
             log_stream.close()
