@@ -83,6 +83,7 @@ mkdir -p "$task_out/task-ownership"
 compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BuiltinMcpConfig.java \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
+ system/assistant/broker/org/agentos/lab/ModelRefusals.java \
  system/assistant/broker/org/agentos/lab/TurnFailure.java \
  system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
@@ -147,9 +148,11 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
  system/assistant/tests/native-routing/org/agentos/lab/CodexTaskOwnershipTest.java \
- system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java
+ system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/ModelRefusalsTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexTaskOwnershipTest | tee "$task_out/task-ownership-result.txt"
 "$JDK/bin/java" -cp "$task_out/task-ownership:$task_json" org.agentos.lab.LiveTaskProgressTest | tee -a "$task_out/task-ownership-result.txt"
+"$JDK/bin/java" -cp "$task_out/task-ownership:$task_json" org.agentos.lab.ModelRefusalsTest | tee -a "$task_out/task-ownership-result.txt"
 
 # Compile the production broker to catch drift in the native screen lease and callback adapters.
 compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \

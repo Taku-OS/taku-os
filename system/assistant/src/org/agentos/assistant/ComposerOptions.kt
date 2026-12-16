@@ -331,6 +331,14 @@ internal object ComposerOptions {
     @Volatile var connectionGeneration = 0L
         private set
 
+    /**
+     * A turn failed. The account may have refused the default model, which moves the runtime's
+     * default (Broker `ModelRefusals`, issue #262), so the next send reads the catalog again
+     * instead of repeating the refused model from a copy up to [CATALOG_FRESH_MS] old.
+     */
+    @JvmStatic
+    fun turnFailed() = synchronized(monitor) { cachedCatalog = null }
+
     /** Caches [catalog] only if no connection change happened while it was being read. */
     private fun remember(catalog: Catalog, readAt: Long, generation: Long) = synchronized(monitor) {
         if (generation == connectionGeneration) cachedCatalog = CachedCatalog(catalog.models.toString(), readAt, generation)

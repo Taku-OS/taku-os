@@ -38,8 +38,8 @@ public final class CodexAppServer implements AutoCloseable {
     private volatile boolean closed;
     private final boolean magpie;
     private final String workerRelayId;
-    private String defaultModel;
     private final Map<String, String> threadModels = new HashMap<>();
+    private final ModelRefusals refusals = new ModelRefusals();
     private static final String EOF = "\u0000";
     private static final long TASK_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(15);
     private static final long COMPOSER_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(90);
@@ -408,7 +408,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (!signedIn()) throw new IOException("WORKSPACE_MODEL_DISCONNECTED");
         String thread = params.getString("threadId");
         String selected = threadModels.getOrDefault(thread,
-                magpie ? ModelConnection.settings().optString("model") : defaultModel);
+                magpie ? ModelConnection.settings().optString("model") : null);
         JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
         JSONObject chosen = null;
         for (int i = 0; i < models.length(); i++) {
@@ -447,15 +447,17 @@ public final class CodexAppServer implements AutoCloseable {
         if (method.equals("thread/start") || method.equals("thread/resume") || method.equals("thread/fork")) {
             params.put("modelProvider", magpie ? "magpie" : "openai");
             if (!params.has("model")) {
-                if (magpie) defaultModel = ModelConnection.settings().getString("model");
-                else if (defaultModel == null) {
-                        JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
-                        for (int i = 0; i < models.length(); i++)
-                            if (models.getJSONObject(i).optBoolean("isDefault"))
-                                defaultModel = models.getJSONObject(i).getString("model");
-                }
-                if (defaultModel != null) params.put("model", defaultModel);
+                // Read every time: the default follows the signed-in account and its refusals.
+                String model = magpie ? ModelConnection.settings().getString("model") : listedDefault();
+                if (model != null) params.put("model", model);
             }
+        }
+        // A conversation that started on a model the account refused moves to the current default,
+        // unless this turn names a model of its own.
+        if (method.equals("turn/start") && !magpie && !params.has("model")
+                && refusals.refused(threadModels.get(params.optString("threadId")))) {
+            String model = listedDefault();
+            if (model != null) params.put("model", model);
         }
         if (method.equals("turn/start")) {
             validateImages(params);
@@ -479,7 +481,8 @@ public final class CodexAppServer implements AutoCloseable {
             if (part != null) image |= part.optString("type").equals("image") || part.optString("type").equals("localImage");
         }
         if (!image) return;
-        String selected = params.optString("model", threadModels.getOrDefault(params.optString("threadId"), defaultModel));
+        String selected = params.optString("model", threadModels.getOrDefault(params.optString("threadId"),
+                ModelConnection.settings().optString("model")));
         JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
         for (int i = 0; i < models.length(); i++) {
             JSONObject model = models.getJSONObject(i);
@@ -501,7 +504,17 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    /** The runtime's default model, after {@link ModelRefusals}; null when the catalog names none. */
+    private String listedDefault() throws Exception {
+        JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
+        for (int i = 0; i < models.length(); i++)
+            if (models.getJSONObject(i).optBoolean("isDefault")) return models.getJSONObject(i).getString("model");
+        return null;
+    }
+
+    /** Records each thread's model and keeps every {@code model/list} answer off refused models. */
     void rememberModel(String method, JSONObject params, JSONObject result) throws Exception {
+        if (method.equals("model/list") && !magpie) refusals.preferUsableDefault(result);
         if (result.has("thread") && result.has("model"))
             threadModels.put(result.getJSONObject("thread").getString("id"), result.getString("model"));
         if (method.equals("turn/start") && params != null && params.has("model"))
@@ -627,6 +640,10 @@ public final class CodexAppServer implements AutoCloseable {
             cleanup = new JSONObject().put("complete", false).put("reason", "process-inspection-unavailable");
         }
         if (cleanup != null) NativeBridge.cancellation(event.getJSONObject("params").optString("threadId"), cleanup);
+        if (!magpie) {
+            JSONObject params = event.optJSONObject("params");
+            refusals.observe(event, params == null ? null : threadModels.get(params.optString("threadId")));
+        }
         NativeBridge.event(event);
         events.accept(event);
     }

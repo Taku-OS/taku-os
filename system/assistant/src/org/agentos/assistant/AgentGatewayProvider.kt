@@ -816,6 +816,9 @@ class AgentGatewayProvider : ContentProvider() {
                         while (true) {
                             val line = readEventLine(input) ?: break
                             val event = AgentGatewayProtocol.sessionEvent(JSONObject(line), stream.request.getString("threadId"))
+                            if (event.optString("method") == "turn/completed"
+                                && event.optJSONObject("params")?.optJSONObject("turn")?.optString("status") == "failed")
+                                ComposerOptions.turnFailed()
                             try {
                                 val params = event.getJSONObject("params")
                                 when (event.optString("method")) {
