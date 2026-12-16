@@ -54,6 +54,11 @@ AUDIO_SDK_DIR = Path("/mnt/taku-build/audio-sdk")
 AUDIO_BUILD_TOOLS = AUDIO_SDK_DIR / "build-tools/36.0.0"
 DEFAULT_JAVA_HOME = Path("/usr/lib/jvm/java-17-openjdk-amd64")
 HOST_GOOGLE_SERVICES_DIR = Path("/mnt/taku-build/google-services")
+HOST_BUILD_TOOLS_ZIP = Path("/mnt/taku-build/build-tools_r36_linux.zip")
+HOST_KOTLIN_ZIP = Path("/mnt/taku-build/kotlin-compiler-2.3.20.zip")
+HOST_ANDROID_36_JAR = SOURCE_BASE_DIR / "prebuilts/sdk/36/public/android.jar"
+HOST_AOSP_JDK21 = SOURCE_BASE_DIR / "prebuilts/jdk/jdk21/linux-x86"
+HOST_AOSP_TEST_SECURITY = SOURCE_BASE_DIR / "build/make/target/product/security"
 WORKER_LOCK_PATH = Path("/mnt/taku-build/worker.lock")
 
 VALID_TARGETS = ("tokay", "emu64a", "emu64x", "gsi_arm64")
@@ -825,9 +830,155 @@ def _run_host_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str
         raise NightlyError(f"Command failed ({returncode}): {' '.join(cmd)}{suffix}")
 
 
+def _git_commit_file(repo: Path, rel_path: str, message: str, env: dict[str, str]) -> None:
+    _run_host_cmd(
+        ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai", "add", rel_path],
+        cwd=repo,
+        env=env,
+    )
+    _run_host_cmd(
+        ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai", "commit", "-m", message],
+        cwd=repo,
+        env=env,
+    )
+
+
+def _copy_dir_files(src_dir: Path, dst_dir: Path) -> None:
+    """Copy regular non-symlink files from src_dir to dst_dir when missing at dst_dir."""
+    if not src_dir.is_dir():
+        return
+    for entry in src_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        dest = dst_dir / entry.name
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry, dest)
+
+
+def _extract_zip_with_modes(zip_path: Path, dest_dir: Path) -> None:
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as archive:
+        infos = archive.infolist()
+        for info in infos:
+            rel = PurePosixPath(info.filename)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise NightlyError(f"Unsafe zip member {info.filename!r} in {zip_path}")
+            target = (dest_root / info.filename).resolve()
+            if target != dest_root and not target.is_relative_to(dest_root):
+                raise NightlyError(f"Zip slip detected for {info.filename!r} in {zip_path}")
+        archive.extractall(dest_root)
+        for info in infos:
+            if info.is_dir():
+                continue
+            target = dest_root / info.filename
+            if target.is_symlink() or not target.exists():
+                continue
+            mode = (info.external_attr >> 16) & 0o777
+            if mode:
+                target.chmod(mode)
+
+
+def _prepare_audio_build_tools(base_dir: Path, base_env: dict[str, str]) -> dict[str, str]:
+    tools_root = base_dir / "audio-tools"
+    sdk_dir = tools_root / "sdk"
+    jar_dst = sdk_dir / "platforms/android-36/android.jar"
+    if not jar_dst.is_file() and HOST_ANDROID_36_JAR.is_file():
+        jar_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(HOST_ANDROID_36_JAR, jar_dst)
+
+    bt_36 = sdk_dir / "build-tools/36.0.0"
+    if not (bt_36 / "aapt2").is_file() and HOST_BUILD_TOOLS_ZIP.is_file():
+        bt_parent = sdk_dir / "build-tools"
+        _extract_zip_with_modes(HOST_BUILD_TOOLS_ZIP, bt_parent)
+        if (bt_parent / "android-16").is_dir() and not bt_36.exists():
+            (bt_parent / "android-16").rename(bt_36)
+
+    if not (jar_dst.is_file() and (bt_36 / "aapt2").is_file()):
+        if (AUDIO_SDK_DIR / "platforms/android-36/android.jar").is_file() and (AUDIO_BUILD_TOOLS / "aapt2").is_file():
+            sdk_dir = AUDIO_SDK_DIR
+
+    kotlin_dir = tools_root / "kotlin"
+    kotlinc = kotlin_dir / "kotlinc/bin/kotlinc"
+    if not kotlinc.is_file() and HOST_KOTLIN_ZIP.is_file():
+        _extract_zip_with_modes(HOST_KOTLIN_ZIP, kotlin_dir)
+
+    jdk_dir = HOST_AOSP_JDK21 if (HOST_AOSP_JDK21 / "bin/javac").is_file() else DEFAULT_JAVA_HOME
+    audio_env = {
+        **base_env,
+        "ANDROID_SDK_ROOT": str(sdk_dir),
+        "ANDROID_HOME": str(sdk_dir),
+        "JAVA_HOME": str(jdk_dir),
+        "PATH": f"{jdk_dir / 'bin'}:{base_env.get('PATH', os.defpath)}",
+    }
+    if kotlinc.is_file():
+        audio_env["TAKU_KOTLINC"] = str(kotlinc)
+    return audio_env
+
+
+def _ensure_audio_engine_inputs(repo: Path, base_dir: Path, upstream_commit: str,
+                                tool_env: dict[str, str]) -> bool:
+    """Validate locked Audio Engine inputs or rebuild and align them from source."""
+    audio_root = repo / "system/audio-engine"
+    lock_file = audio_root / "rom-input-lock.json"
+    if not lock_file.is_file():
+        return False
+
+    audio_mod = runpy.run_path(str(audio_root / "prepare-rom.py"))
+    try:
+        manifest_path = audio_root / "prebuilt/models/manifest.json"
+        if not manifest_path.is_file():
+            raise ValueError("Missing cached prebuilt/models/manifest.json")
+        model_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        model_names = sorted([a["path"] for a in model_manifest["files"]] + ["manifest.json"])
+        atomic_write_bytes(audio_root / "models/rom-files.mk", audio_mod["model_makefile"](model_names).encode("utf-8"))
+        atomic_write_bytes(audio_root / "prebuilt/Android.bp", audio_mod["voice_blueprint"](model_names).encode("utf-8"))
+        audio_lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        audio_mod["validate_inputs"](repo, audio_lock)
+        return False
+    except (ValueError, OSError, KeyError, json.JSONDecodeError) as exc:
+        print(f"[nightly] TakuAudioEngine prebuilt/lock missing or drifted ({exc}); rebuilding from source...")
+
+    shutil.rmtree(audio_root / "prebuilt", ignore_errors=True)
+    audio_cache = base_dir / "audio-cache"
+    _copy_dir_files(audio_cache / "downloads", audio_root / "out/downloads")
+    _copy_dir_files(audio_cache / "network", audio_root / "out/network")
+
+    dev_signing = repo / "out/development-signing"
+    for key_name in ("platform.pk8", "platform.x509.pem"):
+        src_key = HOST_AOSP_TEST_SECURITY / key_name
+        dst_key = dev_signing / key_name
+        if src_key.is_file() and not dst_key.exists():
+            dst_key.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_key, dst_key)
+
+    audio_env = _prepare_audio_build_tools(base_dir, tool_env)
+    _run_host_cmd(["bash", "system/audio-engine/build.sh", "--with-tts"], cwd=repo, env=audio_env)
+    _run_host_cmd([sys.executable, "-B", "system/audio-engine/prepare-rom.py", "--write-lock"], cwd=repo, env=audio_env)
+    _run_host_cmd([sys.executable, "-B", "system/audio-engine/prepare-rom.py"], cwd=repo, env=audio_env)
+
+    _copy_dir_files(audio_root / "out/downloads", audio_cache / "downloads")
+    _copy_dir_files(audio_root / "out/network", audio_cache / "network")
+
+    dirty = subprocess.check_output(
+        ["git", "status", "--porcelain", "--", "system/audio-engine/rom-input-lock.json"],
+        cwd=repo,
+        text=True,
+    ).strip()
+    if dirty:
+        _git_commit_file(
+            repo,
+            "system/audio-engine/rom-input-lock.json",
+            f"nightly: align TakuAudioEngine for {upstream_commit[:12]}",
+            tool_env,
+        )
+    return True
+
+
 def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
                            sub_env: dict[str, str]) -> dict[str, object]:
-    """Prepare npm deps, runtime assets, vector/appkit packs, and align TakuAgent.apk if drifted."""
+    """Prepare npm deps, runtime assets, vector/appkit packs, and align drifted APKs."""
     asset_cache = base_dir / "asset-cache"
     npm_cache = base_dir / "npm-cache"
     gradle_home = base_dir / "gradle-home"
@@ -871,17 +1022,11 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
             cwd=repo,
             env=tool_env,
         )
-        _run_host_cmd(
-            ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai",
-             "add", "image/runtime-assets.lock.json"],
-            cwd=repo,
-            env=tool_env,
-        )
-        _run_host_cmd(
-            ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai",
-             "commit", "-m", f"nightly: align TakuAgent.apk for {upstream_commit[:12]}"],
-            cwd=repo,
-            env=tool_env,
+        _git_commit_file(
+            repo,
+            "image/runtime-assets.lock.json",
+            f"nightly: align TakuAgent.apk for {upstream_commit[:12]}",
+            tool_env,
         )
         aligned = True
 
@@ -891,16 +1036,7 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
     _run_host_cmd([sys.executable, "-B", "scripts/prepare-image-assets.py", "--app-kit-archive"],
                   cwd=repo, env=tool_env)
 
-    # Generate gitignored audio prebuilt blueprint/makefile and verify complete audio closure.
-    audio_root = repo / "system/audio-engine"
-    if (audio_root / "rom-input-lock.json").is_file():
-        audio_mod = runpy.run_path(str(audio_root / "prepare-rom.py"))
-        model_manifest = json.loads((audio_root / "prebuilt/models/manifest.json").read_text(encoding="utf-8"))
-        model_names = sorted([a["path"] for a in model_manifest["files"]] + ["manifest.json"])
-        atomic_write_bytes(audio_root / "models/rom-files.mk", audio_mod["model_makefile"](model_names).encode("utf-8"))
-        atomic_write_bytes(audio_root / "prebuilt/Android.bp", audio_mod["voice_blueprint"](model_names).encode("utf-8"))
-        audio_lock = json.loads((audio_root / "rom-input-lock.json").read_text(encoding="utf-8"))
-        audio_mod["validate_inputs"](repo, audio_lock)
+    audio_aligned = _ensure_audio_engine_inputs(repo, base_dir, upstream_commit, tool_env)
 
     seed_and_persist_assets(repo, asset_cache, persist=True)
 
@@ -912,6 +1048,7 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
 
     return {
         "aligned": aligned,
+        "audioAligned": audio_aligned,
         "alignedCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
         "assetCache": str(asset_cache),
         "appKitArchive": str(appkit_archive) if appkit_archive.is_file() else "",
@@ -1931,6 +2068,7 @@ def run_build_job(*, job_file: Path) -> int:
                 "runId": run_id,
                 "sourceCommit": commit,
                 "agentUiAligned": bool(prep["aligned"]),
+                "audioAligned": bool(prep.get("audioAligned", False)),
                 "alignedCommit": str(prep["alignedCommit"]),
                 "manifestUrl": f"{public_url}/builds/{build_id}/manifest.json",
                 "sha256SumsUrl": f"{public_url}/{sha_key}",
