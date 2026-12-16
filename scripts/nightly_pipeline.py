@@ -80,6 +80,19 @@ REQUIRED_OTA_HOST_TOOLS = (
     "avbtool",
     "aapt2",
 )
+PATCHED_AOSP_REPOS_COMMON = (
+    "packages/apps/Updater",
+    "packages/apps/Settings",
+    "packages/services/Telephony",
+    "packages/apps/Launcher3",
+    "packages/apps/Aperture",
+    "packages/modules/Permission",
+    "frameworks/base",
+    "external/bash",
+    "device/google/caimito",
+    "vendor/google/tokay",
+)
+PATCHED_AOSP_REPOS_WITH_AV = (*PATCHED_AOSP_REPOS_COMMON, "frameworks/av")
 
 
 class NightlyError(RuntimeError):
@@ -1145,6 +1158,43 @@ def docker_run_checked(
         subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _reset_patched_aosp_repos(
+    *,
+    merged: Path,
+    builder_image: str,
+    container_name: str,
+    results_dir: Path,
+    repos: tuple[str, ...],
+) -> None:
+    """Reset Taku-patched AOSP subprojects inside OverlayFS /src before integration."""
+    if not repos:
+        return
+    print(f"[nightly] Resetting {len(repos)} patched AOSP subrepos via {container_name}...", flush=True)
+    reset_script = (
+        "set -euo pipefail\n"
+        "cd /src\n"
+        "for sub in \"$@\"; do\n"
+        "  if [ -e \"$sub/.git\" ]; then\n"
+        "    echo \"[nightly] resetting $sub\"\n"
+        "    git -c safe.directory='*' -C \"$sub\" reset --hard HEAD\n"
+        "    git -c safe.directory='*' -C \"$sub\" clean -fdx\n"
+        "  fi\n"
+        "done\n"
+    )
+    docker_run_checked(
+        container_name=container_name,
+        image=builder_image,
+        mounts=[(merged, "/src", False)],
+        env={},
+        cmd=["bash", "-c", reset_script, "reset-aosp", *repos],
+        log_path=results_dir / "reset-aosp.log",
+        network="none",
+        cpus=8,
+        memory_gib=16,
+        swap_gib=16,
+    )
+
+
 def resolve_google_services_mount(repo: Path, asset_cache: Path, sub_env: dict[str, str]) -> tuple[Path, dict[str, object]]:
     gms_mod = runpy.run_path(str(repo / "image/google_services.py"))
     lock, lock_sha = gms_mod["load_lock"](repo / "image/google-services.lock.json")
@@ -1381,6 +1431,14 @@ def build_tokay_target(
         run_input["incrementalIntegration"] = incremental
         atomic_write_json(results_dir / "run-input.json", run_input)
 
+        _reset_patched_aosp_repos(
+            merged=merged,
+            builder_image=builder_image,
+            container_name=f"taku-nightly-tokay-reset-{build_number}",
+            results_dir=results_dir,
+            repos=PATCHED_AOSP_REPOS_COMMON if incremental else PATCHED_AOSP_REPOS_WITH_AV,
+        )
+
         status_cb(f"building:tokay({'incremental' if incremental else 'full-sync'})")
         build_mounts = [
             (merged, "/src", False),
@@ -1590,6 +1648,7 @@ def build_tokay_target(
 def _seal_emulator_input(
     *,
     repo: Path,
+    base_dir: Path,
     arch: str,
     input_dir: Path,
     asset_cache: Path,
@@ -1599,16 +1658,33 @@ def _seal_emulator_input(
 ) -> Path:
     if input_dir.exists():
         return input_dir
-    env = {**sub_env, "PATH": f"/usr/local/bin:{sub_env.get('PATH', os.defpath)}"}
+    audio_env = _prepare_audio_build_tools(base_dir, sub_env)
+    build_tools = Path(audio_env["ANDROID_SDK_ROOT"]) / "build-tools/36.0.0"
+    if not (build_tools / "aapt2").is_file():
+        build_tools = AUDIO_BUILD_TOOLS
+    env = {**audio_env, "PATH": f"/usr/local/bin:{audio_env.get('PATH', os.defpath)}"}
     if appkit_archive and arch == "arm64":
         env["TAKU_APP_KIT_ARCHIVE"] = appkit_archive
+    launcher = (
+        "import hashlib, runpy, sys\n"
+        "if not hasattr(hashlib, 'file_digest'):\n"
+        "    def _fd(fileobj, digest, /):\n"
+        "        h = hashlib.new(digest) if isinstance(digest, str) else digest()\n"
+        "        for chunk in iter(lambda: fileobj.read(1048576), b''):\n"
+        "            h.update(chunk)\n"
+        "        return h\n"
+        "    hashlib.file_digest = _fd\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
     _run_host_cmd(
         [
-            sys.executable, "-B", str(repo / "image/emulator/prepare-input.py"),
+            sys.executable, "-B", "-c", launcher,
+            str(repo / "image/emulator/prepare-input.py"),
             "--arch", arch,
             "--source", str(repo),
             "--agent-build", str(agent_build or repo),
-            "--tools", str(AUDIO_BUILD_TOOLS),
+            "--tools", str(build_tools),
             "--cache", str(asset_cache),
             "--output", str(input_dir),
         ],
@@ -1638,6 +1714,7 @@ def build_emulator_target(
         agent_build = _prepare_x86_64_agent_build(repo, work_dir, base_dir, sub_env)
     input_dir = _seal_emulator_input(
         repo=repo,
+        base_dir=base_dir,
         arch=arch,
         input_dir=work_dir / f"emulator-input-{arch}",
         asset_cache=asset_cache,
@@ -1650,6 +1727,13 @@ def build_emulator_target(
 
     status_cb(f"building:{target}")
     with overlay_mount(base_dir, target) as merged:
+        _reset_patched_aosp_repos(
+            merged=merged,
+            builder_image=builder_image,
+            container_name=f"taku-nightly-{target}-reset-{build_number}",
+            results_dir=results_dir,
+            repos=PATCHED_AOSP_REPOS_WITH_AV,
+        )
         docker_run_checked(
             container_name=f"taku-nightly-{target}-{build_number}",
             image=builder_image,
@@ -1710,6 +1794,7 @@ def build_gsi_target(
     status_cb("preparing:gsi_arm64")
     input_dir = _seal_emulator_input(
         repo=repo,
+        base_dir=base_dir,
         arch="arm64",
         input_dir=work_dir / "emulator-input-arm64",
         asset_cache=asset_cache,
@@ -1721,6 +1806,13 @@ def build_gsi_target(
 
     status_cb("building:gsi_arm64")
     with overlay_mount(base_dir, "gsi_arm64") as merged:
+        _reset_patched_aosp_repos(
+            merged=merged,
+            builder_image=builder_image,
+            container_name=f"taku-nightly-gsi_arm64-reset-{build_number}",
+            results_dir=results_dir,
+            repos=PATCHED_AOSP_REPOS_WITH_AV,
+        )
         docker_run_checked(
             container_name=f"taku-nightly-gsi_arm64-{build_number}",
             image=builder_image,

@@ -713,6 +713,122 @@ class NightlyPipelineTests(unittest.TestCase):
             ).strip()
             self.assertEqual(status, "")
 
+    def test_reset_patched_aosp_repos(self):
+        self.assertIn("packages/apps/Updater", NP.PATCHED_AOSP_REPOS_COMMON)
+        self.assertIn("frameworks/base", NP.PATCHED_AOSP_REPOS_COMMON)
+        for excluded in ("frameworks/av", "build/soong", "build/blueprint", "device/google/caimito-kernels"):
+            self.assertNotIn(excluded, NP.PATCHED_AOSP_REPOS_COMMON)
+        self.assertIn("frameworks/av", NP.PATCHED_AOSP_REPOS_WITH_AV)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            merged = root / "merged"
+            results_dir = root / "results"
+            merged.mkdir()
+            with mock.patch.object(NP, "docker_run_checked") as run_docker:
+                NP._reset_patched_aosp_repos(
+                    merged=merged,
+                    builder_image="img:1",
+                    container_name="taku-nightly-tokay-reset-1",
+                    results_dir=results_dir,
+                    repos=NP.PATCHED_AOSP_REPOS_COMMON,
+                )
+            run_docker.assert_called_once()
+            kwargs = run_docker.call_args.kwargs
+            self.assertEqual(kwargs["network"], "none")
+            self.assertEqual(kwargs["mounts"], [(merged, "/src", False)])
+            self.assertEqual(kwargs["log_path"], results_dir / "reset-aosp.log")
+            self.assertEqual(kwargs["cmd"][:2], ["bash", "-c"])
+            self.assertEqual(kwargs["cmd"][3], "reset-aosp")
+            self.assertEqual(tuple(kwargs["cmd"][4:]), NP.PATCHED_AOSP_REPOS_COMMON)
+
+    def test_seal_emulator_input_tools_and_file_digest_polyfill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prep_script = repo / "image/emulator/prepare-input.py"
+            prep_script.parent.mkdir(parents=True)
+            prep_script.write_text(
+                "import argparse, hashlib, io, json, os, pathlib, sys\n"
+                "assert hasattr(hashlib, 'file_digest')\n"
+                "digest = hashlib.file_digest(io.BytesIO(b'abc'), 'sha256').hexdigest()\n"
+                "p = argparse.ArgumentParser()\n"
+                "for flag in ('--arch', '--source', '--agent-build', '--tools', '--cache', '--output'):\n"
+                "    p.add_argument(flag)\n"
+                "args = p.parse_args()\n"
+                "out = pathlib.Path(args.output)\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'recorded.json').write_text(json.dumps({\n"
+                "    'digest': digest,\n"
+                "    'tools': args.tools,\n"
+                "    'path': os.environ.get('PATH', ''),\n"
+                "    'archive': os.environ.get('TAKU_APP_KIT_ARCHIVE', ''),\n"
+                "}))\n",
+                encoding="utf-8",
+            )
+
+            sdk_dir = root / "sdk"
+            aapt2 = sdk_dir / "build-tools/36.0.0/aapt2"
+            aapt2.parent.mkdir(parents=True)
+            aapt2.write_text("stub", encoding="utf-8")
+            fake_audio_env = {
+                "ANDROID_SDK_ROOT": str(sdk_dir),
+                "ANDROID_HOME": str(sdk_dir),
+                "JAVA_HOME": str(root / "jdk"),
+                "PATH": f"{root / 'jdk/bin'}:/usr/bin:/bin",
+            }
+
+            input_dir = root / "out-arm64"
+            with mock.patch.object(NP, "_prepare_audio_build_tools", return_value=fake_audio_env):
+                returned = NP._seal_emulator_input(
+                    repo=repo,
+                    base_dir=root / "base",
+                    arch="arm64",
+                    input_dir=input_dir,
+                    asset_cache=root / "cache",
+                    appkit_archive="appkit.tar.gz",
+                    sub_env=dict(os.environ),
+                )
+            self.assertEqual(returned, input_dir)
+            recorded = json.loads((input_dir / "recorded.json").read_text(encoding="utf-8"))
+            self.assertEqual(recorded["digest"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(recorded["tools"], str(aapt2.parent))
+            self.assertTrue(recorded["path"].startswith(f"/usr/local/bin:{root / 'jdk/bin'}:"))
+            self.assertEqual(recorded["archive"], "appkit.tar.gz")
+
+            # Verify fallback to AUDIO_BUILD_TOOLS and Python 3.10 polyfill when file_digest is absent.
+            missing_sdk_env = {**fake_audio_env, "ANDROID_SDK_ROOT": str(root / "missing-sdk")}
+            captured_cmds = []
+            real_run_host_cmd = NP._run_host_cmd
+
+            def run_without_native_file_digest(cmd, *, cwd=None, env=None):
+                captured_cmds.append(cmd)
+                stripped_cmd = [
+                    cmd[0],
+                    "-B",
+                    "-c",
+                    "import hashlib\nif hasattr(hashlib, 'file_digest'): delattr(hashlib, 'file_digest')\n" + cmd[3],
+                    *cmd[4:],
+                ]
+                return real_run_host_cmd(stripped_cmd, cwd=cwd, env=env)
+
+            input_x64 = root / "out-x86_64"
+            with mock.patch.object(NP, "_prepare_audio_build_tools", return_value=missing_sdk_env), \
+                 mock.patch.object(NP, "_run_host_cmd", side_effect=run_without_native_file_digest):
+                NP._seal_emulator_input(
+                    repo=repo,
+                    base_dir=root / "base",
+                    arch="x86_64",
+                    input_dir=input_x64,
+                    asset_cache=root / "cache",
+                    appkit_archive="appkit.tar.gz",
+                    sub_env=dict(os.environ),
+                )
+            rec_x64 = json.loads((input_x64 / "recorded.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec_x64["digest"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(rec_x64["tools"], str(NP.AUDIO_BUILD_TOOLS))
+            self.assertEqual(rec_x64["archive"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
