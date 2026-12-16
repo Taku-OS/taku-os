@@ -22,11 +22,22 @@ final class MemoryStore extends SQLiteOpenHelper {
  static final Uri URI=Uri.parse("content://org.agentos.memory");
  static MemoryStore instance;
  static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
+ final MemoryIntents intents;
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
  ContentObserver systemSettingsObserver;
  MemoryStore(Context c){this(c,()->c.getContentResolver().notifyChange(URI,null));}
- MemoryStore(Context c,Runnable notification){super(c,"memories.db",null,3);context=c;this.notification=notification;prefs=c.getSharedPreferences("memory",0);setWriteAheadLoggingEnabled(true);}
+ MemoryStore(Context c, Runnable notification) {
+    super(c, "memories.db", null, 3);
+    context = c;
+    this.notification = notification;
+    intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents), text -> {
+        Embedder encoder = Recall.embedder(context);
+        return encoder == null ? null : encoder.encode(text);
+    });
+    prefs = c.getSharedPreferences("memory", 0);
+    setWriteAheadLoggingEnabled(true);
+ }
  void startSystemSettings(){observeSystemSettings();systemChanged();}
  void observeSystemSettings(){
   if(systemSettingsObserver!=null)return;
@@ -225,25 +236,13 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(note)Proactive.captured(context,this,source,title,body,now());
   return read(id,false);
  }
- /** The source and title of a Taku conversation turn. Screen capture of the Taku app itself stays off (NEVER_OBSERVED). */
- static final String CHAT_SOURCE="org.agentos.agent",CHAT_TITLE="Taku";
- /** Turns that hold a password or a one-time code are not kept, like such notifications. */
- static final java.util.regex.Pattern CHAT_SECRET=java.util.regex.Pattern.compile("(?i)\\b(password|passcode|passphrase|pin code)\\b|密码|口令");
- /**
-  * One turn of a conversation with Taku (Broker only, while "Remember Taku conversations" and capture are on). The user's
-  * message is evidence like a captured page: searched, organized into the graph, quoted on the user card. Taku's reply is
-  * stored too, with speaker "assistant", but only for questions about what Taku said: search leaves it out unless the query
-  * asks about Taku's earlier answers or the caller asks for replies, and the organizer and the card never read it, so memory
-  * does not feed on its own output. Messages memory itself wrote (a reminder handed to Taku from the home feed) are dropped
-  * with their replies. Neither turn enters the analysis queue. A message the user sends while Taku is still replying shares
-  * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
-  */
- JSONObject chat(JSONObject p)throws Exception{
-  // The hand-off check scans a week of reminders: done before taking the store's lock, which search and ingest wait on.
-  boolean handedOff=p.optString("speaker").equals("user")&&chatsOn()&&handoff(chatText(p));
-  return chat(p,handedOff);
+ /** Check hand-offs and classify short messages outside the SQLite monitor. */
+ JSONObject chat(JSONObject input) throws Exception {
+    ChatTurn turn = ChatTurn.read(input, context);
+    String excluded = turn.exclusion(this);
+    boolean keep = excluded == null && turn.worthKeeping(intents);
+    return recordChat(turn, excluded, keep);
  }
- static String chatText(JSONObject p){return bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);}
  /** Conversation memory is on: "Remember Taku conversations" and capture. The Broker is told when this changes (tellBroker). */
  boolean chatsOn(){return prefs.getBoolean("enabled",false)&&prefs.getBoolean("takuChats",false);}
  /**
@@ -269,29 +268,61 @@ final class MemoryStore extends SQLiteOpenHelper {
    else android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);
   }
  }
- synchronized JSONObject chat(JSONObject p,boolean handedOff)throws Exception{
-  String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
-  if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
-  JSONObject no=new JSONObject().put("stored",false);
-  String key=digest(thread+"\n"+turn).substring(0,24),text=chatText(p);
-  // A reply is dropped with its message when that message was dropped as a hand-off, for a secret, or while the switch
-  // was off: the reply may repeat what was not to be kept ("noted, the garage code is 4821").
-  if(speaker.equals("assistant")){JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","withMessage");}
-  String why=!chatsOn()?"off":handedOff?"handoff"
-   :Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find()?"secret":null;
-  if(why!=null){if(speaker.equals("user"))skipChatTurn(key);return no.put("reason",why);}
-  if(weight(text)<8)return no.put("reason","short");
-  text=Privacy.mask(text,Privacy.CARD_NUMBER);
-  prune();SQLiteDatabase d=getWritableDatabase();String page="taku-chat:"+key+":"+speaker,hash=digest(CHAT_SOURCE+"\n"+page+"\n"+text);
-  try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL SELECT 1 FROM memories WHERE digest=?",new String[]{hash,hash})){if(c.moveToFirst())return no.put("reason","known");}
-  String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();StringBuilder keys=new StringBuilder();
-  d.beginTransaction();try{
-   for(String l:text.split("\n",-1)){if(keys.length()>0)keys.append(',');keys.append(Delta.key(l));d.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{Delta.key(l),l});}
-   ContentValues v=new ContentValues();v.put("id",id);v.put("source",CHAT_SOURCE);v.put("page",page);v.put("title",CHAT_TITLE);v.put("body",text);v.put("head","");v.put("fresh",text);v.put("lines",keys.toString());v.put("digest",hash);v.put("first_seen",now);v.put("last_seen",now);v.put("speaker",speaker);v.put("analysis","none");
-   d.insertOrThrow("memories",null,v);d.setTransactionSuccessful();
-  }finally{d.endTransaction();}
-  embedLater(id,Recall.evidenceText(CHAT_TITLE,"",text),now);changed();
-  return new JSONObject().put("stored",true).put("id",id);
+ private synchronized JSONObject recordChat(ChatTurn turn, String excluded, boolean keep) throws Exception {
+    JSONObject no = new JSONObject().put("stored", false);
+    if (!turn.user()) {
+        JSONArray skipped = new JSONArray(kvGet("chatSkipped", "[]"));
+        for (int i = 0; i < skipped.length(); i++) {
+            if (skipped.optString(i).equals(turn.key())) return no.put("reason", "withMessage");
+        }
+    }
+    if (!chatsOn()) excluded = "off";
+    if (excluded != null) {
+        if (turn.user()) skipChatTurn(turn.key());
+        return no.put("reason", excluded);
+    }
+    if (!keep) return no.put("reason", "short");
+
+    String text = Privacy.mask(turn.text(), Privacy.CARD_NUMBER);
+    String hash = digest(ChatTurn.SOURCE + "\n" + turn.page() + "\n" + text);
+    prune();
+    SQLiteDatabase db = getWritableDatabase();
+    try (Cursor known = db.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL "
+            + "SELECT 1 FROM memories WHERE digest=?", new String[]{hash, hash})) {
+        if (known.moveToFirst()) return no.put("reason", "known");
+    }
+    String id = UUID.randomUUID().toString();
+    long now = System.currentTimeMillis();
+    db.beginTransaction();
+    try {
+        StringJoiner keys = new StringJoiner(",");
+        for (String line : text.split("\n", -1)) {
+            String key = Delta.key(line);
+            keys.add(key);
+            db.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)", new Object[]{key, line});
+        }
+        ContentValues values = new ContentValues();
+        values.put("id", id);
+        values.put("source", ChatTurn.SOURCE);
+        values.put("page", turn.page());
+        values.put("title", ChatTurn.TITLE);
+        values.put("body", text);
+        values.put("head", "");
+        values.put("fresh", text);
+        values.put("lines", keys.toString());
+        values.put("digest", hash);
+        values.put("first_seen", now);
+        values.put("last_seen", now);
+        values.put("speaker", turn.speaker());
+        values.put("analysis", "none");
+        db.insertOrThrow("memories", null, values);
+        db.setTransactionSuccessful();
+    } finally {
+        db.endTransaction();
+    }
+    embedLater(id, Recall.evidenceText(ChatTurn.TITLE, "", text), now);
+    changed();
+    return new JSONObject().put("stored", true).put("id", id);
  }
  /** Remembers the last 64 turns whose message was dropped, so their replies are dropped too. */
  void skipChatTurn(String key)throws Exception{
@@ -343,7 +374,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   return out;
  }
  static void addNudgeLines(List<Map.Entry<Long,String>> out,long at,String body){
-  for(String line:body.split("\n")){String l=line.trim();if(weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
+  for(String line:body.split("\n")){String l=line.trim();if(ChatTurn.weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
  }
  /** A reminder was just saved (saveNudge, which holds the store's monitor): its lines join the cached ones, and lines older than a week leave. */
  private void nudgeSaved(long at,String body){
@@ -362,17 +393,6 @@ final class MemoryStore extends SQLiteOpenHelper {
    }
   }
   return feedPrompts=Collections.unmodifiableList(out);
- }
- /**
-  * How much a message says, for the minimum length: a Han, kana or Hangul character counts two, another letter or digit
-  * one. "我住在杭州" (10) and "I live in Hangzhou" (15) are kept; "好的" (4) and "ok" (2) are not.
-  */
- static int weight(String s){
-  int n=0;for(int i=0;i<s.length();){int cp=s.codePointAt(i);i+=Character.charCount(cp);
-   Character.UnicodeScript sc=Character.UnicodeScript.of(cp);
-   if(sc==Character.UnicodeScript.HAN||sc==Character.UnicodeScript.HIRAGANA||sc==Character.UnicodeScript.KATAKANA||sc==Character.UnicodeScript.HANGUL)n+=2;
-   else if(Character.isLetterOrDigit(cp))n++;}
-  return n;
  }
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{

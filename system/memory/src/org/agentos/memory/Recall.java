@@ -160,7 +160,7 @@ final class Recall {
 
  /**
   * Which records a search reads. taku: true adds Taku's own earlier replies (conversation turns with speaker "assistant"),
-  * false leaves them out, null decides from the query (asksTaku). from and to bound first-seen times in ms, inclusive; a
+  * false leaves them out, null infers the query intent. from and to bound first-seen times in ms, inclusive; a
   * bounded search reads evidence only, since graph nodes carry the organizer's dates rather than when things were seen.
   */
  static final class Scope{
@@ -169,62 +169,108 @@ final class Recall {
   Scope(Boolean taku,long from,long to){this.taku=taku;this.from=from;this.to=to;}
   boolean bounded(){return from>0||to<Long.MAX_VALUE;}
  }
- /**
-  * @param times when not null, filled with stage times in nanoseconds: keyword SQL, waiting for the vectors, nodes (load
-  * and view), node keyword, node vectors, fuse and hop, result items, total. The vector work (query vector and evidence
-  * ranking) runs alongside the first stages; its own time is in times[8] (query vector) and times[9] (evidence ranking).
-  * Each list holds max(LIST, k) entries, so a larger k draws on deeper lists.
-  */
- static JSONArray search(MemoryStore s,String query,int k,Scope scope,long[] times)throws Exception{
-  long start=System.nanoTime(),mark=start;
-  SQLiteDatabase d=s.getReadableDatabase();long now=s.now(),from=scope.from,until=Math.min(now,scope.to);int size=Math.max(LIST,k);
-  boolean taku=scope.taku!=null?scope.taku:asksTaku(query);
-  List<String> ts=new ArrayList<>();for(String t:query.trim().split("\\s+"))if(!t.isEmpty())ts.add(t.toLowerCase(Locale.ROOT));
-  // 2. vectors over evidence, in the background: query vector (cached), then the top rows (and Taku's replies when asked)
-  java.util.concurrent.Future<Object[]> vectors=QUERY.submit(()->{
-   long a=System.nanoTime();float[] qv=null;try{qv=queryVector(s.context,query);}catch(Exception ignored){}
-   long b=System.nanoTime();List<String> vl=null,vt=null;
-   if(qv!=null)synchronized(Recall.class){loadVectors(d);vl=topK(qv,from,until,false,size);if(taku)vt=topK(qv,from,until,true,size);}
-   return new Object[]{qv,vl,b-a,System.nanoTime()-b,vt};
-  });
-  List<List<String>> lists=new ArrayList<>();
-  // 1. keyword over evidence (title + first line + new lines), most recent first
-  //    Every term must be present. A question ("明天要交什么材料", "when is my dentist appointment") never appears verbatim,
-  //    so its terms are its content words instead of its whitespace pieces.
-  List<String> words=sentenceWords(query);if(words!=null)ts=words;
-  StringBuilder where=new StringBuilder("first_seen<=? AND first_seen>=?");List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);
-  for(String t:ts)keyword(where,args,t);
-  List<String> kw=keywordList(d,where,args,size),kt=null;
-  if(taku){
-   // Taku's replies are matched on the subject words only: "recommended" or "name" asks about Taku's answer and is
-   // rarely in it. With no subject word left, only the vector list reads them.
-   List<String> subject=new ArrayList<>();for(String t:ts)if(!askWord(t))subject.add(t);
-   if(!subject.isEmpty())kt=takuReplies(d,subject,from,until,size);
-  }
-  lists.add(kw);mark=lap(times,0,mark);
-  // 3. graph nodes: keyword now, vectors once the query vector is there; a date-bounded search reads evidence only
-  List<NodeVer> nv=new ArrayList<>();
-  if(!scope.bounded()){synchronized(Recall.class){loadNodes(d);}nv=view(now);}
-  Map<String,NodeVer> byId=new HashMap<>();for(NodeVer n:nv)byId.put(n.nid,n);mark=lap(times,2,mark);
-  List<String> kl=nodeKeyword(nv,ts,size);mark=lap(times,3,mark);
-  Object[] vr;try{vr=vectors.get(20,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception slow){vectors.cancel(true);vr=new Object[]{null,null,0L,0L,null};}
-  float[] qv=(float[])vr[0];if(vr[1]!=null)lists.add(castList(vr[1]));mark=lap(times,1,mark);
-  if(times!=null){times[8]=(long)vr[2];times[9]=(long)vr[3];}
-  if(kt!=null)lists.add(kt);if(vr[4]!=null)lists.add(castList(vr[4]));
-  if(!nv.isEmpty()){lists.add(kl);if(qv!=null)lists.add(nodeVector(nv,qv,size));}
-  mark=lap(times,4,mark);
-  Map<String,Double> score=new LinkedHashMap<>();   // Insertion order breaks ties, matching offline behavior.
-  for(List<String> l:lists)for(int r=0;r<l.size();r++)score.merge(l.get(r),1.0/(60+r),Double::sum);
-  // 4. one hop along relations from the strongest nodes
-  if(!nv.isEmpty())hop(score,nv,byId);
-  List<String> ranked=new ArrayList<>(score.keySet());ranked.sort((a,b)->Double.compare(score.get(b),score.get(a)));mark=lap(times,5,mark);
-  JSONArray out=new JSONArray();
-  for(String x:ranked.subList(0,Math.min(k,ranked.size()))){
-   if(x.startsWith("e:"))out.put(s.evidenceItem(x.substring(2)));
-   else out.put(s.nodeItem(x.substring(2),byId.get(x.substring(2)).v));
-  }
-  lap(times,6,mark);if(times!=null)times[7]=System.nanoTime()-start;
-  return out;
+ private record VectorHits(float[] query, List<String> evidence, long encodingNs, long rankingNs) {}
+
+ private static VectorHits rankEvidence(MemoryStore store, SQLiteDatabase db, String query,
+                                        long from, long until, int size) throws Exception {
+    long start = System.nanoTime();
+    float[] vector = queryVector(store.context, query);
+    long encoded = System.nanoTime();
+    List<String> hits = List.of();
+    if (vector != null) {
+        synchronized (Recall.class) {
+            loadVectors(db);
+            hits = topK(vector, from, until, false, size);
+        }
+    }
+    return new VectorHits(vector, hits, encoded - start, System.nanoTime() - encoded);
+ }
+
+ /** Only this lane reads assistant rows. An explicit scope overrides inference in either direction. */
+ private static void addReplies(List<List<String>> lists, SQLiteDatabase db, List<String> terms,
+                                float[] vector, long from, long until, int size) {
+    List<String> subject = new ArrayList<>();
+    for (String term : terms) if (!SearchTerms.askWord(term)) subject.add(term);
+    if (!subject.isEmpty()) lists.add(takuReplies(db, subject, from, until, size));
+    if (vector != null) {
+        synchronized (Recall.class) {
+            lists.add(topK(vector, from, until, true, size));
+        }
+    }
+ }
+
+ /** Keyword SQL overlaps the query encoder. Each list contributes its rank, with insertion order breaking ties. */
+ static JSONArray search(MemoryStore store, String query, int k, Scope scope, long[] times) throws Exception {
+    long start = System.nanoTime();
+    SQLiteDatabase db = store.getReadableDatabase();
+    long now = store.now(), from = scope.from, until = Math.min(now, scope.to);
+    int size = Math.max(LIST, k);
+    var vectors = QUERY.submit(() -> rankEvidence(store, db, query, from, until, size));
+
+    List<List<String>> lists = new ArrayList<>();
+    List<String> terms = SearchTerms.forQuery(query);
+    StringBuilder where = new StringBuilder("first_seen<=? AND first_seen>=?");
+    List<String> args = new ArrayList<>(List.of(Long.toString(until), Long.toString(from)));
+    for (String term : terms) keyword(where, args, term);
+    lists.add(keywordList(db, where, args, size));
+    long mark = lap(times, 0, start);
+
+    // A date window bounds observation time. Node versions carry organization time instead.
+    List<NodeVer> nodes = List.of();
+    if (!scope.bounded()) {
+        synchronized (Recall.class) {
+            loadNodes(db);
+            nodes = view(now);
+        }
+    }
+    Map<String, NodeVer> byId = new HashMap<>();
+    for (NodeVer node : nodes) byId.put(node.nid, node);
+    mark = lap(times, 2, mark);
+    List<String> nodeWords = nodeKeyword(nodes, terms, size);
+    mark = lap(times, 3, mark);
+
+    VectorHits hits;
+    try {
+        hits = vectors.get(20, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException failure) {
+        vectors.cancel(true);
+        android.util.Log.w("TakuMemory", "Evidence vector search unavailable", failure);
+        hits = new VectorHits(null, List.of(), 0, 0);
+    }
+    lists.add(hits.evidence());
+    mark = lap(times, 1, mark);
+    if (times != null) {
+        times[8] = hits.encodingNs();
+        times[9] = hits.rankingNs();
+    }
+    boolean replies = scope.taku != null ? scope.taku
+            : store.intents.matches(MemoryIntents.Task.REPLY, query, hits.query());
+    if (replies) {
+        addReplies(lists, db, terms, hits.query(), from, until, size);
+        mark = lap(times, 0, mark);
+    }
+    if (!nodes.isEmpty()) {
+        lists.add(nodeWords);
+        if (hits.query() != null) lists.add(nodeVector(nodes, hits.query(), size));
+    }
+    mark = lap(times, 4, mark);
+    Map<String, Double> score = new LinkedHashMap<>();
+    for (List<String> list : lists) {
+        for (int i = 0; i < list.size(); i++) score.merge(list.get(i), 1.0 / (60 + i), Double::sum);
+    }
+    if (!nodes.isEmpty()) hop(score, nodes, byId);
+    List<String> ranked = new ArrayList<>(score.keySet());
+    ranked.sort((a, b) -> Double.compare(score.get(b), score.get(a)));
+    mark = lap(times, 5, mark);
+
+    JSONArray result = new JSONArray();
+    for (String item : ranked.subList(0, Math.min(k, ranked.size()))) {
+        String id = item.substring(2);
+        result.put(item.startsWith("e:") ? store.evidenceItem(id) : store.nodeItem(id, byId.get(id).v));
+    }
+    lap(times, 6, mark);
+    if (times != null) times[7] = System.nanoTime() - start;
+    return result;
  }
  /**
   * Taku's replies holding every subject term, newest first: in the reply itself, or in the user's message of the same turn.
@@ -234,7 +280,7 @@ final class Recall {
  static List<String> takuReplies(SQLiteDatabase d,List<String> terms,long from,long until,int size){
   StringBuilder conds=new StringBuilder();List<String> ca=new ArrayList<>();
   for(String t:terms){if(conds.length()>0)conds.append(" AND ");conds.append(cond(t,ca));}
-  List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);args.addAll(ca);args.add(MemoryStore.CHAT_SOURCE);args.addAll(ca);
+  List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);args.addAll(ca);args.add(ChatTurn.SOURCE);args.addAll(ca);
   List<String> out=new ArrayList<>();
   try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE speaker='assistant' AND first_seen<=? AND first_seen>=? AND (("+conds+") OR page IN (SELECT replace(page,':user',':assistant') FROM memories WHERE speaker='user' AND source=? AND "+conds+")) ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
   return out;
@@ -244,24 +290,6 @@ final class Recall {
   List<String> out=new ArrayList<>();
   try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker<>'assistant' ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
   return out;
- }
- /**
-  * Whether a query asks about what Taku itself said earlier ("what was the restaurant you recommended", "我们上次聊的那个
-  * 方案"). Only then does a search read Taku's replies, which otherwise would crowd out what the user said. Per language,
-  * like the other local rules; StoreTests keeps the keys equal to Lang.SUPPORTED.
-  */
- static final Map<String,java.util.regex.Pattern> ASKS_TAKU=Map.of(
-  "zh",java.util.regex.Pattern.compile("(你|Taku)(之前|上次|刚才|以前|那次|曾经|当时)?(说过|说的|讲过|讲的|提到|提过|推荐|建议|告诉我|给我的|给我推荐|列的|列过|写的|回答|答复|解释)|(我们|咱们|我和你|我跟你)(之前|上次|以前|那次|刚才)?(聊|谈|讨论|说)(过|的|到)|(上次|之前|以前|那次)的?(对话|聊天|讨论)"),
-  "en",java.util.regex.Pattern.compile("(?i)\\b(you|taku)\\s+(?:had\\s+|have\\s+|once\\s+|previously\\s+|earlier\\s+|just\\s+|also\\s+)?(said|told|recommended|suggested|mentioned|gave|provided|listed|explained|wrote|answered|replied|proposed|shared|advised|named|picked|chose|came\\s+up\\s+with|helped\\s+me|walked\\s+me|described|offered)\\b|\\bdid\\s+(you|taku)\\s+(say|tell|recommend|suggest|mention|give|list|explain|write|answer|propose|share|advise|name|pick|choose|describe|offer)\\b|\\b(our|previous|last|earlier|past|recent)\\s+(chats?|conversations?|discussions?)\\b|\\b(chat|conversation|discussion)\\s+(we|you\\s+and\\s+i)\\b|\\bwe\\s+(?:had\\s+|have\\s+)?(talked|discussed|chatted|spoke|went\\s+over|covered)\\b|\\b(your|taku's)\\s+(answer|reply|response|recommendations?|suggestions?|advice|list|explanation|tips?)\\b"));
- static boolean asksTaku(String query){for(java.util.regex.Pattern p:ASKS_TAKU.values())if(p.matcher(query).find())return true;return false;}
- /** Words that ask about Taku's earlier answer rather than name its subject, per language like ASKS_TAKU. */
- static final Map<String,java.util.regex.Pattern> TAKU_ASK_WORDS=Map.of(
-  "zh",java.util.regex.Pattern.compile("你|您|说过|说的|讲过|讲的|提到|提过|推荐|建议|告诉|回答|答复|解释|聊过|聊的|讨论|对话|聊天|名字|叫什么|上次|之前|以前|刚才"),
-  "en",java.util.regex.Pattern.compile("(?i)you|your|taku|said|told|tell|recommend(?:ed)?|suggest(?:ed)?|mention(?:ed)?|gave|give|provided|listed|explained|wrote|answered|replied|proposed|shared|advised|named?|names|called|picked|chose|described|offered|earlier|previous(?:ly)?|last|before|chats?|conversations?|discussions?"));
- /** A search term that is one of those words: a Chinese term short enough to be little more than one, an English word exactly. */
- static boolean askWord(String t){
-  if(t.codePoints().anyMatch(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN))return t.codePointCount(0,t.length())<=4&&TAKU_ASK_WORDS.get("zh").matcher(t).find();
-  return TAKU_ASK_WORDS.get("en").matcher(bare(t)).matches();
  }
  /**
   * One term of the evidence keyword filter. Terms hold no whitespace, so they never span the separators. A term with no
@@ -274,61 +302,9 @@ final class Recall {
   if(caseless(t)){args.add(t);return "instr(title||' '||head||char(10)||fresh,?)>0";}
   args.add("%"+t.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%");return "(title||' '||head||char(10)||fresh) LIKE ? ESCAPE '\\'";
  }
- // English question words beyond EN_STOP and Lang.ENGLISH ("how much", "what time") that say nothing about the record either.
- static final Set<String> EN_FILLER=Set.of("much","many","time","long","often","thing","things","something","anything","someone","anyone","know","tell","remind","remember","having","doing","going");
- // Chinese words a question carries that say nothing about which record it wants.
- static final Set<String> ZH_FILLER=new HashSet<>(Arrays.asList("什么","怎么","怎样","哪里","哪儿","哪个","哪些","多少","几点","几号","是不是","有没有","能不能","要不要","一下","一个","这个","那个","这些","那些","我们","你们","他们","她们","自己","可以","需要","应该","时候","今天","明天","后天","昨天","前天","今晚","明晚","明早","晚上","上午","下午","中午","早上","凌晨","傍晚","现在","最近","刚才","之前","以后","上次","这次","下次","一起","还是","就是","帮我","告诉","知道","记得","多少钱","多久","多长时间","为什么","怎么办","在哪","在哪里","哪天","什么时候","几点钟"));
- /**
-  * Content words of a question-like query, or null when the query reads as keywords. A query is a question when it holds
-  * a run of four or more Chinese characters, or four or more words with at least one function word ("when", "my").
-  * Search requires all of them, as it does keywords, and only when there are at least two: one word ("材料") matches too
-  * many records to narrow anything. On the 0.17 phone-style set (top-1 with vectors alone 0.88): any one word matching
-  * 0.60, all words 0.82, all of at least two words 0.89. A question with fewer than two keeps the old behaviour.
-  * Chinese runs are cut into words by ICU's dictionary (see hanWords for the single characters it leaves). At most eight
-  * words, in query order.
-  */
- static final java.util.regex.Pattern HAN_RUN=java.util.regex.Pattern.compile("[\\u4e00-\\u9fff]{4,}");
- static List<String> sentenceWords(String query){
-  String[] terms=query.trim().split("\\s+");boolean han=false,function=false;
-  for(String t:terms){if(HAN_RUN.matcher(t).find())han=true;String w=bare(t).toLowerCase(Locale.ROOT);if(EN_STOP.contains(w)||Lang.ENGLISH.contains(w))function=true;}
-  if(!han&&!(terms.length>=4&&function))return null;
-  LinkedHashSet<String> out=new LinkedHashSet<>();
-  for(String t:terms){String b=bare(t);if(b.isEmpty())continue;
-   if(b.codePoints().anyMatch(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN))out.addAll(hanWords(b));
-   else{String w=b.toLowerCase(Locale.ROOT);if(!EN_STOP.contains(w)&&!Lang.ENGLISH.contains(w)&&!EN_FILLER.contains(w)&&(w.length()>=3||w.chars().anyMatch(Character::isDigit)))out.add(w);}
-  }
-  List<String> r=new ArrayList<>(out);if(r.size()<2)return null;return r.size()>8?r.subList(0,8):r;
- }
- /** A term without the punctuation around it. */
- static String bare(String t){return t.replaceAll("^[\\p{P}\\p{S}]+|[\\p{P}\\p{S}]+$","");}
- static void name(StringBuilder run,List<String> out){
-  int a=0,b=run.length();while(a<b&&STOP_CHARS.indexOf(run.charAt(a))>=0)a++;while(b>a&&STOP_CHARS.indexOf(run.charAt(b-1))>=0)b--;
-  String w=run.substring(a,b);if(w.length()>=3||(w.length()==2&&w.charAt(0)==w.charAt(1)))out.add(w);
- }
- static List<String> hanWords(String text){
-  List<String> raw=new ArrayList<>();
-  android.icu.text.BreakIterator it=android.icu.text.BreakIterator.getWordInstance(android.icu.util.ULocale.ROOT);it.setText(text);
-  for(int a=it.first(),b=it.next();b!=android.icu.text.BreakIterator.DONE;a=b,b=it.next()){String w=text.substring(a,b);if(w.codePoints().anyMatch(Character::isLetterOrDigit))raw.add(w);}
-  // Single characters ICU leaves are mostly function words and verbs ("前", "交"), sometimes an unknown name. A run of them is
-  // kept as one word only when it looks like a name: three or more characters, or a doubled one (婷婷).
-  List<String> joined=new ArrayList<>();StringBuilder run=new StringBuilder();
-  for(String w:raw){boolean single=w.codePointCount(0,w.length())==1&&Character.UnicodeScript.of(w.codePointAt(0))==Character.UnicodeScript.HAN;
-   if(single){run.append(w);continue;}
-   if(run.length()>0){name(run,joined);run.setLength(0);}joined.add(w);}
-  if(run.length()>0)name(run,joined);
-  List<String> out=new ArrayList<>();
-  for(String w:joined){
-   if(Character.UnicodeScript.of(w.codePointAt(0))==Character.UnicodeScript.HAN){
-    int a=0,b=w.length();while(a<b&&STOP_CHARS.indexOf(w.charAt(a))>=0)a++;while(b>a&&STOP_CHARS.indexOf(w.charAt(b-1))>=0)b--;w=w.substring(a,b);
-    if(w.length()<2||ZH_FILLER.contains(w))continue;out.add(w);
-   }else{w=w.toLowerCase(Locale.ROOT);if(!EN_STOP.contains(w)&&!Lang.ENGLISH.contains(w)&&!EN_FILLER.contains(w)&&(w.length()>=3||w.chars().anyMatch(Character::isDigit)))out.add(w);}
-  }
-  return out;
- }
  static boolean caseless(String t){
   return t.codePoints().allMatch(c->!Character.isUpperCase(c)&&!Character.isLowerCase(c)&&!Character.isTitleCase(c)&&Character.toLowerCase(c)==c&&Character.toUpperCase(c)==c&&Character.toTitleCase(c)==c);
  }
- @SuppressWarnings("unchecked") static List<String> castList(Object o){return (List<String>)o;}
  static long lap(long[] times,int i,long since){long now=System.nanoTime();if(times!=null)times[i]+=now-since;return now;}
  /** Nodes whose text holds every term, newest first (stable: equal times keep the view's order). */
  static List<String> nodeKeyword(List<NodeVer> nv,List<String> ts,int size){
@@ -404,8 +380,6 @@ final class Recall {
  static int month(String name){return "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(name.substring(0,3).toLowerCase(Locale.ROOT))/3+1;}
  /** User card v2 selects habits and core contacts, near-term commitments, message-relevant people/habits, and today's relevant quotations not yet organized into the card. */
  static final java.util.regex.Pattern DATE=java.util.regex.Pattern.compile("(?:(\\d{1,2})月(\\d{1,2})[日号]?|(?<!\\d)(\\d{1,2})-(\\d{1,2})(?!\\d)|(?<![\\d月])(\\d{1,2})\\s?[号日](?!\\d))");
- static final String STOP_CHARS="的了个我你他她吗吧呢啊是有在要会这那和就也还很不没一么什说想";
- static final Set<String> EN_STOP=new HashSet<>(Arrays.asList("the","and","for","you","your","are","was","were","with","that","this","have","has","had","not","but","can","could","would","should","will","what","when","where","which","who","how","about","from","they","them","their","there","then","than","just","like","want","need","help","please","me","my","mine","him","her","his","she","its","our","out","get","got","let","now","today","tomorrow","tonight"));
  /** Month and day without a year, read as the date nearest to today (so "1月3日" seen in late December is next year). */
  static java.time.LocalDate near(int month,int day,java.time.LocalDate today){
   java.time.LocalDate d=java.time.LocalDate.of(today.getYear(),month,day);
@@ -472,10 +446,10 @@ final class Recall {
   names.remove(s.userName());names.remove("");all.remove("");
   String msg=text.replaceFirst("^(?:（现在是[^）]*）|\\(Current time: [^)]*\\))","");Set<String> grams=new HashSet<>(),nums=new HashSet<>();
   java.util.regex.Matcher cm=java.util.regex.Pattern.compile("[\\u4e00-\\u9fff]+").matcher(msg);
-  while(cm.find()){String g0=cm.group();for(int i=0;i+2<=g0.length();i++){String g=g0.substring(i,i+2);if(STOP_CHARS.indexOf(g.charAt(0))<0&&STOP_CHARS.indexOf(g.charAt(1))<0)grams.add(g);}}
+  while(cm.find()){String g0=cm.group();for(int i=0;i+2<=g0.length();i++){String g=g0.substring(i,i+2);if(SearchTerms.STOP_CHARS.indexOf(g.charAt(0))<0&&SearchTerms.STOP_CHARS.indexOf(g.charAt(1))<0)grams.add(g);}}
   java.util.regex.Matcher nm=java.util.regex.Pattern.compile("\\d+\\s?[月号日]").matcher(msg);while(nm.find())nums.add(nm.group().replace(" ",""));
   Set<String> words=new HashSet<>();java.util.regex.Matcher wm=java.util.regex.Pattern.compile("[A-Za-z][A-Za-z'-]{2,}").matcher(msg);
-  while(wm.find()){String w=wm.group().toLowerCase(Locale.ROOT);if(!EN_STOP.contains(w))words.add(w);}
+  while(wm.find()){String w=wm.group().toLowerCase(Locale.ROOT);if(!SearchTerms.EN_STOP.contains(w))words.add(w);}
   Set<String> namedSet=new HashSet<>();for(JSONObject x:matched){namedSet.add(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))if(a.length()>=2)namedSet.add(a);}
   List<Object[]> cand=new ArrayList<>();
   String user=s.userName().isEmpty()?"user":s.userName();

@@ -13,7 +13,7 @@ import java.util.regex.*;
  * - Evening: after the nightly organize, one bedtime brief written from the user card alone (what is due tomorrow and the
  *   two days after, costliest to miss first).
  * - Message: when a new notification arrives (page captures of chat lists are not used yet: several speakers on one screen
- *   were often confused in replay), a local check (no model) looks for something remembered that it
+ *   were often confused in replay), a local check (no remote call) looks for something remembered that it
  *   touches: a person on the card with notes or dates, a habit, an agenda item sharing a name, number or words, or an item on
  *   the day the message mentions (a possible conflict). Only then is the model asked whether to say something, with the
  *   message and those few lines.
@@ -64,7 +64,7 @@ final class Proactive {
     if(!out.optBoolean("speak")||out.optString("text").isBlank())return;
     JSONObject checked=check(s,title,text,r.optJSONArray("lines"),out.getString("text"));
     if(checked.optBoolean("mistake")){android.util.Log.i("TakuMemory","Proactive reminder review did not pass: "+checked.optString("reason"));return;}
-    ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("package",source==null?"":source));
+    ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("request",r.optBoolean("request")).put("package",source==null?"":source));
    }catch(Exception e){android.util.Log.w("TakuMemory","Proactive reminder did not complete",e);}
   });
  }
@@ -78,15 +78,21 @@ final class Proactive {
   return false;
  }
  static final Pattern DAYWORD=Pattern.compile("今天|今晚|今早|明天|明晚|明早|明儿|后天|(下|这|本)?(周|星期|礼拜)([一二三四五六日天])|(\\d{1,2})\\s?[号日]");
- static final Pattern REQUEST=Pattern.compile("？|\\?|吗|啥|什么|哪|几点|能不能|可不可以|要不要|有空|来不来|一起|帮我|帮忙|麻烦|记得|别忘|请你|你看|行不|怎么样|好不好");
  static final Pattern DAYWORD_EN=Pattern.compile("(?i)\\b(?:(the\\s+day\\s+after\\s+tomorrow|day\\s+after\\s+tomorrow)|(today|tonight|this\\s+(?:morning|afternoon|evening))|(tomorrow|tmrw?|tomo)|(?:(this|next)\\s+)?(?<!['’])(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|thu(?:rs?)?|fri)|(?:on\\s+(?:the\\s+)?|the\\s+)(\\d{1,2})(?:st|nd|rd|th)(?!\\s+(?!(?:at|by|for|in|and|or|then|is|works?|ok|okay|of\\s+(?:this|next|the)\\s+month)\\b)\\p{L}))\\b");
- static final Pattern REQUEST_EN=Pattern.compile("(?i)\\?|\\b(can|could|would|will)\\s+(you|u|we)\\b|\\b(are|r)\\s+(you|u)\\s+(free|around|available|coming|in|up\\s+for|down)\\b|\\blet'?s\\b|\\bwanna\\b|\\bwant\\s+to\\b|\\bjoin\\s+(us|me)\\b|\\bcome\\s+(over|with|to|along)\\b|\\b(please|pls|plz)\\b|\\bremind\\b|\\bremember\\s+to\\b|\\bdon'?t\\s+forget\\b|\\bhelp\\s+me\\b|\\b(how|what)\\s+about\\b|\\bstill\\s+on\\b|\\brsvp\\b");
- /** Which days, and whether it asks something, per language. StoreTests keeps the keys equal to Lang.SUPPORTED. */
+ /** Which days are mentioned, per language. StoreTests keeps the keys equal to Lang.SUPPORTED. */
  // An ordinal is a day of the month only after "on" or "the" and not before a noun: "on the 22nd", not "the 3rd floor" or "my 2nd attempt".
- static final Map<String,Pattern> DAYWORDS=Map.of("zh",DAYWORD,"en",DAYWORD_EN),REQUESTS=Map.of("zh",REQUEST,"en",REQUEST_EN);
- static boolean asks(String msg){for(Pattern p:REQUESTS.values())if(p.matcher(msg).find())return true;return false;}
+ static final Map<String,Pattern> DAYWORDS=Map.of("zh",DAYWORD,"en",DAYWORD_EN);
  static final Pattern ALNUM=Pattern.compile("[A-Za-z]{1,3}\\d{2,}|\\d+-\\d+-\\d+|\\d{4,}");
  static final Set<String> STOP2=Set.of("明天","今天","后天","晚上","上午","下午","中午","早上","需要","一下","已经","可以","时候","这个","那个","我们","你们","他们","没有","还是","就是","一起","记得","知道","现在","一个","东西","时间","问题","谢谢","哈哈","好的","收到","周末","这周","下周");
+ /** NotificationTap prefixes the sender. Only classify the actual message. */
+ static boolean request(MemoryIntents intents, String title, String text) {
+    if (title != null && !title.isEmpty() && text.startsWith(title + "\n")) {
+        text = text.substring(title.length() + 1);
+    }
+    String body = text.trim();
+    return !body.isEmpty() && intents.classify(MemoryIntents.Task.REQUEST,
+            body.substring(0, Math.min(400, body.length())));
+ }
  /**
   * Local association between a new message and memory. wake=true when something remembered is touched; input is what the
   * model sees (the message and only those lines); anchor names the memory line, so the same thing is not said twice.
@@ -113,7 +119,8 @@ final class Proactive {
   for(String l:sec.getOrDefault("Potentially relevant to this matter",List.of()))if(!l.startsWith("["))names.add(l.split("（",2)[0].trim());
   int mentioned=0;for(String n:names)if(n.length()>=2&&msg.contains(n))mentioned++;
   boolean list=mentioned>=3;                       // Several people on one screen indicates a chat list/group overview; do not trigger by person.
-  boolean ask=asks(msg);                           // A question, invitation, or request for user action.
+  boolean ask = request(s.intents, title, text);
+  r.put("request", ask);
   for(String l:sec.getOrDefault("Potentially relevant to this matter",List.of())){
    boolean habit=l.startsWith("[Your habits]");String name=habit?"":l.split("（",2)[0].trim();
    boolean named=!list&&name.length()>=2&&msg.contains(name)&&l.length()>name.length()+6&&(ask||soon.contains(name));
@@ -201,10 +208,10 @@ final class Proactive {
   */
  static Set<String> grams(String s,String user){
   Set<String> g=new HashSet<>();Matcher m=Pattern.compile("[\\u4e00-\\u9fff]+").matcher(s);
-  while(m.find()){String w=m.group();for(int i=0;i+2<=w.length();i++){String x=w.substring(i,i+2);if(Recall.STOP_CHARS.indexOf(x.charAt(0))>=0||Recall.STOP_CHARS.indexOf(x.charAt(1))>=0||STOP2.contains(x)||(user!=null&&user.contains(x)))continue;g.add(x);}}
+  while(m.find()){String w=m.group();for(int i=0;i+2<=w.length();i++){String x=w.substring(i,i+2);if(SearchTerms.STOP_CHARS.indexOf(x.charAt(0))>=0||SearchTerms.STOP_CHARS.indexOf(x.charAt(1))>=0||STOP2.contains(x)||(user!=null&&user.contains(x)))continue;g.add(x);}}
   String me=user==null?"":user.toLowerCase(Locale.ROOT);
   Matcher w=WORD.matcher(s);
-  while(w.find()){String x=w.group().toLowerCase(Locale.ROOT);if(x.codePointCount(0,x.length())<3||Recall.EN_STOP.contains(x)||Lang.ENGLISH.contains(x)||STOP_EN.contains(x)||(!me.isEmpty()&&me.contains(x)))continue;g.add(x);}
+  while(w.find()){String x=w.group().toLowerCase(Locale.ROOT);if(x.codePointCount(0,x.length())<3||SearchTerms.EN_STOP.contains(x)||Lang.ENGLISH.contains(x)||STOP_EN.contains(x)||(!me.isEmpty()&&me.contains(x)))continue;g.add(x);}
   return g;
  }
  /** A word in a script written with spaces: letters (with marks), apostrophes and hyphens inside. Han and kana are left to grams' pieces. */
