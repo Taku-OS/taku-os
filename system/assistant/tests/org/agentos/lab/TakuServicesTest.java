@@ -748,6 +748,77 @@ public final class TakuServicesTest {
         }
     }
 
+    private static JSONObject callRodinWithCredentials(TakuServices services, FakeGateway gateway,
+            JSONObject input, String id, String uuid, Object key) throws Exception {
+        JSONObject request = new JSONObject(input.toString()).put("requestId", "req-rodin-" + id);
+        TakuServices.PreparedCall prepared = services.prepareCall(request, true, () -> false);
+        gateway.customRodinRawBody = new JSONObject().put("uuid", uuid)
+                .put("jobs", new JSONObject().put("subscription_key", key)).toString();
+        try {
+            return services.control(request.put("confirmed", true)
+                    .put("pin", prepared.pin).put("stageId", prepared.stageId));
+        } finally {
+            gateway.customRodinRawBody = null;
+        }
+    }
+
+    private static void testRodinCredentials(TakuServices services, FakeGateway gateway, JSONObject input) throws Exception {
+        String uuid = "23c4809b-4a6e-4313-842e-85b1c11f41c6";
+        JSONObject status = new JSONObject().put("action", "call").put("service", "hyper3d")
+                .put("method", "POST").put("path", "/status");
+        for (int length : List.of(512, 4096)) {
+            String key = "aB9+/_-=".repeat(length / 8);
+            JSONObject rodin = callRodinWithCredentials(services, gateway, input, "key-" + length, uuid, key);
+            String returned = rodin.getJSONObject("data").getJSONObject("jobs").getString("subscription_key");
+            check(rodin.getInt("status") == 201 && key.equals(returned), "/rodin preserves " + length + "-char key");
+            JSONObject poll = services.control(status.put("body", new JSONObject().put("subscription_key", returned)));
+            byte[] sent = gateway.last("/service/hyper3d/status").body;
+            check(poll.getInt("status") == 201
+                    && key.equals(new JSONObject(new String(sent, StandardCharsets.UTF_8)).getString("subscription_key")),
+                    "/status sends the unmodified " + length + "-char key");
+        }
+
+        String secret = "private-key-marker";
+        record BadUuid(String id, String value, String reason) {}
+        for (BadUuid bad : List.of(
+                new BadUuid("missing-uuid", null, "missing"),
+                new BadUuid("257-uuid", "a".repeat(257), "invalid"),
+                new BadUuid("ctrl-uuid", "\u0000job\n", "invalid"))) {
+            TakuServices.Failure failure = expectFailure(
+                    () -> callRodinWithCredentials(services, gateway, input, bad.id(), bad.value(), secret),
+                    "PAID_SAVE_FAILED", bad.id());
+            check(failure.getMessage().contains("uuid is " + bad.reason()) && !failure.getMessage().contains(secret),
+                    "/rodin reports only the UUID error for " + bad.id());
+        }
+
+        record BadKey(String id, Object value, String reason) {}
+        for (BadKey bad : List.of(
+                new BadKey("missing-key", null, "is missing"),
+                new BadKey("null-key", JSONObject.NULL, "is missing"),
+                new BadKey("non-string-key", new JSONArray().put(secret), "must be a string"),
+                new BadKey("empty-key", "", "is empty"),
+                new BadKey("long-key", secret + "x".repeat(4097 - secret.length()), "has 4097 characters, maximum 4096"),
+                new BadKey("blank-key", "  ", "contains whitespace"),
+                new BadKey("padded-key", " " + secret + " ", "contains whitespace"),
+                new BadKey("space-key", secret + "\u00a0x", "contains whitespace"),
+                new BadKey("nul-key", secret + "\u0000", "contains a control character"),
+                new BadKey("control-key", secret + "\u0085x", "contains a control character"))) {
+            TakuServices.Failure rodin = expectFailure(
+                    () -> callRodinWithCredentials(services, gateway, input, bad.id(), uuid, bad.value()),
+                    "PAID_SAVE_FAILED", "/rodin " + bad.id());
+            check(rodin.getMessage().contains("jobs.subscription_key " + bad.reason())
+                    && !rodin.getMessage().contains(secret), "/rodin gives a safe diagnosis for " + bad.id());
+            TakuServices.Failure poll = expectFailure(() -> services.prepareCall(
+                    status.put("body", new JSONObject().put("subscription_key", bad.value()))),
+                    "INVALID_ARGUMENT", "/status " + bad.id());
+            check(!poll.getMessage().contains(secret), "/status does not echo " + bad.id());
+        }
+        JSONObject receipt = services.control(new JSONObject().put("action", "receipts")
+                .put("requestId", "req-rodin-long-key")).getJSONArray("receipts").getJSONObject(0);
+        check("save_failed".equals(receipt.getString("state")) && uuid.equals(receipt.getString("taskUuid"))
+                && !receipt.toString().contains(secret), "a rejected key leaves only the recoverable task UUID in the receipt");
+    }
+
     public static void main(String[] args) throws Exception {
         Path tempRoot = Files.createTempDirectory("taku-services-test-").toRealPath();
         Path allowedDir = Files.createDirectories(tempRoot.resolve("work"));
@@ -1965,22 +2036,7 @@ public final class TakuServicesTest {
                     "PAID_SAVE_FAILED", "HTTP 206 application/json without saveDir returns PAID_SAVE_FAILED");
 
             // R8 P2 #2: Rodin enforces credential length/format & rejects binary response even when saveDir is set
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "a".repeat(257))
-                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
-            JSONObject rodin257UuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-uuid");
-            expectFailure(() -> services.control(new JSONObject(rodin257UuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodin257UuidIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin 257-char uuid fails with PAID_SAVE_FAILED");
-
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "task-ok-1")
-                    .put("jobs", new JSONObject().put("subscription_key", "s".repeat(257))).toString();
-            JSONObject rodin257SubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-sub");
-            expectFailure(() -> services.control(new JSONObject(rodin257SubIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodin257SubIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin 257-char subscription_key fails with PAID_SAVE_FAILED");
-            gateway.customRodinRawBody = null;
+            testRodinCredentials(services, gateway, rodinInput);
 
             gateway.rodinBinaryResponse = true;
             Path rodinBinDir = allowedDir.resolve("3d/rodin-binary");
@@ -2191,32 +2247,7 @@ public final class TakuServicesTest {
                     && Files.exists(mediaMalDir.resolve("model.mp4")),
                     "malformed managed-media manifest salvages valid asset on paid call");
 
-            // R9 P2 #3: Raw credential validation rejects leading/trailing control chars and whitespace
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "\u0000job\n")
-                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
-            JSONObject rodinCtrlUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-uuid");
-            expectFailure(() -> services.control(new JSONObject(rodinCtrlUuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlUuidIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin uuid with leading/trailing control chars fails raw validation");
-
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "job-ok")
-                    .put("jobs", new JSONObject().put("subscription_key", "test\u0000")).toString();
-            JSONObject rodinCtrlSubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-sub");
-            expectFailure(() -> services.control(new JSONObject(rodinCtrlSubIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlSubIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin subscription_key with trailing NUL fails raw validation");
-            gateway.customRodinRawBody = null;
-
-            expectFailure(() -> services.prepareCall(new JSONObject()
-                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", new JSONObject().put("subscription_key", "test\u0000"))),
-                    "INVALID_ARGUMENT", "free /status rejects subscription_key with NUL");
-            expectFailure(() -> services.prepareCall(new JSONObject()
-                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", new JSONObject().put("subscription_key", " sub-canon-1 "))),
-                    "INVALID_ARGUMENT", "free /status rejects subscription_key with surrounding whitespace");
+            // R9 P2 #3: /download also validates the raw task UUID.
             expectFailure(() -> services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/download")
                     .put("body", new JSONObject().put("task_uuid", "\u0000job\n"))

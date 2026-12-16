@@ -89,6 +89,8 @@ import org.json.JSONObject;
  */
 final class TakuServices {
     static final int MAX_JSON_BODY_BYTES = 32 * 1024;
+    // A Rodin key must fit in the /status body even at six JSON bytes per escaped character.
+    private static final int MAX_SUBSCRIPTION_KEY_CHARS = 4096;
     static final long DEFAULT_CALL_DEADLINE_MS = 180_000L;
     private static final long MIN_CALL_DEADLINE_MS = 1_000L;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
@@ -784,14 +786,21 @@ final class TakuServices {
                 if (saveDir != null) {
                     throw new Failure("INVALID_ARGUMENT", "/service/hyper3d/status does not accept saveDir");
                 }
-                String subKey = requireSingleStringField(obj, "subscription_key", false);
+                String subKey = requireSubscriptionKey(
+                        requireOnlyField(obj, "subscription_key"), "INVALID_ARGUMENT", "'subscription_key'");
                 return new JSONObject().put("subscription_key", subKey).toString();
             }
             if ("hyper3d".equals(service) && "/download".equals(path)) {
                 if (saveDir == null) {
                     throw new Failure("INVALID_ARGUMENT", "saveDir is required for /service/hyper3d/download");
                 }
-                String taskUuid = requireSingleStringField(obj, "task_uuid", true);
+                Object taskUuid = requireOnlyField(obj, "task_uuid");
+                if (!(taskUuid instanceof String)) {
+                    throw new Failure("INVALID_ARGUMENT", "'task_uuid' must be a non-empty string");
+                }
+                if (!TASK_UUID.matcher((String) taskUuid).matches()) {
+                    throw new Failure("INVALID_ARGUMENT", "'task_uuid' must be a valid task UUID (1..160 safe characters)");
+                }
                 return new JSONObject().put("task_uuid", taskUuid).toString();
             }
         } catch (Failure f) {
@@ -802,23 +811,11 @@ final class TakuServices {
         throw new Failure("INVALID_ARGUMENT", "Unsupported free endpoint contract");
     }
 
-    private static String requireSingleStringField(JSONObject obj, String key, boolean requireTaskUuid) throws Failure {
+    private static Object requireOnlyField(JSONObject obj, String key) throws Failure {
         if (obj.length() != 1 || !obj.has(key)) {
             throw new Failure("INVALID_ARGUMENT", "Body must contain only '" + key + "'");
         }
-        Object val = obj.opt(key);
-        if (!(val instanceof String)) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a non-empty string");
-        }
-        String str = (String) val;
-        if (requireTaskUuid) {
-            if (!TASK_UUID.matcher(str).matches()) {
-                throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a valid task UUID (1..160 safe characters)");
-            }
-        } else if (!isValidCredentialToken(str, 256)) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be 1..256 non-whitespace printable characters");
-        }
-        return str;
+        return obj.opt(key);
     }
 
     JSONObject catalog(String rawQuery, int rawLimit) throws Exception {
@@ -1950,10 +1947,9 @@ final class TakuServices {
         boolean jsonCt = isJsonContentType(contentType);
         Object strictAny = jsonCt ? parseStrictJsonAny(strictUtf8) : parseStrictJsonContainer(strictUtf8);
         Object parsed = strictAny != null ? strictAny : (trimmedText.isEmpty() ? new JSONObject() : trimmedText);
-        if (strictAny instanceof JSONObject) {
-            String uuid = sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid"));
-            if (!uuid.isEmpty()) capturedTaskUuid[0] = uuid;
-        }
+        String taskUuid = strictAny instanceof JSONObject
+                ? sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid")) : "";
+        if (!taskUuid.isEmpty()) capturedTaskUuid[0] = taskUuid;
 
         if (artifactEndpoint) {
             if (body.truncated || !(strictAny instanceof JSONObject)) {
@@ -2002,15 +1998,13 @@ final class TakuServices {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin returned truncated or malformed JSON response");
             }
             JSONObject rodin = (JSONObject) strictAny;
-            String validatedUuid = sanitizeReceiptUuid(rodin.opt("uuid"));
-            JSONObject jobs = rodin.optJSONObject("jobs");
-            Object rawSubKey = jobs == null ? null : jobs.opt("subscription_key");
-            String subKey = rawSubKey instanceof String ? (String) rawSubKey : "";
-            if (validatedUuid.isEmpty() || !isValidCredentialToken(subKey, 256)) {
-                throw new Failure(
-                        "UPSTREAM_ERROR",
-                        "Hyper3D /rodin response has invalid or missing task credentials (uuid / jobs.subscription_key)");
+            if (taskUuid.isEmpty()) {
+                throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin response uuid is "
+                        + (rodin.isNull("uuid") ? "missing" : "invalid"));
             }
+            JSONObject jobs = rodin.optJSONObject("jobs");
+            requireSubscriptionKey(jobs == null ? null : jobs.opt("subscription_key"),
+                    "UPSTREAM_ERROR", "Hyper3D /rodin response jobs.subscription_key");
         } else if (isStatusEndpoint) {
             if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /status returned truncated or malformed JSON response");
@@ -3755,13 +3749,23 @@ final class TakuServices {
         return false;
     }
 
-    private static boolean isValidCredentialToken(String token, int maxChars) {
-        if (token == null || token.isEmpty() || token.length() > maxChars) return false;
+    private static String requireSubscriptionKey(Object raw, String code, String field) throws Failure {
+        if (raw == null || raw == JSONObject.NULL) throw new Failure(code, field + " is missing");
+        if (!(raw instanceof String)) throw new Failure(code, field + " must be a string");
+        String token = (String) raw;
+        if (token.isEmpty()) throw new Failure(code, field + " is empty");
+        if (token.length() > MAX_SUBSCRIPTION_KEY_CHARS) {
+            throw new Failure(code, field + " has " + token.length()
+                    + " characters, maximum " + MAX_SUBSCRIPTION_KEY_CHARS);
+        }
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
-            if (c <= 0x20 || c == 0x7f || Character.isWhitespace(c)) return false;
+            if (Character.isISOControl(c)) throw new Failure(code, field + " contains a control character");
+            if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
+                throw new Failure(code, field + " contains whitespace");
+            }
         }
-        return true;
+        return token;
     }
 
     private static byte[] trimTrailingIncompleteUtf8(byte[] bytes) {
