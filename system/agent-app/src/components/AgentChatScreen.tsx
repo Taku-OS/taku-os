@@ -10,7 +10,7 @@ import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/
 import {useLiveTalk} from '../chat/useLiveTalk';
 import {liveToastForError, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
 import {LiveCallScreen} from '../chat/LiveCallScreen';
-import {LiveFloatingCard} from '../chat/LiveFloatingCard';
+import {FLOATING_CARD_HEIGHT, LiveFloatingCard, floatingCardGlass} from '../chat/LiveFloatingCard';
 import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
 import {LiveCallDetailSheet, LiveCallRecordRow} from '../chat/LiveCallRecord';
 import * as Haptics from 'expo-haptics';
@@ -700,7 +700,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Where the conversation starts: under the title row, and under the Task row when it shows.
   const contentTop = headerBottom + (stripShown ? chatMetrics.strip : 0);
   // The conversation starts under the banner at whatever height it has, never beneath it.
-  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0);
+  // The floating Live call card covers the list's top; the first message starts below it.
+  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0) + (live.floating ? FLOATING_CARD_HEIGHT + 8 : 0);
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
   useLayoutEffect(() => { pinGeometry.current = {blocks: visibleBlocks, topPadding: listTopPadding}; }, [visibleBlocks, listTopPadding]);
   const pinnedTurn = useMemo(() => findPinnedTurn(visibleBlocks, scrollState.anchor), [visibleBlocks, scrollState.anchor]);
@@ -860,9 +861,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const [dismissedToastId, setDismissedToastId] = useState<string | null>(null);
   const [selectedCall, setSelectedCall] = useState<LiveCallRecord | null>(null);
   const toastSeq = useRef(0);
-  const showLiveToast = (message: string, actionLabel?: string, onAction?: () => void) => {
-    setManualToast({id: ++toastSeq.current, message, actionLabel, onAction});
-  };
   /** The tap-to-fix button of a Live toast: the fal key card, Taku Audio, or the assistant screenshots switch. */
   const liveToastFix = (info: LiveToastInfo): Pick<LiveToastPayload, 'actionLabel' | 'onAction'> => {
     const tChat = chatText(language);
@@ -1010,6 +1008,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const composerStacked = composerExpanded || (stackedAt !== null && !dictating && props.draft.trim() !== '');
   // The composer is glass as well: the messages it covers show only blurred under it (1-5), as under
   // the "+" menu, which takes the backdrop while it is open.
+  // The Live call card floats just under the title row (the Duo call card's place).
+  const floatingCardTop = headerBottom + 8;
   const composerGlass = stackFrame && composerFrame ? {x: stackFrame.x + composerFrame.x, y: stackFrame.y + composerFrame.y,
     width: composerFrame.width, height: composerFrame.height, radius: !composerStacked && multilineComposer ? 24 : 32, sigma: chatBlur.glassSigma} : null;
   // A suggestion starts the request in the composer; the user still sends it.
@@ -1088,8 +1088,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
-      glass={live.fullscreen ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
-        : composerGlass}>
+      glass={live.fullscreen ? null : [attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
+        : composerGlass, live.floating && voice ? floatingCardGlass(floatingCardTop, dimensions.width, chatBlur.glassSigma) : null]
+        .filter(card => card !== null)}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
       contentContainerStyle={[styles.messages,
         {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + chatMetrics.itemGap}]}
@@ -1248,7 +1249,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <LiveFloatingCard
         voice={voice}
         language={language}
-        top={headerBottom + 6}
+        top={floatingCardTop}
         onExpand={live.expand}
         onToggleVideo={selectVideoSource}
         onToggleMic={() => { void live.toggleMic().catch(err => surfaceLiveError(err?.code)); }}

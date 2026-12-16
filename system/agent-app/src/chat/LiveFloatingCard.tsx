@@ -1,13 +1,15 @@
 import React, {useMemo} from 'react';
 import {PanResponder, Pressable, StyleSheet, View} from 'react-native';
+import {GlassRim} from './ChatSurfaces';
+import {ChromeIcon} from './ChromeIcon';
+import {chatMetrics} from './chatTheme';
+import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
 import {VoiceEffect} from '../native/VoiceEffect';
 import {chatText} from './chatText';
 import {liveVideoLabel, liveVideoSupported, nextVideoSource} from './liveVideo';
-import {LiveHangupIcon, LiveMicIcon, LiveMicOffIcon, LiveVideoIcon} from './LiveCallIcons';
+import {LiveHangupIcon, LiveMicOffIcon} from './LiveCallIcons';
 import {TakuBotAvatar} from './TakuBotAvatar';
 import type {LiveTalkState} from './useLiveTalk';
-
-const HANGUP_RED = '#F14E42';
 
 interface LiveFloatingCardProps {
   voice: LiveTalkState;
@@ -22,7 +24,7 @@ interface LiveFloatingCardProps {
 /**
  * In-chat floating glass call card shown when Live Talk is minimized or while viewing another thread (Spec B 2.3).
  *
- * - Dark glass pill: left TakuBotAvatar, middle voice-waveform, right [ScreenShare, Mic, Hangup].
+ * - Translucent frosted glass capsule: left TakuBotAvatar, middle voice-waveform, right [ScreenShare, Mic, Hangup].
  * - Bottom horizontal grabber bar: tap card or drag down to expand back to fullscreen Live.
  * - Zero text status: button state is communicated strictly via button inversion.
  */
@@ -62,156 +64,94 @@ export function LiveFloatingCard({
         accessibilityLabel={ct('liveExpand')}
         onPress={onExpand}
         style={styles.card}>
-        <View style={styles.row}>
-          <View style={styles.left}>
-            <TakuBotAvatar state={speaking || voice.speech ? 'working' : 'idle'} size={36} badge={false} />
-            <VoiceEffect
-              kind="wave"
-              target="live"
-              level={liveLevel}
-              flat={muted && !speaking}
-              style={styles.wave}
-            />
-          </View>
-
-          <View style={styles.actions}>
-            <Pressable
-              testID="live-floating-video"
-              accessibilityRole="button"
-              accessibilityLabel={ct(liveVideoLabel(videoSource, videoSupported))}
-              accessibilityState={{disabled: !videoSupported, selected: videoActive}}
-              disabled={!videoSupported}
-              onPress={event => {
-                event.stopPropagation();
-                onToggleVideo(nextVideoSource(videoSource));
-              }}
-              style={({pressed}) => [
-                styles.circleBtn,
-                videoActive && styles.circleBtnInverted,
-                !videoSupported && styles.disabledBtn,
-                pressed && videoSupported && styles.pressed,
-              ]}>
-              <LiveVideoIcon color={videoActive ? '#111214' : '#FFFFFF'} size={17} />
-            </Pressable>
-
-            <Pressable
-              testID="live-floating-mic"
-              accessibilityRole="button"
-              accessibilityLabel={ct(muted ? 'liveMicResume' : 'liveMicPause')}
-              accessibilityState={{selected: muted}}
-              onPress={event => {
-                event.stopPropagation();
-                onToggleMic();
-              }}
-              style={({pressed}) => [
-                styles.circleBtn,
-                muted && styles.circleBtnInverted,
-                pressed && styles.pressed,
-              ]}>
-              {muted ? <LiveMicOffIcon color="#111214" size={17} /> : <LiveMicIcon color="#FFFFFF" size={17} />}
-            </Pressable>
-
-            <Pressable
-              testID="live-floating-close"
-              accessibilityRole="button"
-              accessibilityLabel={ct('liveStop')}
-              onPress={event => {
-                event.stopPropagation();
-                onHangup();
-              }}
-              style={({pressed}) => [styles.hangupBtn, pressed && styles.pressed]}>
-              <LiveHangupIcon color="#FFFFFF" size={18} />
-            </Pressable>
-          </View>
+        <GlassRim radius={FLOATING_CARD_HEIGHT / 2} />
+        <TakuBotAvatar state={speaking || voice.speech ? 'working' : 'idle'} size={AVATAR} badge={false} />
+        <VoiceEffect kind="wave" target="live" level={liveLevel} flat={muted && !speaking} style={styles.wave} />
+        <View style={styles.actions}>
+          <LiveCallButton
+            testID="live-floating-video"
+            label={ct(liveVideoLabel(videoSource, videoSupported))}
+            size={BUTTON}
+            selected={videoActive}
+            disabled={!videoSupported}
+            onPress={event => { event.stopPropagation(); onToggleVideo(nextVideoSource(videoSource)); }}>
+            <ChromeIcon name="video" size={ICON} color={videoActive ? SELECTED_INK : '#FFFFFF'} />
+          </LiveCallButton>
+          <LiveCallButton
+            testID="live-floating-mic"
+            label={ct(muted ? 'liveMicResume' : 'liveMicPause')}
+            size={BUTTON}
+            selected={muted}
+            onPress={event => { event.stopPropagation(); onToggleMic(); }}>
+            {muted ? <LiveMicOffIcon color={SELECTED_INK} size={ICON} /> : <ChromeIcon name="micLive" size={ICON} color="#FFFFFF" />}
+          </LiveCallButton>
+          <LiveCallButton
+            testID="live-floating-close"
+            label={ct('liveStop')}
+            size={BUTTON}
+            kind="hangup"
+            onPress={event => { event.stopPropagation(); onHangup(); }}>
+            <LiveHangupIcon color="#FFFFFF" size={ICON} />
+          </LiveCallButton>
         </View>
-
-        <View style={styles.grabberRow}>
-          <View style={styles.grabber} />
-        </View>
+        {/* The grabber sits on the card's lower edge, outside the row, so the row stays centred. */}
+        <View pointerEvents="none" style={styles.grabber} />
       </Pressable>
     </View>
   );
 }
 
+/**
+ * The card's geometry (the Duo call card): a 72 dp capsule inset by the chat's side margin. The chat
+ * draws the frosted backdrop of this same rect under it ([floatingCardGlass]).
+ */
+export const FLOATING_CARD_HEIGHT = 72;
+const AVATAR = 44;
+const BUTTON = 44;
+const ICON = 18;
+
+/** The rounded rect the chat's EdgeBlur frosts under the card, in the chat's coordinates. */
+export function floatingCardGlass(top: number, screenWidth: number, sigma: number) {
+  return {x: chatMetrics.side, y: top, width: screenWidth - chatMetrics.side * 2, height: FLOATING_CARD_HEIGHT,
+    radius: FLOATING_CARD_HEIGHT / 2, sigma};
+}
+
 const styles = StyleSheet.create({
   wrap: {
     position: 'absolute',
-    left: 14,
-    right: 14,
+    left: chatMetrics.side,
+    right: chatMetrics.side,
     zIndex: 30,
   },
+  // Translucent frosted glass over the chat (the chat's composer glass), its content on one centred row.
   card: {
-    borderRadius: 24,
-    backgroundColor: 'rgba(20, 21, 25, 0.97)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
-    paddingTop: 10,
-    paddingHorizontal: 12,
-    paddingBottom: 6,
-    shadowColor: '#000000',
-    shadowOpacity: 0.32,
-    shadowRadius: 16,
-    shadowOffset: {width: 0, height: 6},
-    elevation: 10,
-  },
-  row: {
+    height: FLOATING_CARD_HEIGHT,
+    borderRadius: FLOATING_CARD_HEIGHT / 2,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(32,32,32,0.64)',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  left: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
+    paddingLeft: (FLOATING_CARD_HEIGHT - AVATAR) / 2,
+    paddingRight: (FLOATING_CARD_HEIGHT - BUTTON) / 2,
+    gap: 12,
   },
   wave: {
-    width: 64,
-    height: 26,
+    flex: 1,
+    height: 28,
   },
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  circleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.10)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.18)',
-  },
-  circleBtnInverted: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
-  },
-  disabledBtn: {
-    opacity: 0.34,
-  },
-  hangupBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: HANGUP_RED,
-  },
-  pressed: {
-    opacity: 0.78,
-  },
-  grabberRow: {
-    alignItems: 'center',
-    paddingTop: 6,
-    paddingBottom: 2,
+    gap: 10,
   },
   grabber: {
+    position: 'absolute',
+    bottom: 5,
+    left: '50%',
+    marginLeft: -18,
     width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+    backgroundColor: 'rgba(255,255,255,0.36)',
   },
 });

@@ -1,7 +1,8 @@
 import React from 'react';
 import {Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import type {LiveCallRecord} from '../model/session';
-import {getChatAppearance} from './chatTheme';
+import {chatColors, chatType, getChatAppearance} from './chatTheme';
+import {containsChinese} from '../theme';
 import {chatText} from './chatText';
 import {formatCallDuration} from './liveVideo';
 import {LiveCloseIcon, LiveWaveformIcon} from './LiveCallIcons';
@@ -13,8 +14,8 @@ function abnormalEndLabel(endReason: string, ct: ReturnType<typeof chatText>): s
 }
 
 /**
- * Centered compact voice-call record row inside chat timeline (Spec B 2.8).
- * Shows waveform icon + title · mm:ss (+ · abnormal reason if idle_timeout / call_interrupted).
+ * Centered voice-call record line inside the chat timeline (Spec B 2.8): one line of small tertiary text,
+ * waveform glyph + title · mm:ss (+ · abnormal reason if idle_timeout / call_interrupted), no capsule.
  */
 export function LiveCallRecordRow({
   record,
@@ -26,12 +27,12 @@ export function LiveCallRecordRow({
   onPress: (record: LiveCallRecord) => void;
 }) {
   const ct = chatText(language);
-  const dark = getChatAppearance() === 'dark';
   const title = record.title.trim() || ct('liveVoiceCallDefault');
   const duration = formatCallDuration(record.durationSec, true);
   const suffix = abnormalEndLabel(record.endReason, ct);
   const summary = suffix ? `${title} · ${duration} · ${suffix}` : `${title} · ${duration}`;
 
+  // One quiet line of small text centred in the stream, like Grok's call record: no capsule behind it.
   return (
     <View style={styles.rowWrap}>
       <Pressable
@@ -39,15 +40,10 @@ export function LiveCallRecordRow({
         accessibilityRole="button"
         accessibilityLabel={summary}
         onPress={() => onPress(record)}
-        style={({pressed}) => [
-          styles.rowPill,
-          dark ? styles.rowPillDark : styles.rowPillLight,
-          pressed && styles.pressed,
-        ]}>
-        <LiveWaveformIcon color={dark ? '#9B9DA5' : '#6D6F78'} size={15} />
-        <Text
-          numberOfLines={1}
-          style={[styles.rowText, dark ? styles.rowTextDark : styles.rowTextLight]}>
+        hitSlop={{top: 8, bottom: 8}}
+        style={({pressed}) => [styles.row, pressed && styles.pressed]}>
+        <LiveWaveformIcon color={chatColors.textTertiary} size={14} />
+        <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(summary)), styles.rowText, {color: chatColors.textTertiary}]}>
           {summary}
         </Text>
       </Pressable>
@@ -129,7 +125,7 @@ export function LiveCallDetailSheet({
             contentContainerStyle={styles.transcriptList}
             showsVerticalScrollIndicator={false}>
             {record.transcript.length === 0 ? (
-              <Text style={[styles.emptyText, dark ? styles.rowTextDark : styles.rowTextLight]}>
+              <Text style={[styles.emptyText, {color: chatColors.textTertiary}]}>
                 {ct('liveEmptyTranscript')}
               </Text>
             ) : (
@@ -165,37 +161,15 @@ const styles = StyleSheet.create({
   rowWrap: {
     width: '100%',
     alignItems: 'center',
-    paddingVertical: 8,
   },
-  rowPill: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    maxWidth: '90%',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  rowPillDark: {
-    backgroundColor: 'rgba(255, 255, 255, 0.06)',
-    borderColor: 'rgba(255, 255, 255, 0.10)',
-  },
-  rowPillLight: {
-    backgroundColor: 'rgba(0, 0, 0, 0.045)',
-    borderColor: 'rgba(0, 0, 0, 0.08)',
+    gap: 6,
+    maxWidth: '100%',
   },
   rowText: {
-    fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '500',
     flexShrink: 1,
-  },
-  rowTextDark: {
-    color: '#B2B4BC',
-  },
-  rowTextLight: {
-    color: '#5C5E66',
   },
   pressed: {
     opacity: 0.72,

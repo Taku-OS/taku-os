@@ -13,17 +13,14 @@ import {VoiceEffect} from '../native/VoiceEffect';
 import {chatText} from './chatText';
 import {liveLightStyle} from './liveGlow';
 import {formatCallDuration, liveVideoLabel, liveVideoSupported, nextVideoSource} from './liveVideo';
-import {
-  LiveHangupIcon,
-  LiveMenuIcon,
-  LiveMicIcon,
-  LiveMicOffIcon,
-  LiveMinimizeIcon,
-  LiveVideoIcon,
-} from './LiveCallIcons';
+import {LiveHangupIcon, LiveMicOffIcon} from './LiveCallIcons';
+import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
+import {GlassRim} from './ChatSurfaces';
+import {ChromeIcon} from './ChromeIcon';
+import {chatMetrics, chatType} from './chatTheme';
+import {containsChinese} from '../theme';
 import type {LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
 
-const HANGUP_RED = '#F14E42';
 const AUTO_SCROLL_THRESHOLD = 48;
 
 interface LiveCallScreenProps {
@@ -44,8 +41,8 @@ interface LiveCallScreenProps {
  *
  * - Dedicated opaque dark surface (no chat bubbles showing behind it).
  * - Top bar: left sidebar button, centered "Live Talk" + gray "Connecting…" or m:ss/h:mm:ss timer, right minimize.
- * - Body: pure voice transcript only (Agent left white, User right light gray, large type, top fade, auto-scroll).
- * - Bottom: Figma 297:447 glass pill buttons [ScreenShare, Mic, Red Hangup] + bottom voice-light-field only.
+ * - Body: pure voice transcript only (Agent left white, User right gray, chat body type, top fade, auto-scroll).
+ * - Bottom: Figma 297:447 round glass buttons [ScreenShare, Mic, Red Hangup] + bottom voice-light-field only.
  */
 export function LiveCallScreen({
   voice,
@@ -124,6 +121,7 @@ export function LiveCallScreen({
   const videoActive = videoSource === 'screen' && (!!voice.video?.active || voice.video?.phase === 'switching');
   const muted = voice.muted;
 
+  const chinese = language === 'zh';
   return (
     <View testID="live-call-screen" style={styles.root}>
       {/* Spec B 2.6: fullscreen Live ONLY mounts the bottom voice-light-field; never screen-edge-glow. */}
@@ -131,23 +129,24 @@ export function LiveCallScreen({
         <VoiceEffect kind="light" target="live" level={liveLevel} style={liveLightStyle(screenWidth)} />
       </View>
 
-      {/* Top header */}
-      <View style={[styles.header, {paddingTop: insetTop + 8}]}>
+      {/* The chat's own title row (Single Chat Flow 1-0): 40 dp glass circles, centred title, the timer under it. */}
+      <View style={[styles.header, {marginTop: insetTop}]}>
         <Pressable
           testID="live-call-menu"
           accessibilityRole="button"
           accessibilityLabel={ct('openMenu')}
           onPress={onOpenSidebar}
-          hitSlop={6}
+          hitSlop={4}
           style={({pressed}) => [styles.headerBtn, pressed && styles.pressed]}>
-          <LiveMenuIcon color="#FFFFFF" size={18} />
+          <GlassRim radius={20} />
+          <ChromeIcon name="burgerTitle" size={18} color={INK} />
         </Pressable>
 
         <View style={styles.headerCenter} pointerEvents="none">
-          <Text testID="live-call-title" style={styles.title} numberOfLines={1}>
+          <Text testID="live-call-title" style={[chatType.bodyXlMedium(chinese), styles.title]} numberOfLines={1}>
             {ct('liveTalk')}
           </Text>
-          <Text testID="live-call-timer" style={styles.subtitle} numberOfLines={1}>
+          <Text testID="live-call-timer" style={[chatType.bodyMd(chinese), styles.subtitle]} numberOfLines={1}>
             {subtitle}
           </Text>
         </View>
@@ -157,9 +156,10 @@ export function LiveCallScreen({
           accessibilityRole="button"
           accessibilityLabel={ct('liveMinimize')}
           onPress={onMinimize}
-          hitSlop={6}
+          hitSlop={4}
           style={({pressed}) => [styles.headerBtn, pressed && styles.pressed]}>
-          <LiveMinimizeIcon color="#FFFFFF" size={19} />
+          <GlassRim radius={20} />
+          <ChromeIcon name="collapse" size={18} color={INK} />
         </Pressable>
       </View>
 
@@ -176,7 +176,8 @@ export function LiveCallScreen({
           contentContainerStyle={styles.transcriptContent}
           renderItem={({item}) => (
             <View style={[styles.lineRow, item.role === 'user' ? styles.lineRowUser : styles.lineRowAgent]}>
-              <Text style={item.role === 'user' ? styles.userLine : styles.agentLine}>
+              <Text style={[chatType.bodyLg(containsChinese(item.text)),
+                item.role === 'user' ? styles.userLine : styles.agentLine]}>
                 {item.text}
               </Text>
             </View>
@@ -187,9 +188,9 @@ export function LiveCallScreen({
           <Svg width="100%" height="100%">
             <Defs>
               <LinearGradient id="live-top-fade" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor="#0E0F12" stopOpacity={0.96} />
-                <Stop offset="0.55" stopColor="#0E0F12" stopOpacity={0.55} />
-                <Stop offset="1" stopColor="#0E0F12" stopOpacity={0} />
+                <Stop offset="0" stopColor={BACKGROUND} stopOpacity={0.96} />
+                <Stop offset="0.55" stopColor={BACKGROUND} stopOpacity={0.55} />
+                <Stop offset="1" stopColor={BACKGROUND} stopOpacity={0} />
               </LinearGradient>
             </Defs>
             <Rect width="100%" height="100%" fill="url(#live-top-fade)" />
@@ -197,65 +198,55 @@ export function LiveCallScreen({
         </View>
       </View>
 
-      {/* Bottom control bar: Figma 297:447 glass buttons [ScreenShare, Mic] on left, red Hangup on right */}
-      <View style={[styles.controls, {paddingBottom: Math.max(insetBottom, 16) + 14}]}>
+      {/* Figma 297:443: 50 dp round glass buttons 16 dp apart, [Share screen, Mic] left and the red hang-up right. */}
+      <View style={[styles.controls, {paddingBottom: insetBottom + CONTROLS_BOTTOM}]}>
         <View style={styles.leftGroup}>
-          <Pressable
+          <LiveCallButton
             testID="live-talk-video"
-            accessibilityRole="button"
-            accessibilityLabel={ct(liveVideoLabel(videoSource, videoSupported))}
-            accessibilityState={{disabled: !videoSupported, selected: videoActive}}
+            label={ct(liveVideoLabel(videoSource, videoSupported))}
+            size={BUTTON}
+            selected={videoActive}
             disabled={!videoSupported}
-            onPress={() => onToggleVideo(nextVideoSource(videoSource))}
-            style={({pressed}) => [
-              styles.glassPill,
-              videoActive && styles.glassPillInverted,
-              !videoSupported && styles.disabledBtn,
-              pressed && videoSupported && styles.pressed,
-            ]}>
-            <LiveVideoIcon color={videoActive ? '#111214' : '#FFFFFF'} size={20} />
-          </Pressable>
-
-          <Pressable
+            onPress={() => onToggleVideo(nextVideoSource(videoSource))}>
+            <ChromeIcon name="video" size={ICON} color={videoActive ? SELECTED_INK : INK} />
+          </LiveCallButton>
+          <LiveCallButton
             testID="live-talk-mic"
-            accessibilityRole="button"
-            accessibilityLabel={ct(muted ? 'liveMicResume' : 'liveMicPause')}
-            accessibilityState={{selected: muted}}
-            onPress={onToggleMic}
-            style={({pressed}) => [
-              styles.glassPill,
-              muted && styles.glassPillInverted,
-              pressed && styles.pressed,
-            ]}>
-            {muted ? <LiveMicOffIcon color="#111214" size={20} /> : <LiveMicIcon color="#FFFFFF" size={20} />}
-          </Pressable>
+            label={ct(muted ? 'liveMicResume' : 'liveMicPause')}
+            size={BUTTON}
+            selected={muted}
+            onPress={onToggleMic}>
+            {muted ? <LiveMicOffIcon color={SELECTED_INK} size={ICON} /> : <ChromeIcon name="micLive" size={ICON} color={INK} />}
+          </LiveCallButton>
         </View>
-
-        <Pressable
-          testID="live-talk-close"
-          accessibilityRole="button"
-          accessibilityLabel={ct('liveStop')}
-          onPress={onHangup}
-          style={({pressed}) => [styles.hangupPill, pressed && styles.pressed]}>
-          <LiveHangupIcon color="#FFFFFF" size={22} />
-        </Pressable>
+        <LiveCallButton testID="live-talk-close" label={ct('liveStop')} size={BUTTON} kind="hangup" onPress={onHangup}>
+          <LiveHangupIcon color="#FFFFFF" size={ICON} />
+        </LiveCallButton>
       </View>
     </View>
   );
 }
 
+/** Live Talk is always dark: Main/Surface over the black canvas. */
+const BACKGROUND = '#0E0F12';
+const INK = '#FFFFFF';
+/** Figma 297:443: 50 dp buttons, 20 dp glyphs, the row 20 dp above the gesture area. */
+const BUTTON = 50;
+const ICON = 20;
+const CONTROLS_BOTTOM = 20;
+
 const styles = StyleSheet.create({
   root: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: '#0E0F12',
+    backgroundColor: BACKGROUND,
     zIndex: 40,
   },
   header: {
+    height: chatMetrics.header,
+    paddingHorizontal: chatMetrics.side,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingBottom: 10,
   },
   headerBtn: {
     width: 40,
@@ -263,29 +254,20 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    backgroundColor: 'rgba(32,32,32,0.64)',
   },
   headerCenter: {
+    position: 'absolute',
+    left: 64,
+    right: 64,
     alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: 12,
   },
   title: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    lineHeight: 22,
-    fontWeight: '600',
-    letterSpacing: -0.2,
+    color: INK,
+    textAlign: 'center',
   },
   subtitle: {
-    color: '#8E8E93',
-    fontSize: 13,
-    lineHeight: 17,
-    fontWeight: '500',
-    marginTop: 2,
+    color: 'rgba(255,255,255,0.56)',
     fontVariant: ['tabular-nums'],
   },
   body: {
@@ -295,10 +277,10 @@ const styles = StyleSheet.create({
   transcriptContent: {
     flexGrow: 1,
     justifyContent: 'flex-end',
-    paddingHorizontal: 22,
-    paddingTop: 56,
+    paddingHorizontal: chatMetrics.side,
+    paddingTop: 48,
     paddingBottom: 24,
-    gap: 18,
+    gap: 16,
   },
   lineRow: {
     width: '100%',
@@ -310,19 +292,13 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   agentLine: {
-    color: '#FFFFFF',
-    fontSize: 20,
-    lineHeight: 30,
-    fontWeight: '400',
-    maxWidth: '90%',
+    color: 'rgba(255,255,255,0.92)',
+    maxWidth: '88%',
   },
   userLine: {
-    color: 'rgba(255, 255, 255, 0.52)',
-    fontSize: 20,
-    lineHeight: 30,
-    fontWeight: '400',
+    color: 'rgba(255,255,255,0.56)',
     textAlign: 'right',
-    maxWidth: '90%',
+    maxWidth: '88%',
   },
   topFade: {
     position: 'absolute',
@@ -335,42 +311,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 24,
+    paddingHorizontal: chatMetrics.side,
     paddingTop: 12,
   },
   leftGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-  },
-  glassPill: {
-    minWidth: 58,
-    height: 48,
-    paddingHorizontal: 18,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.20)',
-  },
-  glassPillInverted: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
-  },
-  disabledBtn: {
-    opacity: 0.34,
-  },
-  hangupPill: {
-    minWidth: 64,
-    height: 48,
-    paddingHorizontal: 20,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: HANGUP_RED,
+    gap: 16,
   },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.7,
   },
 });
