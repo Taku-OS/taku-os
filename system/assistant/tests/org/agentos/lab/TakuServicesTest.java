@@ -2,12 +2,16 @@ package org.agentos.lab;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,10 +24,13 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import org.agentos.assistant.AgentOpenAccessPolicy;
 import org.agentos.assistant.TakuServiceRequest;
 import org.agentos.assistant.UiConfirmationVouchers;
@@ -657,6 +664,88 @@ public final class TakuServicesTest {
             return true;
         }
         return false;
+    }
+
+    private static String readRequestLine(Socket socket) throws IOException {
+        BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+        String request = in.readLine();
+        String header;
+        while ((header = in.readLine()) != null && !header.isEmpty()) {
+            if (header.regionMatches(true, 0, "Authorization:", 0, 14)) {
+                throw new AssertionError("Gateway credentials leaked to proxy or CDN");
+            }
+        }
+        return request;
+    }
+
+    /** Act as the CONNECT proxy and the HTTPS origin without opening any external sockets. */
+    private static String serveTunnel(ServerSocket proxy, String response) throws IOException {
+        try (Socket socket = proxy.accept()) {
+            socket.setSoTimeout(5000);
+            String connect = readRequestLine(socket);
+            socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            try (SSLSocket tls = (SSLSocket) factory.createSocket(socket, "localhost", socket.getPort(), false)) {
+                tls.setUseClientMode(false);
+                String request = readRequestLine(tls);
+                tls.getOutputStream().write(("HTTP/1.1 " + response).getBytes(StandardCharsets.US_ASCII));
+                return connect + " / " + request;
+            }
+        }
+    }
+
+    private static void testPhoneProxy(FakeGateway gateway, TakuProxyRelay.TokenSupplier supplier,
+            Path work, Path temp) throws Exception {
+        Path setting = temp.resolve("network-proxy");
+        PhoneNetwork network = new PhoneNetwork(setting.toFile());
+        Path output = work.resolve("proxied");
+        JSONObject request = new JSONObject().put("action", "call").put("service", "hyper3d")
+                .put("method", "POST").put("path", "/download").put("saveDir", output.toString())
+                .put("body", new JSONObject().put("task_uuid", "task-proxy")).put("deadlineMs", 5000);
+        try (ServerSocket proxy = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            proxy.setSoTimeout(5000);
+            Files.writeString(setting, "http://127.0.0.1:" + proxy.getLocalPort() + "\n");
+            Future<List<String>> requests = gateway.executor.submit(() -> List.of(
+                    serveTunnel(proxy, "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ndocs"),
+                    serveTunnel(proxy, "302 Found\r\nConnection: close\r\nLocation: /model.glb?sig=test\r\n\r\n"),
+                    serveTunnel(proxy, "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nglTF"),
+                    serveTunnel(proxy, "302 Found\r\nConnection: close\r\nLocation: https://vault.internal/file\r\n\r\n")));
+            TakuServices remote = new TakuServices("https://worker.example.com", supplier, List.of(work.toFile()),
+                    temp.resolve("remote-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check("docs".equals(remote.docs("").getString("markdown")), "gateway uses configured HTTPS tunnel");
+            TakuServices local = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
+                    temp.resolve("local-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check(local.docs("").getString("markdown").contains("hyper3d"), "loopback gateway bypasses proxy");
+            check("198.18.0.7".equals(InetAddress.getByName("cdn.example.com").getHostAddress()),
+                    "host resolver supplies a FlClash fake IP");
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            JSONObject result = local.control(request);
+            check(result.getJSONArray("saved").length() == 1 && "glTF".equals(Files.readString(output.resolve("m.glb"))),
+                    "proxy resolves CDN hostname and publishes HTTPS download after redirect");
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy rejects redirect to private hostname");
+            check(requests.get(5, TimeUnit.SECONDS).equals(List.of(
+                    "CONNECT worker.example.com:443 HTTP/1.1 / GET /service/docs.md HTTP/1.1",
+                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /start HTTP/1.1",
+                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /model.glb?sig=test HTTP/1.1",
+                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /start HTTP/1.1")),
+                    "proxy sees the original gateway and CDN names on every allowed hop");
+
+            for (String url : List.of("http://cdn.example.com", "https://user@cdn.example.com",
+                    "https://cdn.example.com:8443", "https://127.0.0.1", "https://8.8.8.8", "https://198.18.0.7",
+                    "https://[::1]", "https://[2606:4700:4700::1111]", "https://2130706433", "https://0x7f.0x1",
+                    "https://localhost", "https://app.localhost", "https://printer.LOCAL", "https://vault.internal.",
+                    "https://intranet", "https://nas.home.arpa")) {
+                gateway.customDownloadManifest = "{\"list\":[{\"url\":\"" + url + "/file\"}]}";
+                expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy blocks " + url);
+            }
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/file\"}]}";
+            Files.writeString(setting, "http://192.0.2.1:7890");
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "remote proxy cannot resolve artifact hosts");
+            Files.delete(setting);
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "removing proxy restores fake-IP rejection");
+        } finally {
+            gateway.customDownloadManifest = null;
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -2353,7 +2442,7 @@ public final class TakuServicesTest {
             // Stage TTL expiry is enforced at claim time even without concurrent calls
             TakuServices shortTtl = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
-                    stagingDir.toFile(), true, InetAddress::getAllByName, null, TimeUnit.MILLISECONDS.toNanos(10));
+                    stagingDir.toFile(), true, InetAddress::getAllByName, null, TimeUnit.MILLISECONDS.toNanos(10), PhoneNetwork.SYSTEM);
             TakuServices.PreparedCall ttlPrep = shortTtl.prepareCall(rodinInput, true, () -> false);
             Thread.sleep(30);
             expectFailure(() -> shortTtl.control(new JSONObject(rodinInput.toString())
@@ -2520,6 +2609,7 @@ public final class TakuServicesTest {
                     "PATH_NOT_ALLOWED", "dot-dot upload rejected");
 
             // 9. Pinned DNS SSRF defense & redirect rebinding (#10)
+            testPhoneProxy(gateway, supplier, allowedDir, tempRoot);
             TakuServices strictDefault = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
                     stagingDir.toFile(), false, InetAddress::getAllByName, null);

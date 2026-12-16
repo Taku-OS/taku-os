@@ -12,6 +12,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -83,7 +84,8 @@ import org.json.JSONObject;
  * transmitted bytes. Artifact writes stage downloads inside broker-exclusive storage first, then
  * publish via stable-anchor {@link SecureDirectoryStream} traversal with inode pinning and
  * non-overwriting {@code CREATE_NEW | NOFOLLOW_LINKS} writes (zero temporary files or unlinks
- * inside shared {@code saveDir}), using DNS-pinned HTTPS downloads.
+ * inside shared {@code saveDir}). HTTPS downloads use pinned public addresses or delegate
+ * name resolution to the configured loopback HTTP proxy.
  */
 final class TakuServices {
     static final int MAX_JSON_BODY_BYTES = 32 * 1024;
@@ -128,6 +130,11 @@ final class TakuServices {
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:~-]{1,240}");
     private static final Pattern TASK_UUID = Pattern.compile("[A-Za-z0-9._-]{1,160}");
     private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,80}");
+    // Require a domain suffix, excluding IP literals (including numeric and hex IPv4 forms).
+    private static final Pattern ARTIFACT_DOMAIN = Pattern.compile(
+            "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])");
+    private static final Set<String> PRIVATE_SUFFIXES = Set.of(
+            "localhost", "local", "internal", "localdomain", "lan", "home", "arpa", "corp", "intranet", "onion");
     // Redact the entire query string of any HTTP/HTTPS URL (allowing RFC 3986 sub-delims such as
     // apostrophe '\'' in URL paths and queries) so no signed token format can leak.
     private static final Pattern ANY_URL_QUERY = Pattern.compile("(?i)(https?://[^\\s\"<>?#]+)\\?[^\\s\"<>#]*");
@@ -390,6 +397,7 @@ final class TakuServices {
     private final boolean allowLoopbackDownloads;
     private final DnsResolver dnsResolver;
     private final DownloadConnector downloadConnector;
+    private final PhoneNetwork network;
     private final long stageTtlNanos;
     private final Map<String, StagedSession> activeStages = new ConcurrentHashMap<>();
     private final LinkedHashMap<String, JSONObject> recentReceipts = new LinkedHashMap<>();
@@ -415,8 +423,7 @@ final class TakuServices {
                             defaultStagingRoot(),
                             false,
                             InetAddress::getAllByName,
-                            null,
-                            DEFAULT_STAGE_TTL_NANOS);
+                            null);
                 }
             }
         }
@@ -447,7 +454,8 @@ final class TakuServices {
             boolean allowLoopbackDownloads,
             DnsResolver dnsResolver,
             DownloadConnector downloadConnector) {
-        this(workerBase, tokens, allowedRoots, stagingRoot, allowLoopbackDownloads, dnsResolver, downloadConnector, DEFAULT_STAGE_TTL_NANOS);
+        this(workerBase, tokens, allowedRoots, stagingRoot, allowLoopbackDownloads, dnsResolver,
+                downloadConnector, DEFAULT_STAGE_TTL_NANOS, PhoneNetwork.SYSTEM);
     }
 
     TakuServices(
@@ -458,7 +466,9 @@ final class TakuServices {
             boolean allowLoopbackDownloads,
             DnsResolver dnsResolver,
             DownloadConnector downloadConnector,
-            long stageTtlNanos) {
+            long stageTtlNanos,
+            PhoneNetwork network) {
+        this.network = network;
         this.workerBase = workerBase.replaceAll("/+$", "");
         this.tokens = tokens;
         this.allowedRoots = new ArrayList<>();
@@ -2346,12 +2356,11 @@ final class TakuServices {
             File destFile,
             long deadlineNanos,
             BooleanSupplier cancelled) throws Exception {
-        String current = initialUrl;
+        URI current = artifactUri(initialUrl);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-            ValidatedTarget target = validateExternalDownloadUri(current, deadlineNanos, cancelled);
+            HttpURLConnection conn = openDownloadConnection(current, deadlineNanos);
             int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-            HttpURLConnection conn = downloadConnector.open(target.uri, target.addresses);
             conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
             conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
             conn.setInstanceFollowRedirects(false);
@@ -2366,7 +2375,7 @@ final class TakuServices {
                     if (location == null || location.isEmpty() || hop == MAX_REDIRECTS) {
                         throw new Failure("DOWNLOAD_FAILED", "Artifact redirect failed");
                     }
-                    current = target.uri.resolve(location).toString();
+                    current = current.resolve(artifactUri(location));
                     continue;
                 }
                 if (status != 200 || conn.getHeaderField("Content-Range") != null) {
@@ -2401,28 +2410,46 @@ final class TakuServices {
         throw new Failure("DOWNLOAD_FAILED", "Too many redirects downloading artifact");
     }
 
-    private ValidatedTarget validateExternalDownloadUri(
-            String rawUrl, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
-        checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact DNS lookup timed out");
-        URI uri;
+    private static URI artifactUri(String rawUrl) throws Failure {
         try {
-            uri = URI.create(rawUrl);
-        } catch (Exception bad) {
+            return URI.create(rawUrl);
+        } catch (IllegalArgumentException bad) {
             throw new Failure("DOWNLOAD_BLOCKED", "Malformed artifact URL");
         }
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host);
+    }
+
+    private HttpURLConnection openDownloadConnection(URI uri, long deadlineNanos) throws Exception {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
         if (uri.getRawUserInfo() != null) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must not contain userinfo");
         }
-        boolean loopbackHost = "127.0.0.1".equals(host) || "localhost".equals(host);
+        boolean loopbackTest = allowLoopbackDownloads && isLoopbackHost(host);
         if (!"https".equals(scheme)) {
-            if (!(allowLoopbackDownloads && "http".equals(scheme) && loopbackHost)) {
+            if (!(loopbackTest && "http".equals(scheme))) {
                 throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use https");
             }
         } else if (uri.getPort() != -1 && uri.getPort() != 443) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use standard HTTPS port 443");
+        }
+        Proxy proxy = loopbackTest ? null : network.proxy();
+        if (proxy != null) {
+            // FlClash assigns synthetic local DNS answers. Only the trusted local proxy may
+            // resolve the CONNECT hostname; never pass those answers to the direct connector.
+            InetAddress endpoint = ((InetSocketAddress) proxy.address()).getAddress();
+            if (endpoint == null || !endpoint.isLoopbackAddress()) {
+                throw new Failure("DOWNLOAD_BLOCKED", "Artifact proxy must be local");
+            }
+            if (host.length() > 253 || !ARTIFACT_DOMAIN.matcher(host).matches()
+                    || PRIVATE_SUFFIXES.contains(host.substring(host.lastIndexOf('.') + 1))) {
+                throw new Failure("DOWNLOAD_BLOCKED", "Refusing non-public artifact host");
+            }
+            return PhoneNetwork.openConnection(uri.toURL(), proxy);
         }
         int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
         InetAddress[] resolved;
@@ -2456,7 +2483,7 @@ final class TakuServices {
             }
             addresses.add(addr);
         }
-        return new ValidatedTarget(uri, addresses);
+        return downloadConnector.open(uri, addresses);
     }
 
     private static HttpURLConnection openPinnedHttps(URI uri, List<InetAddress> addresses) throws Exception {
@@ -2628,11 +2655,8 @@ final class TakuServices {
 
     private HttpURLConnection openGatewayConnection(String rawUrl, int connectMs, int readMs) throws IOException {
         URI uri = URI.create(rawUrl);
-        String host = uri.getHost() == null ? "" : uri.getHost();
-        boolean loopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
-        HttpURLConnection conn = (HttpURLConnection) (loopback
-                ? uri.toURL().openConnection(Proxy.NO_PROXY)
-                : uri.toURL().openConnection());
+        Proxy proxy = isLoopbackHost(uri.getHost()) ? Proxy.NO_PROXY : network.proxy();
+        HttpURLConnection conn = PhoneNetwork.openConnection(uri.toURL(), proxy);
         conn.setConnectTimeout(connectMs);
         conn.setReadTimeout(readMs);
         conn.setInstanceFollowRedirects(false);
@@ -4288,16 +4312,6 @@ final class TakuServices {
         DownloadSpec(String name, String url) {
             this.name = name;
             this.url = url;
-        }
-    }
-
-    private static final class ValidatedTarget {
-        final URI uri;
-        final List<InetAddress> addresses;
-
-        ValidatedTarget(URI uri, List<InetAddress> addresses) {
-            this.uri = uri;
-            this.addresses = addresses;
         }
     }
 
