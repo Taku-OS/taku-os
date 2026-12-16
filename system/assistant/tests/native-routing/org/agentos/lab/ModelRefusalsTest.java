@@ -23,17 +23,32 @@ public final class ModelRefusalsTest {
                 .put("params", new JSONObject().put("threadId", THREAD).put("turn", turn));
     }
 
-    private static JSONObject catalog() {
-        return new JSONObject().put("data", new JSONArray()
+    /** Page one holds the runtime default and a hidden model; the usable ones are on page two. */
+    private static JSONObject first() {
+        return new JSONObject().put("nextCursor", "2").put("data", new JSONArray()
                 .put(new JSONObject().put("model", "gpt-6.1-sol").put("isDefault", true))
-                .put(new JSONObject().put("model", "gpt-hidden").put("hidden", true))
+                .put(new JSONObject().put("model", "gpt-hidden").put("hidden", true)));
+    }
+
+    private static JSONObject second() {
+        return new JSONObject().put("nextCursor", JSONObject.NULL).put("data", new JSONArray()
                 .put(new JSONObject().put("model", "gpt-6-astra"))
                 .put(new JSONObject().put("model", "gpt-6-luna")));
     }
 
-    private static String defaultOf(JSONObject result) {
+    /** Both pages as a client reads them, each passed through [refusals] on the way. */
+    private static JSONArray read(ModelRefusals refusals) {
+        JSONArray all = new JSONArray();
+        for (JSONObject page : new JSONObject[] {first(), second()}) {
+            refusals.page(page);
+            JSONArray data = page.getJSONArray("data");
+            for (int i = 0; i < data.length(); i++) all.put(data.get(i));
+        }
+        return all;
+    }
+
+    private static String defaultOf(JSONArray models) {
         String found = null;
-        JSONArray models = result.getJSONArray("data");
         for (int i = 0; i < models.length(); i++) {
             if (!models.getJSONObject(i).optBoolean("isDefault")) continue;
             check(found == null, "A catalog names one default");
@@ -44,39 +59,37 @@ public final class ModelRefusalsTest {
 
     public static void main(String[] args) throws Exception {
         ModelRefusals refusals = new ModelRefusals();
-        JSONObject untouched = catalog();
-        refusals.preferUsableDefault(untouched);
-        check("gpt-6.1-sol".equals(defaultOf(untouched)), "Without a refusal the runtime default stays");
+        check("gpt-6.1-sol".equals(refusals.resolve(read(refusals))), "Without a refusal the runtime default stays");
+        check("gpt-6.1-sol".equals(defaultOf(read(refusals))), "Without a refusal the pages are left as they are");
 
         refusals.observe(completed("failed", new JSONObject().put("message", "stream disconnected")), "gpt-6.1-sol");
         refusals.observe(completed("completed", new JSONObject().put("message", REFUSAL)), "gpt-6.1-sol");
         refusals.observe(completed("failed", new JSONObject().put("message", REFUSAL)), null);
-        check(!refusals.refused("gpt-6.1-sol"), "Other failures, finished turns and unknown models teach nothing");
+        check(!refusals.refused("gpt-6.1-sol") && !refusals.needsCatalog(),
+                "Other failures, finished turns and unknown models teach nothing");
 
         refusals.observe(completed("failed", new JSONObject().put("message", REFUSAL)), "gpt-6.1-sol");
-        check(refusals.refused("gpt-6.1-sol"), "The account's refusal of the default is remembered");
-        JSONObject moved = catalog();
-        refusals.preferUsableDefault(moved);
-        check("gpt-6-astra".equals(defaultOf(moved)), "The default moves to the first visible model not refused");
+        check(refusals.refused("gpt-6.1-sol") && refusals.needsCatalog(), "The account's refusal of the default is remembered");
+        check("gpt-6.1-sol".equals(defaultOf(read(refusals))), "Pages are not rewritten before the whole catalog was read");
+        check("gpt-6-astra".equals(refusals.resolve(read(refusals))) && !refusals.needsCatalog(),
+                "The default moves to the first visible model not refused, on the next page");
+        JSONObject page = first();
+        refusals.page(page);
+        check(defaultOf(page.getJSONArray("data")) == null, "The page holding the refused default names no default");
+        check("gpt-6-astra".equals(defaultOf(read(refusals))), "A client combining both pages finds the same default");
 
         refusals.observe(completed("failed", new JSONObject().put("message", "Request failed")
                 .put("additionalDetails", "{\"code\": \"model_not_found\"}")), "gpt-6-astra");
-        JSONObject next = catalog();
-        refusals.preferUsableDefault(next);
-        check("gpt-6-luna".equals(defaultOf(next)), "A second refusal, found in the details, moves it again");
-
-        JSONObject chosen = catalog();
-        chosen.getJSONArray("data").getJSONObject(0).put("isDefault", false);
-        chosen.getJSONArray("data").getJSONObject(3).put("isDefault", true);
+        check(refusals.needsCatalog() && "gpt-6-luna".equals(refusals.resolve(read(refusals))),
+                "A second refusal, found in the details, moves it again");
         refusals.observe(completed("failed", new JSONObject().put("message", REFUSAL)), "gpt-6-luna");
-        refusals.preferUsableDefault(chosen);
-        check("gpt-6-luna".equals(defaultOf(chosen)), "With every visible model refused the list is left as it is");
+        check("gpt-6.1-sol".equals(refusals.resolve(read(refusals))) && "gpt-6.1-sol".equals(defaultOf(read(refusals))),
+                "With every visible model refused the runtime's default is left as it is");
 
         refusals.observe(new JSONObject().put("method", "account/updated").put("params", new JSONObject()), null);
-        check(!refusals.refused("gpt-6.1-sol") && !refusals.refused("gpt-6-luna"), "Another account starts with no refusals");
-        JSONObject fresh = catalog();
-        refusals.preferUsableDefault(fresh);
-        check("gpt-6.1-sol".equals(defaultOf(fresh)), "Another account gets the runtime default again");
+        check(!refusals.refused("gpt-6.1-sol") && !refusals.refused("gpt-6-luna") && !refusals.needsCatalog(),
+                "Another account starts with no refusals");
+        check("gpt-6.1-sol".equals(refusals.resolve(read(refusals))), "Another account gets the runtime default again");
         System.out.println("ModelRefusalsTest passed " + checks + " checks");
     }
 }

@@ -112,10 +112,18 @@ internal object ComposerOptions {
                 else if (field == Field.SERVICE_TIER) request.put(field.key, JSONObject.NULL)
                 else request.remove(field.key)
             }
+            // Neither picked nor the assistant's route: the Broker settles the runtime default when
+            // it sends the turn, so a default this catalog copy names but the account has since
+            // refused is not sent as if the user had picked it (issue #262).
+            if (modelId == null || modelId != requested && modelId != route) request.put(FOLLOWS_DEFAULT, true)
+            else request.remove(FOLLOWS_DEFAULT)
         }
     }
 
     private val MODEL_FIELDS = listOf(Field.MODEL, Field.EFFORT, Field.SERVICE_TIER)
+
+    /** Marks a send whose model follows the runtime default (Broker `ModelRefusals.FOLLOWS_DEFAULT`). */
+    internal const val FOLLOWS_DEFAULT = "modelFollowsDefault"
 
     /**
      * Options for a send. In Magpie mode the assistant's model is the `scenes.assistant` routing
@@ -330,14 +338,6 @@ internal object ComposerOptions {
      */
     @Volatile var connectionGeneration = 0L
         private set
-
-    /**
-     * A turn failed. The account may have refused the default model, which moves the runtime's
-     * default (Broker `ModelRefusals`, issue #262), so the next send reads the catalog again
-     * instead of repeating the refused model from a copy up to [CATALOG_FRESH_MS] old.
-     */
-    @JvmStatic
-    fun turnFailed() = synchronized(monitor) { cachedCatalog = null }
 
     /** Caches [catalog] only if no connection change happened while it was being read. */
     private fun remember(catalog: Catalog, readAt: Long, generation: Long) = synchronized(monitor) {
