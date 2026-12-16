@@ -118,12 +118,8 @@ data class AssistantState(
     it.replyId == replyId && !working && !needsUser && !abandoned && error == null
   } ?: throw AssistantException("REQUEST_EXPIRED", "These options no longer belong to the current reply")
   val needsUser: Boolean get() = task == "needs_user"
-  /**
-   * A new voice hold asks something new, so a finished turn on the card is not its answer and must
-   * not show again while it listens, nor after a cancelled or empty hold (BUG-0028). A running
-   * turn, a question or an error still needs the user and stays.
-   */
-  val holdSupersedesTurn: Boolean get() = turn != null && !turn.active && !working && !needsUser
+  internal val idle: Boolean get() = !working && !needsUser && !sending
+  internal val hasSettledTurn: Boolean get() = idle && turn != null && !turn.active
   /** Closing temporary input must not dismiss its pending result, reply or error. */
   val overlayVisible: Boolean get() = entry != EntryMode.None || characterTryOn != null || optionsVisible || share != null
 
@@ -390,10 +386,31 @@ class AssistantSession private constructor(private val context: Context, private
    */
   fun reclaim(threadId: String): Boolean {
     if (!IslandHandoff.validThread(threadId)) throw AssistantException("INVALID_ARGUMENT", "threadId must be a conversation id")
-    val s = flow.value
-    if (s.threadId != threadId || (s.handoff == null && !s.revealPending && s.island == IslandMode.Hidden)) return false
-    flow.update { it.copy(handoff = null, revealPending = false, island = IslandMode.Hidden) }
-    return true
+    return showInChat(threadId)
+  }
+
+  private fun showInChat(threadId: String): Boolean {
+    val before = flow.value
+    if (before.threadId != threadId) return false
+    flow.update { it.viewedInChat() }
+    return flow.value != before
+  }
+
+  private fun AssistantState.viewedInChat() =
+    consumeSettledTurn().copy(handoff = null, revealPending = false, island = IslandMode.Hidden)
+
+  /**
+   * Hides the finished turn from this session's card: it joins [baseline], so the stream never
+   * projects it again, and only a newer turn appears. The thread continues, so the next message
+   * keeps its context; the reply stays in the conversation.
+   */
+  private fun AssistantState.consumeSettledTurn(): AssistantState {
+    val old = turn?.takeIf { hasSettledTurn } ?: return this
+    synchronized(streamLock) { baseline = baseline + old.turnId }
+    return copy(turn = null, task = null, taskId = null, appBuildTurnId = null, activityId = null,
+      requestGeneration = requestGeneration + 1, voiceEntrySubmitted = false,
+      optionsItemId = null, optionsDismissed = false, optionShare = null, pollPreparation = false,
+      pollSource = null, failedText = null, error = null)
   }
 
   /** SystemUI drew the expanded card: a pending reveal is delivered. */
@@ -730,6 +747,7 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   internal fun onChatVoiceFocus(threadId: String?, previousThreadId: String? = null) {
+    if (!threadId.isNullOrBlank() && flow.value.hasSettledTurn) showInChat(threadId)
     try { focusLive(threadId, previousThreadId) } finally { refreshLiveIsland() }
   }
 
@@ -844,7 +862,7 @@ class AssistantSession private constructor(private val context: Context, private
   /** Opening another text entry must not discard a recording or its pending final result. */
   val canOpenText: Boolean get() = !voice.state.value.listening && !gesture.held
 
-  /** Opens an input (double tap: text, hold: voice); the island shows the greeting or the current turn. */
+  /** Text input alone does not reopen a hidden conversation. Sending requests its own expansion. */
   fun open(mode: EntryMode) {
     if (mode == EntryMode.None) return closeEntry()
     if (mode == EntryMode.Voice) { beginDesktopHold(); return }
@@ -852,7 +870,16 @@ class AssistantSession private constructor(private val context: Context, private
     discardPendingCharacterInputRequest()
     clearCharacterTextInput()
     if (mode == EntryMode.Text && flow.value.entry != EntryMode.Text) revokeVoice()
-    flow.update { it.copy(entry = mode, activityId = it.activityId ?: UUID.randomUUID().toString(), hintExpanded = false, voiceFailure = null, island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island, error = null) }
+    flow.update { current ->
+      val s = if (current.island == IslandMode.Hidden) current.consumeSettledTurn() else current
+      val island = when {
+        s.island == IslandMode.Hidden && s.idle && s.threadId != null -> IslandMode.Hidden
+        s.island == IslandMode.Full -> IslandMode.Full
+        else -> IslandMode.Expanded
+      }
+      s.copy(entry = mode, activityId = s.activityId ?: UUID.randomUUID().toString(),
+        hintExpanded = false, voiceFailure = null, island = island, error = null)
+    }
     refreshDraft()
     adoptMainThread()
   }
@@ -1202,13 +1229,13 @@ class AssistantSession private constructor(private val context: Context, private
       throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before starting voice input")
     if (voiceStartPending) return
     if (voice.state.value.phase != VoicePhase.Idle) voice.cancel()
-    if (target == VoiceTarget.Hold) supersedeSettledTurn()
-    flow.update {
-      it.copy(
+    flow.update { current ->
+      val s = if (target == VoiceTarget.Hold) current.consumeSettledTurn() else current
+      s.copy(
         entry = if (target == VoiceTarget.Hold) EntryMode.Voice else EntryMode.Text,
         voiceEntrySubmitted = false,
-        activityId = it.activityId ?: UUID.randomUUID().toString(),
-        island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island,
+        activityId = s.activityId ?: UUID.randomUUID().toString(),
+        island = if (s.island == IslandMode.Hidden || s.island == IslandMode.Collapsed) IslandMode.Expanded else s.island,
         hintExpanded = false, voiceFailure = null, error = null, retainedVoice = null,
       )
     }
@@ -1232,19 +1259,6 @@ class AssistantSession private constructor(private val context: Context, private
       delivery.begin(operation, settledDestination)
       apply(delivery.settle(voice.state.value, flow.value.draft))
     }
-  }
-
-  /**
-   * Hides the finished turn from this session's card: it joins [baseline], so the stream never
-   * projects it again, and only a newer turn appears. The thread continues, so the next message
-   * keeps its context; the reply stays in the conversation.
-   */
-  private fun supersedeSettledTurn() {
-    val s = flow.value
-    if (!s.holdSupersedesTurn) return
-    val old = s.turn?.turnId ?: return
-    synchronized(streamLock) { baseline = baseline + old }
-    flow.update { if (it.turn?.turnId == old) it.copy(turn = null) else it }
   }
 
   private fun cancelPendingVoiceStart() {
@@ -1984,9 +1998,9 @@ class AssistantSession private constructor(private val context: Context, private
           val id = ensureComposerThread(generation, current)
           while (current.edit != null && editor === current) current.edit?.let { writeDraft(current, it) }
           if (editor !== current) return@withLock
-          context.startActivity(Intent().setClassName(context.packageName, "org.agentos.agent.MainActivity")
+          context.startActivity(Intent().setClassName(context.packageName, CHAT_ACTIVITY)
             .putExtra("threadId", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-          flow.update { it.copy(island = IslandMode.Hidden, entry = EntryMode.None, voicePaused = false, handoff = null, revealPending = false) }
+          flow.update { it.viewedInChat().copy(entry = EntryMode.None, voicePaused = false) }
         }
       } catch (failure: Exception) {
         if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -2016,9 +2030,18 @@ class AssistantSession private constructor(private val context: Context, private
       return
     }
     follow(id)
-    flow.update { it.copy(island = IslandMode.Expanded, entry = EntryMode.None, error = null, handoff = null, revealPending = false,
-      voicePaused = false, expansionRequest = ++expansionSequence,
-      activityId = it.activityId ?: UUID.randomUUID().toString()) }
+    // Same-thread collapse can reuse a live subscription that will not send another snapshot.
+    val current = flow.value
+    val latest = if (current.idle && current.turn == null) synchronized(streamLock) {
+      adoptBaseline = false
+      baseline = emptySet()
+      stream?.let { ThreadProjection.latest(it, baseline) }
+    } else null
+    flow.update {
+      it.withPublishedTurn(latest).copy(island = IslandMode.Expanded, entry = EntryMode.None,
+        error = null, handoff = null, revealPending = false, voicePaused = false,
+        expansionRequest = ++expansionSequence, activityId = it.activityId ?: UUID.randomUUID().toString())
+    }
     ensureStream(id)
     ensurePolling(id)
     refreshDraft()
@@ -2134,9 +2157,15 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   private fun publish(turn: TurnView?) {
+    // The worker may have projected this turn just before the user read it on the main thread.
+    if (turn == null || synchronized(streamLock) { turn.turnId in baseline }) return
     val before = flow.value
-    flow.update { it.withPublishedTurn(turn) }
-    if (turn?.failed == true && before.error != "TURN_FAILED" && !before.abandoned && !before.sending)
+    val inChat = before.island == IslandMode.Hidden && before.handoff == null && chatVisible(before.threadId)
+    flow.update {
+      val next = it.withPublishedTurn(turn)
+      if (inChat && next.hasSettledTurn) next.viewedInChat() else next
+    }
+    if (turn.failed && flow.value.turn != null && before.error != "TURN_FAILED" && !before.abandoned && !before.sending)
       recoverFailure(editor, "TURN_FAILED", turn.userText ?: before.pending)
   }
 
