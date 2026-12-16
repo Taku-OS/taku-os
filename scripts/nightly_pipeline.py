@@ -46,6 +46,7 @@ INSTANCE_PATH = f"/zones/{ZONE}/instances/{INSTANCE}"
 
 DEFAULT_BUCKET = "taku-os-nightly"
 DEFAULT_PUBLIC_URL = "https://nightly.taku.ai"
+PUBLIC_USER_AGENT = "taku-nightly/1.0 (+https://github.com/Taku-OS/taku-os)"
 DEFAULT_BUILDER_IMAGE = "sha256:18ff84bfc1ef1bb13e4e8bfb708cc433c082a5f806711510594cc38d1b99ff3a"
 SOURCE_BASE_DIR = Path("/mnt/taku-build/source")
 DEFAULT_KEYS_DIR = Path("/mnt/taku-build/nightly-keys")
@@ -535,7 +536,10 @@ def compute_api_call(
 
 
 def public_get_json(url: str, *, allow_404: bool = False) -> dict[str, object] | None:
-    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    req = urllib.request.Request(
+        url,
+        headers={"Cache-Control": "no-cache", "User-Agent": PUBLIC_USER_AGENT},
+    )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read(16 * 1024 * 1024).decode("utf-8"))
@@ -546,7 +550,11 @@ def public_get_json(url: str, *, allow_404: bool = False) -> dict[str, object] |
 
 
 def public_head_ok(url: str) -> bool:
-    req = urllib.request.Request(url, method="HEAD", headers={"Cache-Control": "no-cache"})
+    req = urllib.request.Request(
+        url,
+        method="HEAD",
+        headers={"Cache-Control": "no-cache", "User-Agent": PUBLIC_USER_AGENT},
+    )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return 200 <= resp.status < 300
@@ -2320,7 +2328,10 @@ def render_nightly_release_notes(manifest: dict[str, object], repo: str) -> str:
 
 def _download_checked(url: str, dest: Path, *, expected_bytes: int | None = None,
                       expected_sha256: str | None = None) -> None:
-    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    req = urllib.request.Request(
+        url,
+        headers={"Cache-Control": "no-cache", "User-Agent": PUBLIC_USER_AGENT},
+    )
     with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as out:
         for chunk in iter(lambda: resp.read(1024 * 1024), b""):
             out.write(chunk)

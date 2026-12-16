@@ -829,6 +829,51 @@ class NightlyPipelineTests(unittest.TestCase):
             self.assertEqual(rec_x64["tools"], str(NP.AUDIO_BUILD_TOOLS))
             self.assertEqual(rec_x64["archive"], "")
 
+    def test_public_http_helpers_send_user_agent(self):
+        seen = []
+        payload = b'{"ok": true}'
+
+        class FakeResp:
+            status = 200
+
+            def __init__(self, data: bytes):
+                self._buf = io.BytesIO(data)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        def fake_urlopen(req, timeout=30):
+            seen.append((req.get_method(), req.get_header("User-agent"), req.get_header("Cache-control")))
+            return FakeResp(payload)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(NP.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(NP.public_get_json("https://nightly.taku.ai/latest.json"), {"ok": True})
+            self.assertTrue(NP.public_head_ok("https://nightly.taku.ai/latest.json"))
+            dest = Path(tmp) / "out.json"
+            NP._download_checked(
+                "https://nightly.taku.ai/latest.json",
+                dest,
+                expected_bytes=len(payload),
+                expected_sha256=hashlib.sha256(payload).hexdigest(),
+            )
+            self.assertEqual(dest.read_bytes(), payload)
+
+        self.assertEqual(
+            seen,
+            [
+                ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
+                ("HEAD", NP.PUBLIC_USER_AGENT, "no-cache"),
+                ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
