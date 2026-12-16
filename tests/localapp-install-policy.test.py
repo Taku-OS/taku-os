@@ -51,7 +51,7 @@ class LocalAppInstallPolicyTest(unittest.TestCase):
 
     def test_install_boundary_is_documented_at_each_entry_point(self):
         for path in ('AGENTS.md', 'tooling/app-kit/README.md',
-                     'system/assistant/assets/skills/taku-open-access/SKILL.md',
+                     'system/assistant/assets/skills/taku-open-access/references/device.md',
                      'system/assistant/assets/skills/taku-app-development/references/native.md'):
             with self.subTest(path=path):
                 contract = (ROOT / path).read_text()
