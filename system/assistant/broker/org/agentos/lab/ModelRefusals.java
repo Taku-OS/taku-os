@@ -4,6 +4,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -62,7 +63,7 @@ final class ModelRefusals {
      * One {@code model/list} page as the runtime sent it: notes the runtime's default, then marks
      * the default chosen by {@link #resolve}, which may be on another page.
      */
-    void page(JSONObject result) {
+    void page(JSONObject result) throws JSONException {
         JSONArray models = result.optJSONArray("data");
         if (models == null) return;
         for (int i = 0; i < models.length(); i++) {

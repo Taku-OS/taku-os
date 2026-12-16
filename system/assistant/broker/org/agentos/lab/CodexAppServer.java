@@ -540,10 +540,12 @@ public final class CodexAppServer implements AutoCloseable {
         return current != null && !refusals.refused(current) ? current : refusals.resolve(models);
     }
 
-    private static JSONObject entry(JSONArray models, String id) {
+    private static JSONObject entry(JSONArray models, String id) throws JSONException {
         if (id == null || id.isEmpty()) return null;
-        for (int i = 0; i < models.length(); i++)
-            if (id.equals(models.getJSONObject(i).optString("model"))) return models.getJSONObject(i);
+        for (int i = 0; i < models.length(); i++) {
+            JSONObject model = models.getJSONObject(i);
+            if (id.equals(model.optString("model"))) return model;
+        }
         return null;
     }
 
