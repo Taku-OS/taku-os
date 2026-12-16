@@ -35,7 +35,7 @@ await replaceModules(import.meta.url, [
       runtime.consumed.add(id); runtime.events.push(['consume', id]);
     };
     export const onOpenThread = listener => {runtime.openListeners.add(listener); return {remove() {runtime.openListeners.delete(listener);}};};
-    export const selectConversation = id => {runtime.target = null; runtime.threadId = id || '';};
+    export const selectConversation = id => {runtime.events.push(['selectConversation', id]); runtime.target = null; runtime.threadId = id || '';};
     export const setHandoffCandidate = report => {runtime.handoffs.push(report.threadId || null); runtime.sending = report.sending;};
     export const subscribeSession = () => ({remove() {}});
     export const watchConversationVisible = listener => {listener(true); return {remove() {}};};
@@ -356,6 +356,94 @@ test('an outside panel failure during New task is preserved and keeps blocking o
   assert.equal(host.result.onDraftChange('Should stay blocked'), true); await flush(host);
   host.result.onSend(); await flush(host);
   assert.equal(runtime.calls.length, 0, 'failed panel error still blocks ordinary sends');
+});
+
+for (const originThreadId of ['thread-b', 'thread-new']) {
+  test(`opening a panel for ${originThreadId} during New task draft restoration preserves its native and visible route`, async t => {
+    plainChat(t);
+    runtime.storage.set(primaryKey, 'thread-a');
+    const host = mount(); await flush(host);
+    const next = {panelId: 'panel-b', sourceVersion: 4, originThreadId, launchId: 'launch-b'};
+    runtime.drafts.set(originThreadId, {threadId: originThreadId, revision: 'b', text: 'Panel edit', attachments: []});
+    const gate = deferred(), gateway = runtime.callAgent;
+    let restoring = false, refreshes = 0, closes = 0;
+    runtime.callAgent = async (action, params) => {
+      if (!restoring && action === 'composer/read' && params.threadId === 'thread-new') {
+        restoring = true;
+        return gate.promise;
+      }
+      if (action === 'listThreads') {
+        refreshes++;
+        return {threads: [{id: 'thread-new'}, {id: 'thread-a'}, {id: 'thread-b'}]};
+      }
+      return gateway(action, params);
+    };
+    host.result.onCreateTaskThread(() => { closes++; }); await flush(host);
+    assert.equal(restoring, true);
+    assert.equal(host.result.creatingTask, true);
+    assert.equal(host.result.draftReady, false);
+    open(next); await flush(host);
+    assert.equal(host.result.draftSessionId, originThreadId, 'opening the panel does not wait for the old draft');
+    assert.deepEqual(host.result.panelTarget, next);
+    gate.resolve({threadId: 'thread-new', revision: 'stale', text: 'Stale task draft', attachments: []});
+    await flush(host);
+    assert.deepEqual(runtime.events.filter(([name]) => name === 'selectConversation'), []);
+    assert.equal(runtime.threadId, originThreadId);
+    assert.deepEqual(runtime.target, next);
+    assert.equal(closes, 0, 'superseded creation does not report success');
+    assert.deepEqual(host.result.panelTarget, next);
+    assert.equal(host.result.session.id, originThreadId);
+    assert.equal(host.result.draftSessionId, originThreadId);
+    assert.equal(runtime.storage.get('taku.agent.selected.v1'), originThreadId);
+    assert.equal(host.result.draft, 'Panel edit');
+    assert.equal(host.result.draftReady, true);
+    assert.equal(host.result.busy, false);
+    assert.equal(host.result.taskCreationFailed, false);
+    assert.equal(host.result.error, '');
+    assert.equal(refreshes, 1);
+    assert.ok(host.result.threads.some(thread => thread.id === 'thread-new'));
+  });
+}
+
+test('unmounting during New task draft restoration prevents a late native selection', async t => {
+  reset(t);
+  const host = mount(); await flush(host);
+  const gate = deferred(), gateway = runtime.callAgent;
+  runtime.callAgent = (action, params) => action === 'composer/read' && params.threadId === 'thread-new' ? gate.promise : gateway(action, params);
+  let closes = 0;
+  host.result.onCreateTaskThread(() => { closes++; }); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-new');
+  assert.equal(host.result.draftReady, false);
+  host.unmount();
+  gate.resolve({threadId: 'thread-new', revision: '', text: '', attachments: []}); await flush(host);
+  assert.equal(closes, 0);
+  assert.equal(runtime.threadId, 'thread-a');
+  assert.deepEqual(runtime.target, target);
+});
+
+test('opening a panel during the first draft move keeps the send but supersedes its navigation', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'none');
+  const host = mount(); await flush(host);
+  const gate = deferred(), gateway = runtime.callAgent;
+  let moving = false;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/move') { moving = true; await gate.promise; }
+    return gateway(action, params);
+  };
+  runtime.receipt = async ({threadId, requestId}) => ({threadId, requestId, state: 'queued'});
+  await send(host, 'First request');
+  assert.equal(moving, true);
+  open(target);
+  gate.resolve(); await flush(host);
+  assert.deepEqual(runtime.completed.map(item => [item.threadId, item.text]), [['thread-new', 'First request']]);
+  assert.equal(host.result.primaryThreadId, 'thread-new');
+  assert.equal(runtime.threadId, target.originThreadId);
+  assert.deepEqual(runtime.target, target);
+  assert.equal(host.result.draftSessionId, target.originThreadId);
+  assert.deepEqual(host.result.panelTarget, target);
+  assert.equal(host.result.pendingSubmission, null);
+  assert.equal(host.result.error, '');
 });
 
 test('every outside open is counted, reopening the selected conversation included', async t => {

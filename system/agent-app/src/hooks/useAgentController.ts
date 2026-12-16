@@ -102,6 +102,8 @@ export function useAgentController() {
   /** A conversation to open once the running action ends: a thread id, '' for a new one, null for none. */
   const pendingOpen = useRef<string | null>(null);
   const pendingTaskCreation = useRef<(() => void) | null>(null);
+  const isNavigationCurrent = useCallback((revision: number) =>
+    mounted.current && navigationRevision.current === revision && pendingOpen.current === null, []);
   const launchFailure = useRef<unknown>(null);
   /** Navigation context only: the panel whose original conversation this send continues. */
   const panelTarget = useRef<PanelTarget | null>(null);
@@ -279,7 +281,9 @@ export function useAgentController() {
           if (isCurrent()) await AsyncStorage.setItem(SELECTED, id);
         });
         await selectionWrites.current;
+        if (!isCurrent()) return;
         const [restored, stored] = await Promise.all([slot.restore(), id ? AsyncStorage.getItem(pendingKey(id)) : Promise.resolve(null)]);
+        if (!isCurrent()) return;
         const pendingValue = stored ?? (slot.snapshot?.pending ? JSON.stringify(slot.snapshot.pending) : null);
         if (!pendingValue) return [restored, null] as const;
         try {
@@ -305,7 +309,9 @@ export function useAgentController() {
         } catch { /* Preserve the pending content until its receipt can be read. */ }
         return [restored, pendingValue] as const;
       },
-      accept: ([restoredDraft, pendingValue]) => {
+      accept: result => {
+        if (!result) return;
+        const [restoredDraft, pendingValue] = result;
         if (pendingValue) {
           try {
             const pending = JSON.parse(pendingValue) as ComposerSubmission;
@@ -438,7 +444,8 @@ export function useAgentController() {
       }
       launchFailure.current = null;
       assignPanelTarget(target);
-      if (actionRunning.current) pendingOpen.current = id;
+      // An outside route can replace a new task immediately, invalidating its in-flight draft read.
+      if (actionRunning.current === 'busy') pendingOpen.current = id;
       else void select(id).catch(e => { if (mounted.current && selectedRef.current === id) setError(messageRef.current(e)); });
     });
     const initialGeneration = generation.current;
@@ -641,12 +648,16 @@ export function useAgentController() {
 
   const run = useCallback(async (operation: () => Promise<void>, action: Action = 'busy') => {
     if (actionRunning.current) return;
+    const nav = navigationRevision.current;
     actionRunning.current = action; setActivity(action);
     if (action !== 'creatingTask') setError('');
     try { await operation(); }
     catch (e) {
       if (!mounted.current) return;
-      if (action === 'creatingTask') { setTaskCreationFailed(true); return; }
+      if (action === 'creatingTask') {
+        if (isNavigationCurrent(nav)) setTaskCreationFailed(true);
+        return;
+      }
       setError(message(e));
       if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1);
     }
@@ -661,7 +672,7 @@ export function useAgentController() {
         else createTask?.();
       }
     }
-  }, [message, select]);
+  }, [isNavigationCurrent, message, select]);
 
   /**
    * Draft actions need the restored draft. Without it they stop before run(), which clears the
@@ -739,28 +750,26 @@ export function useAgentController() {
     ? parseComposerSnapshot(await callAgent('composer/quote/clear', {threadId, expectedRevision: revision}), threadId) : null), [changePlugins]);
 
   const create = useCallback(async (
+    nav: number,
     move?: {revision: string; requestId: string},
-    asIndependentTask = false,
-    expectedNavigation?: number,
   ) => {
     const result = await callAgent('createThread');
     const id = string(record(result.thread).id);
     if (!id) throw new AgentGatewayError('Missing session ID');
+    // Only a first send carries a draft. Its delivery must survive a change of destination.
+    const asIndependentTask = !move;
     if (shouldClaimPrimaryThread(primaryThreadRef.current, asIndependentTask)) {
       persistPrimaryThread(id);
     }
-    if (expectedNavigation !== undefined && (!mounted.current || navigationRevision.current !== expectedNavigation)) {
-      void loadThreads().catch(() => {});
-      return {id, draft: null, superseded: true};
-    }
     const draft = move ? await composer('').move(move.revision, id) : null;
     if (move) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
-    await select(id, Boolean(move));
-    // Native follows the created conversation (intent, launch route, island reclaim), as for any selection.
-    if (selectedRef.current === id) selectConversation(id);
-    void loadThreads().catch(() => {});
-    return {id, draft, superseded: false};
-  }, [composer, loadThreads, persistPrimaryThread, select, updateOptimistic]);
+    if (isNavigationCurrent(nav)) await select(id, Boolean(move));
+    // Draft hydration can outlive this navigation, even when a panel reopens the very same thread.
+    const superseded = !isNavigationCurrent(nav) || selectedRef.current !== id;
+    if (!superseded) selectConversation(id);
+    if (mounted.current) refreshThreads();
+    return {id, draft, superseded};
+  }, [composer, isNavigationCurrent, persistPrimaryThread, refreshThreads, select, updateOptimistic]);
 
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
@@ -875,10 +884,11 @@ export function useAgentController() {
         : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), current), ...(sendingQuote ? {quote: sendingQuote} : {})}];
     });
     let deliveryAttempted = false;
+    const nav = navigationRevision.current;
     try {
       let sentDraft: ComposerSnapshot | null = await composer(id).flush();
       setDraftError('');
-      if (!id) ({id, draft: sentDraft} = await create({revision: sentDraft.revision, requestId}));
+      if (!id) ({id, draft: sentDraft} = await create(nav, {revision: sentDraft.revision, requestId}));
       pending = {...pending, threadId: id};
       if (!existingPending) {
         if (!sentDraft || sentDraft.text.trim() !== text) throw new AgentGatewayError('Draft changed before submission', 'DRAFT_REVISION_CONFLICT');
@@ -1005,21 +1015,22 @@ export function useAgentController() {
     // A tap during a send waits for it. Further taps belong to that same request, even before React renders.
     if (actionRunning.current === 'creatingTask' || pendingTaskCreation.current) return;
     setTaskCreationFailed(false);
-    const nav = ++navigationRevision.current;
+    const queuedAt = navigationRevision.current;
     const openTask = () => {
-      if (!mounted.current || navigationRevision.current !== nav) return;
+      if (!isNavigationCurrent(queuedAt)) return;
+      const nav = ++navigationRevision.current;
       void run(async () => {
-        const created = await create(undefined, true, nav);
-        if (created.superseded || !mounted.current || navigationRevision.current !== nav) return;
+        const created = await create(nav);
+        if (created.superseded || !isNavigationCurrent(nav)) return;
         launchFailure.current = null;
-        if (pendingOpen.current === null) onCreated?.();
+        onCreated?.();
       }, 'creatingTask');
     };
     if (actionRunning.current) {
       pendingTaskCreation.current = openTask;
       setActivity('creatingTask');
     } else openTask();
-  }, [create, run]);
+  }, [create, isNavigationCurrent, run]);
 
   const selectMainChat = useCallback(() => {
     if (actionRunning.current) return;
