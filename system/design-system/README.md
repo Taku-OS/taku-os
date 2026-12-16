@@ -1,0 +1,103 @@
+# Taku design system
+
+One source for the colors, type, spacing, radii, effects, icons, fonts and base components of
+every Taku app and system surface, in light and dark. The values come from the Figma file
+[Taku Mobile Design System 2026](https://www.figma.com/design/QTAdyYw1weemFA7poVerNY/Taku-Mobile-Design-System-2026?node-id=0-1&m=dev)
+(32 frames, indexed in Linear TAKU-577); `spec/` records what each frame specifies.
+
+| Path | What it is |
+|---|---|
+| `tokens/taku.tokens.json` | **The token source.** W3C Design Tokens (2025.10). Two layers: `palette` (base colors) and semantic roles (`color.labels.primary`); a role's `$value` is light, `$extensions["ai.taku.modes"].dark` dark. Each token names its Figma variable in `$extensions["ai.taku.figma"]`. |
+| `fonts.json`, `res/font/`, `licenses/` | The bundled faces (Hanken Grotesk 400/500/600, Space Grotesk, Noto Sans SC, JetBrains Mono), one copy for every platform, with their licenses. |
+| `icons/svg/`, `icons/icons.json` | Figma's icon exports and the 59 monochrome glyphs made from them (`scripts/import-icons.py`). |
+| `generated/` | Code for each platform, generated from the above. Never edit it. |
+| `android/src/org/agentos/design/` | Android components (Kotlin, callable from Java). |
+| `../agent-app/src/design-system/` | React Native components. They live in the React Native package so they resolve its `react-native`. |
+| `spec/` | Per-frame specifications read from Figma, with open questions for design. |
+
+## Using it
+
+**React Native** (`system/agent-app`):
+
+```tsx
+import {Button, ListGroup, ListRow, TakuThemeProvider, useTakuTheme} from '../design-system';
+
+const {colors} = useTakuTheme();            // follows the system light/dark setting
+<ListGroup title="Settings">
+  <ListRow label="Voice" value="Luna" onPress={open} />
+  <ListRow type="toggle" label="Voice replies" selected={on} onValueChange={setOn} />
+</ListGroup>
+<Button label="Continue" hierarchy="attention" icon="arrowRight" />
+```
+
+Components: `Button`, `IconButton`, `FloatingControl`, `Toggle`, `TextField`, `SearchField`,
+`ListGroup`, `ListRow` (nav, info, toggle, select, secret, action, destructive, external), `Divider`,
+`StatusIndicator`, `MenuItem`, `PopupMenu`, `Toast`, `Dialog`, `BottomSheet`, `Scrim`,
+`GlassSurface`, `Header`, `GestureIndicator`, `TakuText`, `TakuIcon`. Tokens: `colors.light|dark`,
+`text`, `space`, `radius`, `size`, `opacity`, `shadow` (for `boxShadow`), `blur`, `glass`.
+`<TakuThemeProvider appearance="dark">` pins an appearance below it. React Native has no backdrop
+filter: glass components take an optional `backdrop` renderer (a blur view) and otherwise keep
+their translucent fill and rim. See every component in both appearances at
+`npm run gallery` → `/components?design=light` or `?design=dark`.
+
+**Kotlin and Java** (`org.agentos.design`):
+
+```kotlin
+val colors = TakuTheme.colors(view)                         // light or dark for this view
+TakuTheme.text(label, TakuText.BODY_16_24, colors.labelsPrimary)
+val group = TakuListGroup(context).apply { setTitle("Settings") }
+group.addRow(TakuListRow(context).apply { setLabel("Voice"); setValue("Luna") })
+TakuDialog(context).apply {
+    setContent("Delete chat?", "This cannot be undone.", "Cancel", "Delete", { delete() }, destructive = true)
+}.show()
+```
+
+Java uses the same API (`TakuTheme.colors(view).labelsPrimary`, `new TakuButton(context)`);
+`tests/android/JavaCaller.java` compiles every component from Java. Components restyle on attach
+and on configuration change, so they switch with the system appearance;
+`TakuTheme.setAppearance(view, DARK)` pins a subtree. Dialogs and sheets use the window's dim and,
+where the device allows cross-window blur, real backdrop blur. XML layouts can use the generated
+resources: `@color/taku_ds_labels_primary` (with `values-night`), `@dimen/taku_ds_space_standard`,
+`@style/TextAppearance.Taku.Body.16`, `@drawable/taku_ic_chevron_right` (tint it).
+
+**Jetpack Compose**: there is no Compose build in the tree yet; wrap a component in `AndroidView`
+and read colors and sizes from `TakuColors`, `TakuSpace`, `TakuRadius` and `TakuText`.
+
+**WebView**: link `generated/tokens.css`; it sets `--taku-*` variables for light, switches to dark
+with `prefers-color-scheme`, and `data-taku-theme="light|dark"` on `<html>` pins one.
+
+### How each build links it
+
+| Consumer | How |
+|---|---|
+| Agent app (React Native) | Relative imports of `src/design-system` and `../design-system/generated`; Metro watches `system/design-system`; `app.json` embeds `res/font`. `image/agent_ui.py` pins the bundled design-system files with the APK's sources. |
+| Assistant (`system/assistant/build.sh`) | Compiles `res/` and `generated/android/res` as aapt2 overlays and the Kotlin sources with its own. |
+| SystemUI, Launcher and other platform modules (Soong) | Add `static_libs: ["taku-design-system"]` (`Android.bp` here, an `android_library`). Its resources merge into the module and resolve under the module's package, which is why the components load fonts and icons by name. SystemUI and Launcher code arrives through the exact-version patches in `system/island`, `system/lockscreen` and `image/apply-*-patches.py`: the patch that moves a surface onto the library also adds the dependency to that module's `Android.bp`. |
+
+## Changing the design system
+
+1. Change the variable in Figma, then the matching token in `tokens/taku.tokens.json` (the
+   `ai.taku.figma` name says which). New icons: export the SVGs into `icons/svg/` and run
+   `python3 scripts/import-icons.py`.
+2. Run `python3 scripts/generate.py` and commit the tokens with the regenerated `generated/`.
+3. `npm run verify` fails when `generated/` does not match the tokens (`check:design-system`), and
+   lists, without failing, new color literals that repeat a token so they can use it instead.
+   Apps may still define their own style variables for values the design system does not have.
+   `npm run check:design-system-android` compiles the Android library and a Java caller against
+   `android.jar` and links its resources (it needs a JDK, the Android SDK and kotlinc).
+
+## Decisions where Figma is silent
+
+These are recorded so every platform makes the same choice; the specs list each as a question for design.
+
+- **Unbound sizes** (icon-button 32/40/48, toggle tracks, field 48, row 56, menu widths, dialog
+  332, sheet 380) are tokens in `size`, marked as raw Figma values.
+- **Touch targets**: controls under 48dp extend their hit area to 48 without changing their look.
+- **States**: pressed is 0.8 opacity everywhere (Figma's buttons); disabled 0.4 (fields, rows, menu
+  items) and 0.36 for a lone toggle (measured). Rows and popup menu items, which have no pressed
+  state in Figma, use the same 0.8 feedback.
+- **Glass** is drawn as fill + 1dp inside rim + a brighter top-left rim; blur is the CSS radius,
+  half of Figma's. Refraction, depth and dispersion are not reproduced.
+- **Corner smoothing** (60% in Figma) is not reproduced; corners are circular arcs.
+- **Floating control, Solid** stays light in both appearances, as Figma pins it.
+- **Destructive button**: the dialogs' red confirmation is a fifth `Button` hierarchy.

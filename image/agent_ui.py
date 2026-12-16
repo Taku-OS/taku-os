@@ -19,7 +19,10 @@ LOCAL_PUBLICATION = ('unpublished: upload these bytes unchanged to an immutable 
                      'release tag, then add url and githubRelease')
 SOURCE_ROOTS = (
     'system/agent-app/', 'system/audio-engine/client/',
-    'system/audio-engine/contract/', 'system/assistant/design-system/',
+    'system/audio-engine/contract/',
+    # The shared design-system files the app bundles: generated tokens and icons, fonts, licenses.
+    'system/design-system/generated/tokens.ts',
+    'system/design-system/generated/icons.ts', 'system/design-system/res/font/', 'system/design-system/licenses/',
     'system/island/src/org/agentos/island/', 'system/tryon/contract/',
 )
 ICON_INPUTS = (

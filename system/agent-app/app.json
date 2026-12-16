@@ -35,7 +35,7 @@
                 "fontFamily": "TakuBody",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/hanken_grotesk_regular.ttf",
+                    "path": "../design-system/res/font/hanken_grotesk_regular.ttf",
                     "weight": 400
                   }
                 ]
@@ -44,7 +44,7 @@
                 "fontFamily": "TakuBodyMedium",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/hanken_grotesk_medium.ttf",
+                    "path": "../design-system/res/font/hanken_grotesk_medium.ttf",
                     "weight": 500
                   }
                 ]
@@ -53,7 +53,7 @@
                 "fontFamily": "TakuBodySemiBold",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/hanken_grotesk_semibold.ttf",
+                    "path": "../design-system/res/font/hanken_grotesk_semibold.ttf",
                     "weight": 600
                   }
                 ]
@@ -62,7 +62,7 @@
                 "fontFamily": "TakuDisplay",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/space_grotesk_regular.ttf",
+                    "path": "../design-system/res/font/space_grotesk_regular.ttf",
                     "weight": 400
                   }
                 ]
@@ -71,7 +71,7 @@
                 "fontFamily": "TakuChinese",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/noto_sans_sc_regular.ttf",
+                    "path": "../design-system/res/font/noto_sans_sc_regular.ttf",
                     "weight": 400
                   }
                 ]
@@ -80,7 +80,7 @@
                 "fontFamily": "TakuChineseMedium",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/noto_sans_sc_medium.ttf",
+                    "path": "../design-system/res/font/noto_sans_sc_medium.ttf",
                     "weight": 500
                   }
                 ]
@@ -89,7 +89,7 @@
                 "fontFamily": "TakuCode",
                 "fontDefinitions": [
                   {
-                    "path": "./src/theme/fonts/jetbrains_mono_regular.ttf",
+                    "path": "../design-system/res/font/jetbrains_mono_regular.ttf",
                     "weight": 400
                   }
                 ]

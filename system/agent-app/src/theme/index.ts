@@ -1,24 +1,21 @@
 import type {TextStyle} from 'react-native';
-import design from '../../../assistant/design-system/tokens.json';
+import {colors as design, palette} from '../../../design-system/generated/tokens';
 
-// Resolve the imported design-team handoff rather than inventing another palette.
-const tokens = design.tokens as Record<string, {value: string}>;
-const token = (name: string): string => {
-  const value = tokens[name]?.value;
-  if (!value) throw new Error(`Missing Taku token: ${name}`);
-  const alias = /^var\(--tk-(.+)\)$/.exec(value);
-  return alias ? token(alias[1]) : value;
-};
+// App roles read from the shared design system (system/design-system), light appearance. Each
+// role keeps the value it had under the previous handoff; dark appearance and the move to the
+// library's components follow screen by screen.
+const light = design.light;
 export const colors = {
-  page: token('semantic-surface-page'), surface: token('semantic-surface-card'), ink: token('semantic-text-primary'),
-  secondary: token('semantic-text-secondary'), muted: token('semantic-text-disabled'), border: token('semantic-border'),
-  subtle: token('content-50'), control: token('semantic-surface-control'), sage: token('color-sage'),
-  peach: token('color-peach'), lavender: token('color-lavender'), mist: token('color-mist'), rose: token('color-rose'), sand: token('color-sand'),
-  brand: token('color-brand'), error: token('semantic-status-error'), errorSurface: token('semantic-status-error-surface'),
-  success: token('semantic-status-success-strong'), white: token('color-surface'),
-  // Status dots (status.md) and the off track of the DS switch drawing (controls/switch-off.svg).
-  attention: token('semantic-status-attention'), successDot: token('semantic-status-success'), switchOff: token('content-300'),
-  overlay: token('color-overlay'),
+  page: light.backgrounds.secondary, surface: light.backgrounds.primary, ink: light.labels.solid,
+  secondary: light.labels.tertiary, muted: light.labels.quaternary, border: light.separators.default,
+  subtle: light.fills.tagBackground, control: light.fills.controlBackground,
+  brand: light.accents.brand, white: palette.neutral['0'],
+  attention: light.status.low, successDot: light.status.positive, overlay: light.overlays.scrimSubtle,
+  // The Lift accents, error tints and strong success have no design-system role: app style variables.
+  sage: '#C4DFCB', peach: '#F3CEB9', lavender: '#D8D5F1', mist: '#C5DCEF', rose: '#F0C9CF', sand: '#ECE5CF',
+  error: '#CC2A4A', errorSurface: 'rgba(204,42,74,.08)', success: '#36A246',
+  // The previous switch drawing's off track; the library's Toggle uses separators.default.
+  switchOff: palette.black.a16,
 };
 export const layout = {gutter: 16, gap: 12, touch: 48, glyph: 20, radius: 16, buttonRadius: 6};
 export type TypeRole = 'heading' | 'context' | 'body' | 'label' | 'meta' | 'caption';

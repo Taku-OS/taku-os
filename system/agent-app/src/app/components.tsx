@@ -8,6 +8,7 @@ import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {DesignSystemShot} from '../gallery/DesignSystemGallery';
 import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
 import {createFixtureConnectorGateway, type FixtureConnectorVariant} from '../connectors/fixtureGateway';
 import {AgentGatewayError} from '../native/agent';
@@ -28,6 +29,9 @@ export default function ComponentsPage() {
   const params = Platform.OS === 'web' ? new URLSearchParams(window.location.search) : new URLSearchParams(
     Object.entries(nativeParams).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
   );
+  // `?design=light|dark`: the shared design system's components in one appearance.
+  const design = params.get('design');
+  if (design !== null) return <DesignSystemShot appearance={design === 'dark' ? 'dark' : 'light'}/>;
   const feedShot = params.get('feed');
   if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
   // `?presets=dark|light` (`&only=<preset>`): every preset card in one theme.

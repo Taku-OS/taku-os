@@ -1,0 +1,3519 @@
+{
+  "$description": "Taku Mobile Design System 2026 tokens. Source of truth: the Figma file's variables (see $extensions.ai.taku.figma on each token). Edit here, then run system/design-system/scripts/generate.py.",
+  "palette": {
+    "$type": "color",
+    "$description": "Base palette. Semantic roles alias these; apps never need them directly.",
+    "neutral": {
+      "0": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "hex": "#FFFFFF"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Primary (light)"
+          }
+        }
+      },
+      "25": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9922,
+            0.9922,
+            0.9922
+          ],
+          "hex": "#FDFDFD"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Main/White"
+          }
+        }
+      },
+      "50": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9451,
+            0.9451,
+            0.9529
+          ],
+          "hex": "#F1F1F3"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Secondary (light)"
+          }
+        }
+      },
+      "100": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8902,
+            0.8902,
+            0.8902
+          ],
+          "hex": "#E3E3E3"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Canvas (light)"
+          }
+        }
+      },
+      "850": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Secondary (dark)"
+          }
+        }
+      },
+      "900": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1059,
+            0.1059,
+            0.1059
+          ],
+          "hex": "#1B1B1B"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Labels/Solid (light), Backgrounds/Primary (dark)"
+          }
+        }
+      },
+      "950": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0706,
+            0.0706,
+            0.0706
+          ],
+          "hex": "#121212"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Canvas (dark)"
+          }
+        }
+      }
+    },
+    "black": {
+      "a04": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.04,
+          "hex": "#000000"
+        }
+      },
+      "a06": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.06,
+          "hex": "#000000"
+        }
+      },
+      "a08": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.08,
+          "hex": "#000000"
+        }
+      },
+      "a12": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.12,
+          "hex": "#000000"
+        }
+      },
+      "a15": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.15,
+          "hex": "#000000"
+        }
+      },
+      "a16": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.16,
+          "hex": "#000000"
+        }
+      },
+      "a24": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.24,
+          "hex": "#000000"
+        }
+      },
+      "a36": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.36,
+          "hex": "#000000"
+        }
+      },
+      "a48": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.48,
+          "hex": "#000000"
+        }
+      },
+      "a64": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.64,
+          "hex": "#000000"
+        }
+      },
+      "a80": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.8,
+          "hex": "#000000"
+        }
+      },
+      "a92": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "alpha": 0.92,
+          "hex": "#000000"
+        }
+      },
+      "a100": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "hex": "#000000"
+        }
+      }
+    },
+    "white": {
+      "a04": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.04,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a06": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.06,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a08": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.08,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a15": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.15,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a16": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.16,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a24": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.24,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a36": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.36,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a40": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.4,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a48": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.48,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a64": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.64,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a80": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.8,
+          "hex": "#FFFFFF"
+        }
+      },
+      "a92": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "alpha": 0.92,
+          "hex": "#FFFFFF"
+        }
+      }
+    },
+    "ink": {
+      "a32": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1059,
+            0.1059,
+            0.1059
+          ],
+          "alpha": 0.32,
+          "hex": "#1B1B1B"
+        }
+      },
+      "a48": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1059,
+            0.1059,
+            0.1059
+          ],
+          "alpha": 0.48,
+          "hex": "#1B1B1B"
+        }
+      },
+      "a64": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1059,
+            0.1059,
+            0.1059
+          ],
+          "alpha": 0.64,
+          "hex": "#1B1B1B"
+        }
+      }
+    },
+    "gray": {
+      "50": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.04,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/50"
+          }
+        }
+      },
+      "100": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.06,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/100"
+          }
+        }
+      },
+      "200": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.08,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/200"
+          }
+        }
+      },
+      "300": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.16,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/300"
+          }
+        }
+      },
+      "400": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.24,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/400"
+          }
+        }
+      },
+      "500": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.36,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/500"
+          }
+        }
+      },
+      "600": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.48,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/600"
+          }
+        }
+      },
+      "700": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.64,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/700"
+          }
+        }
+      },
+      "800": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.8,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/800"
+          }
+        }
+      },
+      "900": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1255,
+            0.1255,
+            0.1255
+          ],
+          "alpha": 0.92,
+          "hex": "#202020"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Reference/Gray/900"
+          }
+        }
+      }
+    },
+    "accent": {
+      "brand": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            0.3529,
+            0.1216
+          ],
+          "hex": "#FF5A1F"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Brand"
+          }
+        }
+      },
+      "green": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.3922,
+            0.8078,
+            0.4549
+          ],
+          "hex": "#64CE74"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Green"
+          }
+        }
+      },
+      "yellow": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1.0,
+            0.7725,
+            0.2392
+          ],
+          "hex": "#FFC53D"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Yellow"
+          }
+        }
+      },
+      "red": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.9451,
+            0.3059,
+            0.2588
+          ],
+          "hex": "#F14E42"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Red"
+          }
+        }
+      }
+    }
+  },
+  "color": {
+    "$type": "color",
+    "$description": "Semantic roles. $value is the light appearance; $extensions.ai.taku.modes.dark the dark one.",
+    "labels": {
+      "solid": {
+        "$value": "{palette.neutral.900}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.100}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/Solid"
+          }
+        }
+      },
+      "primary": {
+        "$value": "{palette.black.a92}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a92}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/Primary"
+          }
+        }
+      },
+      "secondary": {
+        "$value": "{palette.black.a80}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a80}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/Secondary"
+          }
+        }
+      },
+      "tertiary": {
+        "$value": "{palette.black.a64}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a64}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/Tertiary"
+          }
+        }
+      },
+      "quaternary": {
+        "$value": "{palette.black.a48}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a48}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/Quaternary"
+          }
+        }
+      },
+      "placeholder": {
+        "$value": "{palette.black.a36}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a36}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/Placeholder"
+          }
+        }
+      },
+      "destructive": {
+        "$value": "{palette.accent.red}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Labels/Destructive (code syntax --labels-destructive)"
+          }
+        }
+      },
+      "inverse": {
+        "secondary": {
+          "$value": "{palette.white.a80}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a80}"
+            },
+            "ai.taku.figma": {
+              "variable": "Labels/Inverse/Secondary (code syntax --message-user-text)"
+            }
+          }
+        }
+      },
+      "on-primary": {
+        "$value": "{palette.neutral.0}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.900}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/On Primary (--labels-on-primary)"
+          }
+        }
+      },
+      "on-destructive": {
+        "$value": "{palette.neutral.0}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.900}"
+          },
+          "ai.taku.figma": {
+            "variable": "Labels/On Destructive (--labels-on-destructive)"
+          }
+        }
+      },
+      "on-attention": {
+        "$value": "{palette.neutral.900}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Labels/On Attention (--labels-on-attention)"
+          }
+        }
+      }
+    },
+    "icons": {
+      "solid": {
+        "$value": "{palette.neutral.900}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.100}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/Solid"
+          }
+        }
+      },
+      "primary": {
+        "$value": "{palette.black.a92}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a92}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/Primary"
+          }
+        }
+      },
+      "secondary": {
+        "$value": "{palette.black.a80}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a80}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/Secondary"
+          }
+        }
+      },
+      "tertiary": {
+        "$value": "{palette.black.a64}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a64}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/Tertiary"
+          }
+        }
+      },
+      "quaternary": {
+        "$value": "{palette.black.a48}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a48}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/Quaternary"
+          }
+        }
+      },
+      "placeholder": {
+        "$value": "{palette.black.a36}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a36}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/Placeholder"
+          }
+        }
+      },
+      "destructive": {
+        "$value": "{palette.accent.red}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Icons/Destructive"
+          }
+        }
+      },
+      "on-primary": {
+        "$value": "{palette.neutral.0}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.900}"
+          },
+          "ai.taku.figma": {
+            "variable": "Icons/On Primary (code syntax --icons-on-primary)"
+          }
+        }
+      },
+      "on-attention": {
+        "$value": "{palette.neutral.900}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Icons/On Attention (code syntax --icons-on-attention)"
+          }
+        }
+      }
+    },
+    "backgrounds": {
+      "canvas": {
+        "$value": "{palette.neutral.100}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.950}"
+          },
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Canvas"
+          }
+        }
+      },
+      "primary": {
+        "$value": "{palette.neutral.0}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.900}"
+          },
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Primary"
+          }
+        }
+      },
+      "secondary": {
+        "$value": "{palette.neutral.50}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.neutral.850}"
+          },
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Secondary"
+          }
+        }
+      },
+      "translucent": {
+        "primary": {
+          "$value": "{palette.white.a92}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.ink.a64}"
+            },
+            "ai.taku.figma": {
+              "variable": "Backgrounds/Translucent/Primary"
+            }
+          }
+        },
+        "secondary": {
+          "$value": "{palette.white.a80}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.ink.a48}"
+            },
+            "ai.taku.figma": {
+              "variable": "Backgrounds/Translucent/Secondary"
+            }
+          }
+        },
+        "tertiary": {
+          "$value": "{palette.white.a64}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.ink.a32}"
+            },
+            "ai.taku.figma": {
+              "variable": "Backgrounds/Translucent/Tertiary"
+            }
+          }
+        }
+      },
+      "task-progress-inset": {
+        "$value": "{palette.black.a08}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.black.a48}"
+          },
+          "ai.taku.figma": {
+            "variable": "Backgrounds/Task Progress Inset"
+          }
+        }
+      }
+    },
+    "separators": {
+      "default": {
+        "$value": "{palette.black.a08}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a08}"
+          },
+          "ai.taku.figma": {
+            "variable": "Separators/Default"
+          }
+        }
+      }
+    },
+    "fills": {
+      "control-background": {
+        "$value": "{palette.black.a08}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a08}"
+          },
+          "ai.taku.figma": {
+            "variable": "Fills/Control Background"
+          }
+        }
+      },
+      "inset-content-background": {
+        "$value": "{palette.black.a06}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a06}"
+          },
+          "ai.taku.figma": {
+            "variable": "Fills/Inset Content Background"
+          }
+        }
+      },
+      "tag-background": {
+        "$value": "{palette.black.a04}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.white.a04}"
+          },
+          "ai.taku.figma": {
+            "variable": "Fills/Tag Background"
+          }
+        }
+      }
+    },
+    "overlays": {
+      "scrim": {
+        "$value": "{palette.black.a48}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.black.a48}"
+          },
+          "ai.taku.figma": {
+            "variable": "Overlays/Scrim"
+          }
+        }
+      },
+      "scrim-subtle": {
+        "$value": "{palette.black.a24}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.black.a24}"
+          },
+          "ai.taku.figma": {
+            "variable": "Overlays/Scrim Subtle"
+          }
+        }
+      },
+      "popup-surface": {
+        "$value": "{palette.white.a64}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.gray.700}"
+          },
+          "ai.taku.figma": {
+            "variable": "Overlays/Popup Surface"
+          }
+        }
+      }
+    },
+    "accents": {
+      "brand": {
+        "$value": "{palette.accent.brand}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Brand"
+          }
+        }
+      },
+      "green": {
+        "$value": "{palette.accent.green}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Green"
+          }
+        }
+      },
+      "yellow": {
+        "$value": "{palette.accent.yellow}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Yellow"
+          }
+        }
+      },
+      "red": {
+        "$value": "{palette.accent.red}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Accents/Red"
+          }
+        }
+      }
+    },
+    "status": {
+      "low": {
+        "$value": "{palette.accent.brand}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Status/Low"
+          }
+        }
+      },
+      "warning": {
+        "$value": "{palette.accent.yellow}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Status/Warning"
+          }
+        }
+      },
+      "positive": {
+        "$value": "{palette.accent.green}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Status/Positive"
+          }
+        }
+      },
+      "critical": {
+        "$value": "{palette.accent.red}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Status/Critical"
+          }
+        }
+      }
+    },
+    "actions": {
+      "primary": {
+        "background": {
+          "$value": "{palette.neutral.900}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.neutral.100}"
+            },
+            "ai.taku.figma": {
+              "variable": "Actions/Primary/Background"
+            }
+          }
+        },
+        "foreground": {
+          "$value": "{palette.neutral.0}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.neutral.900}"
+            },
+            "ai.taku.figma": {
+              "variable": "Actions/Primary/Foreground"
+            }
+          }
+        }
+      },
+      "attention": {
+        "background": {
+          "$value": "{palette.accent.brand}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Actions/Attention/Background"
+            }
+          }
+        },
+        "foreground": {
+          "$value": "{palette.neutral.900}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Actions/Attention/Foreground"
+            }
+          }
+        }
+      },
+      "destructive": {
+        "background": {
+          "$value": "{palette.accent.red}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Actions/Destructive/Background"
+            }
+          }
+        },
+        "foreground": {
+          "$value": "{palette.neutral.0}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.neutral.900}"
+            },
+            "ai.taku.figma": {
+              "variable": "Actions/Destructive/Foreground"
+            }
+          }
+        }
+      }
+    },
+    "dot-matrix": {
+      "trend": {
+        "opacity-08": {
+          "$value": "{palette.black.a08}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a08}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 08"
+            }
+          }
+        },
+        "opacity-24": {
+          "$value": "{palette.black.a24}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a24}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 24"
+            }
+          }
+        },
+        "opacity-36": {
+          "$value": "{palette.black.a36}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a36}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 36"
+            }
+          }
+        },
+        "opacity-48": {
+          "$value": "{palette.black.a48}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a48}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 48"
+            }
+          }
+        },
+        "opacity-64": {
+          "$value": "{palette.black.a64}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a64}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 64"
+            }
+          }
+        },
+        "opacity-80": {
+          "$value": "{palette.black.a80}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a80}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 80"
+            }
+          }
+        },
+        "opacity-92": {
+          "$value": "{palette.black.a92}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.white.a92}"
+            },
+            "ai.taku.figma": {
+              "variable": "Dot Matrix/Trend/Opacity 92"
+            }
+          }
+        }
+      }
+    },
+    "reference": {
+      "surface": {
+        "opacity-04": {
+          "$value": "{palette.white.a04}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a04}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 04"
+            }
+          }
+        },
+        "opacity-06": {
+          "$value": "{palette.white.a06}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a06}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 06"
+            }
+          }
+        },
+        "opacity-08": {
+          "$value": "{palette.white.a08}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a08}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 08"
+            }
+          }
+        },
+        "opacity-16": {
+          "$value": "{palette.white.a16}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a16}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 16"
+            }
+          }
+        },
+        "opacity-24": {
+          "$value": "{palette.white.a24}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a24}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 24"
+            }
+          }
+        },
+        "opacity-36": {
+          "$value": "{palette.white.a36}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a36}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 36"
+            }
+          }
+        },
+        "opacity-48": {
+          "$value": "{palette.white.a48}",
+          "$extensions": {
+            "ai.taku.modes": {
+              "dark": "{palette.black.a48}"
+            },
+            "ai.taku.figma": {
+              "variable": "Reference/Surface/Opacity 48"
+            }
+          }
+        }
+      },
+      "gray": {
+        "50": {
+          "$value": "{palette.gray.50}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/50"
+            }
+          }
+        },
+        "100": {
+          "$value": "{palette.gray.100}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/100"
+            }
+          }
+        },
+        "200": {
+          "$value": "{palette.gray.200}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/200"
+            }
+          }
+        },
+        "300": {
+          "$value": "{palette.gray.300}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/300"
+            }
+          }
+        },
+        "400": {
+          "$value": "{palette.gray.400}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/400"
+            }
+          }
+        },
+        "500": {
+          "$value": "{palette.gray.500}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/500"
+            }
+          }
+        },
+        "600": {
+          "$value": "{palette.gray.600}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/600"
+            }
+          }
+        },
+        "700": {
+          "$value": "{palette.gray.700}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/700"
+            }
+          }
+        },
+        "800": {
+          "$value": "{palette.gray.800}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/800"
+            }
+          }
+        },
+        "900": {
+          "$value": "{palette.gray.900}",
+          "$extensions": {
+            "ai.taku.figma": {
+              "variable": "Reference/Gray/900"
+            }
+          }
+        }
+      }
+    },
+    "inputs": {
+      "composer-background": {
+        "$value": "{palette.white.a92}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.gray.700}"
+          },
+          "ai.taku.figma": {
+            "variable": "Inputs/Composer Background"
+          }
+        }
+      }
+    },
+    "dynamic-island": {
+      "surface": {
+        "$value": "{palette.black.a100}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Surface"
+          }
+        }
+      },
+      "surface-subtle": {
+        "$value": "{palette.black.a04}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Surface subtle"
+          }
+        }
+      },
+      "foreground": {
+        "$value": "{palette.neutral.0}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Foreground"
+          }
+        }
+      },
+      "foreground-muted": {
+        "$value": "{palette.white.a24}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Foreground muted"
+          }
+        }
+      },
+      "camera": {
+        "$value": "{palette.neutral.950}",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Camera"
+          }
+        }
+      }
+    }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "body": {
+        "$value": "Hanken Grotesk",
+        "$description": "Body, label and title text."
+      },
+      "display": {
+        "$value": "Space Grotesk",
+        "$description": "Emphasis and display numbers."
+      },
+      "cjk": {
+        "$value": "Noto Sans SC",
+        "$description": "Chinese, Japanese and full-width text in every style."
+      },
+      "mono": {
+        "$value": "JetBrains Mono",
+        "$description": "Code."
+      }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular": {
+        "$value": 400
+      },
+      "medium": {
+        "$value": 500
+      },
+      "semibold": {
+        "$value": 600
+      }
+    },
+    "size": {
+      "$type": "dimension",
+      "caption": {
+        "$value": {
+          "value": 12,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/12 Caption"
+          }
+        }
+      },
+      "label": {
+        "$value": {
+          "value": 14,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/14 Label"
+          }
+        }
+      },
+      "body": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/16 Body"
+          }
+        }
+      },
+      "lead": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/18 Lead"
+          }
+        }
+      },
+      "heading": {
+        "$value": {
+          "value": 20,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/20 Heading"
+          }
+        }
+      },
+      "title": {
+        "$value": {
+          "value": 24,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/24 Title"
+          }
+        }
+      },
+      "large-title": {
+        "$value": {
+          "value": 28,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/28 Large Title"
+          }
+        }
+      },
+      "display-small": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/32 Display Small"
+          }
+        }
+      },
+      "display-medium": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/40 Display Medium"
+          }
+        }
+      },
+      "display-large": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Font Size/48 Display Large"
+          }
+        }
+      }
+    }
+  },
+  "typography": {
+    "$type": "typography",
+    "$description": "Text styles. lineHeight is a multiple of fontSize unless given in px; letterSpacing is Figma's percentage of the font size, in px.",
+    "body": {
+      "12": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.caption}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/12"
+          }
+        }
+      },
+      "14": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.label}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/14"
+          }
+        }
+      },
+      "16": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/16"
+          }
+        }
+      },
+      "18": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.lead}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/18"
+          }
+        }
+      },
+      "20": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.heading}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/20"
+          }
+        }
+      },
+      "24": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.title}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/24"
+          }
+        }
+      },
+      "28": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.large-title}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/28"
+          }
+        }
+      },
+      "32": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.display-small}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/32"
+          }
+        }
+      },
+      "16-24": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": {
+            "value": 24,
+            "unit": "px"
+          },
+          "letterSpacing": {
+            "value": -0.16,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Body/16 Regular 24"
+          }
+        }
+      },
+      "14-compact": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.label}",
+          "lineHeight": 1.42,
+          "letterSpacing": {
+            "value": -0.14,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/14 Compact"
+          }
+        }
+      },
+      "18-tall": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.lead}",
+          "lineHeight": 1.55,
+          "letterSpacing": {
+            "value": -0.18,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Body/18 Tall"
+          }
+        }
+      }
+    },
+    "chat": {
+      "16": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": {
+            "value": 24,
+            "unit": "px"
+          },
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Chat/16"
+          }
+        }
+      }
+    },
+    "caption": {
+      "12-compact": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.caption}",
+          "lineHeight": 1.3,
+          "letterSpacing": {
+            "value": -0.12,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Caption/12 Compact"
+          }
+        }
+      }
+    },
+    "label": {
+      "12": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.caption}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/12"
+          }
+        }
+      },
+      "14": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.label}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/14"
+          }
+        }
+      },
+      "16": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/16"
+          }
+        }
+      },
+      "18": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.lead}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/18"
+          }
+        }
+      },
+      "20": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.heading}",
+          "lineHeight": 1.4,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/20"
+          }
+        }
+      },
+      "16-tall": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": 1.5,
+          "letterSpacing": {
+            "value": -0.16,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/16 Tall"
+          }
+        }
+      },
+      "18-tall": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.medium}",
+          "fontSize": "{font.size.lead}",
+          "lineHeight": 1.55,
+          "letterSpacing": {
+            "value": -0.18,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Label/18 Tall"
+          }
+        }
+      }
+    },
+    "title": {
+      "16": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.semibold}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Title/16"
+          },
+          "ai.taku.textCase": "title"
+        }
+      },
+      "18": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.semibold}",
+          "fontSize": "{font.size.lead}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Title/18"
+          }
+        }
+      },
+      "20": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.semibold}",
+          "fontSize": "{font.size.heading}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Title/20"
+          },
+          "ai.taku.textCase": "title"
+        }
+      },
+      "24": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.semibold}",
+          "fontSize": "{font.size.title}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Title/24"
+          },
+          "ai.taku.textCase": "title"
+        }
+      },
+      "28": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.semibold}",
+          "fontSize": "{font.size.large-title}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Title/28"
+          },
+          "ai.taku.textCase": "title"
+        }
+      },
+      "32": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontWeight": "{font.weight.semibold}",
+          "fontSize": "{font.size.display-small}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": 0.0,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Hanken Grotesk/Title/32"
+          },
+          "ai.taku.textCase": "title"
+        }
+      },
+      "20-compact": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.heading}",
+          "lineHeight": 1.05,
+          "letterSpacing": {
+            "value": -0.2,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Title/20 Compact"
+          }
+        }
+      },
+      "24-compact": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.title}",
+          "lineHeight": 1.05,
+          "letterSpacing": {
+            "value": -0.24,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Title/24 Compact"
+          }
+        }
+      }
+    },
+    "emphasis": {
+      "12": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.caption}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -0.5,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/12"
+          }
+        }
+      },
+      "14": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.label}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -1,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/14"
+          }
+        }
+      },
+      "16": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.body}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -1,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/16"
+          }
+        }
+      },
+      "20": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.heading}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -1.5,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/20"
+          }
+        }
+      },
+      "24": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.title}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -1.5,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/24"
+          }
+        }
+      },
+      "32": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.display-small}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -2,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/32"
+          }
+        }
+      },
+      "40": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.display-medium}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -2,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/40"
+          }
+        }
+      },
+      "48": {
+        "$value": {
+          "fontFamily": "{font.family.display}",
+          "fontWeight": "{font.weight.regular}",
+          "fontSize": "{font.size.display-large}",
+          "lineHeight": 1.2,
+          "letterSpacing": {
+            "value": -2,
+            "unit": "px"
+          }
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Space Grotesk/Emphasis/48"
+          }
+        }
+      }
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "$description": "Corner radii.",
+    "none": {
+      "$value": {
+        "value": 0,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/00 Square"
+        }
+      }
+    },
+    "minimal": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/04 Minimal"
+        }
+      }
+    },
+    "small": {
+      "$value": {
+        "value": 6,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/06 Small"
+        }
+      }
+    },
+    "small-elements": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/08 Small Elements"
+        }
+      }
+    },
+    "medium-elements": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/12 Medium Elements"
+        }
+      }
+    },
+    "compact-cards": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/16 Compact Cards"
+        }
+      }
+    },
+    "cards-and-menus": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/24 Cards and Menus"
+        }
+      }
+    },
+    "multiline-composer": {
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/32 Multiline Composer"
+        }
+      }
+    },
+    "sheets": {
+      "$value": {
+        "value": 40,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/40 Sheets"
+        }
+      }
+    },
+    "phone-frame": {
+      "$value": {
+        "value": 48,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/48 Phone Frame"
+        }
+      }
+    },
+    "full": {
+      "$value": {
+        "value": 9999,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner Radius/Full Buttons and Pills"
+        }
+      }
+    }
+  },
+  "shadow": {
+    "$type": "shadow",
+    "$description": "Drop shadows; layers draw in order.",
+    "sm": {
+      "$value": [
+        {
+          "color": "{palette.black.a04}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 1,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 2,
+            "unit": "px"
+          },
+          "spread": {
+            "value": 0,
+            "unit": "px"
+          }
+        }
+      ],
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Shadow/sm"
+        }
+      }
+    },
+    "base": {
+      "$value": [
+        {
+          "color": "{palette.black.a08}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 1,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 2,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -1,
+            "unit": "px"
+          }
+        },
+        {
+          "color": "{palette.black.a04}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 1,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 3,
+            "unit": "px"
+          },
+          "spread": {
+            "value": 0,
+            "unit": "px"
+          }
+        }
+      ],
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Shadow/base"
+        }
+      }
+    },
+    "md": {
+      "$value": [
+        {
+          "color": "{palette.black.a04}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 4,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 6,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -1,
+            "unit": "px"
+          }
+        },
+        {
+          "color": "{palette.black.a08}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 2,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 4,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -2,
+            "unit": "px"
+          }
+        }
+      ],
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Shadow/md"
+        }
+      }
+    },
+    "lg": {
+      "$value": [
+        {
+          "color": "{palette.black.a04}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 10,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 15,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -3,
+            "unit": "px"
+          }
+        },
+        {
+          "color": "{palette.black.a08}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 4,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 6,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -4,
+            "unit": "px"
+          }
+        }
+      ],
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Shadow/lg"
+        }
+      }
+    },
+    "xl": {
+      "$value": [
+        {
+          "color": "{palette.black.a08}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 8,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 10,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -6,
+            "unit": "px"
+          }
+        },
+        {
+          "color": "{palette.black.a04}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 20,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 25,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -5,
+            "unit": "px"
+          }
+        }
+      ],
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Shadow/xl"
+        }
+      }
+    },
+    "2xl": {
+      "$value": [
+        {
+          "color": "{palette.black.a12}",
+          "offsetX": {
+            "value": 0,
+            "unit": "px"
+          },
+          "offsetY": {
+            "value": 25,
+            "unit": "px"
+          },
+          "blur": {
+            "value": 50,
+            "unit": "px"
+          },
+          "spread": {
+            "value": -12,
+            "unit": "px"
+          }
+        }
+      ],
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Shadow/2xl"
+        }
+      }
+    }
+  },
+  "blur": {
+    "$type": "dimension",
+    "$description": "Backdrop blur as the CSS blur() radius, half of Figma's BACKGROUND_BLUR radius (sm 8 in Figma is 4 here).",
+    "sm": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/sm"
+        }
+      }
+    },
+    "base": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/base"
+        }
+      }
+    },
+    "md": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/md"
+        }
+      }
+    },
+    "lg": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/lg"
+        }
+      }
+    },
+    "xl": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/xl"
+        }
+      }
+    },
+    "2xl": {
+      "$value": {
+        "value": 40,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/2xl"
+        }
+      }
+    },
+    "3xl": {
+      "$value": {
+        "value": 64,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Backdrop Blur/3xl"
+        }
+      }
+    }
+  },
+  "space": {
+    "$type": "dimension",
+    "$description": "Gaps and padding.",
+    "none": {
+      "$value": {
+        "value": 0,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/00 None"
+        }
+      }
+    },
+    "micro": {
+      "$value": {
+        "value": 1,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/01 Micro"
+        }
+      }
+    },
+    "extra-tight": {
+      "$value": {
+        "value": 2,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/02 Extra Tight"
+        }
+      }
+    },
+    "tight": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/04 Tight"
+        }
+      }
+    },
+    "compact": {
+      "$value": {
+        "value": 6,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/06 Compact"
+        }
+      }
+    },
+    "small": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/08 Small"
+        }
+      }
+    },
+    "intermediate": {
+      "$value": {
+        "value": 10,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/10 Intermediate"
+        }
+      }
+    },
+    "regular": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/12 Regular"
+        }
+      }
+    },
+    "standard": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/16 Standard"
+        }
+      }
+    },
+    "relaxed": {
+      "$value": {
+        "value": 20,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/20 Relaxed"
+        }
+      }
+    },
+    "section": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/24 Section"
+        }
+      }
+    },
+    "large": {
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/32 Large"
+        }
+      }
+    },
+    "extra-large": {
+      "$value": {
+        "value": 40,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/40 Extra Large"
+        }
+      }
+    },
+    "spacious": {
+      "$value": {
+        "value": 48,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/48 Spacious"
+        }
+      }
+    },
+    "screen": {
+      "$value": {
+        "value": 64,
+        "unit": "px"
+      },
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Spacing/64 Screen"
+        }
+      }
+    }
+  },
+  "size": {
+    "$type": "dimension",
+    "$description": "Component sizes bound to variables.",
+    "button": {
+      "compact": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Button Height/32 Compact"
+          }
+        }
+      },
+      "default": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Button Height/40 Default"
+          }
+        }
+      },
+      "comfortable": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Button Height/48 Comfortable"
+          }
+        }
+      }
+    },
+    "dynamic-island": {
+      "compact-width": {
+        "$value": {
+          "value": 120,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Compact Width"
+          }
+        }
+      },
+      "compact-height": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Compact Height"
+          }
+        }
+      },
+      "expanded-width": {
+        "$value": {
+          "value": 396,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Dynamic Island/Expanded Width"
+          }
+        }
+      }
+    },
+    "icon": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      },
+      "$description": "Every icon is drawn on a 24 x 24 grid; components scale it to 14-24."
+    },
+    "touch-target": {
+      "$value": {
+        "value": 48,
+        "unit": "px"
+      },
+      "$description": "Minimum touch target; smaller controls extend their hit area to it without changing their look (platform guidance, not in Figma)."
+    },
+    "button-icon": {
+      "compact": {
+        "$value": {
+          "value": 14,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "default": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "comfortable": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "icon-button": {
+      "compact": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "default": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "comfortable": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "icon-button-icon": {
+      "compact": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "default": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "comfortable": {
+        "$value": {
+          "value": 20,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "floating-control": {
+      "small": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "medium": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "large": {
+        "$value": {
+          "value": 50,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "floating-control-icon": {
+      "small": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "medium": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "large": {
+        "$value": {
+          "value": 20,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "toggle": {
+      "small": {
+        "width": {
+          "$value": {
+            "value": 32,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        },
+        "height": {
+          "$value": {
+            "value": 20,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        },
+        "thumb": {
+          "$value": {
+            "value": 12,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        }
+      },
+      "medium": {
+        "width": {
+          "$value": {
+            "value": 40,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        },
+        "height": {
+          "$value": {
+            "value": 24,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        },
+        "thumb": {
+          "$value": {
+            "value": 16,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        }
+      },
+      "large": {
+        "width": {
+          "$value": {
+            "value": 48,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        },
+        "height": {
+          "$value": {
+            "value": 28,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        },
+        "thumb": {
+          "$value": {
+            "value": 20,
+            "unit": "px"
+          },
+          "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+        }
+      }
+    },
+    "field": {
+      "height": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "icon": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "list-row": {
+      "min-height": {
+        "$value": {
+          "value": 56,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "nav-icon": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "select-icon": {
+        "$value": {
+          "value": 24,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "status-dot": {
+      "$value": {
+        "value": 6,
+        "unit": "px"
+      },
+      "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+    },
+    "menu-item": {
+      "min-height": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "icon": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "popup-menu": {
+      "width": {
+        "$value": {
+          "value": 182,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "item-min-height": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "icon": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "toast": {
+      "min-height": {
+        "$value": {
+          "value": 48,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "dialog": {
+      "width": {
+        "$value": {
+          "value": 332,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "sheet": {
+      "width": {
+        "$value": {
+          "value": 380,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "header": {
+      "height": {
+        "$value": {
+          "value": 72,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "control": {
+        "$value": {
+          "value": 40,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "icon": {
+        "$value": {
+          "value": 18,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "gesture-indicator": {
+      "width": {
+        "$value": {
+          "value": 108,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      },
+      "height": {
+        "$value": {
+          "value": 4,
+          "unit": "px"
+        },
+        "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+      }
+    },
+    "divider": {
+      "$value": {
+        "value": 1,
+        "unit": "px"
+      },
+      "$description": "Unbound in Figma (raw layer value); kept here so every platform draws the component alike."
+    }
+  },
+  "glass": {
+    "$description": "Glass: a translucent fill and a 1px inside rim over a backdrop blur. Figma's refraction, depth and dispersion have no View or CSS equivalent; they are kept in $extensions for shader work.",
+    "blur": {
+      "$type": "dimension",
+      "clear": {
+        "$value": {
+          "value": 0,
+          "unit": "px"
+        },
+        "$description": "Floating controls with pronounced refraction. Backdrop blur (CSS radius, half the Figma frost).",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Clear",
+            "glass": {
+              "frost": 0,
+              "refraction": 1.0,
+              "depth": 24,
+              "lightIntensity": 0.8,
+              "lightAngle": -45,
+              "dispersion": 0.2
+            }
+          }
+        }
+      },
+      "light": {
+        "$value": {
+          "value": 4,
+          "unit": "px"
+        },
+        "$description": "Headers, reply previews and contextual controls. Backdrop blur (CSS radius, half the Figma frost).",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Light",
+            "glass": {
+              "frost": 8,
+              "refraction": 0.8,
+              "depth": 24,
+              "lightIntensity": 0.8,
+              "lightAngle": -45,
+              "dispersion": 0.2
+            }
+          }
+        }
+      },
+      "soft": {
+        "$value": {
+          "value": 12,
+          "unit": "px"
+        },
+        "$description": "Dynamic Island, voice controls, action sheets, floating controls. Backdrop blur (CSS radius, half the Figma frost).",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Soft",
+            "glass": {
+              "frost": 24,
+              "refraction": 0.4,
+              "depth": 24,
+              "lightIntensity": 0.8,
+              "lightAngle": -45,
+              "dispersion": 0.2
+            }
+          }
+        }
+      },
+      "compact-surfaces": {
+        "$value": {
+          "value": 4,
+          "unit": "px"
+        },
+        "$description": "Task cards, composer, plugin picker, search. Backdrop blur (CSS radius, half the Figma frost).",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Compact Surfaces",
+            "glass": {
+              "frost": 8,
+              "refraction": 0.96,
+              "depth": 32,
+              "lightIntensity": 0.8,
+              "lightAngle": -45,
+              "dispersion": 0.55
+            }
+          }
+        }
+      },
+      "popup-menu": {
+        "$value": {
+          "value": 12,
+          "unit": "px"
+        },
+        "$description": "Attachment and popup menus over conversation content. Backdrop blur (CSS radius, half the Figma frost).",
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Popup Menu",
+            "glass": {
+              "frost": 24,
+              "refraction": 0.96,
+              "depth": 32,
+              "lightIntensity": 0.8,
+              "lightAngle": -45,
+              "dispersion": 0.55
+            }
+          }
+        }
+      }
+    },
+    "surface": {
+      "$value": "{palette.white.a15}",
+      "$description": "Default glass fill when a component defines no surface of its own.",
+      "$extensions": {
+        "ai.taku.modes": {
+          "dark": "{palette.black.a15}"
+        },
+        "ai.taku.figma": {
+          "variable": "Glass sample fill (unbound)"
+        }
+      },
+      "$type": "color"
+    },
+    "rim": {
+      "$value": "{palette.white.a40}",
+      "$extensions": {
+        "ai.taku.modes": {
+          "dark": "{palette.white.a16}"
+        },
+        "ai.taku.figma": {
+          "variable": "Glass sample stroke, 1px inside (unbound)"
+        }
+      },
+      "$type": "color"
+    },
+    "highlight": {
+      "$value": "{palette.white.a64}",
+      "$description": "Approximates the GLASS light (80% at -45 degrees): the lit top-left edge of the rim.",
+      "$extensions": {
+        "ai.taku.modes": {
+          "dark": "{palette.white.a24}"
+        }
+      },
+      "$type": "color"
+    },
+    "rim-width": {
+      "$value": {
+        "value": 1,
+        "unit": "px"
+      },
+      "$description": "Rim stroke width, drawn inside the shape.",
+      "$type": "dimension"
+    }
+  },
+  "opacity": {
+    "$type": "number",
+    "$description": "Layer opacities components apply to the whole control.",
+    "pressed": {
+      "$value": 0.8,
+      "$description": "Pressed buttons, icon buttons and controls (Figma layer opacity, not a variable)."
+    },
+    "disabled": {
+      "$value": 0.4,
+      "$description": "Disabled fields, menu items and controls (Figma layer opacity, not a variable)."
+    },
+    "toggle-disabled": {
+      "$value": 0.36,
+      "$description": "A disabled toggle on its own (measured from the Figma render); inside a disabled row the row's 0.4 applies instead."
+    }
+  }
+}

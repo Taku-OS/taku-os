@@ -1,0 +1,118 @@
+import {Children, Fragment, isValidElement, type ReactNode} from 'react';
+import {Pressable, View, type StyleProp, type ViewStyle} from 'react-native';
+import {TakuIcon} from './Icon';
+import {TakuText} from './Text';
+import {Toggle} from './Toggle';
+import {opacity, radius, size, space, useTakuTheme} from './theme';
+
+/** A 1px separator in the separator color; it stretches with its parent. */
+export function Divider({style}: {style?: StyleProp<ViewStyle>}) {
+  const {colors} = useTakuTheme();
+  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+    style={[{height: size.divider, alignSelf: 'stretch', backgroundColor: colors.separators.default}, style]} />;
+}
+
+export type StatusTone = 'active' | 'idle' | 'error';
+
+/** A connection status: a 6px dot (green, tertiary or red) and a caption. */
+export function StatusIndicator({tone, label}: {tone: StatusTone; label: string}) {
+  const {colors} = useTakuTheme();
+  const dot = tone === 'active' ? colors.accents.green : tone === 'error' ? colors.accents.red : colors.labels.tertiary;
+  return (
+    <View style={{flexDirection: 'row', alignItems: 'center', gap: space.small}} accessibilityLabel={label}>
+      <View style={{width: size.statusDot, height: size.statusDot, borderRadius: radius.full, backgroundColor: dot}} />
+      <TakuText variant="caption/12-compact" color="tertiary">{label}</TakuText>
+    </View>
+  );
+}
+
+export interface ListGroupProps {
+  title?: string;
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}
+
+/**
+ * A titled settings card: rows on the tag-background fill, 24 radius, 12 inner side padding and a
+ * divider between rows (never above the first or below the last).
+ */
+export function ListGroup({title, children, style}: ListGroupProps) {
+  const {colors} = useTakuTheme();
+  const rows = Children.toArray(children).filter(isValidElement);
+  return (
+    <View style={[{gap: space.standard}, style]}>
+      {title ? <TakuText variant="label/16" accessibilityRole="header">{title}</TakuText> : null}
+      <View style={{backgroundColor: colors.fills.tagBackground, borderRadius: radius.cardsAndMenus, paddingHorizontal: space.regular, overflow: 'hidden'}}>
+        {rows.map((row, index) => (
+          <Fragment key={row.key ?? index}>
+            {index > 0 ? <Divider /> : null}
+            {row}
+          </Fragment>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+export type ListRowType = 'nav' | 'info' | 'toggle' | 'select' | 'secret' | 'action' | 'destructive' | 'external';
+
+export interface ListRowProps {
+  type?: ListRowType;
+  label: string;
+  /** Supporting text under the label; it wraps and grows the row. */
+  note?: string;
+  /** Trailing value (nav, info, secret). A secret's value is shown as given; mask it before passing it. */
+  value?: string;
+  /** Toggle: on or off. Select: whether this row is the selected one. */
+  selected?: boolean;
+  onPress?: () => void;
+  /** Toggle rows: called with the new value; the whole row takes the tap. */
+  onValueChange?: (value: boolean) => void;
+  /** Secret rows: reveal or hide the value (a tap anywhere on the row). */
+  onReveal?: () => void;
+  revealed?: boolean;
+  disabled?: boolean;
+}
+
+/** One settings row: label (and note) on the left, the type's trailing content on the right. */
+export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false}: ListRowProps) {
+  const {colors} = useTakuTheme();
+  // The whole row takes the tap: a toggle flips, a secret reveals or hides its value.
+  const press = type === 'toggle' ? () => onValueChange?.(!selected) : type === 'secret' ? onReveal ?? onPress : onPress;
+  const trailing = (() => {
+    switch (type) {
+      case 'nav':
+        return <>{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1}>{value}</TakuText> : null}
+          <TakuIcon name="chevronRight" size={size.listRow.navIcon} color={colors.icons.secondary} /></>;
+      case 'info':
+        return value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1}>{value}</TakuText> : null;
+      case 'toggle':
+        return <View pointerEvents="none"><Toggle value={selected} size="medium" /></View>;
+      case 'select':
+        return <View style={{width: size.listRow.selectIcon, height: size.listRow.selectIcon}}>
+          {selected ? <TakuIcon name="check" size={size.listRow.selectIcon} color={colors.icons.primary} /> : null}</View>;
+      case 'secret':
+        return <>{value ? <TakuText variant="body/16-24" color="tertiary" numberOfLines={1}>{value}</TakuText> : null}
+          <TakuIcon name={revealed ? 'eyeOn' : 'eyeOff'} size={size.listRow.selectIcon} color={colors.icons.tertiary} /></>;
+      case 'external':
+        return <TakuIcon name="arrowTopRight" size={size.listRow.navIcon} color={colors.icons.primary} />;
+      default:
+        return null;
+    }
+  })();
+  const role = type === 'toggle' ? 'switch' : type === 'select' ? 'radio' : type === 'external' ? 'link' : type === 'info' ? 'text' : 'button';
+  return (
+    <Pressable onPress={press} disabled={disabled || !press} accessibilityRole={role}
+      accessibilityState={{disabled, ...(type === 'toggle' ? {checked: selected} : type === 'select' ? {selected} : {})}}
+      accessibilityValue={value && (type !== 'secret' || revealed) ? {text: value} : undefined}
+      accessibilityHint={type === 'secret' ? (revealed ? 'Hides the value' : 'Shows the value') : undefined}
+      style={({pressed}) => ({minHeight: size.listRow.minHeight, paddingVertical: space.standard, flexDirection: 'row',
+        alignItems: 'center', gap: space.regular, opacity: disabled ? opacity.disabled : pressed && press ? opacity.pressed : 1})}>
+      <View style={{flex: 1, gap: space.tight, justifyContent: 'center'}}>
+        <TakuText variant="body/16-24" color={type === 'destructive' ? 'destructive' : 'primary'}>{label}</TakuText>
+        {note ? <TakuText variant="caption/12-compact" color="secondary">{note}</TakuText> : null}
+      </View>
+      {trailing ? <View style={{flexDirection: 'row', alignItems: 'center', gap: space.tight, minHeight: 24}}>{trailing}</View> : null}
+    </Pressable>
+  );
+}
