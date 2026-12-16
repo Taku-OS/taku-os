@@ -246,4 +246,41 @@ fun main() {
     driver.close()
   }
   println("PASS Grok silent stop: delivered while local speech is active (Speech(true) precedes the Tool event)")
+
+  // Grok redial with prior call history: pre-call turns go as one system-role untrusted context item (never raw
+  // user turns), followed by a system greeting prompt + response.create so prior questions cannot hijack greeting.
+  run {
+    val events = mutableListOf<LiveAudioEvent>()
+    val prior = listOf(
+      LiveHistoryTurn("user", "What is 7+6? Answer with only the number."),
+      LiveHistoryTurn("model", "13"),
+    )
+    val driver = GrokLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "fal-grok", history = prior))
+    driver.set("sink", sink(events)); driver.set("socket", WebSocket())
+    driver.message("""{"type":"session.updated","session":{"audio":{"input":{"format":{"type":"audio/pcm","rate":16000}},"output":{"format":{"type":"audio/pcm","rate":24000}}}}}""")
+    val beforeAck = driver.sent()
+    check(beforeAck.size == 1 && beforeAck[0].optString("type") == "conversation.item.create") { "beforeAck=$beforeAck" }
+    val historyItem = beforeAck[0].getJSONObject("item")
+    check(historyItem.getString("role") == "system") { "prior history must be system context, got $historyItem" }
+    val historyText = historyItem.getJSONArray("content").getJSONObject(0).getString("text")
+    check(historyText.contains("earlier_conversation") && historyText.contains("7+6") && historyText.contains("13")) { "historyText=$historyText" }
+    check(driver.get("connected") == false) { "must wait for history ack before ready" }
+    driver.message("""{"type":"conversation.item.added","item":{"id":"ctx-1"}}""")
+    check(driver.get("connected") == true) { "must become ready after history ack" }
+    val all = driver.sent()
+    val userItems = all.filter { it.optString("type") == "conversation.item.create" && it.optJSONObject("item")?.optString("role") == "user" }
+    check(userItems.isEmpty()) { "no raw user items may be sent on redial before user speaks: $userItems" }
+    val greetingSystemIdx = all.indexOfLast {
+      it.optString("type") == "conversation.item.create" &&
+        it.optJSONObject("item")?.optString("role") == "system" &&
+        it.optJSONObject("item")?.optJSONArray("content")?.optJSONObject(0)?.optString("text")?.contains("The voice call just connected") == true
+    }
+    val responseCreateIdx = all.indexOfLast {
+      it.optString("type") == "response.create" && it.optJSONObject("response")?.has("instructions") == true
+    }
+    check(greetingSystemIdx in 1 until responseCreateIdx) { "system greeting must precede response.create: $all" }
+    check(events.none { it is LiveAudioEvent.Input }) { "greeting and history must not enter user transcript: $events" }
+    driver.close()
+  }
+  println("PASS Grok redial greeting: prior call history is system-role context and precedes an independent greeting")
 }

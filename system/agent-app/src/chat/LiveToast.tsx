@@ -90,6 +90,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   action: {
+    flexShrink: 0,
     color: '#7BB6FF',
     fontSize: 13,
     lineHeight: 18,

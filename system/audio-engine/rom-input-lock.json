@@ -73,7 +73,7 @@
     "system/audio-engine/src/org/agentos/audio/FeedGate.kt": "0f13b57629775c6888b3a86b247a33e2ace030c21aece2ff34db75a11421e387",
     "system/audio-engine/src/org/agentos/audio/FileSpeechSegments.kt": "99a7e07aa6a2794d586dc85cc01c5549147c50ce7a51c7255de3ab19621323ff",
     "system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt": "2f872ebdd3299e024ae20be7d2ab0e01754852f65645dd84ffbc8f0d1a4fb657",
-    "system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt": "abd01de86740229713ef0536196d0069d5fb32d9644925da3815b780ca8ad188",
+    "system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt": "f6db1e2af7979aa546143c61fa88cd3e94bb5f70eb27d56b3cb27a859467ead1",
     "system/audio-engine/src/org/agentos/audio/GrokSession.kt": "5d151d9dfeef53091d8b04826596dd566ddb57cda3447324ed4970344cf02845",
     "system/audio-engine/src/org/agentos/audio/HybridTranslation.kt": "e1f904b1a5ce380b51ca10a424d709f7f08793d2d728bc031da52eac4c42d962",
     "system/audio-engine/src/org/agentos/audio/KokoroDriver.kt": "c0cb678772bc2a6cf91b18dbd71575338fad3ecddfdd3f1aaa6e5f153a0f7982",

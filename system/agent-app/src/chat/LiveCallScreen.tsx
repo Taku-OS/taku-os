@@ -8,7 +8,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
+import {EdgeBlur} from '../native/EdgeBlur';
 import {VoiceEffect} from '../native/VoiceEffect';
 import {chatText} from './chatText';
 import {liveLightStyle} from './liveGlow';
@@ -17,7 +17,7 @@ import {LiveHangupIcon, LiveMicOffIcon} from './LiveCallIcons';
 import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon} from './ChromeIcon';
-import {chatMetrics, chatType} from './chatTheme';
+import {chatBlur, chatMetrics, chatType} from './chatTheme';
 import {containsChinese} from '../theme';
 import type {LiveTalkState, LiveTranscriptEntry} from './useLiveTalk';
 
@@ -163,8 +163,13 @@ export function LiveCallScreen({
         </Pressable>
       </View>
 
-      {/* Center pure transcript stream with progressive top fade */}
-      <View style={styles.body}>
+      {/* Center pure transcript stream with native progressive top blur + fade (Spec B 2.2) */}
+      <EdgeBlur
+        style={styles.body}
+        topSharp={TOP_BLUR_SHARP}
+        topFull={0}
+        sigma={chatBlur.chromeSigma}
+        fade>
         <FlatList
           ref={listRef}
           testID="live-call-transcript"
@@ -183,20 +188,7 @@ export function LiveCallScreen({
             </View>
           )}
         />
-        {/* Progressive top edge fade */}
-        <View pointerEvents="none" style={styles.topFade}>
-          <Svg width="100%" height="100%">
-            <Defs>
-              <LinearGradient id="live-top-fade" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={BACKGROUND} stopOpacity={0.96} />
-                <Stop offset="0.55" stopColor={BACKGROUND} stopOpacity={0.55} />
-                <Stop offset="1" stopColor={BACKGROUND} stopOpacity={0} />
-              </LinearGradient>
-            </Defs>
-            <Rect width="100%" height="100%" fill="url(#live-top-fade)" />
-          </Svg>
-        </View>
-      </View>
+      </EdgeBlur>
 
       {/* Figma 297:443: 50 dp round glass buttons 16 dp apart, [Share screen, Mic] left and the red hang-up right. */}
       <View style={[styles.controls, {paddingBottom: insetBottom + CONTROLS_BOTTOM}]}>
@@ -234,6 +226,7 @@ const INK = '#FFFFFF';
 const BUTTON = 50;
 const ICON = 20;
 const CONTROLS_BOTTOM = 20;
+const TOP_BLUR_SHARP = 88;
 
 const styles = StyleSheet.create({
   root: {
@@ -299,13 +292,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.56)',
     textAlign: 'right',
     maxWidth: '88%',
-  },
-  topFade: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 64,
   },
   controls: {
     flexDirection: 'row',

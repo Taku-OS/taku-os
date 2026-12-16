@@ -557,7 +557,7 @@ internal class LiveTalk(
     val durationSec = ((endedAt - startedAt) / 1000L).toInt().coerceAtLeast(0)
     val transcriptJson = JSONArray()
     for (entry in s.transcript) {
-      if (entry.text.isBlank()) continue
+      if (!entry.final || entry.text.isBlank()) continue
       transcriptJson.put(JSONObject()
         .put("role", entry.role)
         .put("text", entry.text.trim())

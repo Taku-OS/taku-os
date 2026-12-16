@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Binder
@@ -130,6 +134,41 @@ class IslandPublisherService : Service() {
   }
 
   private var liveFingerprint: String? = null
+  private var botAvatarIcon: Icon? = null
+
+  /**
+   * Renders the Taku Bot face (Figma 1725:3040, identical to `TakuBotAvatar.tsx`) so the compact
+   * island capsule, expanded island call card, and lock-screen call card share the exact same Bot
+   * avatar as the in-chat floating call card instead of the app launcher logo.
+   */
+  private fun liveBotAvatarIcon(): Icon = botAvatarIcon ?: run {
+    val size = 192
+    val scale = size / 80f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val facePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFFF1F1F3.toInt()
+      style = Paint.Style.FILL
+    }
+    val faceRadius = 24f * scale
+    canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), faceRadius, faceRadius, facePaint)
+    val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFF1B1B1B.toInt()
+      style = Paint.Style.FILL
+    }
+    // Looking up-right gaze (+11, -8) with two 10x24 pill eyes separated by 8 dp on an 80x80 face.
+    val cx = (40f + 11f) * scale
+    val cy = (40f - 8f) * scale
+    val eyeW = 10f * scale
+    val eyeH = 24f * scale
+    val gap = 8f * scale
+    val radius = 5f * scale
+    val left = RectF(cx - gap / 2f - eyeW, cy - eyeH / 2f, cx - gap / 2f, cy + eyeH / 2f)
+    val right = RectF(cx + gap / 2f, cy - eyeH / 2f, cx + gap / 2f + eyeW, cy + eyeH / 2f)
+    canvas.drawRoundRect(left, radius, radius, eyePaint)
+    canvas.drawRoundRect(right, radius, radius, eyePaint)
+    Icon.createWithBitmap(bitmap).also { botAvatarIcon = it }
+  }
 
   /** The Live call card: its own notification, posted while Live Talk runs outside chat or locked (Spec B 2.4/2.5). */
   private fun publishLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot?) {
@@ -193,8 +232,9 @@ class IslandPublisherService : Service() {
       LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)),
     )
     val actions = Bundle()
-    val icon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
-    val notification = Notification.Builder(this, CHANNEL).setSmallIcon(icon)
+    val smallIcon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
+    val avatarIcon = liveBotAvatarIcon()
+    val notification = Notification.Builder(this, CHANNEL).setSmallIcon(smallIcon)
       .setContentTitle(labels.title)
       .apply { if (LiveIslandCard.canOpen(view)) setContentIntent(open) }
       .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -208,7 +248,7 @@ class IslandPublisherService : Service() {
     }
     notification.addExtras(Bundle().apply {
       putString("taku.island.v2", payload.toString())
-      putBundle("taku.island.pics", Bundle().apply { putParcelable("taku", icon) })
+      putBundle("taku.island.pics", Bundle().apply { putParcelable("taku", avatarIcon) })
       putBundle("taku.island.actions", actions)
     })
     runCatching { manager.notify(LiveIslandCard.TAG, ID, notification.build()) }

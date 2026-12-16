@@ -149,7 +149,7 @@ export interface AgentChatScreenProps {
 }
 
 /** A missing fal key is fixable from the chat: the prompt opens the fal connection card (Figma 2-5). */
-function promptFalKey(ct: ReturnType<typeof chatText>, message: 'voiceFalKeyMissing' | 'liveFalKeyMissing') {
+function promptFalKey(ct: ReturnType<typeof chatText>, message: 'voiceFalKeyMissing') {
   Alert.alert(ct('voiceFalKeyTitle'), ct(message), [
     {text: ct('cancel'), style: 'cancel'},
     {text: ct('addFalKey'), onPress: () => { openAiSetup('fal'); }},
@@ -905,14 +905,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       else onVoiceFailure(failureOf(err?.code));
     });
   };
-  // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
-  const falPrompted = useRef<string | null>(null);
-  const falAttempt = live.state?.setup === 'fal' ? `${live.state.sessionId}:${live.state.generation}` : null;
-  useEffect(() => {
-    if (!falAttempt || falPrompted.current === falAttempt) return;
-    falPrompted.current = falAttempt;
-    promptFalKey(chatText(language), 'liveFalKeyMissing');
-  }, [falAttempt, language]);
   const caret = insertedCaret?.threadId === props.draftSessionId && insertedCaret.text === props.draft ? insertedCaret.caret : null;
   // Figma 1-2: an `@` at a word start in the focused composer opens the plugin suggestions.
   const caretNow = caretAt?.threadId === props.draftSessionId ? Math.min(caretAt.caret, props.draft.length) : props.draft.length;

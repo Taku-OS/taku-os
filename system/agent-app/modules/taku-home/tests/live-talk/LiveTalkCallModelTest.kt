@@ -136,6 +136,35 @@ fun main() = runBlocking {
     check(talk.snapshot!!.video.source == "screen") { "expected video.source=screen once enabled, got ${talk.snapshot!!.video}" }
     talk.close("user_hangup")
     println("PASS Spec B 2.2: assist_screenshot_enabled=0 rejects screen share with SCREENSHOTS_OFF")
+
+    // 6. Spec B 2.8: unfinalized (final=false) transcript entries must not be persisted on hangup.
+    delivery.savedCalls.clear()
+    openCall(talk, "t-partial", "fal-grok")
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Output").put("responseId", "r-final").put("itemId", "a-final")
+      .put("text", "Hello there!").put("final", true))
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u-draft")
+      .put("text", "partial user speech").put("final", false))
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Output").put("responseId", "r-draft").put("itemId", "a-draft")
+      .put("text", "partial assistant reply").put("final", false))
+    talk.close("user_hangup")
+    check(delivery.savedCalls.size == 1) { "expected 1 saved call, got ${delivery.savedCalls.size}" }
+    val partialSaved = delivery.savedCalls.single().getJSONArray("transcript")
+    check(partialSaved.length() == 1 && partialSaved.getJSONObject(0).getString("text") == "Hello there!") {
+      "unfinalized entries leaked into saved call: $partialSaved"
+    }
+    // Control group: once finalized (final=true), all 3 entries are persisted.
+    delivery.savedCalls.clear()
+    openCall(talk, "t-final-all", "fal-grok")
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Output").put("responseId", "r-1").put("itemId", "a-1")
+      .put("text", "Hello there!").put("final", true))
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u-1")
+      .put("text", "final user speech").put("final", true))
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Output").put("responseId", "r-2").put("itemId", "a-2")
+      .put("text", "final assistant reply").put("final", true))
+    talk.close("user_hangup")
+    val allSaved = delivery.savedCalls.single().getJSONArray("transcript")
+    check(allSaved.length() == 3) { "expected 3 finalized entries, got $allSaved" }
+    println("PASS Spec B 2.8: only finalized transcript entries are persisted on hangup")
   } finally {
     talk.close()
     scope.cancel()

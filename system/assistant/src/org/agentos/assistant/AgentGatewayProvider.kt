@@ -520,7 +520,12 @@ class AgentGatewayProvider : ContentProvider() {
             if (projectionInfo != null) complete = projectionInfo.optBoolean("historyComplete", complete)
             if (complete) completeHistory[threadId] = historyIds(thread)
             val turns = thread.optJSONArray("turns")
-            matters.observeThread(thread)
+            try {
+                matters.observeThread(thread)
+            } catch (failure: Exception) {
+                // A stale pre-upgrade card (e.g. SOURCE_CHANGED on contractHash) must not fail reading the thread itself.
+                android.util.Log.w("TakuMatters", "card projection unavailable for readSession: ${failure.message}", failure)
+            }
             MessageReactions.observe(context!!, thread)
             val view = AgentGatewayProtocol.threadView(thread)
             MessageReactions.decorate(context!!, view)
