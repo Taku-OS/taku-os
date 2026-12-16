@@ -42,7 +42,11 @@ for role,entry in lock.items():
                     target.parent.mkdir(parents=True,exist_ok=True)
                     target.write_bytes(archive.extractfile(member).read())
 files=[]
+# The extraction cache may still contain retired models or an unrequested TTS pack.
+active_models=set(lock)-{'sdk'}
 for path in sorted(pack.rglob('*')):
+    if path.relative_to(pack).parts[0] not in active_models:
+        continue
     if path.is_file() and path.name!='manifest.json':
         with path.open('rb') as data: digest=hashlib.file_digest(data,'sha256').hexdigest()
         files.append({'path':str(path.relative_to(pack)),'size':path.stat().st_size,'sha256':digest})
@@ -51,7 +55,13 @@ print('Verified SDK and separate speech pack:',sum(x['size'] for x in files),'by
 
 notices=root/'out/assets/licenses'
 notices.mkdir(parents=True,exist_ok=True)
-for entry in json.loads((root/'models/notices.lock.json').read_text()):
+entries=json.loads((root/'models/notices.lock.json').read_text())
+# Only the top-level files are generated here. Kotlin and network own subdirectories.
+notice_names={entry['file'] for entry in entries}
+for path in notices.iterdir():
+    if path.is_file() and path.name not in notice_names:
+        path.unlink()
+for entry in entries:
     path=notices/entry['file']
     old=repo/'system/call-translation/downloads/assets/licenses/local-speech'/entry['file']
     if not path.exists():
