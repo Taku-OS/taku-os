@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -643,6 +644,74 @@ class NightlyPipelineTests(unittest.TestCase):
             self.assertFalse(NP._cleanup_pending_job_if_owned(r2, "run-1"))
         finally:
             mock.close()
+
+    def test_ensure_audio_engine_inputs_fast_path_and_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            base_dir = root / "base"
+            audio_root = repo / "system/audio-engine"
+            (audio_root / "models").mkdir(parents=True)
+            (audio_root / "prebuilt/models").mkdir(parents=True)
+            (audio_root / "prepare-rom.py").write_text("# stub\n", encoding="utf-8")
+            (audio_root / "rom-input-lock.json").write_text(json.dumps({"assets": []}), encoding="utf-8")
+            (audio_root / "prebuilt/models/manifest.json").write_text(
+                json.dumps({"files": [{"path": "tts/model.onnx"}]}),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+            audio_mod_ok = {
+                "model_makefile": lambda names: "PRODUCT_COPY_FILES += foo\n",
+                "voice_blueprint": lambda names: "prebuilt_etc {}\n",
+                "validate_inputs": mock.Mock(return_value=[]),
+            }
+            with mock.patch.object(NP.runpy, "run_path", return_value=audio_mod_ok):
+                self.assertFalse(NP._ensure_audio_engine_inputs(repo, base_dir, COMMIT_A, dict(os.environ)))
+            self.assertTrue((audio_root / "models/rom-files.mk").is_file())
+            self.assertTrue((audio_root / "prebuilt/Android.bp").is_file())
+
+            # Missing manifest triggers rebuild path, audio-cache persistence, and lockfile commit.
+            (audio_root / "prebuilt/models/manifest.json").unlink()
+            (base_dir / "audio-cache/downloads").mkdir(parents=True)
+            (base_dir / "audio-cache/downloads/cached.tar.bz2").write_bytes(b"cached")
+
+            seen_cmds = []
+
+            def fake_run_host(cmd, *, cwd=None, env=None):
+                seen_cmds.append(cmd)
+                if cmd[0] == "git":
+                    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+                elif cmd[:2] == ["bash", "system/audio-engine/build.sh"]:
+                    self.assertTrue((audio_root / "out/downloads/cached.tar.bz2").is_file())
+                    (audio_root / "out/network").mkdir(parents=True, exist_ok=True)
+                    (audio_root / "out/network/okhttp.jar").write_bytes(b"jar-bytes")
+                elif cmd[:3] == [sys.executable, "-B", "system/audio-engine/prepare-rom.py"] and "--write-lock" in cmd:
+                    (audio_root / "rom-input-lock.json").write_text(
+                        json.dumps({"rebuilt": True, "assets": []}),
+                        encoding="utf-8",
+                    )
+
+            with mock.patch.object(NP, "_run_host_cmd", side_effect=fake_run_host), \
+                 mock.patch.object(NP, "_prepare_audio_build_tools", return_value={"PATH": "/usr/bin"}):
+                self.assertTrue(NP._ensure_audio_engine_inputs(repo, base_dir, COMMIT_A, dict(os.environ)))
+
+            self.assertEqual(len(seen_cmds), 5)
+            self.assertEqual(seen_cmds[:3][0][:2], ["bash", "system/audio-engine/build.sh"])
+            self.assertIn("--write-lock", seen_cmds[1])
+            self.assertTrue((base_dir / "audio-cache/network/okhttp.jar").is_file())
+            head_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], cwd=repo, text=True).strip()
+            self.assertEqual(head_msg, f"nightly: align TakuAudioEngine for {COMMIT_A[:12]}")
+            status = subprocess.check_output(
+                ["git", "status", "--porcelain", "--", "system/audio-engine/rom-input-lock.json"],
+                cwd=repo,
+                text=True,
+            ).strip()
+            self.assertEqual(status, "")
 
 
 if __name__ == "__main__":
