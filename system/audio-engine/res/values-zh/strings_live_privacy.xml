@@ -1,0 +1,4 @@
+<resources>
+    <string name="audio_live_locked_read">锁屏时读取结果</string>
+    <string name="audio_live_locked_read_summary">手机锁屏时，Live Talk 仍可读取任务结果、进度和本次对话记录，并发送给语音服务商朗读。执行手机操作和共享屏幕仍需解锁。</string>
+</resources>

@@ -131,6 +131,10 @@ public final class PhoneDraftTargetTest {
         check(SensitiveAppPolicy.isSensitiveForeground("com.eg.android.AlipayGphone/.AlipayLogin"));
         check(!SensitiveAppPolicy.isSensitiveForeground("com.tencent.mm/.ui.LauncherUI"));
         check(!SensitiveAppPolicy.isSensitiveForeground("Current app"));
+        check(!SensitiveAppPolicy.allowsLiveScreenshot("com.x8bit.bitwarden/.Main", pkg -> false));
+        check(!SensitiveAppPolicy.allowsLiveScreenshot("com.example.privateapp/.Main", "com.example.privateapp"::equals));
+        check(!SensitiveAppPolicy.allowsLiveScreenshot("Current app", pkg -> false));
+        check(SensitiveAppPolicy.allowsLiveScreenshot("com.example.notes/.Main", pkg -> false));
 
         System.out.println("PhoneDraftTargetTest: " + checks + " checks passed");
     }

@@ -1,10 +1,15 @@
 # Audio Engine ROM delivery
 
 The userdebug/eng Taku product includes the platform-signed Audio Engine, its
-five approved privileged audio permissions, the assistant's existing
+six approved privileged audio and video-capture permissions, the assistant's existing
 `MODIFY_AUDIO_ROUTING` request, the CLI bridge, and English/Chinese Zipformer
 and multilingual Kokoro resources. Runtime microphone/notification permission
 prompts are unchanged. No credentials or cloud subscription are bundled.
+The six privileges are exactly those in `permissions/org.agentos.audio.xml`
+(`verify-rom.py` checks the list). The platform signature also grants the
+`signature|role` permission `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE`, which needs no
+privapp entry. The engine writes no secure settings: Live Talk's locked-reads
+choice is stored by the root Broker in `audio-settings.json`.
 
 ## Prepare the frozen inputs
 
@@ -78,6 +83,6 @@ The API 36 AOSP SDK fixture does not define the feature-flagged
 `BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION` permission at runtime. For that
 fixture only, pass `--allow-unsupported-permissions` and instrumentation
 `-e allowUnsupportedPermissions true`. Reports list unsupported permissions
-and set `allFivePermissionsVerified=false`; a defined but denied permission
+and set `allPrivilegedPermissionsVerified=false`; a defined but denied permission
 still fails. Do not use this exception for target-ROM acceptance. The normal
-strict defaults require all five permissions.
+strict defaults require all six permissions.

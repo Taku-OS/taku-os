@@ -414,9 +414,12 @@ class IslandEngine @Inject constructor(
                 }
                 val native = activity.nativeActions[id]
                 val app = if (native == null) activity.actions[id] else null
+                val trustedLiveStop = app != null && IslandLockScreenPolicy.trustedLiveStopWhileLocked(
+                    activity.takuPublisher, activity.source, activity.notificationTag, id,
+                    app.actionIntent?.isActivity != false, app.isAuthenticationRequired)
                 // The button's own isAuthenticationRequired holds on every card, media, call and alarm ones too.
                 require(!locked() || IslandLockScreenPolicy.actionWhileLocked(activity.tier, native != null, activity.category,
-                    app?.isAuthenticationRequired == true)) { LOCKED }
+                    app?.isAuthenticationRequired == true, trustedLiveStop)) { LOCKED }
                 // The lock screen's card takes no keyboard focus; a reply waits for the unlocked card.
                 require(!request.has("reply") || !keyguard.isShowing) { "reply_unavailable_on_lock_screen" }
                 if (native != null) {

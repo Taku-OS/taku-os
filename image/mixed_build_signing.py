@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 from core import signing_keys
+import ime_signer
 import mixed_build as mixed
 
 SPECIAL = {"PRESIGNED", "EXTERNAL"}
@@ -110,7 +111,7 @@ def prepare(archive, pack, plan, variant):
         short = Path(old).name
         default = "releasekey" if short in ("testkey", "devkey") and variant == "release" else short
         # Unknown certificates require a reviewed mapping; never fall back to their old private key.
-        new = mappings.get(old, default if default in signing_keys.load()["releaseKeyNames"]
+        new = mappings.get(old, default if default in set(signing_keys.load()["releaseKeyNames"]) - {"ime"}
                            or variant == "dev" and default == "testkey" else None)
         mixed.require(isinstance(new, str) and new, "unmapped APK/APEX certificate: " + old)
         certificate = key_file(key_dir, new, ".x509.pem")
@@ -120,6 +121,8 @@ def prepare(archive, pack, plan, variant):
                       "platform mapping crosses the product-line signing boundary")
         mixed.require(variant != "release" or fingerprint not in public,
                       "release mapping uses a public test certificate: " + new)
+        mixed.require(variant != "release" or fingerprint != resolved["imeCertificateSha256"],
+                      "dedicated ime key cannot be mapped to general APK/APEX certificates")
         key_map[cert] = (str(certificate).removesuffix(".x509.pem"), fingerprint)
         args += ["-k", old + "=" + key_map[cert][0]]
     for name, record in apk.items():
@@ -145,6 +148,19 @@ def prepare(archive, pack, plan, variant):
             else:
                 mixed.require(expected[name]["certificate"] == resolved["platformCertificateSha256"],
                               "platform-presigned core module must use product-line platform key: " + name)
+    for module, key in boundary["independentPresignedModules"].items():
+        name = module + ".apk"
+        if name not in expected and variant == "dev":
+            continue
+        mixed.require(name in expected and expected[name]["certificate"] is None,
+                      "missing or non-presigned independent module: " + name)
+        if variant == "release":
+            certificate = key_file(key_dir, key, ".x509.pem")
+            key_file(key_dir, key, ".pk8")
+            args += ["-e", name + "=" + str(certificate).removesuffix(".x509.pem")]
+            expected[name]["certificate"] = resolved["imeCertificateSha256"]
+            mixed.require("TakuAssistant.apk" in expected, "missing TakuAssistant signing record")
+            expected["TakuAssistant.apk"]["imeSignerSha256"] = resolved["imeCertificateSha256"]
     for module in boundary["presignedModules"]:
         name = module + ".apk"
         if name in expected:
@@ -212,6 +228,10 @@ def verify(before, after, expected, run, scratch):
                 copy_entry(compressed, "original_apex", scratch / "package.apex")
             file = scratch / "package.apex"
         verify_certificate(file, spec["certificate"], name)
+        if "imeSignerSha256" in spec:
+            signers = ime_signer.parse_aapt2_ime_reply_signers(run("aapt2", "dump", "resources", file))
+            mixed.require(signers == [spec["imeSignerSha256"]],
+                          "TakuAssistant ime_reply_signers must match the release ime key")
         if "payloadKey" in spec:
             with zipfile.ZipFile(file) as apex:
                 copy_entry(apex, "apex_payload.img", scratch / "apex_payload.img")
@@ -226,4 +246,7 @@ def verify(before, after, expected, run, scratch):
     # APKs that are not installed. The archive path comparison above detects
     # removed packages; every package actually present must have a known key.
     mixed.require(seen, "signed archive contains no packages")
+    if "imeSignerSha256" in expected.get("TakuAssistant.apk", {}):
+        mixed.require({"TakuAssistant.apk", "TakuInputMethod.apk"} <= seen,
+                      "missing signed TakuAssistant or TakuInputMethod")
     return checked

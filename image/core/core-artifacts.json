@@ -105,8 +105,10 @@
   "platformPresignedModules": [
     "TakuAgent"
   ],
+  "independentPresignedModules": {
+    "TakuInputMethod": "ime"
+  },
   "presignedModules": [
-    "TakuInputMethod",
     "TakuPersonalProxy"
   ],
   "coreLeak": {
