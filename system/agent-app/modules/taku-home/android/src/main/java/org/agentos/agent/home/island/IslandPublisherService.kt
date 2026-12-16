@@ -123,7 +123,9 @@ class IslandPublisherService : Service() {
       }
     }
     scope.launch {
-      combine(session.liveState, session.liveIsland) { live, shown -> live.takeIf { shown } }.sample(250).collect(::publishLive)
+      // Screen off and unlock re-post the capsule at once, with or without its transcript.
+      combine(session.liveState, session.liveIsland, session.screenUsable) { live, shown, _ -> live.takeIf { shown } }
+        .sample(250).collect(::publishLive)
     }
   }
 
@@ -157,7 +159,9 @@ class IslandPublisherService : Service() {
       videoSource = live.video.source,
       videoActive = live.video.active || live.video.phase == "switching",
       screenShareSupported = live.capabilities.screenShare,
-      locked = live.lockScreenMode,
+      // The lock as the system reports it now: Live Talk's own flag follows it only on its next check, and
+      // a card posted in between must not offer screen sharing on the lock screen.
+      locked = live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
       canOpen = live.threadId != null,
       labels = labels,
     )
@@ -170,10 +174,16 @@ class IslandPublisherService : Service() {
       .putExtra("openLive", true)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    // Bound to this session; Mute carries the state its label offers, so a tap never toggles a newer state.
     fun broadcast(kind: String, code: Int) = PendingIntent.getBroadcast(this, ID + code,
       Intent(this, IslandActionReceiver::class.java)
         .setAction(kind)
-        .putExtra(LiveIslandCard.EXTRA_SESSION_ID, live.sessionId)
+        .putExtra(LiveIslandCard.EXTRA_SESSION, live.sessionId)
+        .apply {
+          // Mute and Share carry the state their button shows the user, so a late tap never toggles a newer state.
+          if (kind == LiveIslandCard.MUTE) putExtra(LiveIslandCard.EXTRA_MUTED, !live.muted)
+          if (kind == LiveIslandCard.SHARE) putExtra(LiveIslandCard.EXTRA_SHARING, !view.sharing)
+        }
         .setData(Uri.parse("taku-island://$kind/${live.sessionId}")),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     val intents = mapOf(

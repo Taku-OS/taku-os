@@ -5,6 +5,11 @@ six approved privileged audio and video-capture permissions, the assistant's exi
 `MODIFY_AUDIO_ROUTING` request, the CLI bridge, and English/Chinese Zipformer
 and multilingual Kokoro resources. Runtime microphone/notification permission
 prompts are unchanged. No credentials or cloud subscription are bundled.
+The six privileges are exactly those in `permissions/org.agentos.audio.xml`
+(`verify-rom.py` checks the list). The platform signature also grants the
+`signature|role` permission `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE`, which needs no
+privapp entry. The engine writes no secure settings: Live Talk's locked-reads
+choice is stored by the root Broker in `audio-settings.json`.
 
 ## Prepare the frozen inputs
 

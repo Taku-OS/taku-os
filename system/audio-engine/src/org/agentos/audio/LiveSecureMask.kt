@@ -164,3 +164,11 @@ internal class StagedResources : AutoCloseable {
         releases.clear()
     }
 }
+
+/**
+ * Runs one image-listener callback so that no exception can escape onto its looper thread and take the
+ * audio engine down: a failure is handed to [failed] (which itself may not throw either) instead.
+ */
+internal inline fun guardedCallback(failed: (Throwable) -> Unit, block: () -> Unit) {
+    try { block() } catch(error: Throwable) { runCatching { failed(error) } }
+}

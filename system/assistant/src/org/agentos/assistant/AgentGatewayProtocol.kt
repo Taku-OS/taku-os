@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.regex.Pattern
 import org.json.JSONArray
 import org.json.JSONObject
+import org.agentos.lab.MailArgumentPrivacy
 
 /** The public UI capability list. No arbitrary RPC, file path, command, or model credentials. */
 internal class AgentGatewayProtocol private constructor() {
@@ -280,7 +281,8 @@ internal class AgentGatewayProtocol private constructor() {
                 return input
             }
             val fields: Set<String> = when (action) {
-                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly")
+                // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
+                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
                 "subscribeSession" -> java.util.Set.of("threadId", "brokerEpoch", "afterSeq")
                 "unsubscribeSession" -> java.util.Set.of("subscriptionId")
@@ -297,7 +299,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
                 "cancelQueued" -> java.util.Set.of("threadId", "taskId")
-                "readTaskDetail" -> setOf("taskId")
+                "readTaskDetail" -> setOf("taskId", "live")
                 "answer" -> java.util.Set.of("threadId", "key", "response")
                 "openWorkspace" -> java.util.Set.of("threadId", "screenKey", "generation", "source", "allocationId", "takeControl")
                 "openSettings" -> java.util.Set.of("page")
@@ -338,6 +340,7 @@ internal class AgentGatewayProtocol private constructor() {
             if (fields.contains("taskId") && !Pattern.matches("[0-9]{1,20}", text(input, "taskId", 20))) throw IOException("INVALID_TASK_ID")
             if (fields.contains("expectedTurnId")) text(input, "expectedTurnId", 160)
             if (input.has("sameTurn") && input.get("sameTurn") !is Boolean) throw IOException("INVALID_ARGUMENT")
+            if (input.has("live") && input.get("live") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (fields.contains("turnId")) text(input, "turnId", 160)
             if (action == "answer") {
                 requireId(input, "key")
@@ -671,9 +674,11 @@ internal class AgentGatewayProtocol private constructor() {
             if (depth > 40) throw IOException("RESPONSE_TOO_DEEP")
             if (value is JSONObject) {
                 val result = JSONObject()
+                val privateArguments = MailArgumentPrivacy.hidesArguments(value)
                 val keys = value.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (privateArguments && key == "arguments") continue
                     if (!SECRET_KEYS.contains(key.lowercase(Locale.ROOT).replace("_", "").replace("-", ""))) result.put(key, clean(value.get(key), depth + 1))
                 }
                 if (result.optString("type") == "userMessage") {

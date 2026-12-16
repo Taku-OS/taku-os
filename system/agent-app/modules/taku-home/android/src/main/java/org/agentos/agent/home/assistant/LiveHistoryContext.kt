@@ -64,28 +64,35 @@ internal class LiveHistoryContext {
     const val DEFAULT_LIMIT = 10
     const val MAX_LIMIT = 50
     val SCOPES = setOf("session", "task")
+    const val OUT_OF_SESSION = "That conversation or task does not belong to this Live Talk. History reads only this Live Talk's " +
+      "conversations and their tasks."
 
-    /** Reads [scope] through [request] (a gateway call) and projects it into the text a page shows. */
-    fun query(scope: String, threadId: String?, taskId: String?, limit: Int, request: (String, JSONObject) -> JSONObject): String =
-      when (scope) {
-        "session" -> session(request("readSession", JSONObject().put("threadId", threadId).put("refresh", true)), limit)
+    /**
+     * Reads [scope] through [request] (a gateway call) and projects it into the text a page shows. Only
+     * the conversations in [threads] (those the Live Talk involves) and the tasks in them are read; any
+     * other is refused with `OUT_OF_SESSION`, a task once its detail names its conversation.
+     */
+    fun query(scope: String, threadId: String?, taskId: String?, limit: Int, threads: Set<String>, request: (String, JSONObject) -> JSONObject): String {
+      fun refuse(): Nothing = throw GatewayException("OUT_OF_SESSION", OUT_OF_SESSION)
+      return when (scope) {
+        "session" -> {
+          if (threadId == null || threadId !in threads) refuse()
+          session(request("readSession", JSONObject().put("threadId", threadId).put("refresh", true)), limit)
+        }
         "task" -> request("readTaskDetail", JSONObject().put("taskId", taskId)).let { detail ->
+          val owner = detail.optString("threadId")
+          if (detail.opt("taskId") != taskId || owner !in threads) refuse()
           val out = JSONObject()
           for (key in listOf("taskId", "state", "prompt", "message", "threadId", "turnId", "resultAvailable", "resultCode", "reply"))
             if (detail.has(key)) out.put(key, detail.get(key))
-          // The steps the task took live in its own turn of its own conversation, never the newest one.
-          val owner = detail.optString("threadId")
-          val turnId = detail.optString("turnId")
-          val turn = if (owner.isBlank() || turnId.isBlank()) null else runCatching {
-            val turns = request("readSession", JSONObject().put("threadId", owner).put("refresh", true))
-              .optJSONObject("thread")?.optJSONArray("turns")
-            (0 until (turns?.length() ?: 0)).mapNotNull { turns?.optJSONObject(it) }.firstOrNull { it.optString("id") == turnId }
-          }.getOrNull()
-          out.put("steps", turn?.let(::steps) ?: JSONObject.NULL)
+          // The gateway projects the steps of the task's own turn for Live (`readTaskDetail live:true`):
+          // tool and command names only, without arguments, one-time codes or credentials.
+          out.put("steps", detail.optJSONArray("steps") ?: JSONObject.NULL)
           out.toString()
         }
         else -> throw IllegalArgumentException("Unknown history scope")
       }
+    }
 
     /** The [limit] most recent turns of one conversation, newest first, with readable messages only. */
     private fun session(value: JSONObject, limit: Int): String {
@@ -162,26 +169,6 @@ internal class LiveHistoryContext {
             out.addAll(entries)
           }
         }
-      }
-      return out
-    }
-
-    /** What a task's turn did, in order: its messages and the titles of the tools it used. */
-    private fun steps(turn: JSONObject): JSONArray {
-      val out = JSONArray()
-      val items = turn.optJSONArray("items") ?: return out
-      for (j in 0 until items.length()) {
-        val item = items.optJSONObject(j) ?: continue
-        val type = item.optString("type")
-        val text = when (type) {
-          "userMessage" -> item.optJSONArray("content")?.let { c ->
-            (0 until c.length()).mapNotNull { c.optJSONObject(it) }.filter { it.optString("type") == "text" }.joinToString("\n") { it.optString("text") }
-          }
-          "agentMessage" -> item.optString("text").takeUnless { it.startsWith("@taku.reply/") }
-          "reasoning" -> item.optJSONArray("summary")?.let { s -> (0 until s.length()).joinToString(" ") { s.optString(it) } }?.take(300)
-          else -> listOf("title", "tool", "command", "server").mapNotNull { k -> item.optString(k).takeIf(String::isNotBlank) }.joinToString(" ").take(300)
-        }?.trim()
-        if (!text.isNullOrBlank()) out.put(JSONObject().put("type", type).put("text", text))
       }
       return out
     }

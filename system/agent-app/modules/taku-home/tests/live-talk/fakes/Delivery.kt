@@ -25,8 +25,8 @@ internal class LiveTalkDelivery {
   val gatewayReads = mutableListOf<Pair<String, JSONObject>>()
   /** Suspends preloads until completed, to model a gateway slower than the connection. */
   var preloadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, allowed: () -> Boolean): String =
-    LiveHistoryContext.query(scope, threadId, taskId, limit) { method, args ->
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, threads: Set<String>, allowed: () -> Boolean): String =
+    LiveHistoryContext.query(scope, threadId, taskId, limit, threads) { method, args ->
       if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
       gatewayReads.add(method to args); onGateway(method, args)
     }
@@ -47,9 +47,16 @@ internal class LiveTalkDelivery {
   val reconciled = mutableListOf<LiveRequest>()
   var onReconcile: (LiveRequest) -> LiveReceipt = { LiveReceipt("notSent") }
   suspend fun reconcile(request: LiveRequest): LiveReceipt { reconciled.add(request); return onReconcile(request) }
+  /** Taku Audio's `live.allowLockedReads` as the gateway reads it; off unless a test turns it on. */
+  var lockedReads: () -> Boolean = { false }
   suspend fun task(method: String, request: LiveRequest, taskId: String, allowed: () -> Boolean = { true }): JSONObject {
     if (!allowed()) throw GatewayException("INPUT_REVOKED", "request revoked before dispatch")
-    return onTask(method, request, taskId)
+    // Like the gateway: locked with locked reads off, the task's state only, its content left out. Decided
+    // when the read starts, so a test can unlock during the read.
+    val withheld = !org.agentos.agent.home.ScreenState.isUsable && !lockedReads()
+    val status = onTask(method, request, taskId)
+    if (!withheld) return status
+    return JSONObject(status.toString()).apply { remove("progress"); remove("reply"); remove("replyTruncated"); put("unlockRequired", true) }
   }
   private var threadCount = 0
   suspend fun createThread() = "thread-${++threadCount}"

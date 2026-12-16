@@ -82,7 +82,6 @@ final class ByokProviders {
                 String key;
                 try { key = validate((String)value); }
                 catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete fal API Key"); }
-                if (notifyAudio) AudioConfigBridge.pinLiveDefault();
                 store("fal.json", new JSONObject().put("key", key));
                 break;
             }
@@ -110,7 +109,6 @@ final class ByokProviders {
                 String key;
                 try { key = validate(request.getString("key")); }
                 catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete Gemini API key"); }
-                if (notifyAudio) AudioConfigBridge.pinLiveDefault();
                 store(GEMINI_FILE, new JSONObject().put("key", key));
                 break;
             }
@@ -129,7 +127,6 @@ final class ByokProviders {
                 String key;
                 try { key = validate(request.getString("key")); }
                 catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete MOSS API key"); }
-                if (notifyAudio) AudioConfigBridge.pinLiveDefault();
                 store(MOSS_FILE, new JSONObject().put("key", key));
                 break;
             }

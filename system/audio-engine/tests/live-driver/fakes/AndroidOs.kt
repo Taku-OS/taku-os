@@ -2,7 +2,7 @@
 // Host-test fake: only the members MossLiveDriver touches.
 package android.os
 object SystemClock { @JvmStatic var now = 100_000L; fun elapsedRealtime(): Long = now }
-class PowerManager { val isInteractive = true; val isPowerSaveMode get() = saver; companion object { var saver = false } }
+class PowerManager { val isInteractive get() = interactive; val isPowerSaveMode get() = saver; companion object { var saver = false; var interactive = true } }
 class ParcelFileDescriptor { fun close() {} }
 class BatteryManager { val isCharging get() = charging; fun getIntProperty(id: Int) = level
   companion object { const val BATTERY_PROPERTY_CAPACITY = 4; var level = 100; var charging = true } }

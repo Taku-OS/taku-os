@@ -103,8 +103,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
-                method.startsWith("connectors/") || method.startsWith("events/") ||
-                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
+                method.equals("nativeContentWellbeing") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -180,6 +180,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
             if (diningPoll) result = DiningPollAccess.execute(context, method, input);
+            else if (method.equals("nativeContentWellbeing")) result = ContentBudgetManager.execute(context, input);
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
@@ -188,6 +189,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
             else if (method.startsWith("connectors/")) result = ConnectorsBridge.execute(context, method.substring(11), input);
+            // Broker-owned Taku Proxy services (/service/*). External root/shell CLI only (on-device Agent uses native taku_service tools).
+            else if (method.startsWith("taku_service/")) result = TakuServiceBridge.execute(context, method.substring(13), input, caller);
             else if (method.equals("matter/read")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).read(input.getString("matterId"));
@@ -338,6 +341,22 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             return transport(out, envelope, caller);
         } catch (ComposerState.RevisionConflict conflict) {
             out.putString("result", error("DRAFT_REVISION_CONFLICT", conflict.getRevision()).toString());
+            return out;
+        } catch (TakuServiceBridge.ServiceFailure svcFailure) {
+            String code = svcFailure.getCode();
+            if (code == null || !code.matches("[A-Z][A-Z_]{2,80}")) code = "SOURCE_UNAVAILABLE";
+            JSONObject env = error(code);
+            String detail = svcFailure.getDetail();
+            if (detail != null && !detail.isBlank()) {
+                try { env.put("message", detail); } catch (Exception ignored) { }
+            }
+            if (svcFailure.getSaved() != null && svcFailure.getSaved().length() > 0) {
+                try { env.put("saved", svcFailure.getSaved()); } catch (Exception ignored) { }
+            }
+            if (svcFailure.getIncomplete() != null && svcFailure.getIncomplete().length() > 0) {
+                try { env.put("incomplete", svcFailure.getIncomplete()); } catch (Exception ignored) { }
+            }
+            out.putString("result", env.toString());
             return out;
         } catch (Exception failure) {
             String code = failure instanceof SQLiteException ? "STORAGE_ERROR" : failure.getMessage();

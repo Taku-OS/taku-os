@@ -69,10 +69,10 @@ fun main() {
   off.call("openConnection", false)
   off.handshake(codec = "h264")
   check(off.field("videoWanted") == "none" && off.field("videoSending") == false)
-  println("PASS default screen share stays off without opt-in even with an available video codec")
+  println("PASS every call starts without screen sharing, even with an available video codec")
 
-  // R1-m2: with opt-in, screen share starts inside ready(); its first key frame still completes videoStartMs.
-  val (shared, sharedSink) = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live"), http, shareScreenByDefault = { true }).let { d ->
+  // R1-m2: a session Live Talk reopens within the call restores the user's share inside ready(); its first key frame still completes videoStartMs.
+  val (shared, sharedSink) = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "screen"), http).let { d ->
     val r = Recorder(); d.assign("sink", r); d to r }
   shared.call("openConnection", false)
   shared.handshake(codec = "h264")
@@ -84,7 +84,7 @@ fun main() {
   shared.call("handle", video.declaredConstructors.single().newInstance(shared.field("connectionGeneration"), shared.field("videoCapture"), "screen", 1L, true, ByteArray(10)))
   val withVideo = sharedSink.events.filterIsInstance<LiveAudioEvent.Connection>().last { it.timings?.get("update") == "video" }.timings!!
   check(withVideo["videoStartMs"] == 120L) { "first key frame completes the same tracker: $withVideo" }
-  println("PASS R1-m2: default share started in ready() reports videoStartMs on its first key frame")
+  println("PASS R1-m2: a restored share started in ready() reports videoStartMs on its first key frame")
 
   // A pooled connection skips DNS/TCP/TLS: those stages are null, not 0.
   val reused = ConnectTimingTracker().apply { mark("start"); mark("requestHeadersStart"); tick(8); mark("responseHeadersEnd") }.snapshot()

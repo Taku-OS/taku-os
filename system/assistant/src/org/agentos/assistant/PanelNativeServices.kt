@@ -40,9 +40,27 @@ internal class PanelNativeServices(private val context: Context) {
     }
     fun checkScreenshot(input: JSONObject) = AssistantInvocationCapture.check(context, input)
     fun appendScreenshot(input: JSONObject, content: JSONArray) = AssistantInvocationCapture.append(context, input, content)
-    /** userWords: the Agent UI sent this message (see ComposerDelivery.call); other callers' messages are not the user's words. */
-    fun submit(input: JSONObject, userWords: Boolean = false): JSONObject = submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
-        { checkSubmit(input.getString("threadId")); checkScreenshot(liveScreenshotRequest(input)) }, { before -> publish(input, userWords, before) })
+    /**
+     * userWords: the Agent UI sent this message (see ComposerDelivery.call); other callers' messages are not the user's words.
+     * [prepare] runs in the preflight of the call that reserved the request, before its screenshot is checked
+     * (Live Talk writes its shared screen there); a replay never runs it.
+     */
+    fun submit(input: JSONObject, userWords: Boolean = false, prepare: AgentGatewaySubmissions.Preflight? = null): JSONObject =
+        submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
+            { checkSubmit(input.getString("threadId")); prepare?.check(); checkScreenOrText(input) },
+            { before -> publish(input, userWords, before) })
+    /**
+     * After the reservation a Live Talk request's ID is spent: a shared screen that can no longer be
+     * attached (policy changed, file gone) is dropped and the request goes on as text, never refused.
+     */
+    private fun checkScreenOrText(input: JSONObject) {
+        if (!input.optBoolean("liveScreenshot")) { checkScreenshot(input); return }
+        try { checkScreenshot(liveScreenshotRequest(input)) } catch (_: IOException) { dropLiveScreen(input) }
+    }
+    private fun dropLiveScreen(input: JSONObject) {
+        input.remove("liveScreenshot")
+        AssistantInvocationCapture.discard(context, input.getString("requestId"))
+    }
     /** A Live Talk request with a stored screenshot reads it through the same screenshot options as an invocation. */
     fun liveScreenshotRequest(input: JSONObject): JSONObject = if (!input.optBoolean("liveScreenshot")) input
         else JSONObject(input.toString()).put("options", liveOptions(input.getString("requestId")))
@@ -62,8 +80,9 @@ internal class PanelNativeServices(private val context: Context) {
         if (input.optBoolean("requireConfirmation")) options.put("permissionMode", "ask")
         if (input.has("panelUpdate")) options.put("panelUpdate", input.getJSONObject("panelUpdate"))
         if (input.has("panelContext")) options.put("panelContext", input.getString("panelContext"))
+        val image = if (!input.optBoolean("liveScreenshot")) AssistantInvocationCapture.image(context, input)
+            else try { AssistantInvocationCapture.image(context, liveScreenshotRequest(input)) } catch (_: IOException) { dropLiveScreen(input); null }
         if (input.optBoolean("liveScreenshot")) liveOptions(input.getString("requestId")).let { live -> live.keys().forEach { options.put(it, live.get(it)) } }
-        val image = AssistantInvocationCapture.image(context, liveScreenshotRequest(input))
         try {
             return TaskRequests.submit(input.getString("text"), options.optString("invocationForeground", "Taku Agent"), image, thread, options) { task ->
                 before.persist(task)

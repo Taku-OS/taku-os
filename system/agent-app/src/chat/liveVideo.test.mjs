@@ -45,7 +45,8 @@ test('toast mapping maps actionable permission/key errors and transient failures
   assert.deepEqual(liveToastForError('PROVIDER_NOT_CONFIGURED', 'fal'), {key: 'liveFalKeyMissing', action: 'fal'});
   assert.deepEqual(liveToastForError('PROVIDER_AUTH_FAILED'), {key: 'liveErrAuth', action: 'audioSettings'});
   assert.deepEqual(liveToastForError('NETWORK_FAILED'), {key: 'liveErrNetwork', action: null});
-  assert.deepEqual(liveToastForError('SCREEN_SHARE_DISABLED'), {key: 'liveScreenShareDisabled', action: null});
+  assert.deepEqual(liveToastForError('SCREEN_SHARE_DISABLED'), {key: 'liveScreenShareDisabled', action: 'screenshotSettings'});
+  assert.deepEqual(liveToastForError('SCREENSHOTS_OFF'), {key: 'liveScreenShareDisabled', action: 'screenshotSettings'});
   assert.equal(liveToastForError(null), null);
 });
 
@@ -57,7 +58,19 @@ test('video error toast surfaces permission or settings disabled errors only', (
     {key: 'liveVideoPermissionDenied', action: null},
   );
   assert.deepEqual(
-    liveVideoErrorToast({video: {source: 'none', active: false, masked: false, reason: 'ASSIST_SCREENSHOT_DISABLED', phase: 'error'}}),
-    {key: 'liveScreenShareDisabled', action: null},
+    liveVideoErrorToast({video: {source: 'none', active: false, masked: false, reason: 'SCREENSHOTS_OFF', phase: 'error'}}),
+    {key: 'liveScreenShareDisabled', action: 'screenshotSettings'},
   );
+});
+
+test('the Live disclosures name the shared screen and where it goes', async () => {
+  const {chatText} = await import('./chatText.ts');
+  const en = chatText('en'), zh = chatText('zh');
+  assert.match(en('liveDisclosureMoss'), /screen/);
+  assert.match(en('liveDisclosureMoss'), /MOSI/);
+  assert.match(en('liveDisclosure'), /screen/);
+  assert.match(zh('liveDisclosureMoss'), /屏幕/);
+  assert.match(zh('liveDisclosure'), /屏幕/);
+  assert.match(en('liveVideoShareScreen'), /MOSI/);
+  assert.match(zh('liveVideoShareScreen'), /MOSI/);
 });

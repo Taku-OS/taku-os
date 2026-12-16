@@ -110,11 +110,25 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
     return () => { mounted = false; subscription.remove(); };
   }, [accept]);
   const open = !!state && state.lifecycle !== 'closed';
+  // The session this empty chat hosts: seen here before it had a conversation. Only its lazily created
+  // conversation is adopted; a detached session already running for another conversation never is.
+  // Kept in state (adjusted during render) because `active` below reads it while rendering.
+  const [hosted, setHosted] = useState<string | null>(null);
+  const sessionId = state?.sessionId;
+  const sessionThread = state?.threadId;
+  // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
+  if (threadId) {
+    if (hosted !== null) setHosted(null);
+  } else if (open && sessionId && !sessionThread && hosted !== sessionId) {
+    setHosted(sessionId);
+  }
   useEffect(() => {
-    if (!loading && !threadId && open && state?.threadId) selectThread(state.threadId);
-  }, [loading, open, state?.threadId, threadId, selectThread]);
-  // Switching conversations keeps Live Talk running for its own thread; floating card remains visible across threads.
-  const active = open && (!threadId || state?.threadId === threadId);
+    if (!loading && !threadId && open && sessionThread && hosted === sessionId) selectThread(sessionThread);
+  }, [loading, open, sessionId, sessionThread, threadId, hosted, selectThread]);
+  // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
+  // An empty chat owns only a session that has no conversation yet or that it started itself, never a
+  // detached session running for another conversation. Elsewhere the call shows as the floating card.
+  const active = open && (threadId ? state?.threadId === threadId : !sessionThread || hosted === sessionId);
   const fullscreen = active && !minimized;
   const floating = open && (!active || minimized);
   const minimize = useCallback(() => { if (open) setMinimized(true); }, [open]);

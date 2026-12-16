@@ -117,32 +117,50 @@ final class AudioConfigBridge {
   writeReading(request.getString("language"),profile);return snapshot();
  }
  /**
-  * Provider used while audio-settings.json has no liveProfileId. A device that already holds a
-  * fal or Gemini key (and no MOSS key) keeps the provider it was using; everything else defaults
-  * to MOSS-Live. The first credential save pins this value so adding a key never switches it.
+  * Provider used while audio-settings.json has no liveProfileId (the user never chose one). It is
+  * computed from the keys present on every read, so saving a key can change it: a MOSS key selects
+  * MOSS-Live, otherwise a fal key Grok, otherwise a Gemini key Gemini Live, and no key at all Grok.
   */
  static String defaultLiveProfile(ByokProviders byok) {
   if(byok.hasKeyFile(ByokProviders.MOSS_FILE))return MOSS_LIVE_PROFILE;
   if(byok.hasKeyFile("fal.json"))return DEFAULT_LIVE_PROFILE;
   if(byok.hasKeyFile(ByokProviders.GEMINI_FILE))return GEMINI_LIVE_PROFILE;
-  return MOSS_LIVE_PROFILE;
+  return DEFAULT_LIVE_PROFILE;
  }
+ /** The effective provider: the user's explicit choice when one is saved, else [defaultLiveProfile]. */
+ static Object liveProfileId(JSONObject audio,ByokProviders byok){return audio.has("liveProfileId")?audio.opt("liveProfileId"):defaultLiveProfile(byok);}
  private static JSONObject liveSettings(JSONObject audio,JSONObject fal)throws Exception {
-  Object profileId=audio.has("liveProfileId")?audio.opt("liveProfileId"):defaultLiveProfile(NativeBridge.byok);
+  Object profileId=liveProfileId(audio,NativeBridge.byok);
   if(!(profileId instanceof String)||!LIVE_PROFILES.contains(profileId))
    throw new AudioConfigFailure("SETTINGS_UNREADABLE","Select the Live Talk provider again");
   JSONObject gemini=NativeBridge.byok.geminiSettings(),moss=NativeBridge.byok.mossSettings();
   boolean configured=(GEMINI_LIVE_PROFILE.equals(profileId)?gemini:MOSS_LIVE_PROFILE.equals(profileId)?moss:fal).getBoolean("configured");
-  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss);
+  return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini).put("moss",moss)
+   .put("allowLockedReads",allowLockedReads(audio));
  }
- /** Stores the effective default provider before a voice key changes which default applies. */
- static synchronized void pinLiveDefault()throws Exception {
+ /**
+  * Whether Live Talk may read task results, progress and chat history while the phone is locked.
+  * Unset means allowed. A saved value that is not a boolean reads as not allowed: it can only come
+  * from a damaged file, and the restrictive answer is the safe one for a privacy switch.
+  */
+ static boolean allowLockedReads(JSONObject audio){
+  JSONObject liveTalk=audio.optJSONObject("liveTalk");
+  if(liveTalk==null)return !audio.has("liveTalk");
+  if(!liveTalk.has("allowLockedReads"))return true;
+  return Boolean.TRUE.equals(liveTalk.opt("allowLockedReads"));
+ }
+ /** Same root monitor as the other audio-settings.json writes; an unchanged value keeps the revision. */
+ private static synchronized void configureLiveTalk(boolean allowLockedReads)throws Exception {
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
-  catch(Exception unreadable){return;}
-  if(current.has("liveProfileId"))return;
-  current.put("liveProfileId",defaultLiveProfile(NativeBridge.byok)).put("revision",current.getLong("revision")+1);
-  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);
+  catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  JSONObject liveTalk=current.optJSONObject("liveTalk");
+  Object stored=liveTalk==null?null:liveTalk.opt("allowLockedReads");
+  // Unchanged: the same saved boolean, or "allow" while unset (which already reads as allowed).
+  if(Boolean.valueOf(allowLockedReads).equals(stored)||allowLockedReads&&stored==null&&(liveTalk!=null||!current.has("liveTalk")))return;
+  if(liveTalk==null)liveTalk=new JSONObject();
+  current.put("liveTalk",liveTalk.put("allowLockedReads",allowLockedReads)).put("revision",current.getLong("revision")+1);
+  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
  private static synchronized void selectLiveProvider(String profileId)throws Exception {
   if(!LIVE_PROFILES.contains(profileId))
@@ -150,6 +168,7 @@ final class AudioConfigBridge {
   JSONObject current;
   try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
   catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  // Stored even when it equals the computed default: an explicit choice must not follow later key saves.
   if(profileId.equals(current.opt("liveProfileId")))return;
   current.put("liveProfileId",profileId).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
@@ -179,6 +198,7 @@ final class AudioConfigBridge {
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
     case "saveMossKey","removeMossKey":NativeBridge.byok.mossControl(request);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
+    case "configureLiveTalk":configureLiveTalk(request.getBoolean("allowLockedReads"));break;
     case "setAudioEnabled":SystemAi.control(new JSONObject().put("action","configure").put("patch",new JSONObject().put("audioEnabled",request.getBoolean("enabled"))));break;
     case "configureReading","resetReading":{
      JSONObject profile;
@@ -201,6 +221,7 @@ final class AudioConfigBridge {
    case "saveFalKey","saveLiveKey","saveMossKey"->Set.of("op","action","key");
    case "selectFalModel"->Set.of("op","action","model");
    case "selectLiveProvider"->Set.of("op","action","profileId");
+   case "configureLiveTalk"->Set.of("op","action","allowLockedReads");
    case "setAudioEnabled"->Set.of("op","action","enabled");
    case "configureReading"->Set.of("op","action","language","voiceId","speed");
    case "resetReading"->Set.of("op","action","language");
@@ -212,7 +233,7 @@ final class AudioConfigBridge {
   for(Iterator<String> keys=request.keys();keys.hasNext();)if(!fields.contains(keys.next()))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   for(String field:fields){
    Object value=request.opt(field);
-   boolean valid=field.equals("enabled")?value instanceof Boolean
+   boolean valid=field.equals("enabled")||field.equals("allowLockedReads")?value instanceof Boolean
     :field.equals("speed")?value instanceof Number&&Double.isFinite(((Number)value).doubleValue())
     :field.equals("fallbackProfileId")?value instanceof String||JSONObject.NULL.equals(value)
     :value instanceof String;

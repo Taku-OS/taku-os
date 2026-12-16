@@ -26,8 +26,10 @@ private fun respond(id: String, ok: Boolean, code: String = "SESSION_CHANGED") {
     .apply { if (!ok) put("error", JSONObject().put("code", code)) }.toString())
 }
 private fun input(id: String, text: String) = event(JSONObject().put("kind", "Input").put("itemId", id).put("text", text).put("final", true))
-private fun tool(id: String, item: String, action: String, text: String, args: JSONObject = JSONObject()) =
-  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString()))
+/** A provider call; [userInput] is the fresh user input its response answers (blank: none, the model's own call). */
+private fun tool(id: String, item: String, action: String, text: String, args: JSONObject = JSONObject(), userInput: String = item) =
+  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", text).put("args", args.toString())
+    .put(LiveTalk.USER_INPUT_ID, userInput))
 private fun status(id: String, state: String = "running") =
   JSONObject().put("taskId", id).put("turnId", "turn-$id").put("state", state)
     .put("terminal", state == "completed").put("needsUser", state == "needs_user").put("progress", "Searching coffee shops")
@@ -35,12 +37,13 @@ private fun status(id: String, state: String = "running") =
 private fun results() = AudioClient.latest.calls.filter { it.method == "audio.live.result" }
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.getString("callId") == call }
 
-private class AsyncFixture(provider: String = "moss-live") {
+private class AsyncFixture(provider: String = "moss-live", lockedReads: Boolean = false) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val delivery = LiveTalkDelivery()
   val states = mutableMapOf<String, JSONObject>()
-  val talk = LiveTalk(Context(), scope, delivery, {}, {})
+  val talk = LiveTalk(Context(), scope, delivery, {}, {}, allowLockedRead = { lockedReads })
   init {
+    delivery.lockedReads = { lockedReads }
     android.media.AudioManager.currentMode = android.media.AudioManager.RINGER_MODE_VIBRATE
     org.agentos.agent.home.ScreenState.isUsable = true
     delivery.onSubmit = { val id = "t-${delivery.submitted.size}"; states[id] = status(id); LiveReceipt("accepted", id) }
@@ -142,6 +145,34 @@ fun main() = runBlocking {
     check(results().single().params.getString("text").contains("Alder")) { "details not reported after unlock" }
     println("PASS CON-518: locked at completion the call carries only the notice; the details follow after unlock")
   } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedDone.close() }
+
+  // Locked reads on (the default setting): the gateway gives the result and it is spoken while locked.
+  val lockedAllowed = AsyncFixture(lockedReads = true)
+  try {
+    lockedAllowed.asyncSubmit("a")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    lockedAllowed.states["t-1"] = status("t-1", "completed")
+    lockedAllowed.talk.step("observe")
+    val message = JSONObject(replies("async-a").single().params.getString("result")).getString("message")
+    check(message.contains("Alder") && message != LiveTalk.LOCKED_NOTICE) { "locked reads on, result held back: $message" }
+    println("PASS review #4: with locked reads on, a result that finishes while locked is spoken in full")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; lockedAllowed.close() }
+
+  // Unlocked during the read: the gateway left the content out, so the task is read again, never
+  // reported as the generic completion.
+  val unlockedMidRead = AsyncFixture()
+  try {
+    unlockedMidRead.asyncSubmit("a")
+    org.agentos.agent.home.ScreenState.isUsable = false
+    unlockedMidRead.states["t-1"] = status("t-1", "completed")
+    unlockedMidRead.delivery.onTask = { _, _, id -> org.agentos.agent.home.ScreenState.isUsable = true; unlockedMidRead.states.getValue(id) }
+    unlockedMidRead.talk.step("observe")
+    unlockedMidRead.talk.step("observe")
+    val spoken = replies("async-a").map { JSONObject(it.params.getString("result")).getString("message") } +
+      results().map { it.params.getString("text") }
+    check(spoken.none { it.contains("The Agent task completed") } && spoken.any { it.contains("Alder") }) { "spoken: $spoken" }
+    println("PASS review #2: a read whose content was withheld is read again after unlock, not reported as done")
+  } finally { org.agentos.agent.home.ScreenState.isUsable = true; unlockedMidRead.close() }
 
   // The engine refuses the answer (call gone): the outcome is announced the ordinary way instead.
   val dropped = AsyncFixture()
@@ -345,34 +376,27 @@ fun main() = runBlocking {
     println("PASS R9-m2: a confirm answered across an engine reconnect reaches the task; the retired call gets no reply")
   } finally { answer.close() }
 
-  // Spec B 2.7 Video: model `video` tool is close-only (`none`); opening screen via tool is refused,
-  // and closing waits for the engine's Video(none) event unless the engine reconnects first.
+  // Video: only the user turns sharing on. The model's `screen` is refused before anything reaches the
+  // engine; its `none` stops sharing through the GUI's path and is answered at once.
   val video = AsyncFixture()
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))
     input("v1", "Share my screen")
-    tool("video-open", "v1", "video", "", JSONObject().put("videoSource", "screen"))
-    val openReply = JSONObject(replies("video-open").single().params.getString("result"))
-    check(openReply.getString("state") == "notSent") { "$openReply" }
-
-    // User enables screen share, then model closes it (`videoSource: "none"`).
+    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "screen"))
+    val refused = JSONObject(replies("video-1").single().params.getString("result"))
+    check(refused.getString("state") == "notSent" && refused.getString("code") == "USER_ONLY") { "$refused" }
+    tool("video-bad", "v1", "video", "", JSONObject().put("videoSource", "camera"))
+    check(JSONObject(replies("video-bad").single().params.getString("result")).getString("code") == "USER_ONLY")
+    check(AudioClient.latest.calls.none { it.method == "audio.live.video" }) { "the model's video request reached the engine" }
+    check(video.talk.snapshot!!.video.source == "none")
+    video.talk.setVideo("screen") // the user's share button
     event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
     input("v2", "Stop sharing")
-    tool("video-close-1", "v2", "video", "", JSONObject().put("videoSource", "none"))
-    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
-    delay(300)
-    check(replies("video-close-1").size == 1) { "control: the close-video call was not answered" }
-
-    // User enables screen share again; model asks to close it, and engine reconnects before it settles.
-    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
-    input("v3", "Stop sharing again")
-    tool("video-close-2", "v3", "video", "", JSONObject().put("videoSource", "none"))
-    check(replies("video-close-2").isEmpty()) { "answered before the video settled" }
-    video.reconnect()
-    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
-    delay(300)
-    check(replies("video-close-2").isEmpty()) { "the retired video call was answered" }
-    println("PASS Spec B 2.7 + R9-m2: video tool is close-only; settling close call is retired on engine reconnect")
+    tool("video-2", "v2", "video", "", JSONObject().put("videoSource", "none"), userInput = "")
+    check(JSONObject(replies("video-2").single().params.getString("result")).getString("state") == "applied")
+    check(AudioClient.latest.calls.last { it.method == "audio.live.video" }.params.getString("source") == "none")
+    check(video.talk.snapshot!!.video.source == "none")
+    println("PASS video: the model cannot turn sharing on; it can turn the user's sharing off")
   } finally { video.close() }
 
   // Spec B 2.1: call-style mute keeps the connection alive (does NOT retire pending video close call).
@@ -392,8 +416,6 @@ fun main() = runBlocking {
   try {
     event(JSONObject().put("kind", "Connection").put("phase", "connected"))
     event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
-    input("v1", "Stop sharing")
-    tool("video-1", "v1", "video", "", JSONObject().put("videoSource", "none"))
     val old = AudioClient.latest
     old.listener.event(JSONObject().put("type", "event").put("data", JSONObject()
       .put("sessionId", "engine").put("kind", "Closed").put("reason", "NETWORK_FAILED")).toString())
@@ -406,10 +428,7 @@ fun main() = runBlocking {
       .put("ok", true).put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
     event(JSONObject().put("kind", "Mic").put("muted", false))
     check(AudioClient.latest !== old && rebuilt.talk.snapshot!!.lifecycle == "active") { "not rebuilt: same=${AudioClient.latest === old} ${rebuilt.talk.snapshot}" }
-    event(JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("masked", false).put("reason", "").put("phase", "off"))
-    delay(300)
-    check(replies("video-1").isEmpty() && old.calls.none { it.method == "audio.live.tool" }) { "a call of the released connection was answered" }
-    println("PASS R10-m1: after engine close and a new call, a call of the old connection gets no reply")
+    println("PASS R10-m1: after the engine closed the call, a new call opens a fresh engine session")
   } finally { rebuilt.close() }
 
   // R10-m2: the provider cancels an async call while the Agent gateway is still taking it. The task runs,

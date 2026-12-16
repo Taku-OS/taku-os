@@ -42,7 +42,8 @@ export function formatCallDuration(totalSeconds: number, padMinutes = false): st
 
 export type LiveToastInfo = {
   key: ChatTextKey;
-  action: 'fal' | 'audioSettings' | null;
+  /** Tap to fix: the fal key card, Taku Audio, or the Taku AI page holding "Allow assistant screenshots". */
+  action: 'fal' | 'audioSettings' | 'screenshotSettings' | null;
 };
 
 /** Maps Live Talk error codes to short iOS-style pill toast copy + optional tap-to-fix target (Spec B 2.1/2.2). */
@@ -77,8 +78,8 @@ export function liveToastForError(
     case 'DEVICE_LOCKED':
       return {key: 'liveErrLocked', action: null};
     case 'SCREEN_SHARE_DISABLED':
-    case 'ASSIST_SCREENSHOT_DISABLED':
-      return {key: 'liveScreenShareDisabled', action: null};
+    case 'SCREENSHOTS_OFF':
+      return {key: 'liveScreenShareDisabled', action: 'screenshotSettings'};
     case 'VIDEO_UNSUPPORTED':
       return {key: 'liveVideoUnavailable', action: null};
     default:
@@ -93,8 +94,8 @@ export function liveVideoErrorToast(state: LiveTalkState | null | undefined): Li
   const isError = video.phase === 'error' || (video.source === 'none' && !!video.reason);
   if (!isError || !video.reason) return null;
   if (video.reason === 'PERMISSION_DENIED') return {key: 'liveVideoPermissionDenied', action: null};
-  if (video.reason === 'SCREEN_SHARE_DISABLED' || video.reason === 'ASSIST_SCREENSHOT_DISABLED') {
-    return {key: 'liveScreenShareDisabled', action: null};
+  if (video.reason === 'SCREEN_SHARE_DISABLED' || video.reason === 'SCREENSHOTS_OFF') {
+    return {key: 'liveScreenShareDisabled', action: 'screenshotSettings'};
   }
   return {key: 'liveVideoFailed', action: null};
 }

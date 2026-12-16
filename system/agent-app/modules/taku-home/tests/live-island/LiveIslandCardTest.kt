@@ -103,4 +103,16 @@ fun main() {
   check(LiveIslandCard.actionLabel(zhView, LiveIslandCard.SHARE) == "停止共享", "zh stop share label")
   check(LiveIslandCard.actionLabel(zhView, LiveIslandCard.STOP) == "挂断", "zh hangup label")
   println("PASS LiveIslandCardTest: Spec B 2.4/2.5 call template, timer capsule, zero text status, lockscreen mic+hangup policy")
+  // CR 6352092233 #5: a card action acts only on the session it was posted for; Mute and Share set the shown state.
+  check(LiveIslandCard.tap(LiveIslandCard.STOP, "s1", null, "s2") == null, "a stale card cannot stop a newer call")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", true, "s2") == null, "a stale card cannot mute a newer call")
+  check(LiveIslandCard.tap(LiveIslandCard.SHARE, "s1", null, "s2", postedSharing = true) == null, "a stale card cannot share a newer call")
+  check(LiveIslandCard.tap(LiveIslandCard.STOP, null, null, "s1") == null, "an action without a session does nothing")
+  check(LiveIslandCard.tap(LiveIslandCard.STOP, "s1", null, "s1") == LiveIslandCard.Tap(LiveIslandCard.STOP, "s1"), "stop the posted call")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", true, "s1")?.muted == true, "Mute mutes, whatever changed since")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", false, "s1")?.muted == false, "Unmute unmutes")
+  check(LiveIslandCard.tap(LiveIslandCard.MUTE, "s1", null, "s1") == null, "a Mute without its state does nothing")
+  check(LiveIslandCard.tap(LiveIslandCard.SHARE, "s1", null, "s1", postedSharing = false)?.sharing == false, "Stop sharing stops")
+  check(LiveIslandCard.tap(LiveIslandCard.SHARE, "s1", null, "s1") == null, "a Share without its state does nothing")
+  println("PASS CR#5: card Mute/Share/Stop are bound to their session and set the shown state")
 }

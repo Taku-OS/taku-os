@@ -100,8 +100,12 @@ if service != 'running':
     raise SystemExit('Production Broker did not start from init: ' + service)
 permissions = ['CAPTURE_AUDIO_OUTPUT', 'MODIFY_AUDIO_ROUTING', 'CALL_AUDIO_INTERCEPTION',
                'BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION', 'START_FOREGROUND_SERVICES_FROM_BACKGROUND',
-               'CAPTURE_VIDEO_OUTPUT']
+               'CAPTURE_VIDEO_OUTPUT', 'REAL_GET_TASKS']
 dump = adb('shell', 'dumpsys', 'package', 'org.agentos.audio')
+if 'android.permission.WRITE_SECURE_SETTINGS: granted=true' in dump:
+    raise SystemExit('The audio engine must not hold WRITE_SECURE_SETTINGS')
+if 'android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE: granted=true' not in dump:
+    raise SystemExit('Keyguard state subscription not granted')
 defined = adb('shell', 'pm', 'list', 'permissions', '-f')
 unsupported = []
 granted = []

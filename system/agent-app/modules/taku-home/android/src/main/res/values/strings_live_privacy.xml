@@ -1,7 +1,0 @@
-<resources>
-    <string name="live_privacy_title">Live Talk privacy</string>
-    <string name="live_privacy_locked_read">Allow reading task results, questions and chats while locked</string>
-    <string name="live_privacy_screen_share">Share the screen when a MOSS-Live conversation starts</string>
-    <string name="live_privacy_continue">Continue</string>
-    <string name="live_privacy_save_failed">Could not save Live Talk privacy choices.</string>
-</resources>

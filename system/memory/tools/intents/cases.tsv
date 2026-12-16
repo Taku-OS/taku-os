@@ -1,0 +1,120 @@
+REPLY	1	0	你上回帮我选的民宿叫啥
+REPLY	1	0	找找咱俩之前聊过的露营装备
+REPLY	1	0	你当时说那款耳机有啥缺点
+REPLY	1	1	再发一遍你之前写的辞职信
+REPLY	1	1	你给我的旅行攻略我找不到了
+REPLY	1	0	你上次给我支的招是什么来着
+REPLY	1	0	之前你给我挑的那本小说是谁写的
+REPLY	1	1	上次你建议我带哪些东西来着
+REPLY	1	0	帮我翻出你对那份简历的点评
+REPLY	1	0	你那时候是怎么教我做意面的
+REPLY	1	1	Which trail did you suggest for beginners?
+REPLY	1	0	Find the packing list you put together for me
+REPLY	1	1	I need that podcast you mentioned yesterday
+REPLY	1	1	What was the watch you helped me choose?
+REPLY	1	1	Can we go back to our last chat about Lisbon?
+REPLY	1	0	Which recipes did you send me the other day
+REPLY	1	1	What was your answer when I asked about train passes?
+REPLY	1	1	You gave me a couple of names before, what were they
+REPLY	1	1	Show me the first draft you wrote for my landlord
+REPLY	1	1	What was the alternative you proposed?
+REPLY	0	0	你能推荐个适合拍照的地方吗
+REPLY	0	1	我上次跟你说过的歌手是谁
+REPLY	0	0	我之前给你发的文档在哪
+REPLY	0	0	上回小陈给我挑的鞋是什么牌子
+REPLY	0	0	你觉得我该选哪个专业
+REPLY	0	0	帮我找一下我以前的订单
+REPLY	0	1	上次开会我们讨论的是哪些问题
+REPLY	0	0	我有告诉过你周末去哪玩吗
+REPLY	0	0	你现在帮我选个鼠标
+REPLY	0	1	你推荐我今天吃什么
+REPLY	0	1	Can you give me your advice on cars?
+REPLY	0	0	What did I tell you about my flat last time?
+REPLY	0	0	The restaurant my dad suggested on Sunday
+REPLY	0	0	What do you recommend for migraines?
+REPLY	0	0	Find the last email I sent you
+REPLY	0	0	Can you pick a movie for tonight?
+REPLY	0	0	What was my previous address?
+REPLY	0	0	When did we last meet our architect?
+REPLY	0	0	Do you remember where I parked my bike?
+REPLY	0	0	Please write an outline for me
+REQUEST	1	1	有空陪我去趟银行吗
+REQUEST	1	0	今晚下班顺道带盒牛奶吧
+REQUEST	1	0	周六咱们碰一下面呗
+REQUEST	1	1	下周方便一起喝个咖啡不
+REQUEST	1	1	想请你核对下昨天的报表
+REQUEST	1	1	你到哪了
+REQUEST	1	1	周一来公司一趟行吗
+REQUEST	1	0	到站了给我打个电话
+REQUEST	1	1	帮我把灯关一下
+REQUEST	1	1	明天要不要来我家做客
+REQUEST	1	1	Could you bring a charger when you come over?
+REQUEST	1	0	Are you still up for bowling on Sunday
+REQUEST	1	0	Any chance of a ride home after work
+REQUEST	1	1	Please sign the form this afternoon
+REQUEST	1	1	Let's go hiking next month
+REQUEST	1	1	Would you mind sharing the slides
+REQUEST	1	1	When will you be at the station?
+REQUEST	1	0	Call me once you land
+REQUEST	1	1	Have a moment to talk?
+REQUEST	1	1	Can we shift our meeting to ten
+REQUEST	0	1	我还记得那天的晚霞
+REQUEST	0	1	我不知道你几点回来
+REQUEST	0	1	有空的时候我会看的
+REQUEST	0	0	你的请假单通过审核了
+REQUEST	0	1	谁也不知道发生了什么
+REQUEST	0	0	订单已配送至前台
+REQUEST	0	1	这次麻烦已经处理好了
+REQUEST	0	1	我们一起订的车票已经退了
+REQUEST	0	0	我今晚会过去的
+REQUEST	0	1	今天下午不用帮我拿包裹了
+REQUEST	0	0	I can give you a lift this afternoon
+REQUEST	0	0	I will let you know when I arrive
+REQUEST	0	0	Your request for access was approved
+REQUEST	0	0	I checked the tickets for you
+REQUEST	0	0	The concert has been postponed
+REQUEST	0	0	Thanks for inviting me to the game
+REQUEST	0	0	You don't need to pick me up tonight
+REQUEST	0	0	We already met over coffee last week
+REQUEST	0	0	Your delivery was left in the lobby
+REQUEST	0	0	I wonder what time the doors open
+SHORT	1	0	改后天
+SHORT	1	0	改周四
+SHORT	1	0	已缴费
+SHORT	1	0	不买了
+SHORT	1	0	已寄
+SHORT	1	0	退了
+SHORT	1	0	已签收
+SHORT	1	0	换下午
+SHORT	1	0	订完了
+SHORT	1	0	不要葱
+SHORT	1	0	no pork
+SHORT	1	0	no salt
+SHORT	1	0	I sold
+SHORT	1	0	I left
+SHORT	1	0	resold
+SHORT	1	0	mailed
+SHORT	1	0	closed
+SHORT	1	0	at 3pm
+SHORT	1	0	settled
+SHORT	1	0	can't
+SHORT	0	0	好滴
+SHORT	0	0	嗯好
+SHORT	0	0	不用谢
+SHORT	0	0	明白啦
+SHORT	0	0	早上好
+SHORT	0	0	谢了
+SHORT	0	0	知道啦
+SHORT	0	0	没关系
+SHORT	0	0	收到哦
+SHORT	0	0	客气啦
+SHORT	0	0	okey
+SHORT	0	0	aha
+SHORT	0	0	uh huh
+SHORT	0	0	awesome
+SHORT	0	0	yup
+SHORT	0	0	thanx
+SHORT	0	0	lol ok
+SHORT	0	0	hiya
+SHORT	0	0	night
+SHORT	0	0	not bad

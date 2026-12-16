@@ -12,7 +12,6 @@ import org.json.JSONObject
  */
 internal object LiveIslandCard {
   const val TAG = "taku-island:live"
-  const val EXTRA_SESSION_ID = "sessionId"
 
   /**
    * Whether an assistant-card cleanup may cancel the island notification tagged [tag]: any `taku-island`
@@ -36,6 +35,28 @@ internal object LiveIslandCard {
     val unmute: String = "Unmute",
     val stop: String = "Hang up",
   )
+  /** The session a card action was posted for, and the state Mute or Share asks for. */
+  const val EXTRA_SESSION = "sessionId"
+  const val EXTRA_MUTED = "muted"
+  const val EXTRA_SHARING = "sharing"
+
+  /** A card tap, bound to the session it was posted for; Mute and Share name the state they set. */
+  data class Tap(val action: String, val sessionId: String, val muted: Boolean? = null, val sharing: Boolean? = null)
+
+  /**
+   * What a tap does now: null when the card was posted for another session than the one open now (a
+   * stale card never stops, unmutes or shares a newer call), or Mute or Share names no state. Mute and
+   * Share set the state their button showed, never toggle whatever is current.
+   */
+  fun tap(action: String, postedSession: String?, postedMuted: Boolean?, openSession: String?, postedSharing: Boolean? = null): Tap? {
+    if (postedSession.isNullOrBlank() || postedSession != openSession) return null
+    return when (action) {
+      MUTE -> postedMuted?.let { Tap(action, postedSession, muted = it) }
+      SHARE -> postedSharing?.let { Tap(action, postedSession, sharing = it) }
+      STOP -> Tap(action, postedSession)
+      else -> null
+    }
+  }
 
   data class View(
     val sessionId: String = "",

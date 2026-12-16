@@ -11,6 +11,11 @@ python3 scripts/fetch-host-json.py "$task_json"
 # Android framework types are linked only; socket/UI methods are not called in this host test.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
+ system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
+ system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
+ system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
+ system/assistant/broker/org/agentos/lab/PhoneTextInput.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
@@ -27,7 +32,14 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
+ system/assistant/broker/org/agentos/lab/LocationBridge.java \
+ system/assistant/broker/org/agentos/lab/TravelPlan.java \
+ system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
+ system/ai/client/org/agentos/ai/NotebookSocialSource.java \
+ system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
+ system/assistant/broker/org/agentos/lab/FoodDeliveryTool.java \
  system/assistant/broker/org/agentos/lab/PhoneVault.kt \
  system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
  system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
@@ -45,31 +57,42 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkspaceTextFiles.kt \
  system/assistant/broker/org/agentos/lab/SessionEvents.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
+ system/assistant/broker/org/agentos/lab/SpotifyApproval.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/broker/org/agentos/lab/Connectors.java \
  system/assistant/broker/org/agentos/lab/OffDevicePolicy.java \
  system/assistant/broker/org/agentos/lab/ConnectorTools.java \
+ system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
+ system/assistant/broker/org/agentos/lab/TakuServices.java \
+ system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
  system/assistant/tests/native-routing/org/agentos/lab/VaultTaskBrokerHostAdapter.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeRoutingTest.java \
+ system/assistant/tests/org/agentos/lab/TravelPlanTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeSocketTest.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeFamilyRoutingTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeRoutingTest | tee "$task_out/result.txt"
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.TravelPlanTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeFamilyRoutingTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NativeBridgeSocketTest | tee -a "$task_out/result.txt"
 mkdir -p "$task_out/task-ownership"
 compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BuiltinMcpConfig.java \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
+ system/assistant/broker/org/agentos/lab/TurnFailure.java \
  system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/LiveTaskProgress.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
+ system/assistant/broker/org/agentos/lab/BillSplitCalculator.java \
+ system/assistant/broker/org/agentos/lab/PaymentNotificationParser.java \
+ system/assistant/broker/org/agentos/lab/PaymentSplitTool.java \
+ system/assistant/broker/org/agentos/lab/PhoneVenmo.java \
  system/assistant/broker/org/agentos/lab/SessionRemovalRuntime.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
@@ -86,7 +109,14 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
+ system/assistant/broker/org/agentos/lab/LocationBridge.java \
+ system/assistant/broker/org/agentos/lab/TravelPlan.java \
+ system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
+ system/ai/client/org/agentos/ai/NotebookSocialSource.java \
+ system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
+ system/assistant/broker/org/agentos/lab/FoodDeliveryTool.java \
  system/assistant/broker/org/agentos/lab/PhoneVault.kt \
  system/assistant/broker/org/agentos/lab/VaultSecretScrubber.kt \
  system/assistant/tests/vault/org/agentos/lab/VaultTransportHostAdapters.java \
@@ -104,16 +134,22 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkspaceTextFiles.kt \
  system/assistant/broker/org/agentos/lab/SessionEvents.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
+ system/assistant/broker/org/agentos/lab/SpotifyApproval.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/broker/org/agentos/lab/Connectors.java \
  system/assistant/broker/org/agentos/lab/OffDevicePolicy.java \
  system/assistant/broker/org/agentos/lab/ConnectorTools.java \
+ system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
+ system/assistant/broker/org/agentos/lab/TakuServices.java \
+ system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
- system/assistant/tests/native-routing/org/agentos/lab/CodexTaskOwnershipTest.java
+ system/assistant/tests/native-routing/org/agentos/lab/CodexTaskOwnershipTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexTaskOwnershipTest | tee "$task_out/task-ownership-result.txt"
+"$JDK/bin/java" -cp "$task_out/task-ownership:$task_json" org.agentos.lab.LiveTaskProgressTest | tee -a "$task_out/task-ownership-result.txt"
 
 # Compile the production broker to catch drift in the native screen lease and callback adapters.
 compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
@@ -129,3 +165,11 @@ compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 
 mkdir -p "$task_out/observed-action"
+
+# Reuse the compiled production broker with an isolated Android playback state double.
+mkdir -p "$task_out/spotify"
+spotify_cp="$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar"
+"$JDK/bin/javac" --release 17 -cp "$spotify_cp" -d "$task_out/spotify" \
+ system/assistant/tests/native-routing/android/media/session/PlaybackState.java \
+ system/assistant/tests/native-routing/org/agentos/lab/SpotifyPlaybackTest.java
+"$JDK/bin/java" -cp "$task_out/spotify:$spotify_cp" org.agentos.lab.SpotifyPlaybackTest | tee "$task_out/spotify-result.txt"

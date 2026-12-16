@@ -1,16 +1,11 @@
 package org.agentos.agent.home.assistant
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
-import android.view.Gravity
-import android.widget.CheckBox
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Toast
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -44,7 +39,6 @@ import org.agentos.agent.home.menuscan.MenuCapture
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import kotlin.math.roundToInt
 
 /** The bottom AI entry's open input: none, press-and-hold voice (1-1) or the text field (1-3). */
 enum class EntryMode { None, Voice, Text }
@@ -197,8 +191,6 @@ class AssistantSession private constructor(private val context: Context, private
   private var handoffOperation: Long? = null
   private var handoffActivityLaunched = false
   private var handoffEditor: Editor? = null
-  private var resumedChat: android.app.Activity? = null
-  private var livePrivacyDialog: android.app.AlertDialog? = null
   private val startedChats = mutableSetOf<android.app.Activity>()
   private var screenOffHandled = false
   private val liveFlow = MutableStateFlow<LiveTalkSnapshot?>(null)
@@ -207,16 +199,26 @@ class AssistantSession private constructor(private val context: Context, private
   /** Live Talk is open and its chat is not on screen: the island's Live capsule hosts it. */
   internal val liveIsland = liveIslandFlow.asStateFlow()
   private val liveDelivery = LiveTalkDelivery(context, gateway, worker)
+  /**
+   * Taku Audio's `live.allowLockedReads`, read when Live Talk opens and whenever the phone locks. Until the
+   * first read, and after a failed one, locked reads are refused (see [LiveTalkSetup.allowLockedReads]).
+   */
+  @Volatile private var liveLockedReads = false
+  private var liveLockedReadsJob: Job? = null
   private val live = LiveTalk(context, scope, liveDelivery, { snapshot ->
     val paused = snapshot.open && snapshot.muted
     if (flow.value.voiceContinuous != snapshot.open || flow.value.voicePaused != paused)
       flow.update { it.copy(voiceContinuous = snapshot.open, voicePaused = paused) }
+    val previous = liveFlow.value
     liveFlow.value = snapshot
-    refreshLiveIsland()
+    // Audio levels and captions publish many times a second; the island and the glow follow only these.
+    if (previous == null || previous.open != snapshot.open || previous.lifecycle != snapshot.lifecycle ||
+      previous.generation != snapshot.generation || previous.threadId != snapshot.threadId) refreshLiveIsland()
   }, { text -> handoffEditor?.let { recoverFailure(it, "VOICE_UNAVAILABLE", text) } }, { entry -> LiveStartCue.play(context, entry) },
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
     endRequested = { endLiveTalk() },
-    allowLockedRead = { org.agentos.audio.LivePrivacy.allows(context, org.agentos.audio.LivePrivacy.ALLOW_LOCKED_READ) },
+    allowLockedRead = { liveLockedReads },
+    refreshLockedRead = { readLiveLockedReads() },
     assistScreenshotsEnabled = ::assistScreenshotsEnabled)
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
@@ -251,6 +253,8 @@ class AssistantSession private constructor(private val context: Context, private
       override fun onReceive(context: Context, intent: Intent) {
         usableScreen.value = intent.action != Intent.ACTION_SCREEN_OFF && ScreenState.usable(context)
         if (intent.action == Intent.ACTION_SCREEN_OFF) interruptVoiceForScreenOff()
+        // The Live capsule and Live Talk follow the lock at once, not at the next 500 ms check.
+        live.refreshLock(); refreshLiveIsland()
       }
     }, android.content.IntentFilter().apply {
       addAction(Intent.ACTION_SCREEN_OFF)
@@ -280,20 +284,14 @@ class AssistantSession private constructor(private val context: Context, private
       override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
       override fun onActivityResumed(activity: android.app.Activity) {
         if (activity.javaClass.name == CHAT_ACTIVITY) {
-          resumedChat = activity
           startedChats.add(activity)
           onChatVoiceFocus(ChatVoiceSession.get(context).visibleThread)
-          if (live.snapshot?.open == true) showLivePrivacyPrompt()
         }
         if (activity is AssistantOverlayActivity || activity.javaClass.name == "org.agentos.agent.home.HomeActivity") {
           if (flow.value.entry == EntryMode.Text) refreshDraft()
         }
       }
-      override fun onActivityPaused(activity: android.app.Activity) {
-        if (resumedChat !== activity) return
-        resumedChat = null
-        livePrivacyDialog?.dismiss()
-      }
+      override fun onActivityPaused(activity: android.app.Activity) = Unit
       override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
       override fun onActivityDestroyed(activity: android.app.Activity) { startedChats.remove(activity); refreshLiveIsland() }
     })
@@ -707,7 +705,7 @@ class AssistantSession private constructor(private val context: Context, private
     if (source !in LiveTalk.VIDEO_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be none or screen")
     val current = requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
     if (source != "none" && voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Unlock the device before sharing the screen")
-    if (source != "none" && !assistScreenshotsEnabled()) throw AssistantException("ASSIST_SCREENSHOT_DISABLED", "System screenshots are disabled in Settings")
+    if (source != "none" && !assistScreenshotsEnabled()) throw AssistantException("SCREENSHOTS_OFF", "Assistant screenshots are turned off")
     if (source != "none" && current.video.source == source && current.video.active) return
     live.setVideo(source)
   }
@@ -752,24 +750,27 @@ class AssistantSession private constructor(private val context: Context, private
       liveIslandFlow.value && activeDelegatedTask && !voiceDeviceUnavailable())
   }
 
-  /** The island's Live card actions; stale sessionId clicks are ignored (Spec B 2.4). */
-  fun liveIslandAction(action: String, sessionId: String? = null) {
+  /**
+   * The island's Live card actions. Each acts only on the session the card was posted for, and Mute and
+   * Share set the state their button showed (Spec B 2.4).
+   */
+  fun liveIslandAction(action: String, sessionId: String?, muted: Boolean?, sharing: Boolean? = null) {
     val current = live.snapshot?.takeIf { it.open } ?: return
-    if (!sessionId.isNullOrBlank() && sessionId != current.sessionId) return
-    when (action) {
+    val tap = org.agentos.agent.home.island.LiveIslandCard.tap(action, sessionId, muted, current.sessionId, sharing) ?: return
+    when (tap.action) {
       org.agentos.agent.home.island.LiveIslandCard.SHARE -> {
-        if (!current.capabilities.screenShare || voiceDeviceUnavailable()) return
-        val active = current.video.source == "screen" && (current.video.active || current.video.phase == "switching")
+        val share = tap.sharing ?: return
+        if (share && (!current.capabilities.screenShare || voiceDeviceUnavailable())) return
         try {
-          setLiveVideo(current.sessionId, if (active) "none" else "screen")
+          setLiveVideo(tap.sessionId, if (share) "screen" else "none")
         } catch (e: AssistantException) {
-          if (e.code == "ASSIST_SCREENSHOT_DISABLED") {
+          if (e.code == "SCREENSHOTS_OFF") {
             Toast.makeText(context, org.agentos.agent.home.R.string.live_screen_share_disabled, Toast.LENGTH_SHORT).show()
           }
         }
       }
-      org.agentos.agent.home.island.LiveIslandCard.MUTE -> runCatching { setLiveMic(current.sessionId, !current.muted) }
-      org.agentos.agent.home.island.LiveIslandCard.STOP -> runCatching { stopLiveTalk(sessionId = current.sessionId) }
+      org.agentos.agent.home.island.LiveIslandCard.MUTE -> setLiveMic(tap.sessionId, tap.muted ?: return)
+      org.agentos.agent.home.island.LiveIslandCard.STOP -> stopLiveTalk(sessionId = tap.sessionId)
     }
   }
 
@@ -792,59 +793,18 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  private fun showLivePrivacyPrompt(): Boolean {
-    val privacy = org.agentos.audio.LivePrivacy
-    if (privacy.read(context) != null) return false
-    if (voiceDeviceUnavailable() || livePrivacyDialog != null) return true
-    val activity = resumedChat ?: return true
-    fun dp(value: Int) = (value * activity.resources.displayMetrics.density).roundToInt()
-    val options = LinearLayout(activity).apply {
-      orientation = LinearLayout.VERTICAL
-      setPaddingRelative(dp(20), dp(8), dp(24), dp(8))
+  /** Reads the locked-read setting off the main thread; the newest read wins, and a failed read refuses locked reads. */
+  private fun readLiveLockedReads() {
+    liveLockedReadsJob?.cancel()
+    liveLockedReadsJob = scope.launch {
+      liveLockedReads = withContext(Dispatchers.IO) { LiveTalkSetup.allowLockedReads(context) }
     }
-    val lockedRead = CheckBox(activity).apply {
-      setText(org.agentos.agent.home.R.string.live_privacy_locked_read)
-    }
-    val screenShare = CheckBox(activity).apply {
-      setText(org.agentos.agent.home.R.string.live_privacy_screen_share)
-    }
-    for (option in listOf(lockedRead, screenShare)) {
-      option.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-      option.minHeight = dp(48)
-      option.setPaddingRelative(0, dp(8), 0, dp(8))
-      options.addView(option, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    }
-    val content = ScrollView(activity).apply { addView(options) }
-    val dialog = AlertDialog.Builder(activity)
-      .setTitle(org.agentos.agent.home.R.string.live_privacy_title)
-      .setView(content)
-      .setPositiveButton(org.agentos.agent.home.R.string.live_privacy_continue, null)
-      .setCancelable(false)
-      .create()
-    livePrivacyDialog = dialog
-    dialog.setOnDismissListener { if (livePrivacyDialog === dialog) livePrivacyDialog = null }
-    dialog.show()
-    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-      if (voiceDeviceUnavailable()) return@setOnClickListener
-      val selected = (if (lockedRead.isChecked) privacy.ALLOW_LOCKED_READ else 0) or
-        (if (screenShare.isChecked) privacy.SHARE_SCREEN_BY_DEFAULT else 0)
-      if (!privacy.save(context, selected)) {
-        android.widget.Toast.makeText(activity, org.agentos.agent.home.R.string.live_privacy_save_failed,
-          android.widget.Toast.LENGTH_SHORT).show()
-        return@setOnClickListener
-      }
-      dialog.dismiss()
-      connectLiveTalk()
-    }
-    return true
   }
 
   private fun connectLiveTalk() {
     val current = live.snapshot ?: return
     if (handoffEditor != null && !handoffActivityLaunched) return
     if (live.handingOff || current.lifecycle != "connecting" || !chatVisible(current.threadId)) return
-    if (showLivePrivacyPrompt()) return
     val chat = ChatVoiceSession.get(context)
     chat.releaseForLive { released ->
       if (live.snapshot?.sessionId != current.sessionId || live.snapshot?.lifecycle != "connecting" ||
@@ -870,7 +830,6 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun endLiveTalk() {
     if (live.snapshot?.open != true) return
-    livePrivacyDialog?.dismiss()
     liveLaunchJob?.cancel(); liveLaunchJob = null
     live.close()
     handoffOperation = null

@@ -8,7 +8,7 @@ import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
 import {useLiveTalk} from '../chat/useLiveTalk';
-import {liveToastForError, liveVideoErrorToast} from '../chat/liveVideo';
+import {liveToastForError, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
 import {LiveCallScreen} from '../chat/LiveCallScreen';
 import {LiveFloatingCard} from '../chat/LiveFloatingCard';
 import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
@@ -20,7 +20,7 @@ import {list, projectWorkspaces, record, sentImageId, string, type Json, type Li
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
-import {taskMessage} from '../model/taskMessage';
+import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
@@ -414,6 +414,13 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
 type Layer = {kind: 'sidebar'; opens: number};
 
+/** A stable numeric toast id for a derived toast key (negative, so it never meets a manual toast's id). */
+function toastIdOf(key: string): number {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  return -1 - (hash >>> 1);
+}
+
 export function AgentChatScreen(props: AgentChatScreenProps) {
   const router = useRouter();
   const locales = useLocales(), language = languageFor(locales[0]?.languageTag), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
@@ -596,6 +603,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // refresh reads it again; dismissing hides that error for that turn only. A later failure,
   // even with the same text, is a new turn and shows again (BUG-0056).
   const [dismissedError, setDismissedError] = useState('');
+  const taskFailure = props.session?.taskFailure;
+  const latestTurnId = props.session?.turnIds.at(-1);
+  const failureSummary = latestTurnId && latestTurnId === props.session?.taskTurnId
+    ? runtimeFailureMessage(language, taskFailure?.messageCode) : undefined;
   const sessionError = props.session?.error || '';
   const errorKey = props.error ? '' : turnErrorKey(props.session?.id, props.session?.turnIds, sessionError);
   const error = props.error || (errorKey && errorKey === dismissedError ? '' : sessionError);
@@ -603,9 +614,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // instead of looking tappable and ignoring the tap.
   const refreshing = props.busy || props.loading;
   const draftReady = props.draftReady ?? true;
-  // A runtime turn error is summarized and capped, its full text behind Show details; app errors
-  // (props.error) are already localized and shown in full (BUG-0055).
-  const banner = !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh');
+  // The latest turn's task card and banner share the broker's safe diagnostic when available.
+  // Older task records still use the existing, bounded runtime error display.
+  const summary = props.error || failureSummary;
+  const banner = !error ? null : summary ? {summary, detail: ''} : turnError(error, language === 'zh');
   const [errorExpanded, setErrorExpanded] = useState(false);
   const [errorHeight, setErrorHeight] = useState(0);
   const [previousError, setPreviousError] = useState(error);
@@ -614,7 +626,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setPreviousError(error);
     setErrorExpanded(false);
   }
-  const taskFailure = props.session?.taskFailure;
   // No thread is open: a fresh device, or TAKU started afresh. Its first message creates the thread.
   const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
   // The 2-1 greeting opens the conversation, unless it is still loading or its history is unknown.
@@ -852,51 +863,35 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const showLiveToast = (message: string, actionLabel?: string, onAction?: () => void) => {
     setManualToast({id: ++toastSeq.current, message, actionLabel, onAction});
   };
+  /** The tap-to-fix button of a Live toast: the fal key card, Taku Audio, or the assistant screenshots switch. */
+  const liveToastFix = (info: LiveToastInfo): Pick<LiveToastPayload, 'actionLabel' | 'onAction'> => {
+    const tChat = chatText(language);
+    switch (info.action) {
+      case 'fal': return {actionLabel: tChat('addFalKey'), onAction: () => { openAiSetup('fal'); }};
+      case 'audioSettings': return {actionLabel: tChat('liveOpenAudioSettings'),
+        onAction: () => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }};
+      case 'screenshotSettings': return {actionLabel: tChat('liveOpenScreenshotSettings'), onAction: () => router.push('/system-ai')};
+      default: return {};
+    }
+  };
   const surfaceLiveError = (code: string | null | undefined, setup?: 'fal' | null) => {
     const info = liveToastForError(code, setup);
     if (!info) return;
-    const tChat = chatText(language);
-    if (info.action === 'fal') {
-      showLiveToast(tChat(info.key), tChat('addFalKey'), () => { openAiSetup('fal'); });
-    } else if (info.action === 'audioSettings') {
-      showLiveToast(tChat(info.key), tChat('liveOpenAudioSettings'), () => {
-        void openAudioSettings().catch(() => onVoiceFailure('unavailable'));
-      });
-    } else {
-      showLiveToast(tChat(info.key));
-    }
+    setManualToast({id: ++toastSeq.current, message: chatText(language)(info.key), ...liveToastFix(info)});
   };
+  // A derived toast keeps one key, and one id, for as long as its cause lasts: later snapshots of the same
+  // state neither restart its 3 s timer nor bring it back once dismissed.
   const derivedToast: {key: string; payload: LiveToastPayload} | null = (() => {
     const s = live.state;
     if (!s) return null;
+    const derived = (key: string, info: LiveToastInfo) => dismissedToastId === key ? null
+      : {key, payload: {id: toastIdOf(key), message: chatText(language)(info.key), ...liveToastFix(info)}};
     if (s.lifecycle === 'closed' && (s.error || s.setup === 'fal')) {
       const info = liveToastForError(s.error, s.setup);
-      if (!info) return null;
-      const key = `close:${s.sessionId}:${s.sequence}`;
-      if (dismissedToastId === key) return null;
-      const tChat = chatText(language);
-      return {
-        key,
-        payload: {
-          id: s.sequence,
-          message: tChat(info.key),
-          actionLabel: info.action === 'fal' ? tChat('addFalKey') : info.action === 'audioSettings' ? tChat('liveOpenAudioSettings') : undefined,
-          onAction: info.action === 'fal' ? () => { openAiSetup('fal'); }
-            : info.action === 'audioSettings' ? () => { void openAudioSettings().catch(() => onVoiceFailure('unavailable')); }
-            : undefined,
-        },
-      };
+      return info ? derived(`close:${s.sessionId}`, info) : null;
     }
     const videoInfo = liveVideoErrorToast(s);
-    if (videoInfo) {
-      const key = `video:${s.sessionId}:${s.video?.reason ?? ''}:${s.sequence}`;
-      if (dismissedToastId === key) return null;
-      return {
-        key,
-        payload: {id: s.sequence + 100_000, message: chatText(language)(videoInfo.key)},
-      };
-    }
-    return null;
+    return videoInfo ? derived(`video:${s.sessionId}:${s.video?.reason ?? ''}`, videoInfo) : null;
   })();
   const liveToast = manualToast ?? derivedToast?.payload ?? null;
   const dismissLiveToast = (id: number) => {

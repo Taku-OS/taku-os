@@ -39,7 +39,6 @@ class AudioHomeActivity : Activity() {
     private lateinit var saveMossKey: TextView
     private lateinit var removeMossKey: TextView
     private lateinit var lockedRead: Switch
-    private lateinit var screenShare: Switch
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -101,11 +100,9 @@ class AudioHomeActivity : Activity() {
         saveMossKey = ui.action(live, ui.s("audio_home_add_moss_key"), "audio_save_moss_key", primary = true) { editKey(AudioLiveProvider.MOSS) }
         removeMossKey = ui.action(live, ui.s("audio_home_remove_moss_key"), "audio_remove_moss_key") { confirmRemoveKey(AudioLiveProvider.MOSS) }
         ui.rule(live)
-        lockedRead = ui.toggle(live, ui.s("audio_live_locked_read"), ui.s("audio_live_locked_read_summary"), "audio_live_locked_read") {
-            updatePrivacy(LivePrivacy.ALLOW_LOCKED_READ, it)
-        }
-        screenShare = ui.toggle(live, ui.s("audio_live_screen_share"), ui.s("audio_live_screen_share_summary"), "audio_live_screen_share") {
-            updatePrivacy(LivePrivacy.SHARE_SCREEN_BY_DEFAULT, it)
+        // Same settings action and Broker file as the Agent's configureLiveTalk.
+        lockedRead = ui.toggle(live, ui.s("audio_live_locked_read"), ui.s("audio_live_locked_read_summary"), "audio_live_locked_read") { allowed ->
+            if (!rendering) request(AudioSettingsCommand.ConfigureLiveTalk(allowed))
         }
 
         ui.section(root, ui.s("audio_home_features_section"))
@@ -250,21 +247,10 @@ class AudioHomeActivity : Activity() {
         saveMossKey.text = ui.s(if (mossHasKey) "audio_home_replace_moss_key" else "audio_home_add_moss_key")
         saveMossKey.isEnabled = editable
         removeMossKey.isEnabled = editable && mossHasKey
-        val privacy = LivePrivacy.read(this)
-        lockedRead.isChecked = ((privacy ?: 0) and LivePrivacy.ALLOW_LOCKED_READ) != 0
-        screenShare.isChecked = ((privacy ?: 0) and LivePrivacy.SHARE_SCREEN_BY_DEFAULT) != 0
-        lockedRead.isEnabled = privacy != null
-        screenShare.isEnabled = privacy != null
+        // On by default: an unset choice reads as allowed in the snapshot.
+        lockedRead.isChecked = live?.allowLockedReads == true
+        lockedRead.isEnabled = editable
         rendering = false
-    }
-
-    private fun updatePrivacy(choice: Int, enabled: Boolean) {
-        if (rendering) return
-        val current = LivePrivacy.read(this) ?: return render()
-        val next = if (enabled) current or choice else current and choice.inv()
-        if (!LivePrivacy.save(this, next))
-            android.widget.Toast.makeText(this, ui.s("audio_live_privacy_save_failed"), android.widget.Toast.LENGTH_SHORT).show()
-        render()
     }
 
     private fun editKey(provider: AudioLiveProvider) {

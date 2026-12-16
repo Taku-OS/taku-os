@@ -18,7 +18,10 @@
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
  <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT"/>
- <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
+ <!-- Live screen sharing masks protected apps: the app in front on the default display. -->
+ <uses-permission android:name="android.permission.REAL_GET_TASKS"/>
+ <!-- signature|role: the platform-signed engine holds it without a privapp entry; screen sharing masks the moment the keyguard shows. -->
+ <uses-permission android:name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE"/>
  <uses-permission android:name="android.permission.VIBRATE"/>
  <application android:label="@string/app_name" android:icon="@drawable/taku_brand_mark" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="false">
   <activity android:name=".AudioHomeActivity" android:taskAffinity="org.agentos.audio.home" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="true">

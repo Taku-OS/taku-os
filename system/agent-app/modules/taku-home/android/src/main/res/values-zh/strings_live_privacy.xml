@@ -1,7 +1,0 @@
-<resources>
-    <string name="live_privacy_title">Live Talk 隐私设置</string>
-    <string name="live_privacy_locked_read">允许在锁屏时读取任务结果、待回答的问题和聊天记录</string>
-    <string name="live_privacy_screen_share">开始 MOSS-Live 对话时默认共享屏幕</string>
-    <string name="live_privacy_continue">继续</string>
-    <string name="live_privacy_save_failed">无法保存 Live Talk 隐私设置。</string>
-</resources>

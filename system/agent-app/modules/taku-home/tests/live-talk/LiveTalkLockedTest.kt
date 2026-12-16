@@ -18,7 +18,7 @@ fun main() {
     first.listener.connected()
     val request = first.calls.single { it.method == "audio.session.open" }
     check(request.params.getJSONArray("history").length() == 0)
-    check(!request.params.has("video")) // Selected provider applies the existing unlocked screen default.
+    check(!request.params.has("video")) // Sharing starts off.
     talk.connect(talk.snapshot!!.sessionId)
     check(AudioClient.latest === first) // No second connection while pending.
     talk.close()
@@ -34,7 +34,7 @@ fun main() {
     val locked = AudioClient.latest
     locked.listener.connected()
     val lockedRequest = locked.calls.single { it.method == "audio.session.open" }
-    check(lockedRequest.params.getString("video") == "none")
+    check(!lockedRequest.params.has("video"))
     check(lockedRequest.params.getJSONArray("history").length() == 0)
     check(talk.snapshot!!.lockScreenMode)
     locked.listener.event(JSONObject().put("type", "response").put("id", lockedRequest.id).put("ok", true)

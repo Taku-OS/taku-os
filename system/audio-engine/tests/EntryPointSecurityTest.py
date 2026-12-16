@@ -58,6 +58,20 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertNotIn('android.permission.CAMERA', requested)
         self.assertNotIn('camera', self.component('service', '.AudioEngineService').get(ANDROID + 'foregroundServiceType'))
 
+    def test_privileges_are_the_approved_seven(self):
+        # Live Talk settings live in the broker's audio settings; the engine writes no secure settings.
+        # REAL_GET_TASKS: a Live screen share masks protected apps, so the engine reads the app in front.
+        requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}
+        self.assertNotIn('android.permission.WRITE_SECURE_SETTINGS', requested)
+        policy = ET.parse(ROOT / 'system/audio-engine/permissions/org.agentos.audio.xml').getroot()
+        privileged = {p.get('name') for p in policy.iter('permission')}
+        self.assertEqual(len(privileged), 7)
+        self.assertIn('android.permission.REAL_GET_TASKS', privileged)
+        self.assertLessEqual(privileged, requested)
+        # Screen-share masking follows the keyguard at once; signature|role, so no privapp entry.
+        self.assertIn('android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE', requested)
+        self.assertNotIn('android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE', privileged)
+
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
         self.assertEqual(self.component('activity', '.LiveProjectionActivity').get(ANDROID + 'exported'), 'false')
 

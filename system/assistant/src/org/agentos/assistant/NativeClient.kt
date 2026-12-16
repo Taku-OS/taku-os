@@ -20,6 +20,8 @@ internal object NativeClient {
         val candidates: org.json.JSONArray? = null,
         /** Why the call failed, when the service says (e.g. Shortcut `AI_UNAVAILABLE` reasons). */
         val reason: String? = null,
+        val saved: org.json.JSONArray? = null,
+        val incomplete: org.json.JSONArray? = null,
     ) : IOException(message)
 
     @JvmField val io: ExecutorService = Executors.newCachedThreadPool()
@@ -58,7 +60,14 @@ internal object NativeClient {
             val message = answer.optString("message", "Native service returned no result")
             val code = answer.optString("code")
             if (code.isNotEmpty()) {
-                throw Failure(code, message, answer.optJSONArray("candidates"), answer.optString("reason").ifEmpty { null })
+                throw Failure(
+                    code,
+                    message,
+                    answer.optJSONArray("candidates"),
+                    answer.optString("reason").ifEmpty { null },
+                    answer.optJSONArray("saved"),
+                    answer.optJSONArray("incomplete"),
+                )
             }
             throw IOException(message)
         }
@@ -123,8 +132,15 @@ internal object NativeClient {
 
     @JvmStatic
     fun respond(key: String?, response: JSONObject?, callback: Callback) {
+        respond(key, response, null, callback)
+    }
+
+    @JvmStatic
+    fun respond(key: String?, response: JSONObject?, uiVoucher: String?, callback: Callback) {
         try {
-            async(JSONObject().put("op", "respond").put("key", key).put("response", response), callback)
+            val payload = JSONObject().put("op", "respond").put("key", key).put("response", response)
+            if (!uiVoucher.isNullOrEmpty()) payload.put("uiVoucher", uiVoucher)
+            async(payload, callback)
         } catch (_: Exception) {
             callback.failed("Could not send answer")
         }

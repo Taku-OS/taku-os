@@ -61,6 +61,29 @@ fun main() {
   // Start a fresh session for the live-text checks below.
   talk.begin(null)
   open(talk)
+  // M3: sharing starts off; a refused or engine-ended share is forgotten, and a new call starts without it.
+  talk.begin(null)
+  val first = open(talk)
+  check(!first.params.has("video")) { "a new conversation requested video: ${first.params}" }
+  fun intent(): Any? = talk.javaClass.getDeclaredField("session").apply { isAccessible = true }.get(talk)!!
+    .let { session -> session.javaClass.getDeclaredField("videoIntent").apply { isAccessible = true }.get(session) }
+  talk.setVideo("screen")
+  check(intent() == "screen")
+  // Refused (assistant screenshots off): nothing later in this call opens with it.
+  respond(AudioClient.latest, AudioClient.latest.calls.last { it.method == "audio.live.video" }.id, false, "SCREENSHOTS_OFF")
+  check(intent() == null && talk.snapshot!!.video.reason == "SCREENSHOTS_OFF") { "a refused share is still wanted" }
+  // Ended by the engine (turned off, muted or failed): the same.
+  talk.setVideo("screen")
+  live(AudioClient.latest, JSONObject().put("kind", "Video").put("source", "none").put("active", false).put("reason", "SCREENSHOTS_OFF").put("phase", "error"))
+  check(intent() == null) { "a share the engine ended is still wanted" }
+  // A reconnect or a mask keeps it.
+  talk.setVideo("screen")
+  live(AudioClient.latest, JSONObject().put("kind", "Video").put("source", "screen").put("active", false).put("masked", true).put("reason", "RECONNECTING").put("phase", "masked"))
+  check(intent() == "screen")
+  talk.close()
+  talk.begin(null)
+  check(!open(talk).params.has("video")) { "a new Live Talk inherited the last one's sharing" }
+  println("PASS M3 / CR#2: sharing starts off; a refused or ended share is forgotten; a new call never reopens with it")
 
   // m1: 12,000-character bound, the engine's actual reply, and LIVE_CONNECTING while reconnecting.
   suspend fun attempt(text: String): String = try { talk.sendText(text); "ok" } catch (e: AssistantException) { e.code }
@@ -101,7 +124,7 @@ fun main() {
     liveTalk.begin(null)
     open(liveTalk)
     live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u1").put("text", "嗯那个帮我打开一下").put("final", true))
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-sub").put("itemId", "u1").put("action", "submit")
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-sub").put("itemId", "u1").put(LiveTalk.USER_INPUT_ID, "u1").put("action", "submit")
       .put("text", "打开小红书应用并进入首页").put("args", "{}"))
     check(del.submitted.last().text == "打开小红书应用并进入首页") { "expected synthesized text, got ${del.submitted.last().text}" }
 
@@ -114,18 +137,18 @@ fun main() {
     // Asking status refreshes live/task-read on demand and reports the live step progress directly from the tool.
     taskStatus = JSONObject().put("taskId", "t-1").put("turnId", "turn-1").put("state", "running")
       .put("terminal", false).put("needsUser", false).put("progress", "Tapping on the screen — searching coffee")
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-st").put("itemId", "u1").put("action", "status").put("text", "").put("args", "{}"))
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-st").put("itemId", "u1").put(LiveTalk.USER_INPUT_ID, "u1").put("action", "status").put("text", "").put("args", "{}"))
     val stReply = AudioClient.latest.calls.last { it.method == "audio.live.tool" && it.params.getString("callId") == "c-st" }
     val stMsg = JSONObject(stReply.params.getString("result")).getString("message")
     check(stMsg.contains("Tapping on the screen — searching coffee")) { "status missing fresh progress: $stMsg" }
     // Unknown explicit taskId returns notSent.
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-st-bad").put("itemId", "u1").put("action", "status").put("text", "").put("args", """{"taskId":"unknown-id"}"""))
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-st-bad").put("itemId", "u1").put(LiveTalk.USER_INPUT_ID, "u1").put("action", "status").put("text", "").put("args", """{"taskId":"unknown-id"}"""))
     val badStReply = AudioClient.latest.calls.last { it.method == "audio.live.tool" && it.params.getString("callId") == "c-st-bad" }
     check(JSONObject(badStReply.params.getString("result")).getString("state") == "notSent") { "unknown taskId should return notSent: $badStReply" }
 
     // Mid-task steer uses Live AI's structured text AND keeps task version active for later completion announcement.
     live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u2").put("text", "顺便搜一下咖啡").put("final", true))
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-steer").put("itemId", "u2").put("action", "steer")
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-steer").put("itemId", "u2").put(LiveTalk.USER_INPUT_ID, "u2").put("action", "steer")
       .put("text", "在小红书里搜索附近高评价精品咖啡店").put("args", "{}"))
     check(del.steered.last().third == "在小红书里搜索附近高评价精品咖啡店") { "steer text=${del.steered.last()}" }
 
@@ -150,7 +173,7 @@ fun main() {
     open(liveTalk)
     live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u3").put("text", "打开小红书").put("final", true))
     // Blank tool text falls back to confirmed spoken transcript.
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-sub2").put("itemId", "u3").put("action", "submit")
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-sub2").put("itemId", "u3").put(LiveTalk.USER_INPUT_ID, "u3").put("action", "submit")
       .put("text", "").put("args", "{}"))
     check(del.submitted.last().text == "打开小红书") { "blank tool text fallback failed: ${del.submitted.last().text}" }
     org.agentos.agent.home.ScreenState.isUsable = false
@@ -176,11 +199,11 @@ fun main() {
     liveTalk.begin(null)
     open(liveTalk)
     live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u4").put("text", "查一下详情").put("final", true))
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-sub3").put("itemId", "u4").put("action", "submit")
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-sub3").put("itemId", "u4").put(LiveTalk.USER_INPUT_ID, "u4").put("action", "submit")
       .put("text", "查询天气详情").put("args", "{}"))
     taskStatus = JSONObject().put("taskId", "t-3").put("turnId", "turn-3").put("state", "completed")
       .put("terminal", true).put("needsUser", false).put("reply", longReply)
-    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-st3").put("itemId", "u4").put("action", "status")
+    live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "c-st3").put("itemId", "u4").put(LiveTalk.USER_INPUT_ID, "u4").put("action", "status")
       .put("text", "").put("args", "{}"))
     val st3 = AudioClient.latest.calls.last { it.method == "audio.live.tool" && it.params.getString("callId") == "c-st3" }
     val st3Msg = JSONObject(st3.params.getString("result")).getString("message")

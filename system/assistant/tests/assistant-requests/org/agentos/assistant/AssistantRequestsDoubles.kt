@@ -6,6 +6,8 @@ import org.json.JSONObject
 
 /** Only the broker transport is replaced; AssistantRequestsTest runs the production request handling. */
 internal object NativeClient {
+    class Failure(val code: String, message: String) : java.io.IOException(message)
+
     var pending = JSONArray()
     val sent = ArrayList<JSONObject>()
 

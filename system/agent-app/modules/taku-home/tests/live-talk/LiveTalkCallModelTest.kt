@@ -128,14 +128,14 @@ fun main() = runBlocking {
     screenshotsAllowed = false
     val videoCallsBefore = AudioClient.latest.calls.count { it.method == "audio.live.video" }
     val rejected = runCatching { talk.setVideo("screen") }.exceptionOrNull() as? AssistantException
-    check(rejected?.code == "ASSIST_SCREENSHOT_DISABLED") { "expected ASSIST_SCREENSHOT_DISABLED, got $rejected" }
+    check(rejected?.code == "SCREENSHOTS_OFF") { "expected SCREENSHOTS_OFF, got $rejected" }
     check(talk.snapshot!!.video.source == "none" && !talk.snapshot!!.video.active) { "video=${talk.snapshot!!.video}" }
     check(AudioClient.latest.calls.count { it.method == "audio.live.video" } == videoCallsBefore) { "audio.live.video must not be sent when disabled" }
     screenshotsAllowed = true
     talk.setVideo("screen")
     check(talk.snapshot!!.video.source == "screen") { "expected video.source=screen once enabled, got ${talk.snapshot!!.video}" }
     talk.close("user_hangup")
-    println("PASS Spec B 2.2: assist_screenshot_enabled=0 rejects screen share with ASSIST_SCREENSHOT_DISABLED")
+    println("PASS Spec B 2.2: assist_screenshot_enabled=0 rejects screen share with SCREENSHOTS_OFF")
   } finally {
     talk.close()
     scope.cancel()

@@ -16,7 +16,8 @@ private fun event(value: JSONObject) {
 }
 private fun input(id: String, text: String) = event(JSONObject().put("kind", "Input").put("itemId", id).put("text", text).put("final", true))
 private fun tool(id: String, item: String, action: String, args: JSONObject = JSONObject()) =
-  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", "").put("args", args.toString()))
+  event(JSONObject().put("kind", "Tool").put("callId", id).put("itemId", item).put("action", action).put("text", "").put("args", args.toString())
+    .put(LiveTalk.USER_INPUT_ID, item))
 private fun replies(call: String) = AudioClient.latest.calls.filter { it.method == "audio.live.tool" && it.params.optString("callId") == call }
 
 private class StopFixture(locked: Boolean = false, provider: String = "moss-live") {
@@ -108,16 +109,20 @@ fun main() = runBlocking {
     println("PASS a delayed stop for a closed session is dropped")
   } finally { stale.close() }
 
-  // Spec B 2.7: model `mute` tool is removed; mute is user-only via UI/Island/Lockscreen button.
-  val paused = StopFixture()
-  try {
-    input("m", "pause the mic")
-    tool("pause", "m", "mute")
-    val r = JSONObject(replies("pause").single().params.getString("result"))
-    check(r.getString("state") == "notSent") { "mute tool should be refused: $r" }
-    check(!paused.talk.snapshot!!.muted) { "model mute tool must not mute user mic" }
-    println("PASS Spec B 2.7: model mute tool is refused and leaves mic untouched")
-  } finally { paused.close() }
+  // Muting is the user's alone: the model has no mute action, locked or not.
+  for (locked in listOf(false, true)) {
+    val paused = StopFixture(locked = locked)
+    try {
+      input("m", "pause the mic")
+      tool("pause", "m", "mute")
+      val result = JSONObject(replies("pause").single().params.getString("result"))
+      check(result.getString("state") == "notSent" && result.getString("message") == "Unsupported voice action.") { "locked=$locked: $result" }
+      delay(400)
+      check(!paused.talk.snapshot!!.muted && paused.talk.snapshot!!.open) { "locked=$locked: the model muted the microphone" }
+      check(AudioClient.latest.calls.none { it.method == "audio.live.mute" }) { "locked=$locked: a mute reached the engine" }
+    } finally { paused.close() }
+  }
+  println("PASS mute: the model's mute is refused as unsupported and the microphone stays on, locked or not")
 
   // Without an owner, the model's stop is LiveTalk's own close.
   val ownerless = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

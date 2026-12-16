@@ -24,8 +24,13 @@ internal enum class AudioLiveProvider(val profileId: String) {
 }
 internal enum class AudioGeminiError { KEY_UNREADABLE }
 internal data class AudioGeminiSettings(val configured: Boolean, val masked: String?, val error: AudioGeminiError?)
+/**
+ * [allowLockedReads]: while the phone is locked, Live Talk may still read task status, history and results
+ * aloud. The Broker stores it (`liveTalk.allowLockedReads` in `audio-settings.json`, on when unset) and always
+ * publishes a boolean; a snapshot without one reads as not allowed (see [AudioSettings.allowLockedReads]).
+ */
 internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings,
-    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null))
+    val moss: AudioGeminiSettings = AudioGeminiSettings(false, null, null), val allowLockedReads: Boolean)
 internal data class AudioSettingsSnapshot(
     val enabled: Boolean,
     val audioEnabled: Boolean,
@@ -49,6 +54,7 @@ internal data class AudioSettingsSnapshot(
                 .put("model", fal.model).put("models", models).put("realtimeAvailable", false)
                 .put("error", fal.error?.name ?: JSONObject.NULL))
             .put("live", JSONObject().put("configured", live.configured).put("profileId", live.provider.profileId)
+                .put("allowLockedReads", live.allowLockedReads)
                 .put("gemini", JSONObject().put("configured", live.gemini.configured)
                     .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL))
                 .put("moss", JSONObject().put("configured", live.moss.configured)
@@ -59,6 +65,12 @@ internal data class AudioSettingsSnapshot(
 internal sealed class AudioSettingsCommand {
     /** Saves, replaces or removes a provider key: trusted callers only, never a Permission Center grant. */
     open val isCredential: Boolean get() = false
+    /**
+     * Loosens a user privacy choice: picking the Live provider (which cloud hears the user's audio and can see
+     * a shared screen) or turning locked reads on. Trusted callers only; an app with `taku.control` may turn
+     * locked reads off.
+     */
+    open val isUserPrivacy: Boolean get() = false
     object Read : AudioSettingsCommand()
     class SaveFalKey(private val key: String) : AudioSettingsCommand() {
         override val isCredential get() = true
@@ -79,8 +91,13 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveMossKey([redacted])"
     }
     object RemoveMossKey : AudioSettingsCommand() { override val isCredential get() = true }
-    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
+    data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = true
+    }
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
+    data class ConfigureLiveTalk(val allowLockedReads: Boolean) : AudioSettingsCommand() {
+        override val isUserPrivacy get() = allowLockedReads
+    }
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
     data class ConfigureDictation(
@@ -108,6 +125,7 @@ internal object AudioSettings {
                 "selectFalModel" -> setOf("action", "model")
                 "selectLiveProvider" -> setOf("action", "profileId")
                 "setAudioEnabled" -> setOf("action", "enabled")
+                "configureLiveTalk" -> setOf("action", "allowLockedReads")
                 "configureReading" -> setOf("action", "language", "voiceId", "speed")
                 "resetReading" -> setOf("action", "language")
                 "configureDictation" -> setOf("action", "scope", "primaryProfileId", "fallbackProfileId", "language")
@@ -126,6 +144,7 @@ internal object AudioSettings {
                 "removeMossKey" -> AudioSettingsCommand.RemoveMossKey
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
+                "configureLiveTalk" -> AudioSettingsCommand.ConfigureLiveTalk(request.opt("allowLockedReads") as? Boolean ?: invalid())
                 "configureReading" -> {
                     val speed = (request.opt("speed") as? Number)?.toDouble() ?: invalid()
                     if (!speed.isFinite()) invalid()
@@ -182,6 +201,7 @@ internal object AudioSettings {
             AudioSettingsCommand.RemoveMossKey -> put("action", "removeMossKey")
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
+            is AudioSettingsCommand.ConfigureLiveTalk -> put("action", "configureLiveTalk").put("allowLockedReads", command.allowLockedReads)
             is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
                 .put("voiceId", command.voiceId).put("speed", command.speed)
             is AudioSettingsCommand.ResetReading -> put("action", "resetReading").put("language", command.language)
@@ -227,12 +247,25 @@ internal object AudioSettings {
         val mossSettings = if (moss == null) AudioGeminiSettings(false, null, null) else AudioGeminiSettings(boolean(moss, "configured"),
             if (moss.isNull("masked")) null else text(moss, "masked"),
             if (moss.isNull("error")) null else AudioGeminiError.valueOf(text(moss, "error")))
+        // The Broker always publishes a boolean; one that is missing reads as not allowed, and any other
+        // value than a boolean is an unreadable state.
+        val allowLockedReads = if (live.has("allowLockedReads")) boolean(live, "allowLockedReads") else false
         return AudioSettingsSnapshot(boolean(value, "enabled"), boolean(value, "audioEnabled"),
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
-            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings),
+            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError), mossSettings,
+                allowLockedReads),
             DictationResolver(context).inspect(value))
     }
+
+    /**
+     * Whether Live Talk may read task status, history and results while the phone is locked, from the engine's
+     * subscribed settings [snapshot]: only a published `live.allowLockedReads` of `true` allows it. The Broker
+     * always publishes a boolean (on unless the user turned it off), so no snapshot, no value or a value that
+     * is not a boolean means the snapshot is unusable, and the privacy switch refuses. The Agent gateway and
+     * Taku Agent read the published field with this same rule.
+     */
+    fun allowLockedReads(snapshot: JSONObject?): Boolean = snapshot?.optJSONObject("live")?.opt("allowLockedReads") == true
 
     private fun liveProvider(profileId: String): AudioLiveProvider? = AudioLiveProvider.entries.firstOrNull { it.profileId == profileId }
 

@@ -24,6 +24,7 @@ class RomModelsProbe : Instrumentation() {
             check(models.path == "/system_ext/etc/taku-audio/models")
             val permissions = listOf("CAPTURE_AUDIO_OUTPUT", "MODIFY_AUDIO_ROUTING", "CALL_AUDIO_INTERCEPTION",
                 "BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION", "START_FOREGROUND_SERVICES_FROM_BACKGROUND", "CAPTURE_VIDEO_OUTPUT")
+            check(context.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") != PackageManager.PERMISSION_GRANTED) { "The engine writes no secure settings" }
             val unsupported = mutableListOf<String>()
             val granted = mutableListOf<String>()
             for (permission in permissions) {
