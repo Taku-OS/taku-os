@@ -245,6 +245,32 @@ class ReleaseSigningTests(unittest.TestCase):
                 SIGN.verify_ota(ota, certificates, release_cert, source_tools["check_ota_package_signature"],
                                {"TAKU_SIGN_TEST_MISSING_PAYLOAD": "1"})
 
+    def test_web_preview_never_inherits_platform_signature_after_resigning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            certs = {"releasekey": "r" * 64, "platform": "p" * 64}
+            ota = io.BytesIO()
+            with zipfile.ZipFile(ota, "w") as bundle:
+                bundle.writestr("releasekey.x509.pem", "fixture")
+            target = base / "signed.zip"
+            with zipfile.ZipFile(target, "w") as archive:
+                archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\n")
+                archive.writestr("SYSTEM/etc/security/otacerts.zip", ota.getvalue())
+                archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
+                archive.writestr("SYSTEM_EXT/app/TakuAgent/TakuAgent.apk", b"agent")
+                archive.writestr("SYSTEM_EXT/app/TakuWebPreview/TakuWebPreview.apk", b"preview")
+
+            def verify(preview_key):
+                def signers(tool, apk, env):
+                    return [certs[preview_key if apk.read_bytes() == b"preview" else "platform"]]
+                with mock.patch.object(SIGN, "certificate_sha256", return_value=certs["releasekey"]), \
+                     mock.patch.object(SIGN, "apk_signers", side_effect=signers):
+                    return SIGN.verify_signed_target_files(target, certs, set(), Path("apksigner"), base / "scratch", {})
+
+            self.assertEqual(verify("releasekey")["apksChecked"], 3)
+            with self.assertRaisesRegex(SIGN.SigningError, "TakuWebPreview"):
+                verify("platform")
+
     def test_presigned_v2_stripped_jar_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

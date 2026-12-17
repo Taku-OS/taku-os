@@ -10,7 +10,7 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue","promotion")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue","promotion","wake","greet")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
@@ -38,6 +38,9 @@ object AudioParameters {
             if(params.has("startCue") && (purpose!="LIVE_TALK" || params.opt("startCue") !is Boolean))invalid("Start cue applies only to Live Talk and must be boolean")
             // The token of this client's own foreground promotion (AudioClient.promoteForeground); only it may release that promotion.
             if(params.has("promotion") && (purpose!="LIVE_TALK" || (params.opt("promotion") as? String)?.let{it.length in 1..64 && it.all{c->c.isLetterOrDigit() || c=='-'}}!=true))invalid("Promotion applies only to Live Talk and must be a promotion token")
+            // The wakeId the engine gave Taku Agent for a "Hey Taku" hit: a UUID, used once by the call it opens.
+            if(params.has("wake") && (purpose!="LIVE_TALK" || (params.opt("wake") as? String)?.matches(WAKE_ID)!=true))invalid("Wake applies only to Live Talk and must be a wake identifier")
+            if(params.has("greet") && (purpose!="LIVE_TALK" || params.opt("greet") !is Boolean))invalid("Greet applies only to Live Talk and must be boolean")
             if(params.has("history")) {
                 if(purpose!="LIVE_TALK")invalid("Conversation history applies only to Live Talk")
                 val history=params.optJSONArray("history") ?: invalid("History must be an array")
@@ -130,6 +133,8 @@ object AudioParameters {
             }
         }
     }
+    /** A lowercase or uppercase UUID, as `java.util.UUID.toString()` writes it. */
+    val WAKE_ID=Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
     private fun string(params: JSONObject,key: String,default: String): String {
         if(!params.has(key))return default
         return params.opt(key) as? String ?: invalid("Parameter $key must be a string")

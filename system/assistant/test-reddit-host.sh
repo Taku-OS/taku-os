@@ -9,6 +9,7 @@ mkdir -p "$task_out/classes"
 source scripts/compile-jvm.sh
 compile_jvm "$task_out/native" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/org/agentos/lab/RedditSearchProxyTest.java

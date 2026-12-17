@@ -67,8 +67,8 @@ fun main() {
         answer = call(2000, arg)
         check(answer.getString("code") == "INVALID_ARGUMENT") { "rejected $arg: $answer" }
     }
-    // Live Talk is a call: standby and wake word settings do not exist.
-    for (action in listOf("configureLiveProactive", "configureLiveStandby", "configureWake", "wakeControl")) {
+    // Live Talk is a call: standby settings do not exist (Hey Taku is configureWake and wakeControl).
+    for (action in listOf("configureLiveProactive", "configureLiveStandby")) {
         answer = call(2000, JSONObject().put("action", action).toString())
         check(answer.getString("code") == "UNSUPPORTED_OPERATION") { "removed action $action: $answer" }
     }
@@ -117,4 +117,55 @@ fun main() {
     check(!AudioSettings.allowLockedReads(JSONObject().put("live", JSONObject().put("allowLockedReads", "true"))))
     check(!AudioSettings.allowLockedReads(null) && !AudioSettings.allowLockedReads(JSONObject()))
     println("PASS AudioOpenAccessProviderTest: configureLiveTalk stores allowLockedReads (default on) and is a taku.control setting an app may only turn off")
+
+    // Hey Taku: the snapshot carries the setting and the engine's runtime state.
+    fun wake(answer: JSONObject) = answer.getJSONObject("result").getJSONObject("wake")
+    fun configureWake(vararg fields: Pair<String, Any?>) = JSONObject().put("action", "configureWake").apply { fields.forEach { (k, v) -> put(k, v) } }.toString()
+    fun wakeControl(mode: Any?) = JSONObject().put("action", "wakeControl").put("mode", mode).toString()
+    answer = call(2000, JSONObject().put("action", "read").toString())
+    check(wake(answer).similar(JSONObject().put("enabled", false).put("allowWhenLocked", true).put("state", "off").put("blockedReason", JSONObject.NULL))) {
+        "defaults: off, allowed when locked: ${wake(answer)}"
+    }
+    check(wake(answer).keySet() == setOf("enabled", "allowWhenLocked", "state", "blockedReason")) { "wake fields: ${wake(answer)}" }
+    // Strict fields: at least one known boolean, nothing else; wakeControl takes one of three modes.
+    val wakeBefore = EngineConfig.requests.size
+    for (arg in listOf(configureWake(), configureWake("enabled" to "true"), configureWake("enabled" to 1), configureWake("allowWhenLocked" to JSONObject.NULL),
+        configureWake("enabled" to true, "keywords" to "Hey Taku"), configureWake("alwaysOnWake" to true),
+        wakeControl("standby"), wakeControl(true), JSONObject().put("action", "wakeControl").toString(),
+        JSONObject(wakeControl("pause")).put("enabled", true).toString())) {
+        answer = call(2000, arg)
+        check(answer.getString("code") == "INVALID_ARGUMENT") { "rejected $arg: $answer" }
+    }
+    check(EngineConfig.requests.size == wakeBefore && WakeRuntime.controls.isEmpty()) { "invalid wake requests reach nothing" }
+    // A trusted caller turns it on; only the given fields are forwarded.
+    answer = call(2000, configureWake("enabled" to true))
+    check(answer.getBoolean("ok") && EngineConfig.requests.last().keySet() == setOf("op", "action", "enabled")) { "enable forwarded alone: ${EngineConfig.requests.last()}" }
+    check(wake(answer).getBoolean("enabled") && wake(answer).getString("state") == "listening") { "on: ${wake(answer)}" }
+    // Third parties: with the grant they may turn it off, tighten it, pause or stop; anything else is refused.
+    permissions.allowed = true
+    for (arg in listOf(configureWake("enabled" to true), configureWake("allowWhenLocked" to true),
+        configureWake("enabled" to false, "allowWhenLocked" to true), wakeControl("resume"))) {
+        val writes3 = EngineConfig.requests.size
+        answer = call(thirdParty, arg)
+        check(answer.getString("code") == "PERMISSION_DENIED" && EngineConfig.requests.size == writes3 && "resume" !in WakeRuntime.controls) { "loosening refused for apps: $arg $answer" }
+    }
+    answer = call(thirdParty, configureWake("allowWhenLocked" to false))
+    check(answer.getBoolean("ok") && !wake(answer).getBoolean("allowWhenLocked") && wake(answer).getBoolean("enabled")) { "an app may tighten: $answer" }
+    answer = call(thirdParty, wakeControl("pause"))
+    check(answer.getBoolean("ok") && wake(answer).getString("state") == "paused" && WakeRuntime.controls.last() == "pause") { "an app may pause: $answer" }
+    answer = call(thirdParty, wakeControl("stop"))
+    check(answer.getBoolean("ok") && wake(answer).getString("state") == "stopped") { "an app may stop: $answer" }
+    // wakeControl is engine runtime state: it never reaches the broker as an action.
+    check(EngineConfig.requests.none { it.optString("action") == "wakeControl" }) { "wakeControl stays in the engine" }
+    // Only turning it on again ends a Stop; resume does not.
+    answer = call(2000, wakeControl("resume"))
+    check(answer.getBoolean("ok") && wake(answer).getString("state") == "stopped") { "resume keeps a Stop: $answer" }
+    answer = call(platform, configureWake("enabled" to true))
+    check(answer.getBoolean("ok") && wake(answer).getString("state") == "listening") { "turning it on again ends the Stop: $answer" }
+    answer = call(thirdParty, configureWake("enabled" to false))
+    check(answer.getBoolean("ok") && wake(answer).getString("state") == "off" && !wake(answer).getBoolean("enabled")) { "an app may turn it off: $answer" }
+    // Without the grant, even switching it off is refused.
+    permissions.allowed = false
+    check(call(thirdParty, wakeControl("stop")).getString("code") == "PERMISSION_DENIED") { "ungranted app refused" }
+    println("PASS AudioOpenAccessProviderTest: configureWake/wakeControl validation, snapshot state, and the gate (apps may only switch off, tighten, pause or stop)")
 }

@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
 import android.util.Log
+import android.view.Gravity
+import android.widget.FrameLayout
+import org.agentos.agent.home.VoiceEffectView
 import org.agentos.agent.home.ui.effects.WorkingGlowClock
 import org.agentos.agent.home.ui.effects.WorkingGlowView
 import android.view.WindowManager
@@ -21,12 +24,23 @@ import androidx.compose.runtime.setValue
  * The window needs `INTERNAL_SYSTEM_WINDOW` (signature; Home ships with the platform development
  * signature). Where it cannot be added, [available] turns false and callers draw the glow in their
  * own window instead (under the keyboard, as before).
+ *
+ * A Hey Taku call over another app also shows the designer's bottom `voice-light-field`
+ * ([requestLightField]) in this same window. One window keeps the combined opacity of Taku's
+ * overlays at the touch-occlusion limit; a second overlapping window would add up past it and
+ * block touches to the app beneath.
  */
 internal class WorkingGlowOverlay private constructor(private val context: Context) {
   private val windows = context.getSystemService(WindowManager::class.java)
   private val requests = HashMap<Any, Boolean>()
+  private val fieldRequests = HashMap<Any, Boolean>()
   private val clock = WorkingGlowClock()
+  private var root: FrameLayout? = null
   private var view: WorkingGlowView? = null
+  /** The bottom light field while it shows or fades out. */
+  private var lightField: VoiceEffectView? = null
+  private var fieldShown = false
+  private var fieldLevel = 0f
 
   /** False once the system refused the overlay window; callers then draw the glow themselves. */
   var available by mutableStateOf(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
@@ -39,22 +53,68 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
     update()
   }
 
-  /** [owner] left the screen (disposed): it no longer asks for the glow. */
+  /**
+   * [owner] wants the bottom `voice-light-field` [on], moving with the measured microphone [level]
+   * (0–1), as Live Talk's chat draws it. Non-interactive, like the glow.
+   */
+  fun requestLightField(owner: Any, on: Boolean, level: Float = 0f) {
+    if (!available) return
+    fieldRequests[owner] = on
+    if (on) fieldLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+    update()
+  }
+
+  /** [owner] left the screen (disposed): it no longer asks for the glow or the light field. */
   fun release(owner: Any) {
-    if (requests.remove(owner) != null) update()
+    val glow = requests.remove(owner) != null
+    val light = fieldRequests.remove(owner) != null
+    if (glow || light) update()
   }
 
   private fun update() {
-    val wanted = requests.values.any { it }
-    val current = view
-    if (wanted) {
-      val shown = current ?: attach() ?: return
-      shown.setWorking(true)
-    } else current?.setWorking(false)
+    val glowWanted = requests.values.any { it }
+    val fieldWanted = fieldRequests.values.any { it }
+    if ((glowWanted || fieldWanted) && root == null && attach() == null) return
+    view?.setWorking(glowWanted)
+    showField(fieldWanted)
   }
 
-  private fun attach(): WorkingGlowView? {
-    val glow = WorkingGlowView(context, clock, MAX_OBSCURING_ALPHA, ::detach)
+  private fun showField(on: Boolean) {
+    val host = root ?: return
+    if (on) {
+      val effect = lightField ?: VoiceEffectView(context).apply { kind = "light"; target = "live"; alpha = 0f }.also {
+        // The designer's 412×357 band at the bottom edge, full width (see voice-effects/README.md).
+        host.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, 0, Gravity.BOTTOM))
+        lightField = it
+      }
+      if (effect.level != fieldLevel) { effect.level = fieldLevel; effect.update() }
+      if (!fieldShown) {
+        fieldShown = true
+        effect.animate().cancel()
+        effect.animate().alpha(1f).setDuration(FIELD_FADE_IN_MS).start()
+      }
+    } else if (fieldShown) {
+      fieldShown = false
+      val effect = lightField ?: return
+      effect.animate().cancel()
+      effect.animate().alpha(0f).setDuration(FIELD_FADE_OUT_MS).withEndAction {
+        if (fieldShown || lightField !== effect) return@withEndAction
+        host.removeView(effect)
+        lightField = null
+        removeIfIdle()
+      }.start()
+    }
+  }
+
+  private fun attach(): FrameLayout? {
+    val glow = WorkingGlowView(context, clock, MAX_OBSCURING_ALPHA, ::glowHidden)
+    val host = object : FrameLayout(context) {
+      override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        lightField?.layoutParams?.height = (android.view.View.MeasureSpec.getSize(widthMeasureSpec) * FIELD_ASPECT).toInt()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+      }
+    }
+    host.addView(glow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     val params = WindowManager.LayoutParams(
       WindowManager.LayoutParams.MATCH_PARENT,
       WindowManager.LayoutParams.MATCH_PARENT,
@@ -72,30 +132,44 @@ internal class WorkingGlowOverlay private constructor(private val context: Conte
       fitInsetsTypes = 0
     }
     return try {
-      windows.addView(glow, params)
+      windows.addView(host, params)
+      root = host
       view = glow
-      glow
+      host
     } catch (e: RuntimeException) {
       // WindowManager.BadTokenException / SecurityException: no overlay on this build.
       Log.w(TAG, "working glow overlay unavailable; drawing it in the app window", e)
       available = false
       requests.clear()
+      fieldRequests.clear()
       null
     }
   }
 
-  private fun detach(glow: WorkingGlowView) {
-    if (view !== glow) return
+  private fun glowHidden(glow: WorkingGlowView) {
+    if (view === glow) removeIfIdle()
+  }
+
+  /** The window goes once the glow has faded out and the light field is gone. */
+  private fun removeIfIdle() {
+    val host = root ?: return
+    if (clock.visible || lightField != null) return
+    root = null
     view = null
-    runCatching { windows.removeViewImmediate(glow) }
+    fieldShown = false
+    runCatching { windows.removeViewImmediate(host) }
     // A request may have come back while the fade-out finished.
-    if (requests.values.any { it }) update()
+    if (requests.values.any { it } || fieldRequests.values.any { it }) update()
   }
 
   companion object {
     private const val TAG = "TakuWorkingGlow"
     /** InputManager's default maximum obscuring opacity for touches passing to other apps. */
     private const val MAX_OBSCURING_ALPHA = 0.8f
+    /** The light field's designer band, 357 high per 412 wide. */
+    private const val FIELD_ASPECT = 357f / 412f
+    private const val FIELD_FADE_IN_MS = 200L
+    private const val FIELD_FADE_OUT_MS = 400L
     @Volatile private var instance: WorkingGlowOverlay? = null
     fun get(context: Context): WorkingGlowOverlay = instance ?: synchronized(this) {
       instance ?: WorkingGlowOverlay(context.applicationContext).also { instance = it }

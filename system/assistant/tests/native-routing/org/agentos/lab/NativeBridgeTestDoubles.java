@@ -32,6 +32,11 @@ final class PhoneNativeTools {
             return result;
         };
     }
+    // Names the pictures the crop was bound to when it arrived, instead of cropping on the host.
+    static Dispatch subjectCrop(JSONObject call) throws Exception {
+        String pinned = NativeBridge.media(call).pictures().stream().map(GeneratedFiles.Submitted::path).toList().toString();
+        return () -> { executions.incrementAndGet(); return text(pinned); };
+    }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
@@ -383,10 +388,11 @@ final class ThreadActivity {
     }
 }
 
-/** The routing fixtures exercise Codex. ACP runs separately against the loopback fixture. */
+/** The routing fixtures exercise Codex; ACP runs against the loopback fixture, except acpThreads' steers. */
 final class RuntimeManager {
+    static final java.util.Set<String> acpThreads = ConcurrentHashMap.newKeySet();
     static boolean isActiveCodex() { return true; }
-    static boolean isCodexThread(String threadId) { return true; }
+    static boolean isCodexThread(String threadId) { return !acpThreads.contains(threadId); }
     static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
     static String threadRuntimeId(String threadId) { return "codex"; }
     static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
@@ -395,5 +401,8 @@ final class RuntimeManager {
     static void restoreAcpThreads() {}
     static boolean readyForThread(String threadId) { return isAnyRuntimeReady(); }
     static JSONObject readAcpThread(String threadId) { throw new AssertionError("Unexpected ACP read"); }
-    static JSONObject controlAcpTurn(String method, JSONObject params) { throw new AssertionError("Unexpected ACP control"); }
+    static JSONObject controlAcpTurn(String method, JSONObject params) {
+        if (method.equals("turn/steer") && acpThreads.contains(params.optString("threadId"))) return new JSONObject();
+        throw new AssertionError("Unexpected ACP control");
+    }
 }

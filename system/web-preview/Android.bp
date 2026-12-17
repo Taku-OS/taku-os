@@ -1,0 +1,25 @@
+license {
+    name: "taku-web-three-license",
+    license_kinds: ["SPDX-license-identifier-MIT"],
+    license_text: ["assets/three-LICENSE.txt"],
+}
+
+android_app {
+    name: "TakuWebPreview",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.java"],
+    asset_dirs: ["assets"],
+    licenses: ["taku-web-three-license"],
+    sdk_version: "current",
+    system_ext_specific: true,
+    // WebCli is launched by name from a read-only system path.
+    optimize: { enabled: false },
+    dex_preopt: { enabled: false },
+}
+
+sh_binary {
+    name: "taku-web",
+    src: "taku-web",
+    required: ["TakuWebPreview"],
+    system_ext_specific: true,
+}
