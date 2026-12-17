@@ -2,6 +2,14 @@
 
 Start with an available Web or Mini-App shell for menus, forms and other small utilities. Updating the content can take seconds and avoids recompiling an APK. Choose on-device Java when the request needs Android components, platform APIs or a separately installed native package.
 
+## Local Web apps in Chat
+
+For interactive HTML/CSS/JS projects, first run `/system_ext/bin/taku-web check`.
+The [local preview host](../../system/web-preview/README.md) supplies versioned source,
+offline ES modules, touch tests, screenshots and a verified Chat launch path. It uses
+the current Agent and requires neither this kit's toolchain nor its API service.
+See the [on-device workflow](../../system/assistant/assets/skills/taku-app-development/references/web.md).
+
 ## React / WebView path
 
 This is the sole source for JSX/API seeds, on-device generation/build/packaging scripts, app API service, native APK shell, and web-preview Activity. Models freely write `App.jsx` and `api.mjs`; interfaces do not constrain apps to business configuration.

@@ -2,7 +2,7 @@
 import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
 import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {parseMainReply} from './genuiCompose.ts';
-import {menuAppReply} from './menuAppReply.ts';
+import {appReply, type WebAppReceipt} from './appReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
@@ -24,6 +24,7 @@ export interface MessagePart {
   active: boolean;
   card?: CardPresentation;
   menuAppPackage?: string;
+  webApp?: WebAppReceipt;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
 }
@@ -397,19 +398,19 @@ export function projectSession(value: unknown): SessionView {
           const reply = parseMainReply(replies[replyId], id, turnId);
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
-            const menu = menuAppReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
-            const menuReceipt = menu.text !== reply.readableText || !!menu.menuAppPackage;
-            parts.push({id: `${turnId}/reply/${reply.id}`, ...menu,
-              active: replyActive, ...(!menu.menuAppPackage ? {replyState: reply.lifecycle} : {}),
-              ...(!menuReceipt && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
+            const app = appReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted',
+              reply.lifecycle.phase === 'completed');
+            parts.push({id: `${turnId}/reply/${reply.id}`, ...app,
+              active: replyActive, ...(!app.menuAppPackage && !app.webApp ? {replyState: reply.lifecycle} : {}),
+              ...(app.text === reply.readableText && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
           }
           else {
             const readableText = string(record(replies[replyId]).readableText);
             const carrier = segment.find(source => source.replyId === replyId && source.text === readableText);
             const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
-            const menu = menuAppReply(safeText, active, status !== 'completed');
-            parts.push({id: `${turnId}/reply/${replyId}`, ...menu, active: false,
-              ...(!menu.menuAppPackage ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
+            const app = appReply(safeText, active, status !== 'completed', false);
+            parts.push({id: `${turnId}/reply/${replyId}`, ...app, active: false,
+              ...(!app.menuAppPackage && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
           }
           return;
         }
@@ -429,9 +430,10 @@ export function projectSession(value: unknown): SessionView {
             && !['completed', 'failed', 'stopped'].includes(statusOfItem);
           const rawText = trimPartialSurrogate(string(item.text), itemActive);
           const reply = type === 'agentMessage'
-            ? menuAppReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'))
+            ? appReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'),
+              !active && status === 'completed' && (statusOfItem === 'completed' || item.status == null && item._streamCompleted !== false))
             : {text: rawText};
-          if (reply.text || reply.menuAppPackage) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
+          if (reply.text || reply.menuAppPackage || reply.webApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
         }
       });
       // A finished reply never ends up empty: without an answer, its last progress message is the reply.
