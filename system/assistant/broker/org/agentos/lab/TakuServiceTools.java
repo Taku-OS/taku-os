@@ -229,19 +229,27 @@ final class TakuServiceTools {
      * injective representation without losing whitespace differences, empty strings, colliding raw
      * keys, long parameter names, or full SHA-256 upload digests. Each parameter has a row of its
      * own (a long value continues in the next rows); the estimate is the card's one notice row.
+     * The paying account has rows of its own too, counted in the same budget: the title and summary
+     * are capped, so neither may be the only place the user can see who pays.
      */
     static JSONObject card(TakuServices.PreparedCall call) throws Exception {
         String title = cap(clean("Run " + call.service + " " + call.path), 120);
-        String acct = clean(call.accountLabel).isEmpty() ? "" : " (" + cap(clean(call.accountLabel), 100) + ")";
-        String summary = cap(clean("Taku will call /service/" + call.service + call.path + " on your Taku account" + acct + "."), 300);
+        String summary = cap(clean("Taku will call /service/" + call.service + call.path + " on your Taku account."), 300);
+        String account = clean(call.accountLabel);
+        if (account.isEmpty()) {
+            throw new TakuServices.Failure(
+                    "ACCOUNT_UNIDENTIFIED",
+                    "The signed-in Taku account has no email to show as the paying account, so this call cannot be confirmed. Nothing was charged");
+        }
 
         List<JSONObject> rows = new ArrayList<>();
         rows.add(row(ESTIMATE_LABEL, call.estimate().text(), "notice"));
         rows.add(row("Endpoint", clean(call.method + " /service/" + call.service + call.path), "fact"));
         int capacity = PhoneConfirmation.Origin.TAKU_SERVICE.maxFields - rows.size();
 
-        // Ordered by parameter source, keeping raw key names and escaped reversible values.
+        // The paying account, then the parameters by source, keeping raw key names and escaped reversible values.
         List<JSONObject> details = new ArrayList<>();
+        addDetail(details, "Account", account, capacity);
         for (Map.Entry<String, String> entry : call.query.entrySet()) {
             addDetail(details, "Query." + entry.getKey(), escapeLiteral(entry.getValue()), capacity);
         }
