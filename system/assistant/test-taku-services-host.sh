@@ -49,12 +49,13 @@ compile_jvm "$OUTPUT/classes" "$ANDROID_JAR:$JSON_JAR" \
   -d "$OUTPUT/classes" \
   system/assistant/tests/org/agentos/lab/TakuServicesTest.java
 
-# The local CONNECT fixture terminates TLS for these names only. Keep normal certificate checks.
+# The local CONNECT fixture terminates TLS for these names and the resolver address only.
+# Keep normal certificate checks.
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/taku-services-tls.XXXXXX")
 trap 'rm -rf "$fixture"' EXIT
 printf '127.0.0.1 localhost\n198.18.0.7 cdn.example.com worker.example.com\n' > "$fixture/hosts"
 "$JDK/bin/keytool" -genkeypair -alias fixture -keyalg EC -validity 1 \
-  -dname CN=worker.example.com -ext SAN=dns:worker.example.com,dns:cdn.example.com \
+  -dname CN=worker.example.com -ext SAN=dns:worker.example.com,dns:cdn.example.com,dns:models.example.net,ip:1.1.1.1 \
   -keystore "$fixture/tls.p12" -storetype PKCS12 -storepass fixture -noprompt
 "$JDK/bin/java" --add-modules jdk.httpserver -Djdk.net.hosts.file="$fixture/hosts" \
   -Djavax.net.ssl.keyStore="$fixture/tls.p12" -Djavax.net.ssl.keyStorePassword=fixture \
