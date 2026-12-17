@@ -342,7 +342,7 @@ final class ClawPipeline implements TakuServiceTools.ConfirmedBatch {
         }
         String policy = "all".equals(generation.mode) ? "全部重做公仔图和模型" :
                 "models".equals(generation.mode) ? "保留公仔图，只重做模型" : "优先复用";
-        review = PhoneConfirmation.validate(new JSONObject().put("title","表情娃娃机 · " + policy)
+        review = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, new JSONObject().put("title","表情娃娃机 · " + policy)
                 .put("summary", "本轮 " + toys.size() + " 只。新增公仔图 " + edits + " 张，按实际价格扣费，暂无精确报价。"
                         + "新增 3D 模型 " + models + " 个，每个 " + TakuServices.RODIN_CREDITS + " Credits，建模最多 "
                         + (models*TakuServices.RODIN_CREDITS) + " Credits。只授权这一次，明确单图错误时其他项可继续，不自动重投付费任务，不发布。")

@@ -43,7 +43,8 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
   - `INVALID_IMAGE_SIZE`: the photo is over 16384 pixels on a side or over 64 megapixels. A photo the decoder cannot read fails with the decoder's message. Ask for a different photo.
   - `CROP_STORAGE_FULL`: crops held by running turns fill the budget, so nothing was saved and nothing was deleted. Upload or finish with the crops you already have, then try again in a later turn.
   - `TURN_NOT_ACTIVE`: the turn ended before the crop ran. Ask the user to attach the photo again.
-3. **Submit generation (`POST /rodin` — 108 credits, ~$0.30)**:
+3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30, only for tier `Gen-2.5-High` with no `addons` and an empty query)**:
+   - The estimate applies only when all three hold: `tier` is `Gen-2.5-High`, `fields_json` has no `addons`, and `query_json` is empty. Otherwise the card shows "Billed in Taku credits" with no number; for example, the request below with `"query_json": "{\"mode\":\"fast\"}"` has no estimate. An estimate is not a charge: the credits charged are those the service's response or receipt states.
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
      {
@@ -61,7 +62,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
    - For text-to-3D, pass `"files_json": ""`. For multi-view photos of one object, add `"condition_mode":"concat"` in `fields_json` (or `"fuse"` to blend subjects).
    - Always pass `"tier":"Gen-2.5-High"` unless the user explicitly asks for another tier supported by `read_docs`.
    - Use `"mesh_mode":"Quad"` if the user explicitly wants clean quad topology for 3D editing; otherwise `"Raw"` preserves finer detail.
-   - Taku OS stages attached files inside the broker and displays a native confirmation card showing the estimated cost, all executed arguments, and attached file paths/digests in full. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
+   - Taku OS stages attached files inside the broker and displays a native confirmation card showing the estimated cost, the paying Taku account and every executed argument and attached file path/digest in full, each on rows of its own. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
    - Save `data.uuid` and `data.jobs.subscription_key` from the returned envelope (`{"status":201,"requestId":"...","data":{"uuid":"...","jobs":{"subscription_key":"..."}}}`).
 4. **Poll until finished (`POST /status` — free, 0 credits; confirmation card in `ask` mode, refused in `readOnly` mode)**:
    - Call `taku_service.call` with `json_body` as a JSON string containing ONLY `subscription_key`:
@@ -98,7 +99,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
    - The broker downloads all files over HTTPS into `save_dir`, using only public addresses it validated, connected directly or requested from the configured loopback HTTP proxy (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
    - Inspect the saved `preview.webp` with `view_image` to check geometry/texture quality before replying.
-   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and credit charge (`108 credits`).
+   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
 7. **Make it a figurine app (optional)**: to package the GLB as a standalone viewer with height, base and STL export, follow [figurine apps](../taku-app-development/references/figurine.md).
 
 ## Error handling and safety
@@ -107,9 +108,10 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
 - `PAID_SAVE_FAILED`: A paid request succeeded upstream (HTTP 2xx) and charged credits, but reading or saving the response locally failed. **Never resubmit the paid request.** Check `taku_service.list_receipts` and report the `requestId`.
 - `REQUEST_CONFLICT`: The gateway reported an HTTP 409 idempotency conflict for an existing or in-flight `requestId`; do not resubmit unchanged. (`CONFLICT` is a non-idempotency business HTTP 409, such as an upstream asset not yet ready.)
 - `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Taku AI settings.
-- `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits (108 credits required for `Gen-2.5-High`). Do not retry.
+- `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits for this call. Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
-- `TOO_LARGE_TO_CONFIRM`: Request parameters exceed the native confirmation card's full-display limit (6 detail fields × 500 chars); shorten the prompt/parameters and retry.
+- `TOO_LARGE_TO_CONFIRM`: The paying account and request parameters exceed the native confirmation card's full-display limit (22 detail fields × 500 chars); shorten the prompt/parameters and retry.
+- `ACCOUNT_UNIDENTIFIED`: A billable call (such as `/rodin`) needs the card to name the paying account, and the signed-in Taku account has no email to show, so no card was shown and nothing was charged. Tell the user; do not retry. Free `/status` and `/download` are not affected.
 - `UI_CONFIRMATION_REQUIRED`: Paid service confirmation requires an explicit tap on a trusted user UI surface.
 - `PATH_NOT_ALLOWED` / `FILE_NOT_FOUND`: Stage files directly under `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks before calling `taku_service.call`.
 - `TIMEOUT` / `RATE_LIMITED` / `OFFLINE`: Retry free `/status` or `/download` calls after a short pause; never auto-retry a paid `/rodin` without a clear pre-charge error.
