@@ -46,8 +46,8 @@ export type ChatScrollEvent =
   | {type: 'scrolled'; distance: number; byUser: boolean; spacerActive: boolean}
   | {type: 'contentResized'; withinPinSettle: boolean; distance?: number; spacerActive?: boolean}
   | {type: 'tappedToBottom'}
-  /** The list moved once to show a card that grew in place; [distance] is how far it now is from its end. */
-  | {type: 'cardRevealed'; distance: number};
+  /** A card the user just touched changed its height in place; [distance] is how far the list now is from its end. */
+  | {type: 'cardResized'; distance: number};
 
 export function createChatScrollState(browsing = false): ChatScrollState {
   return {
@@ -73,22 +73,22 @@ export function distanceFromBottom(contentHeight: number, viewportHeight: number
   return Math.max(0, contentHeight - viewportHeight - offsetY);
 }
 
-export interface PinnedSpacerInput {
+export interface PinnedRoomInput {
   viewportHeight: number;
   userHeight: number;
   assistantHeight: number;
-  footerHeight: number;
   itemGap: number;
 }
 
 /**
- * Dynamic bottom spacer that lets the newly sent user bubble sit at the top of
- * the reading viewport and shrinks naturally to 0 as the reply fills the screen.
+ * The room a pinned turn leaves under its rows, so the newly sent user bubble can sit at the top of
+ * the reading viewport; it shrinks naturally to 0 as the reply fills the screen. The list's footer
+ * is at least this tall, so the footer's cards grow and shrink into it within the same layout.
  */
-export function pinnedSpacerHeight(input: PinnedSpacerInput): number {
-  const {viewportHeight, userHeight, assistantHeight, footerHeight, itemGap} = input;
+export function pinnedRoomHeight(input: PinnedRoomInput): number {
+  const {viewportHeight, userHeight, assistantHeight, itemGap} = input;
   if (viewportHeight <= 0 || userHeight <= 0) return 0;
-  const turnHeight = userHeight + (assistantHeight > 0 ? itemGap + assistantHeight : 0) + Math.max(0, footerHeight);
+  const turnHeight = userHeight + (assistantHeight > 0 ? itemGap + assistantHeight : 0);
   return Math.max(0, Math.round(viewportHeight - turnHeight - itemGap));
 }
 
@@ -96,24 +96,6 @@ export interface PinnedTurnMatch {
   userIndex: number;
   userId: string;
   assistantId: string | null;
-}
-
-/** A card that just grew in place and the row that grew it, in the list's coordinates (0 is the list's top). */
-export interface GrownCardGeometry {
-  cardBottom: number;
-  rowTop: number;
-  /** The band where rows read: under the title row, above the composer. */
-  visibleTop: number;
-  visibleBottom: number;
-}
-
-/**
- * How far the list moves to show a card that grew in place: until its bottom clears the composer,
- * but never lifting the row that grew it under the title row (the rest is read by scrolling on).
- * The list never moves back for it.
- */
-export function grownCardShift({cardBottom, rowTop, visibleTop, visibleBottom}: GrownCardGeometry): number {
-  return Math.max(0, Math.min(cardBottom - visibleBottom, rowTop - visibleTop));
 }
 
 /**
@@ -237,18 +219,15 @@ export function reduceChatScroll(
         effect: 'toBottomAnimated',
       };
 
-    case 'cardRevealed': {
-      // A pinned turn keeps its pin. Otherwise the list follows again only from its end, so later
-      // layout never jumps to the end and lifts the card's top under the title row.
+    case 'cardResized': {
+      // The list never moves for it, so the row under the user's finger (Details) stays put and what
+      // the card pushed down is read by scrolling on. Whatever the mode, a pinned turn included, the
+      // list then follows only from its end.
       const dist = Math.max(0, event.distance);
-      const showToBottom = dist > SCROLL_LEAVE_DISTANCE;
-      if (state.mode === 'pinned') {
-        return {state: state.showToBottom === showToBottom ? state : {...state, showToBottom}, effect: 'none'};
-      }
       if (dist <= SCROLL_REJOIN_DISTANCE) {
         return {state: {...state, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
       }
-      return {state: {...state, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
+      return {state: {...state, mode: 'browsing', pendingSend: false, showToBottom: dist > SCROLL_LEAVE_DISTANCE}, effect: 'none'};
     }
   }
 }

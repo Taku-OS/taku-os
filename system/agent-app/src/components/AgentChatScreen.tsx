@@ -19,7 +19,7 @@ import {list, projectWorkspaces, record, sentImageId, string, type Json, type Me
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {serviceConfirm, type ServiceConfirm} from '../model/serviceConfirm';
-import {useDetailsFold, type GrownCard} from '../chat/useDetailsFold';
+import {useDetailsFold} from '../chat/useDetailsFold';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -62,7 +62,7 @@ import {proposalsFor} from '../model/proactiveEvents';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
-import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, grownCardShift, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
+import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedRoomHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ComposerInput} from '../chat/ComposerInput';
 import {ChromeIcon} from '../chat/ChromeIcon';
@@ -415,18 +415,18 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
  * A taku_service confirmation, as a bill: the service and what the call sends and saves, its
  * Details folded under them, then the estimate right above Confirm. Every row the broker showed is
  * in Details, with Edit details at their end. The card takes its opened or folded height at once
- * and only the details fade (useDetailsFold); the chat list shows the card that grew ([onGrow]).
+ * and only the details fade (useDetailsFold); the chat list holds still for it ([onResize]).
  */
-function ServiceConfirmCard({question, card, language, busy, onGrow, onAnswer}: {question: PendingQuestion; card: ServiceConfirm; language: Language; busy: boolean;
-  onGrow: (grown: GrownCard) => void; onAnswer: AgentChatScreenProps['onAnswer']}) {
-  const t = textFor(language), {open, laidOut, toggle, card: cardRef, row: detailsRow, opacity, chevron} = useDetailsFold(onGrow);
+function ServiceConfirmCard({question, card, language, busy, onResize, onAnswer}: {question: PendingQuestion; card: ServiceConfirm; language: Language; busy: boolean;
+  onResize: () => void; onAnswer: AgentChatScreenProps['onAnswer']}) {
+  const t = textFor(language), {open, laidOut, toggle, opacity, chevron} = useDetailsFold(onResize);
   const answer = (decision: 'confirm' | 'modify' | 'cancel') => onAnswer(question.key, {decision});
-  return <View ref={cardRef} style={styles.question}>
+  return <View style={styles.question}>
     <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><Label role="caption" style={styles.secondary}>{t('needsYou')}</Label></View>
     <Label role="label">{card.service}{!!card.tier && <Label role="meta" style={styles.muted}>{`  ${card.tier}`}</Label>}</Label>
     {!!card.effects && <Label role="meta" style={styles.secondary}>{card.effects}</Label>}
     <View>
-      <Pressable ref={detailsRow} accessibilityRole="button" accessibilityLabel={t(open ? 'hideDetails' : 'showDetails')} accessibilityState={{expanded: open}}
+      <Pressable accessibilityRole="button" accessibilityLabel={t(open ? 'hideDetails' : 'showDetails')} accessibilityState={{expanded: open}}
         hitSlop={{top: 8, bottom: 8}} onPress={toggle} style={styles.detailsToggle}>
         <Label role="caption" style={styles.muted}>{t('details')}</Label>
         <Animated.View style={chevron}><Icon name="chevron_down" size={16} color={colors.muted}/></Animated.View>
@@ -517,9 +517,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const pinSettleUntil = useRef<number>(0);
   const preSendRef = useRef<KnownUsers>(knownUsers([]));
   const scrollMetrics = useRef({contentHeight: 0, viewportHeight: 0, offsetY: 0});
-  // A card that grew in place, shown when the list's content next takes a new height (that layout).
-  const grownCard = useRef<GrownCard | null>(null);
-  const showGrownCard = useCallback((grown: GrownCard) => { grownCard.current = grown; }, []);
   const [turnHeights, setTurnHeights] = useState({key: '', user: 0, assistant: 0, footer: 0});
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [demandBand, setDemandBand] = useState<RowBand | null>(null);
@@ -744,15 +741,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
   useLayoutEffect(() => { pinGeometry.current = {blocks: visibleBlocks, topPadding: listTopPadding}; }, [visibleBlocks, listTopPadding]);
   const pinnedTurn = useMemo(() => findPinnedTurn(visibleBlocks, scrollState.anchor), [visibleBlocks, scrollState.anchor]);
-  const pinnedSpacer = pinnedTurn
-    ? pinnedSpacerHeight({
+  const pinnedRoom = pinnedTurn
+    ? pinnedRoomHeight({
         viewportHeight: Math.max(0, composerTop - listTopPadding),
         userHeight: activeTurnHeights.user,
         assistantHeight: activeTurnHeights.assistant,
-        footerHeight: activeTurnHeights.footer,
         itemGap: chatMetrics.itemGap,
       })
     : 0;
+  // What the footer's cards leave empty of that room (footer heights are whole dp).
+  const pinnedSpacer = Math.max(0, pinnedRoom - activeTurnHeights.footer);
   useEffect(() => {
     if (!scrollState.pendingSend) return;
     const lastUser = findSentUser(visibleBlocks, preSendRef.current);
@@ -781,14 +779,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
     : props.session?.title || props.threads?.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
-  // Read from the layout just committed; a card that has left by then (answered, cancelled) shows nothing.
-  const grownShift = ({card, row}: GrownCard) => {
-    const list = scroll.current?.getNativeScrollRef();
-    if (!list || !card.current || !row.current) return 0;
-    const top = list.getBoundingClientRect().top;
-    return grownCardShift({cardBottom: card.current.getBoundingClientRect().bottom - top, rowTop: row.current.getBoundingClientRect().top - top,
-      visibleTop: listTopPadding, visibleBottom: composerTop - chatMetrics.itemGap});
-  };
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
     scrollMetrics.current = {contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height, offsetY: contentOffset.y};
@@ -821,6 +811,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     positions.current[viewKey] = {y: 0, follow: true};
     dispatchScroll({type: 'tappedToBottom'});
   };
+  // Read from the layout the card just committed, before the list's resize events for it arrive:
+  // the list takes its mode from that layout and never moves for the card (see cardResized).
+  const cardResized = useCallback(() => {
+    const list = scroll.current?.getNativeScrollRef();
+    if (list) dispatchScroll({type: 'cardResized', distance: distanceFromBottom(list.scrollHeight, list.clientHeight, list.scrollTop)});
+  }, [dispatchScroll]);
   const collapseChat = () => { cancelDictation(); stopReading(); (props.onCollapse ?? props.onClose)(); };
   const openSidebar = () => {
     cancelDictation();
@@ -1132,19 +1128,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
         scrollMetrics.current.contentHeight = height;
-        const grown = grownCard.current;
-        grownCard.current = null;
         if (restoreY.current !== null && blocks.length) { scrollIntent.current = createScrollIntent(); scroll.current?.scrollToOffset({offset: restoreY.current, animated: false}); restoreY.current = null; return; }
         const {viewportHeight, offsetY} = scrollMetrics.current;
-        const shift = grown ? grownShift(grown) : 0;
-        if (shift > 0) {
-          // This one move is the list's whole reaction to the card growing: following would jump to
-          // the end past the cap, and a pinned turn would re-pin over the card's bottom.
-          scrollIntent.current = createScrollIntent();
-          scroll.current?.scrollToOffset({offset: offsetY + shift, animated: false});
-          dispatchScroll({type: 'cardRevealed', distance: distanceFromBottom(height, viewportHeight, offsetY + shift)});
-          return;
-        }
         const dist = viewportHeight > 0 ? distanceFromBottom(height, viewportHeight, offsetY) : undefined;
         dispatchScroll({type: 'contentResized', withinPinSettle: Date.now() <= pinSettleUntil.current, distance: dist, spacerActive: pinnedSpacer > 0});
       }}
@@ -1177,7 +1162,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         }
         return messageNode;
       }}
-      ListFooterComponent={<View>
+      // Under a pinned turn the footer fills the room the turn leaves, and its cards grow and shrink
+      // within that room in the same layout (see pinnedRoomHeight).
+      ListFooterComponent={<View style={{minHeight: pinnedRoom}}>
       <View style={styles.stack} onLayout={event => {
         const h = Math.round(event.nativeEvent.layout.height);
         setTurnHeights(previous => {
@@ -1210,7 +1197,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       })}
       {props.session?.questions.map(question => {
         const service = serviceConfirm(question);
-        return service ? <ServiceConfirmCard key={question.key} question={question} card={service} language={language} busy={props.busy} onGrow={showGrownCard} onAnswer={props.onAnswer}/>
+        return service ? <ServiceConfirmCard key={question.key} question={question} card={service} language={language} busy={props.busy} onResize={cardResized} onAnswer={props.onAnswer}/>
           : <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>;
       })}
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
@@ -1226,7 +1213,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
       {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
-      {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
     </EdgeBlur>
     {/* 1-1 Settings/Scrim (Content/600 over the list's light blur) behind an opened pinned Task; a tap closes it. */}
