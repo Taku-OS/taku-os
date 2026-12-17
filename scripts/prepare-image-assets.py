@@ -87,6 +87,7 @@ def main():
         subprocess.run([sys.executable, str(flclash)], check=True)
 
     if not args.asset:
+        subprocess.run([sys.executable, str(ROOT / 'adapters/multi-runtime/prepare-rom.py')], check=True)
         from codex_prebuilt import stage
         for name in stage(ROOT, lock['assets']):
             print('Unpacked verified Codex binary:', name)

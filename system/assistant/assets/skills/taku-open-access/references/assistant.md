@@ -159,7 +159,11 @@ Page capture requires `org.agentos.memory/.ObservationService` in `settings get 
 
 ## Assistant settings and authorization
 
+Taku AI settings live in the standalone homescreen app `org.taku.ai` (`TakuAiActivity`, handling `org.agentos.action.AI_SETTINGS`, with `-p org.agentos.agent` forwarding seamlessly):
+
 ```sh
+am start -a org.agentos.action.AI_SETTINGS -p org.taku.ai
+am start -a org.agentos.action.AI_SETTINGS -p org.taku.ai --es section account
 am start -a org.agentos.action.AI_SETTINGS -p org.agentos.agent
 am start -a org.agentos.action.AI_SETTINGS -p org.agentos.agent --es section account
 taku_call "$D" readTaskDetail '{"taskId":"TASK_ID"}'
@@ -176,7 +180,31 @@ taku_call "$D" requests/list '{"threadId":"THREAD_UUID"}'
 taku_call "$D" requests/read '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 taku_call "$D" requests/submit '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","values":{"FIELD_ID":"VALUE"}}'
 taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
+taku_call "$D" runtime/list
+taku_call "$D" runtime/read '{"id":"codex"}'
+taku_call "$D" runtime/test '{"id":"claude"}'
+taku_call "$D" runtime/test '{"id":"dsh"}'
+taku_call "$D" runtime/configure '{"id":"acp:host-claude","name":"Claude Bridge","transport":"acp_tcp","endpoint":"127.0.0.1:3435"}'
+taku_call "$D" runtime/test '{"id":"acp:host-claude"}'
+taku_call "$D" runtime/select '{"id":"acp:host-claude"}'
+taku_call "$D" runtime/remove '{"id":"acp:host-claude"}'
+taku_call "$D" runtime/account/read '{"id":"claude"}'
+taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"direct","authKind":"api_key","apiKey":"SK_ANT_KEY"}'
+taku_call "$D" runtime/account/save '{"id":"claude","connectionMode":"magpie","magpieModel":"openai/gpt-5"}'
+taku_call "$D" runtime/account/save '{"id":"dsh","connectionMode":"magpie","magpieModel":"deepseek/deepseek-reasoner"}'
+taku_call "$D" runtime/account/login '{"id":"codex"}'
+taku_call "$D" runtime/account/cancel '{"id":"codex"}'
+taku_call "$D" runtime/account/clear '{"id":"claude"}'
+taku_call "$D" runtime/account/auth '{"id":"acp:host-claude","methodId":"oauth"}'
 ```
+
+`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching **Agent Runtime** and **Runtime accounts** in `Taku AI` (`org.taku.ai`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED`, `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
+
+ACP conversations use the same `permissionMode` as the composer. In `ask` mode, a runtime permission request needs a one-time user decision on the native approval card. In `readOnly` mode, the broker denies runtime permission requests and blocks phone writes. In `full` mode it selects only a one-time permission when offered. Phone tools keep their individual approval rules. This covers requests made through the broker. An external runtime must enforce any restrictions on its own tools.
+
+A stopped ACP turn reports `cancelled` on the task and `interrupted` in the conversation. Stale stop and steer requests return `TURN_CHANGED`. When session recovery fails, the saved chat stays readable and the task fails without sending the prompt to a new session. Image input requires the runtime's image capability. PNG, JPEG, GIF and WebP images and screenshots may total up to 5,900,000 bytes per request. Unsupported attachments fail before dispatch. Quote and plugin notes accompany the user message.
+
+ARM64 images ship Claude Code and DeepSeek Harness as built-in runtimes. Use `runtime/list` to read their `installed` and `active` state, then use `runtime/test` with `id:"claude"` or `id:"dsh"` to check the ACP connection. Use `runtime/select` with the same ID to select the runtime for new conversations. Preinstallation does not configure provider credentials. The default runtime on a fresh install is Codex.
 
 Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
 

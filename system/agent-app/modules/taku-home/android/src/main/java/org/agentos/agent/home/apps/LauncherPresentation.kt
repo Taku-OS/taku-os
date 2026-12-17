@@ -20,7 +20,7 @@ object LauncherPresentation {
     "com.android.settings" to "settings", "com.android.quicksearchbox" to "search",
     "com.android.stk" to "sim", "com.android.calculator2" to "calculator",
   )
-  /** The four 4-1 core roles drawn as #1B1B1B glyphs whichever app holds them (Figma 4-1). */
+  /** The four core roles in the Home grid design (Figma 4-1). */
   val coreRoles = setOf("phone", "browser", "message", "camera")
 
   /**
@@ -28,15 +28,17 @@ object LauncherPresentation {
    * roles and unbranded AOSP utilities only. Taku apps keep their brand icons ([takuIcons] only
    * decides the Taku folder).
    */
-  fun iconAsset(packageName: String, resolvedRole: String?): String? =
-    packageIcons[packageName] ?: resolvedRole?.takeIf { it in coreRoles }
+  fun iconAsset(packageName: String, resolvedRole: String?): String? {
+    if (packageName in takuIcons || packageName.startsWith("org.taku.")) return null
+    return packageIcons[packageName] ?: resolvedRole?.takeIf { it in coreRoles }
+  }
 
   /** Keep every installed activity discoverable, grouping only our shipped Taku apps. */
   fun grid(apps: List<LaunchableApp>, folderName: String = "Taku"): List<Slot> {
     val taku = apps.filter { it.packageName in takuIcons }.map { it.key }
     val grouped = if (taku.size >= 2) taku.toSet() else emptySet()
     val priority = listOf("phone", "browser", "message", "camera")
-    val ordered = apps.sortedBy { priority.indexOf(it.iconAsset).let { i -> if (i < 0) priority.size else i } }
+    val ordered = apps.sortedBy { priority.indexOf(it.iconAsset ?: it.coreRole).let { i -> if (i < 0) priority.size else i } }
     val slots = ordered.filterNot { it.key in grouped }.map<LaunchableApp, Slot> { Slot.App(it.key) }.toMutableList()
     if (grouped.isNotEmpty()) slots.add(minOf(8, slots.size), Slot.Folder(TAKU_FOLDER_ID, folderName, taku))
     return slots

@@ -23,7 +23,7 @@
  <!-- Screen sharing masks the moment the keyguard shows. -->
  <uses-permission android:name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE"/>
  <uses-permission android:name="android.permission.VIBRATE"/>
- <application android:label="@string/app_name" android:icon="@drawable/taku_brand_mark" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="false">
+ <application android:label="@string/app_name" android:icon="@drawable/taku_audio_icon" android:roundIcon="@drawable/taku_audio_icon" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:extractNativeLibs="false">
   <activity android:name=".AudioHomeActivity" android:taskAffinity="org.agentos.audio.home" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="true">
    <intent-filter>
     <action android:name="android.intent.action.MAIN"/>

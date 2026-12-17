@@ -83,6 +83,22 @@ internal class AgentViews {
             }
         }
 
+        /** Restore the saved projection without treating a stale turn as still running. */
+        @JvmStatic
+        fun restoreAcp(id: String): JSONObject? = synchronized(AgentViews::class.java) {
+            if (threads[id] == null) {
+                val stored = existing(id) ?: return@synchronized null
+                val turns = stored.optJSONArray("turns") ?: return@synchronized null
+                for (i in 0 until turns.length()) {
+                    val turn = turns.getJSONObject(i)
+                    if (turn.optString("status") == "inProgress") turn.put("status", "interrupted")
+                }
+                stored.put("status", JSONObject().put("type", "idle"))
+                save(stored)
+            }
+            snapshot(id)
+        }
+
         private fun existing(id: String): JSONObject? {
             if (!id.matches(Regex("[a-f0-9-]{36}"))) throw IOException("Invalid conversation identifier")
             rawThreads[id]?.let { return JSONObject(it.toString()) }
@@ -96,7 +112,7 @@ internal class AgentViews {
 
         private fun project(thread: JSONObject): JSONObject {
             val view = JSONObject()
-            for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status", "model", "modelProvider", "source", "turns")) {
+            for (key in arrayOf("id", "name", "preview", "createdAt", "updatedAt", "status", "model", "modelProvider", "source", "turns", "runtimeId")) {
                 if (thread.has(key)) view.put(key, thread.get(key))
             }
             for (key in arrayOf(
