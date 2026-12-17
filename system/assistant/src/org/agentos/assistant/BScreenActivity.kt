@@ -1,14 +1,11 @@
 package org.agentos.assistant
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
+import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.Process
 import android.text.Editable
@@ -17,12 +14,10 @@ import android.text.TextWatcher
 import android.view.Display
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
-import android.view.animation.DecelerateInterpolator
-import android.widget.EditText
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -32,8 +27,32 @@ import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import java.io.IOException
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import org.agentos.design.TakuBottomSheet
+import org.agentos.design.TakuButton
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonPaint
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuColors
+import org.agentos.design.TakuDialog
+import org.agentos.design.TakuDivider
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuIconButton
+import org.agentos.design.TakuIcons
+import org.agentos.design.TakuListGroup
+import org.agentos.design.TakuListRow
+import org.agentos.design.TakuListRowType
+import org.agentos.design.TakuOpacity
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuSearchField
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuStatusIndicator
+import org.agentos.design.TakuStatusTone
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextStyle
+import org.agentos.design.TakuTheme
+import org.agentos.design.TakuViews
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -45,7 +64,7 @@ class BScreenActivity : Activity() {
     private lateinit var topBarHost: FrameLayout
     private lateinit var scroll: ScrollView
     private lateinit var content: LinearLayout
-    private var activeSheet: View? = null
+    private var activeSheet: Dialog? = null
 
     private var catalog: Catalog? = null
     private var selected: Lease? = null
@@ -64,7 +83,9 @@ class BScreenActivity : Activity() {
     private val poll = Runnable { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        // Light or dark with the system, like the design system's colors (TakuTheme.colors).
+        val dark = TakuTheme.isDark(this)
+        setTheme(if (dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(savedInstanceState)
         workspace = WorkspaceUi(this)
         style = BScreenStyle(this)
@@ -75,10 +96,10 @@ class BScreenActivity : Activity() {
         window.navigationBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
 
         rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(style.wall)
+            setBackgroundColor(style.colors.backgroundsPrimary)
             setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
@@ -90,17 +111,15 @@ class BScreenActivity : Activity() {
 
         mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(style.wall)
         }
-        topBarHost = FrameLayout(this).apply {
-            setBackgroundColor(style.surface)
-        }
+        topBarHost = FrameLayout(this)
         mainColumn.addView(topBarHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        mainColumn.addView(View(this).apply { setBackgroundColor(style.border) }, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(1)))
+        mainColumn.addView(TakuDivider(this), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPaddingRelative(style.dp(16), style.dp(16), style.dp(16), style.dp(32))
+            val side = style.dp(TakuSpace.STANDARD)
+            setPaddingRelative(side, side, side, style.dp(TakuSpace.LARGE))
         }
         scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -140,6 +159,12 @@ class BScreenActivity : Activity() {
         readVersion++
         NativeClient.main.removeCallbacks(poll)
         super.onPause()
+    }
+
+    // The app sheets are TakuBottomSheet dialogs, their own windows: close them with the activity.
+    override fun onDestroy() {
+        dismissSheet()
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -248,7 +273,6 @@ class BScreenActivity : Activity() {
     private fun syncRefreshButton() {
         refreshButton?.apply {
             isEnabled = !changing && !reading
-            alpha = if (isEnabled) 1f else 0.4f
         }
     }
 
@@ -258,12 +282,14 @@ class BScreenActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(style.dp(if (lease == null) 16 else 6), style.dp(10), style.dp(12), style.dp(10))
+            val side = style.dp(TakuSpace.STANDARD)
+            setPaddingRelative(if (lease == null) side else style.dp(TakuSpace.SMALL), style.dp(TakuSpace.REGULAR),
+                side, style.dp(TakuSpace.REGULAR))
         }
 
         if (lease == null) {
             val emblem = FrameLayout(this).apply {
-                background = style.shape(style.ink, 10)
+                background = style.shape(style.colors.fillsControlBackground, TakuRadius.MEDIUM_ELEMENTS)
                 clipToOutline = true
                 val iv = ImageView(this@BScreenActivity).apply {
                     setImageResource(R.mipmap.ic_bscreen)
@@ -272,47 +298,55 @@ class BScreenActivity : Activity() {
                 }
                 addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
-            bar.addView(emblem, LinearLayout.LayoutParams(style.dp(34), style.dp(34)).apply { marginEnd = style.dp(10) })
+            bar.addView(emblem, LinearLayout.LayoutParams(style.dp(TakuSize.ICON_BUTTON_DEFAULT), style.dp(TakuSize.ICON_BUTTON_DEFAULT))
+                .apply { marginEnd = style.dp(TakuSpace.REGULAR) })
 
             val titles = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(style.text(getString(R.string.bscreen_title), 19f, style.ink, style.heading).apply {
+                addView(style.text(getString(R.string.bscreen_title), TakuText.TITLE_20_COMPACT).apply {
                     isAccessibilityHeading = true
                 })
-                addView(style.text(getString(R.string.workspace_title), 12f, style.muted))
+                addView(style.text(getString(R.string.workspace_title), TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary),
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
             }
             bar.addView(titles, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
 
-            val refreshIcon = style.iconButton(R.drawable.ic_taku_refresh, getString(R.string.workspace_refresh)) {
+            val refreshIcon = GlyphButton(this, R.drawable.ic_taku_refresh, getString(R.string.workspace_refresh)) {
                 refresh()
             }
             refreshButton = refreshIcon
             syncRefreshButton()
-            bar.addView(refreshIcon, LinearLayout.LayoutParams(style.dp(40), style.dp(40)).apply { marginEnd = style.dp(6) })
+            bar.addView(refreshIcon, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
 
-            val launchEnabled = !changing && readError == null && catalog?.policy?.allowBackground == true
-            val launchPill = style.iconPill(R.drawable.ic_taku_plus, getString(R.string.bscreen_launch_action), primary = true) {
+            val launchPill = style.button(getString(R.string.bscreen_launch_action), TakuButtonHierarchy.PRIMARY,
+                TakuButtonSize.COMPACT, TakuIcon.PLUS) {
                 openLaunchSheet()
             }.apply {
-                isEnabled = launchEnabled
-                alpha = if (launchEnabled) 1f else 0.4f
+                isEnabled = !changing && readError == null && catalog?.policy?.allowBackground == true
             }
-            bar.addView(launchPill, LinearLayout.LayoutParams(WRAP_CONTENT, style.dp(38)))
+            bar.addView(launchPill, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         } else {
-            val backBtn = style.iconButton(R.drawable.ic_taku_arrow_left, getString(R.string.workspace_back)) {
-                back()
+            val backBtn = TakuIconButton(this).apply {
+                icon = TakuIcon.ARROW_LEFT
+                hierarchy = TakuButtonHierarchy.TERTIARY
+                contentDescription = getString(R.string.workspace_back)
+                tooltipText = contentDescription
+                setOnClickListener { back() }
             }
-            bar.addView(backBtn, LinearLayout.LayoutParams(style.dp(44), style.dp(44)))
-            bar.addView(style.text(getString(R.string.workspace_detail_back), 19f, style.ink, style.heading).apply {
+            bar.addView(backBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            bar.addView(style.text(getString(R.string.workspace_detail_back), TakuText.LABEL_18_TALL).apply {
                 isAccessibilityHeading = true
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = style.dp(4) })
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                marginStart = style.dp(TakuSpace.SMALL)
+                marginEnd = style.dp(TakuSpace.SMALL)
+            })
 
-            val refreshIcon = style.iconButton(R.drawable.ic_taku_refresh, getString(R.string.workspace_refresh)) {
+            val refreshIcon = GlyphButton(this, R.drawable.ic_taku_refresh, getString(R.string.workspace_refresh)) {
                 refresh()
             }
             refreshButton = refreshIcon
             syncRefreshButton()
-            bar.addView(refreshIcon, LinearLayout.LayoutParams(style.dp(40), style.dp(40)))
+            bar.addView(refreshIcon, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
 
         topBarHost.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -328,7 +362,7 @@ class BScreenActivity : Activity() {
         val banner = feedbackBannerData()
         if (banner != null) {
             content.addView(createBanner(banner.first, banner.second),
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(12) })
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(TakuSpace.REGULAR) })
         }
 
         when {
@@ -349,43 +383,41 @@ class BScreenActivity : Activity() {
     }
 
     private fun feedbackBannerData(): Pair<String, Int>? {
-        readError?.let { if (catalog != null) return it to style.error }
+        readError?.let { if (catalog != null) return it to style.colors.accentsRed }
         val activePending = pending
         if (activePending != null) {
             val msg = getString(if (activePending == FeedbackArea.Limit) R.string.workspace_limit_saving else R.string.workspace_action_pending)
-            return msg to style.orange
+            return msg to style.colors.accentsBrand
         }
         val fb = feedback ?: return null
-        return fb.message to if (fb.isError) style.error else style.success
+        return fb.message to if (fb.isError) style.colors.accentsRed else style.colors.accentsGreen
     }
 
-    private fun createBanner(message: String, dotColor: Int) = LinearLayout(this).apply {
+    // TakuToast's tone dot and message, kept inline and wrapping: TakuToast is a one-line popup that
+    // hides itself, while these banners stay until the state changes.
+    private fun createBanner(message: String, dotColor: Int, live: Boolean = true) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = style.card(14)
-        setPaddingRelative(style.dp(14), style.dp(10), style.dp(14), style.dp(10))
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        addView(View(this@BScreenActivity).apply { background = style.shape(dotColor, 4) },
-            LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(10) })
-        addView(style.text(message, 13.5f, style.ink, style.medium), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        background = style.card(TakuRadius.COMPACT_CARDS)
+        setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.REGULAR))
+        if (live) accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        addView(View(this@BScreenActivity).apply { background = style.shape(dotColor, TakuRadius.FULL) },
+            LinearLayout.LayoutParams(style.dp(TakuSize.STATUS_DOT), style.dp(TakuSize.STATUS_DOT)).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+        addView(style.text(message, TakuText.BODY_14), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     }
 
     private fun createMessageCard(message: String, isError: Boolean) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = style.card(18)
-        setPaddingRelative(style.dp(16), style.dp(18), style.dp(16), style.dp(18))
-        val dot = FrameLayout(this@BScreenActivity).apply {
-            background = style.shape(if (isError) style.errorSoft else style.wall, 12)
-            val iv = ImageView(this@BScreenActivity).apply {
-                setImageResource(if (isError) R.drawable.ic_taku_info else R.drawable.ic_taku_window)
-                imageTintList = ColorStateList.valueOf(if (isError) style.error else style.muted)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(iv, FrameLayout.LayoutParams(style.dp(20), style.dp(20), Gravity.CENTER))
-        }
-        addView(dot, LinearLayout.LayoutParams(style.dp(40), style.dp(40)).apply { marginEnd = style.dp(12) })
-        addView(style.text(message, 14.5f, if (isError) style.error else style.muted, style.body),
+        background = style.card()
+        val side = style.dp(TakuSpace.STANDARD)
+        setPaddingRelative(side, side, side, side)
+        // The library has no info or window glyph; these two stay app glyphs.
+        addView(style.badge(if (isError) R.drawable.ic_taku_info else R.drawable.ic_taku_window,
+            if (isError) style.colors.iconsDestructive else style.colors.iconsSecondary),
+            LinearLayout.LayoutParams(style.dp(TakuSize.ICON_BUTTON_DEFAULT), style.dp(TakuSize.ICON_BUTTON_DEFAULT))
+                .apply { marginEnd = style.dp(TakuSpace.REGULAR) })
+        addView(style.text(message, TakuText.BODY_14, if (isError) style.colors.labelsDestructive else style.colors.labelsSecondary),
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     }
 
@@ -396,46 +428,41 @@ class BScreenActivity : Activity() {
         val blockedCount = policy.blockedPackages.size
         val canEdit = !changing && readError == null
 
-        // 1. Live Status & Capacity Hero Card
+        // 1. Live status and capacity: no library equivalent, built from tokens.
         val heroCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = style.card(20)
-            setPaddingRelative(style.dp(18), style.dp(16), style.dp(18), style.dp(16))
+            background = style.card()
+            val side = style.dp(TakuSpace.STANDARD)
+            setPaddingRelative(side, side, side, side)
         }
 
         val statusRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val (statusText, statusDotColor, statusBgColor, statusFgColor) = when {
-            !policy.allowBackground -> Quad(getString(R.string.bscreen_status_off), style.muted, style.wall, style.muted)
-            activeScreens.isNotEmpty() -> Quad(getString(R.string.bscreen_status_active), style.success, style.successSoft, style.success)
-            else -> Quad(getString(R.string.bscreen_status_ready), style.orange, style.orangeSoft, style.orange)
+        val (statusText, statusTone) = when {
+            !policy.allowBackground -> getString(R.string.bscreen_status_off) to TakuStatusTone.IDLE
+            activeScreens.isNotEmpty() -> getString(R.string.bscreen_status_active) to TakuStatusTone.ACTIVE
+            else -> getString(R.string.bscreen_status_ready) to TakuStatusTone.IDLE
         }
-        val statusPill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = style.shape(statusBgColor, 14)
-            setPaddingRelative(style.dp(10), style.dp(5), style.dp(12), style.dp(5))
-            addView(View(this@BScreenActivity).apply { background = style.shape(statusDotColor, 4) },
-                LinearLayout.LayoutParams(style.dp(7), style.dp(7)).apply { marginEnd = style.dp(6) })
-            addView(style.text(statusText, 12.5f, statusFgColor, style.medium))
-        }
-        statusRow.addView(statusPill, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        statusRow.addView(TakuStatusIndicator(this).apply {
+            tone = statusTone
+            setText(statusText)
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         statusRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         val capacityText = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
-            addView(style.text(activeScreens.size.toString(), 24f, style.ink, style.heading))
-            addView(style.text(" / ${policy.maxActiveScreens}", 14f, style.muted, style.medium).apply {
-                setPaddingRelative(style.dp(2), 0, 0, style.dp(2))
+            addView(style.text(activeScreens.size.toString(), TakuText.EMPHASIS_24))
+            addView(style.text(" / ${policy.maxActiveScreens}", TakuText.LABEL_14, style.colors.labelsTertiary).apply {
+                setPaddingRelative(style.dp(TakuSpace.EXTRA_TIGHT), 0, 0, style.dp(TakuSpace.EXTRA_TIGHT))
             })
         }
         statusRow.addView(capacityText, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         heroCard.addView(statusRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Segmented Capacity Bar
+        // Segmented capacity bar
         val segments = policy.maxActiveScreens.coerceIn(1, 12)
         val gauge = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -444,33 +471,34 @@ class BScreenActivity : Activity() {
         for (i in 0 until segments) {
             val filled = i < activeScreens.size
             val cell = View(this).apply {
-                background = style.shape(if (filled) style.orange else style.controlSoft, 4)
+                background = style.shape(if (filled) style.colors.accentsBrand else style.colors.fillsControlBackground, TakuRadius.FULL)
             }
-            gauge.addView(cell, LinearLayout.LayoutParams(0, style.dp(7), 1f).apply {
-                if (i > 0) marginStart = style.dp(4)
+            gauge.addView(cell, LinearLayout.LayoutParams(0, style.dp(TakuSpace.COMPACT), 1f).apply {
+                if (i > 0) marginStart = style.dp(TakuSpace.TIGHT)
             })
         }
         heroCard.addView(gauge, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = style.dp(14)
-            bottomMargin = style.dp(14)
+            topMargin = style.dp(TakuSpace.STANDARD)
+            bottomMargin = style.dp(TakuSpace.STANDARD)
         })
 
-        // 3-Column Metrics Strip
+        // 3-column metrics strip
         val metrics = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 3f
         }
+        val gap = style.dp(TakuSpace.SMALL)
         metrics.addView(metricTile(activeScreens.size.toString(), getString(R.string.bscreen_metric_screens)),
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(6) })
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = gap / 2 })
         metrics.addView(metricTile(taskCount.toString(), getString(R.string.bscreen_metric_tasks)),
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = style.dp(3); marginEnd = style.dp(3) })
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = gap / 2; marginEnd = gap / 2 })
         metrics.addView(metricTile(blockedCount.toString(), getString(R.string.bscreen_metric_blocked)) {
             if (canEdit) chooseApps()
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = style.dp(6) })
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = gap / 2 })
         heroCard.addView(metrics, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         content.addView(heroCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // 2. Active Workspaces Section
+        // 2. Active workspaces
         if (readError == null) {
             val countCaption = if (activeScreens.isEmpty()) null else
                 resources.getQuantityString(R.plurals.workspace_spaces, activeScreens.size, activeScreens.size)
@@ -480,53 +508,39 @@ class BScreenActivity : Activity() {
                 val emptyCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
-                    background = style.card(18)
-                    setPaddingRelative(style.dp(20), style.dp(22), style.dp(20), style.dp(20))
-                    val iconBadge = FrameLayout(this@BScreenActivity).apply {
-                        background = style.shape(style.wall, 16)
-                        val iv = ImageView(this@BScreenActivity).apply {
-                            setImageResource(R.drawable.ic_taku_window)
-                            imageTintList = ColorStateList.valueOf(style.ink)
-                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        }
-                        addView(iv, FrameLayout.LayoutParams(style.dp(24), style.dp(24), Gravity.CENTER))
-                    }
-                    addView(iconBadge, LinearLayout.LayoutParams(style.dp(48), style.dp(48)))
-                    addView(style.text(getString(R.string.workspace_empty_title), 16f, style.ink, style.medium).apply {
+                    background = style.card()
+                    setPaddingRelative(style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.SECTION), style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.RELAXED))
+                    addView(style.badge(R.drawable.ic_taku_window, style.colors.iconsPrimary),
+                        LinearLayout.LayoutParams(style.dp(TakuSize.ICON_BUTTON_COMFORTABLE), style.dp(TakuSize.ICON_BUTTON_COMFORTABLE)))
+                    addView(style.text(getString(R.string.workspace_empty_title), TakuText.LABEL_16).apply {
                         gravity = Gravity.CENTER
-                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(12) })
-                    addView(style.text(getString(R.string.workspace_empty_copy), 13.5f, style.muted).apply {
+                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
+                    addView(style.text(getString(R.string.workspace_empty_copy), TakuText.BODY_14, style.colors.labelsSecondary).apply {
                         gravity = Gravity.CENTER
-                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(4) })
+                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
 
-                    val cta = style.iconPill(R.drawable.ic_taku_plus, getString(R.string.bscreen_launch_cta), primary = true) {
+                    val cta = style.button(getString(R.string.bscreen_launch_cta), TakuButtonHierarchy.PRIMARY,
+                        TakuButtonSize.DEFAULT, TakuIcon.PLUS) {
                         openLaunchSheet()
                     }.apply {
                         isEnabled = canEdit && policy.allowBackground
-                        alpha = if (isEnabled) 1f else 0.45f
                     }
-                    addView(cta, LinearLayout.LayoutParams(WRAP_CONTENT, style.dp(42)).apply { topMargin = style.dp(16) })
+                    addView(cta, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.STANDARD) })
                 }
                 content.addView(emptyCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             } else {
                 activeScreens.forEachIndexed { idx, screen ->
                     content.addView(createWorkspaceCard(screen), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                        if (idx > 0) topMargin = style.dp(10)
+                        if (idx > 0) topMargin = style.dp(TakuSpace.REGULAR)
                     })
                 }
             }
         }
 
-        // 3. Workspace Settings Section
-        addSectionHeader(getString(R.string.workspace_settings))
-        val settingsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = style.card(18)
-            setPaddingRelative(style.dp(16), style.dp(6), style.dp(16), style.dp(14))
-        }
-
+        // 3. Workspace settings
+        val settings = addGroup(getString(R.string.workspace_settings))
         val bgCopy = getString(if (policy.allowBackground) R.string.workspace_allow_copy else R.string.workspace_background_off_copy)
-        settingsCard.addView(createToggleRow(
+        settings.addRow(createToggleRow(
             title = getString(R.string.workspace_allow),
             subtitle = bgCopy,
             checked = policy.allowBackground,
@@ -535,9 +549,7 @@ class BScreenActivity : Activity() {
             if (next != policy.allowBackground) configure(PolicyChange.Background(next))
         })
 
-        settingsCard.addView(hairlineDivider())
-
-        settingsCard.addView(createToggleRow(
+        settings.addRow(createToggleRow(
             title = getString(R.string.workspace_jev_close),
             subtitle = getString(R.string.workspace_jev_close_copy),
             checked = policy.jevCloseEnabled,
@@ -546,161 +558,106 @@ class BScreenActivity : Activity() {
             if (next != policy.jevCloseEnabled) configure(PolicyChange.JevClose(next))
         })
 
-        settingsCard.addView(hairlineDivider())
-
-        // Limit Stepper Row
+        // Limit stepper row: a settings row with a stepper, which the library's row types do not have.
         val range = snapshot.limitRange
         val currentLimit = policy.maxActiveScreens
         val limitRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPaddingRelative(0, style.dp(12), 0, style.dp(2))
+            setPaddingRelative(0, style.dp(TakuSpace.STANDARD), 0, style.dp(TakuSpace.STANDARD))
             val top = LinearLayout(this@BScreenActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 val labelCol = LinearLayout(this@BScreenActivity).apply {
                     orientation = LinearLayout.VERTICAL
-                    addView(style.text(getString(R.string.workspace_limit), 15f, style.ink, style.medium))
-                    addView(style.text(getString(R.string.workspace_limit_range, range.first, range.last), 12.5f, style.muted),
-                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
+                    addView(style.text(getString(R.string.workspace_limit), TakuText.BODY_16_24))
+                    addView(style.text(getString(R.string.workspace_limit_range, range.first, range.last), TakuText.CAPTION_12_COMPACT,
+                        style.colors.labelsSecondary),
+                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
                 }
-                addView(labelCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(12) })
+                addView(labelCol, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(TakuSpace.REGULAR) })
 
                 val stepper = LinearLayout(this@BScreenActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = style.shape(style.wall, 14, style.border)
-                    setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(4))
-                    val dec = stepperButton(R.drawable.ic_taku_minus, getString(R.string.workspace_limit_decrease),
+                    val dec = stepperButton(TakuIcon.MINUS, getString(R.string.workspace_limit_decrease),
                         enabled = canEditLimit && currentLimit - 1 in range) {
                         configure(PolicyChange.Limit(currentLimit - 1))
                     }
-                    val countTv = style.text(currentLimit.toString(), 16f, style.ink, style.heading).apply {
+                    val countTv = style.text(currentLimit.toString(), TakuText.LABEL_16).apply {
                         gravity = Gravity.CENTER
-                        minWidth = style.dp(34)
+                        minWidth = style.dp(TakuSize.ICON_BUTTON_DEFAULT)
                         contentDescription = getString(R.string.workspace_limit_current, currentLimit)
                     }
-                    val inc = stepperButton(R.drawable.ic_taku_plus, getString(R.string.workspace_limit_increase),
+                    addView(dec, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    addView(countTv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    addView(stepperButton(TakuIcon.PLUS, getString(R.string.workspace_limit_increase),
                         enabled = canEditLimit && currentLimit + 1 in range) {
                         configure(PolicyChange.Limit(currentLimit + 1))
-                    }
-                    addView(dec, LinearLayout.LayoutParams(style.dp(34), style.dp(34)))
-                    addView(countTv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-                    addView(inc, LinearLayout.LayoutParams(style.dp(34), style.dp(34)))
+                    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                 }
                 addView(stepper, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             }
             addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(style.text(getString(R.string.workspace_limit_copy), 12.5f, style.muted),
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(8) })
+            addView(style.text(getString(R.string.workspace_limit_copy), TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary),
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
         }
-        settingsCard.addView(limitRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        content.addView(settingsCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        settings.addRow(limitRow)
 
-        // 4. App Permissions Section
-        addSectionHeader(getString(R.string.workspace_permissions))
-        val permsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = style.card(18)
-            clipToOutline = true
-        }
-        val appsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = style.ripple(Color.TRANSPARENT, 0)
-            setPaddingRelative(style.dp(16), style.dp(14), style.dp(14), style.dp(14))
+        // 4. App permissions
+        val permissions = addGroup(getString(R.string.workspace_permissions))
+        permissions.addRow(TakuListRow(this).apply {
+            type = TakuListRowType.NAV
+            setLabel(getString(R.string.workspace_allowed_apps))
+            setNote(getString(R.string.workspace_apps_note))
+            setValue(if (blockedCount == 0) getString(R.string.bscreen_all_allowed)
+                else getString(R.string.bscreen_blocked_summary, blockedCount))
             isEnabled = canEdit
-            isClickable = canEdit
-            isFocusable = canEdit
-            alpha = if (canEdit) 1f else 0.45f
             setOnClickListener { chooseApps() }
-
-            val badge = FrameLayout(this@BScreenActivity).apply {
-                background = style.shape(style.wall, 12)
-                val iv = ImageView(this@BScreenActivity).apply {
-                    setImageResource(R.drawable.ic_taku_apps)
-                    imageTintList = ColorStateList.valueOf(style.ink)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(iv, FrameLayout.LayoutParams(style.dp(20), style.dp(20), Gravity.CENTER))
-            }
-            addView(badge, LinearLayout.LayoutParams(style.dp(40), style.dp(40)).apply { marginEnd = style.dp(12) })
-
-            val col = LinearLayout(this@BScreenActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(style.text(getString(R.string.workspace_allowed_apps), 15f, style.ink, style.medium))
-                addView(style.text(getString(R.string.workspace_apps_note), 12.5f, style.muted),
-                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
-            }
-            addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(8) })
-
-            val summaryText = if (blockedCount == 0) getString(R.string.bscreen_all_allowed)
-                else getString(R.string.bscreen_blocked_summary, blockedCount)
-            val summaryPill = style.text(summaryText, 11.5f,
-                if (blockedCount == 0) style.success else style.orange, style.medium).apply {
-                background = style.shape(if (blockedCount == 0) style.successSoft else style.orangeSoft, 10)
-                setPaddingRelative(style.dp(8), style.dp(4), style.dp(8), style.dp(4))
-            }
-            addView(summaryPill, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
-
-            val chev = ImageView(this@BScreenActivity).apply {
-                setImageResource(R.drawable.ic_taku_chevron_right)
-                imageTintList = ColorStateList.valueOf(style.muted)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(chev, LinearLayout.LayoutParams(style.dp(16), style.dp(16)))
-        }
-        permsCard.addView(appsRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        })
 
         if (snapshot.revocations.isNotEmpty()) {
-            permsCard.addView(View(this).apply { setBackgroundColor(style.border) }, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(1)))
             val revBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPaddingRelative(style.dp(16), style.dp(12), style.dp(16), style.dp(14))
-                addView(style.sectionLabel(getString(R.string.bscreen_access_changes)))
+                setPaddingRelative(0, style.dp(TakuSpace.STANDARD), 0, style.dp(TakuSpace.STANDARD))
+                addView(style.text(getString(R.string.bscreen_access_changes), TakuText.LABEL_12, style.colors.labelsSecondary))
                 snapshot.revocations.forEachIndexed { idx, receipt ->
                     if (idx > 0) {
-                        addView(View(this@BScreenActivity).apply { setBackgroundColor(style.border) },
-                            LinearLayout.LayoutParams(MATCH_PARENT, style.dp(1)).apply {
-                                topMargin = style.dp(10)
-                                bottomMargin = style.dp(10)
-                            })
+                        addView(TakuDivider(this@BScreenActivity), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                            topMargin = style.dp(TakuSpace.REGULAR)
+                        })
                     }
                     val row = LinearLayout(this@BScreenActivity).apply {
                         orientation = LinearLayout.VERTICAL
                         val head = LinearLayout(this@BScreenActivity).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
-                            addView(style.text(receipt.task, 14f, style.ink, style.medium),
-                                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(8) })
-                            val pill = style.text(getString(receipt.status), 11.5f, style.orange, style.medium).apply {
-                                background = style.shape(style.orangeSoft, 10)
-                                setPaddingRelative(style.dp(8), style.dp(3), style.dp(8), style.dp(3))
-                            }
-                            addView(pill, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                            addView(style.text(receipt.task, TakuText.LABEL_14),
+                                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+                            addView(style.tag(getString(receipt.status)), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                         }
                         addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                         if (receipt.packages.isNotEmpty()) {
-                            addView(style.text(receipt.packages.joinToString(", "), 12.5f, style.muted),
-                                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(3) })
+                            addView(style.text(receipt.packages.joinToString(", "), TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary),
+                                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
                         }
                         if (receipt.error.isNotEmpty()) {
-                            addView(style.text(receipt.error, 12.5f, style.error),
-                                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(3) })
+                            addView(style.text(receipt.error, TakuText.CAPTION_12_COMPACT, style.colors.labelsDestructive),
+                                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
                         }
                     }
-                    addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(8) })
+                    addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
                 }
             }
-            permsCard.addView(revBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            permissions.addRow(revBox)
         }
-        content.addView(permsCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     private fun createWorkspaceCard(screen: ManagedWorkspace): LinearLayout {
-        val card = LinearLayout(this).apply {
+        val card = PressableLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = style.ripple(style.surface, 18, style.border)
-            setPaddingRelative(style.dp(14), style.dp(14), style.dp(14), style.dp(12))
+            background = style.card()
+            val side = style.dp(TakuSpace.STANDARD)
+            setPaddingRelative(side, side, side, side)
             isClickable = true
             isFocusable = true
             isScreenReaderFocusable = true
@@ -712,115 +669,115 @@ class BScreenActivity : Activity() {
             }
         }
 
-        // Top Row: App Icon + Title/Task + Status Badge
+        // Top row: app icon, title and task, status
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        head.addView(appIconBadge(screen.pkg, screen.app, 44, 13),
-            LinearLayout.LayoutParams(style.dp(44), style.dp(44)).apply { marginEnd = style.dp(12) })
+        head.addView(appIconBadge(screen.pkg, screen.app, TakuSize.ICON_BUTTON_COMFORTABLE),
+            LinearLayout.LayoutParams(style.dp(TakuSize.ICON_BUTTON_COMFORTABLE), style.dp(TakuSize.ICON_BUTTON_COMFORTABLE))
+                .apply { marginEnd = style.dp(TakuSpace.REGULAR) })
 
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(style.text(screen.app, 15.5f, style.ink, style.medium).apply {
+            addView(style.text(screen.app, TakuText.LABEL_16).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
             if (screen.task != screen.app) {
-                addView(style.text(screen.task, 13f, style.muted).apply {
+                addView(style.text(screen.task, TakuText.BODY_14, style.colors.labelsSecondary).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.EXTRA_TIGHT) })
             }
         }
-        head.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(8) })
+        head.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
         head.addView(statusBadge(screen), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         card.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Metadata Chips Row
+        // Metadata tags
         val meta = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         if (screen.displayId > 0) {
-            meta.addView(microChip(getString(R.string.bscreen_display_badge, screen.displayId)),
-                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
+            meta.addView(style.tag(getString(R.string.bscreen_display_badge, screen.displayId)),
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
         }
-        meta.addView(microChip("${getString(R.string.workspace_detail_input)}: ${getString(screen.inputOwner)}"),
+        meta.addView(style.tag("${getString(R.string.workspace_detail_input)}: ${getString(screen.inputOwner)}"),
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        card.addView(meta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(10) })
+        card.addView(meta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
 
-        // Quick Actions Row
+        // Quick actions
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         if (screen.canPreview) {
-            val viewBtn = style.iconPill(R.drawable.ic_taku_eye, getString(R.string.workspace_view_live), primary = true) {
+            val viewBtn = style.button(getString(R.string.workspace_view_live), TakuButtonHierarchy.PRIMARY,
+                TakuButtonSize.COMPACT, TakuIcon.EYE_ON) {
                 screenAction("preview", screen)
             }.apply {
                 isEnabled = !changing
-                alpha = if (isEnabled) 1f else 0.45f
             }
-            actions.addView(viewBtn, LinearLayout.LayoutParams(WRAP_CONTENT, style.dp(36)).apply { marginEnd = style.dp(8) })
+            actions.addView(viewBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
         }
         if (screen.canPreview && screen.inputOwner != R.string.workspace_input_paused) {
-            val pauseBtn = style.iconPill(R.drawable.ic_taku_pause, getString(R.string.workspace_pause), primary = false) {
+            val pauseBtn = style.button(getString(R.string.workspace_pause), TakuButtonHierarchy.SECONDARY,
+                TakuButtonSize.COMPACT, TakuIcon.PAUSE) {
                 screenAction("pause", screen)
             }.apply {
                 isEnabled = !changing
-                alpha = if (isEnabled) 1f else 0.45f
             }
-            actions.addView(pauseBtn, LinearLayout.LayoutParams(WRAP_CONTENT, style.dp(36)).apply { marginEnd = style.dp(8) })
+            actions.addView(pauseBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
         }
         actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         val detailsHint = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(style.text(getString(R.string.bscreen_details_label), 13f, style.muted, style.medium))
-            val chev = ImageView(this@BScreenActivity).apply {
-                setImageResource(R.drawable.ic_taku_chevron_right)
-                imageTintList = ColorStateList.valueOf(style.muted)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(chev, LinearLayout.LayoutParams(style.dp(15), style.dp(15)).apply { marginStart = style.dp(2) })
+            addView(style.text(getString(R.string.bscreen_details_label), TakuText.LABEL_14, style.colors.labelsSecondary))
+            addView(style.glyph(TakuIcon.CHEVRON_RIGHT, style.colors.iconsSecondary, TakuSize.LIST_ROW_NAV_ICON),
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = style.dp(TakuSpace.EXTRA_TIGHT) })
         }
         actions.addView(detailsHint, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        card.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(12) })
+        card.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
 
         return card
     }
 
     private fun renderDetails(screen: ManagedWorkspace) {
-        // 1. Hero App Card
+        // 1. App card
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = style.card(20)
-            setPaddingRelative(style.dp(16), style.dp(16), style.dp(16), style.dp(16))
-            addView(appIconBadge(screen.pkg, screen.app, 52, 15),
-                LinearLayout.LayoutParams(style.dp(52), style.dp(52)).apply { marginEnd = style.dp(14) })
+            background = style.card()
+            val side = style.dp(TakuSpace.STANDARD)
+            setPaddingRelative(side, side, side, side)
+            addView(appIconBadge(screen.pkg, screen.app, TakuSize.LIST_ROW_MIN_HEIGHT),
+                LinearLayout.LayoutParams(style.dp(TakuSize.LIST_ROW_MIN_HEIGHT), style.dp(TakuSize.LIST_ROW_MIN_HEIGHT))
+                    .apply { marginEnd = style.dp(TakuSpace.STANDARD) })
             val col = LinearLayout(this@BScreenActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(style.text(screen.app, 19f, style.ink, style.heading))
+                addView(style.text(screen.app, TakuText.TITLE_20_COMPACT))
                 if (screen.task != screen.app) {
-                    addView(style.text(screen.task, 13.5f, style.muted),
-                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
+                    addView(style.text(screen.task, TakuText.BODY_14, style.colors.labelsSecondary),
+                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
                 }
-                addView(statusBadge(screen), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(8) })
+                addView(statusBadge(screen), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
             }
             addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
         content.addView(hero, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // 2. 2×2 Telemetry Grid
+        // 2. 2×2 telemetry grid
+        val half = style.dp(TakuSpace.SMALL) / 2
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 2f
             addView(telemetryCard(getString(R.string.workspace_detail_state), screen.status),
-                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = style.dp(5) })
+                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = half })
             addView(telemetryCard(getString(R.string.workspace_detail_input), getString(screen.inputOwner)),
-                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginStart = style.dp(5) })
+                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginStart = half })
         }
         val displayLabel = if (screen.displayId > 0) getString(R.string.bscreen_display_badge, screen.displayId)
             else getString(R.string.bscreen_display_pending)
@@ -828,12 +785,12 @@ class BScreenActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 2f
             addView(telemetryCard("BScreen", displayLabel),
-                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = style.dp(5) })
+                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = half })
             addView(telemetryCard(getString(R.string.workspace_detail_account), getString(R.string.workspace_detail_account_copy)),
-                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginStart = style.dp(5) })
+                LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginStart = half })
         }
-        content.addView(row1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(10) })
-        content.addView(row2, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(10) })
+        content.addView(row1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
+        content.addView(row2, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
 
         // 3. Alerts (if any)
         val notices = buildList {
@@ -842,51 +799,46 @@ class BScreenActivity : Activity() {
             if (screen.lastError.isNotEmpty()) add(screen.lastError to true)
         }
         notices.forEach { (msg, severe) ->
-            val alert = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = style.shape(if (severe) style.errorSoft else style.orangeSoft, 14)
-                setPaddingRelative(style.dp(14), style.dp(12), style.dp(14), style.dp(12))
-                addView(style.text(msg, 13.5f, if (severe) style.error else style.ink),
-                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            }
-            content.addView(alert, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(10) })
+            content.addView(createBanner(msg, if (severe) style.colors.accentsRed else style.colors.accentsYellow, live = false),
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
         }
 
-        // 4. Controls Card
+        // 4. Controls
         addSectionHeader(getString(R.string.workspace_actions))
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = style.card(18)
-            setPaddingRelative(style.dp(16), style.dp(16), style.dp(16), style.dp(16))
+            background = style.card()
+            val side = style.dp(TakuSpace.STANDARD)
+            setPaddingRelative(side, side, side, side)
         }
 
-        val liveBtn = style.fullButton(R.drawable.ic_taku_eye, getString(R.string.workspace_view_live),
-            primary = true, enabled = screen.canPreview && !changing) {
+        val liveBtn = style.button(getString(R.string.workspace_view_live), TakuButtonHierarchy.PRIMARY,
+            TakuButtonSize.COMFORTABLE, TakuIcon.EYE_ON) {
             screenAction("preview", screen)
-        }
-        controls.addView(liveBtn, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(48)))
-        controls.addView(style.text(getString(R.string.workspace_detail_hint), 12.5f, style.muted),
-            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(8) })
+        }.apply { isEnabled = screen.canPreview && !changing }
+        controls.addView(liveBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        controls.addView(style.text(getString(R.string.workspace_detail_hint), TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
 
         val secondaryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 2f
             val pauseEnabled = screen.canPreview && screen.inputOwner != R.string.workspace_input_paused && !changing
-            addView(style.fullButton(R.drawable.ic_taku_pause, getString(R.string.workspace_pause),
-                primary = false, enabled = pauseEnabled) { screenAction("pause", screen) },
-                LinearLayout.LayoutParams(0, style.dp(44), 1f).apply { marginEnd = style.dp(5) })
-            addView(style.fullButton(R.drawable.ic_taku_chat, getString(R.string.workspace_open_task),
-                primary = false, enabled = !changing) { screenAction("open", screen) },
-                LinearLayout.LayoutParams(0, style.dp(44), 1f).apply { marginStart = style.dp(5) })
+            addView(style.button(getString(R.string.workspace_pause), TakuButtonHierarchy.SECONDARY,
+                TakuButtonSize.DEFAULT, TakuIcon.PAUSE) { screenAction("pause", screen) }.apply { isEnabled = pauseEnabled },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = half })
+            // TakuIcon has no chat glyph (the app's ic_taku_chat); the open-elsewhere arrow stands in.
+            addView(style.button(getString(R.string.workspace_open_task), TakuButtonHierarchy.SECONDARY,
+                TakuButtonSize.DEFAULT, TakuIcon.ARROW_TOP_RIGHT) { screenAction("open", screen) }.apply { isEnabled = !changing },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = half })
         }
-        controls.addView(secondaryRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(12) })
+        controls.addView(secondaryRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
 
-        val closeBtn = style.fullButton(R.drawable.ic_taku_trash, getString(R.string.workspace_close),
-            primary = false, destructive = true, enabled = !screen.cleanupFailed && !changing) {
+        val closeBtn = style.button(getString(R.string.workspace_close), TakuButtonHierarchy.DESTRUCTIVE,
+            TakuButtonSize.DEFAULT, TakuIcon.TRASH) {
             confirmClose(screen)
-        }
-        controls.addView(closeBtn, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(44)).apply { topMargin = style.dp(10) })
+        }.apply { isEnabled = !screen.cleanupFailed && !changing }
+        controls.addView(closeBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
 
         content.addView(controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -899,11 +851,14 @@ class BScreenActivity : Activity() {
         val lease = screen.lease
         val request = lease.json().put("returnToThread", true)
         if (screen.allocationId.isNotEmpty()) request.put("allocationId", screen.allocationId)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.workspace_close_title)
-            .setMessage(R.string.workspace_close_copy)
-            .setNegativeButton(R.string.workspace_cancel, null)
-            .setPositiveButton(R.string.workspace_close) { _, _ ->
+        val dialog = TakuDialog(this)
+        dialog.setContent(
+            getString(R.string.workspace_close_title),
+            getString(R.string.workspace_close_copy),
+            getString(R.string.workspace_cancel),
+            getString(R.string.workspace_close),
+            {
+                dialog.dismiss()
                 perform({ call("release", request).has("returnError") }) { returnFailed ->
                     if (selected == lease) selected = null
                     feedback = Feedback(
@@ -912,10 +867,13 @@ class BScreenActivity : Activity() {
                         isError = returnFailed,
                     )
                 }
-            }.show()
+            },
+            destructive = true,
+        )
+        dialog.show()
     }
 
-    // --- Flagship Searchable App Access Manager Sheet ---
+    // --- Searchable app access sheet ---
     private fun chooseApps() {
         perform({ readApps(call("apps")) }) { apps -> if (active()) showAppsSheet(apps) }
     }
@@ -933,13 +891,12 @@ class BScreenActivity : Activity() {
         }
         val saveBar = FrameLayout(this).apply { visibility = View.GONE }
 
-        val sheet = createBottomSheet(getString(R.string.workspace_allowed_apps), getString(R.string.workspace_apps_note))
-
+        val sheet = createSheetBody(getString(R.string.workspace_apps_note))
         val searchBox = createSearchBox(getString(R.string.bscreen_search_apps))
-        sheet.body.addView(searchBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(10) })
-        sheet.body.addView(filterStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(10) })
-        sheet.body.addView(listHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        sheet.column.addView(saveBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(10) })
+        sheet.header.addView(searchBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
+        sheet.header.addView(filterStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
+        sheet.list.addView(listHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        sheet.footer.addView(saveBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
 
         fun effectiveAllowed(app: AppAccess): Boolean = changes[app.pkg] ?: app.allowed
 
@@ -950,8 +907,8 @@ class BScreenActivity : Activity() {
                 return
             }
             saveBar.visibility = View.VISIBLE
-            val saveBtn = style.fullButton(R.drawable.ic_taku_check, getString(R.string.bscreen_save_changes, changes.size),
-                primary = true, accent = true) {
+            val saveBtn = style.button(getString(R.string.bscreen_save_changes, changes.size), TakuButtonHierarchy.ATTENTION,
+                TakuButtonSize.DEFAULT, TakuIcon.CHECK) {
                 val snapshotChanges = changes.toMap()
                 dismissSheet()
                 perform({
@@ -962,11 +919,13 @@ class BScreenActivity : Activity() {
                     writePolicy(PolicyChange.BlockedApps(blocked))
                 }) { policySaved(it, FeedbackArea.Page) }
             }
-            saveBar.addView(saveBtn, FrameLayout.LayoutParams(MATCH_PARENT, style.dp(46)))
+            saveBar.addView(saveBtn, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
         lateinit var renderList: () -> Unit
 
+        // A filter strip of compact buttons (selected: Primary, others: Secondary); the library has
+        // no segmented control or filter chip.
         fun renderFilters() {
             filterStrip.removeAllViews()
             val allowedCount = apps.count { effectiveAllowed(it) }
@@ -978,12 +937,13 @@ class BScreenActivity : Activity() {
             )
             tabs.forEachIndexed { idx, (mode, label) ->
                 val selectedTab = filterMode == mode
-                filterStrip.addView(style.filterPill(label, selectedTab) {
+                filterStrip.addView(style.button(label, if (selectedTab) TakuButtonHierarchy.PRIMARY else TakuButtonHierarchy.SECONDARY,
+                    TakuButtonSize.COMPACT) {
                     filterMode = mode
                     renderFilters()
                     renderList()
-                }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                    if (idx > 0) marginStart = style.dp(6)
+                }.apply { isSelected = selectedTab }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    if (idx > 0) marginStart = style.dp(TakuSpace.COMPACT)
                 })
             }
         }
@@ -1004,67 +964,28 @@ class BScreenActivity : Activity() {
                 matchesFilter && matchesQuery
             }
             if (filtered.isEmpty()) {
-                val empty = style.text(
-                    getString(if (apps.isEmpty()) R.string.workspace_apps_empty else R.string.bscreen_no_matching_apps),
-                    14f, style.muted, style.medium
-                ).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(style.dp(16), style.dp(24), style.dp(16), style.dp(24))
-                    background = style.card(16)
-                }
-                listHost.addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                listHost.addView(emptyListMessage(getString(if (apps.isEmpty()) R.string.workspace_apps_empty else R.string.bscreen_no_matching_apps)),
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             } else {
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = style.card(16)
-                    clipToOutline = true
-                }
-                filtered.forEachIndexed { idx, app ->
-                    if (idx > 0) {
-                        card.addView(View(this).apply { setBackgroundColor(style.border) },
-                            LinearLayout.LayoutParams(MATCH_PARENT, style.dp(1)).apply { marginStart = style.dp(64) })
+                val group = TakuListGroup(this)
+                filtered.forEach { app ->
+                    val sub = if (app.installed) app.pkg else "${app.pkg} · ${getString(R.string.bscreen_not_installed)}"
+                    val row = appRow(app, TakuListRowType.TOGGLE, sub)
+                    row.checked = effectiveAllowed(app)
+                    // The row has already switched its toggle; record the change it now shows.
+                    row.setOnClickListener {
+                        val next = row.checked
+                        if (next == app.allowed) changes.remove(app.pkg) else changes[app.pkg] = next
+                        renderFilters()
+                        renderSaveBar()
                     }
-                    val allowedNow = effectiveAllowed(app)
-                    val toggleView = createTakuSwitch(allowedNow, enabled = true)
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = style.ripple(Color.TRANSPARENT, 0)
-                        setPaddingRelative(style.dp(12), style.dp(10), style.dp(14), style.dp(10))
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener {
-                            val next = !effectiveAllowed(app)
-                            if (next == app.allowed) changes.remove(app.pkg) else changes[app.pkg] = next
-                            updateTakuSwitch(toggleView, next, true)
-                            renderFilters()
-                            renderSaveBar()
-                        }
-
-                        addView(appIconBadge(app.pkg, app.label, 38, 11),
-                            LinearLayout.LayoutParams(style.dp(38), style.dp(38)).apply { marginEnd = style.dp(12) })
-                        val col = LinearLayout(this@BScreenActivity).apply {
-                            orientation = LinearLayout.VERTICAL
-                            addView(style.text(app.label, 14.5f, style.ink, style.medium).apply {
-                                maxLines = 1
-                                ellipsize = TextUtils.TruncateAt.END
-                            })
-                            val sub = if (app.installed) app.pkg else "${app.pkg} · ${getString(R.string.bscreen_not_installed)}"
-                            addView(style.text(sub, 12f, style.muted).apply {
-                                maxLines = 1
-                                ellipsize = TextUtils.TruncateAt.END
-                            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(1) })
-                        }
-                        addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(10) })
-                        addView(toggleView, LinearLayout.LayoutParams(style.dp(46), style.dp(26)))
-                    }
-                    card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    group.addRow(row)
                 }
-                listHost.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                listHost.addView(group, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
         }
 
-        searchBox.addTextChangedListener(object : TextWatcher {
+        searchBox.editText.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
@@ -1075,10 +996,10 @@ class BScreenActivity : Activity() {
 
         renderFilters()
         renderList()
-        showBottomSheet(sheet.overlay, sheet.column)
+        showSheet(getString(R.string.workspace_allowed_apps), sheet)
     }
 
-    // --- Launch App Directly on BScreen Sheet ---
+    // --- Launch an app directly on a BScreen ---
     private fun openLaunchSheet() {
         val snapshot = catalog
         if (snapshot == null || !snapshot.policy.allowBackground) {
@@ -1096,11 +1017,11 @@ class BScreenActivity : Activity() {
 
     private fun showLaunchSheet(apps: List<AppAccess>) {
         dismissSheet()
-        val sheet = createBottomSheet(getString(R.string.bscreen_launch_title), getString(R.string.bscreen_launch_hint))
+        val sheet = createSheetBody(getString(R.string.bscreen_launch_hint))
         val searchBox = createSearchBox(getString(R.string.bscreen_search_apps))
         val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        sheet.body.addView(searchBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(10) })
-        sheet.body.addView(listHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        sheet.header.addView(searchBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
+        sheet.list.addView(listHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         fun renderLaunchList(query: String) {
             listHost.removeAllViews()
@@ -1109,30 +1030,13 @@ class BScreenActivity : Activity() {
                 q.isEmpty() || it.label.lowercase(Locale.ROOT).contains(q) || it.pkg.lowercase(Locale.ROOT).contains(q)
             }
             if (filtered.isEmpty()) {
-                listHost.addView(style.text(getString(R.string.bscreen_no_matching_apps), 14f, style.muted, style.medium).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(style.dp(16), style.dp(24), style.dp(16), style.dp(24))
-                    background = style.card(16)
-                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                listHost.addView(emptyListMessage(getString(R.string.bscreen_no_matching_apps)), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 return
             }
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = style.card(16)
-                clipToOutline = true
-            }
-            filtered.forEachIndexed { idx, app ->
-                if (idx > 0) {
-                    card.addView(View(this).apply { setBackgroundColor(style.border) },
-                        LinearLayout.LayoutParams(MATCH_PARENT, style.dp(1)).apply { marginStart = style.dp(64) })
-                }
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = style.ripple(Color.TRANSPARENT, 0)
-                    setPaddingRelative(style.dp(12), style.dp(10), style.dp(14), style.dp(10))
-                    isClickable = true
-                    isFocusable = true
+            val group = TakuListGroup(this)
+            filtered.forEach { app ->
+                group.addRow(appRow(app, TakuListRowType.NAV, app.pkg).apply {
+                    setValue(getString(R.string.bscreen_launch_action))
                     setOnClickListener {
                         val appId = app.appIds.firstOrNull() ?: return@setOnClickListener
                         dismissSheet()
@@ -1140,184 +1044,118 @@ class BScreenActivity : Activity() {
                             feedback = Feedback(FeedbackArea.Page, getString(R.string.bscreen_launch_started, app.label), isError = false)
                         }
                     }
-                    addView(appIconBadge(app.pkg, app.label, 38, 11),
-                        LinearLayout.LayoutParams(style.dp(38), style.dp(38)).apply { marginEnd = style.dp(12) })
-                    val col = LinearLayout(this@BScreenActivity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        addView(style.text(app.label, 14.5f, style.ink, style.medium).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        })
-                        addView(style.text(app.pkg, 12f, style.muted).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(1) })
-                    }
-                    addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(8) })
-                    val launchChip = style.text(getString(R.string.bscreen_launch_action), 12f, style.surface, style.medium).apply {
-                        background = style.shape(style.ink, 12)
-                        setPaddingRelative(style.dp(10), style.dp(5), style.dp(10), style.dp(5))
-                    }
-                    addView(launchChip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-                }
-                card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                })
             }
-            listHost.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            listHost.addView(group, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
-        searchBox.addTextChangedListener(object : TextWatcher {
+        searchBox.editText.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) = renderLaunchList(s?.toString().orEmpty())
         })
         renderLaunchList("")
-        showBottomSheet(sheet.overlay, sheet.column)
+        showSheet(getString(R.string.bscreen_launch_title), sheet)
     }
 
-    // --- Shared UI Building Blocks ---
-    private data class SheetParts(val overlay: FrameLayout, val column: LinearLayout, val body: LinearLayout)
+    // --- Shared UI building blocks ---
+    private class SheetBody(val root: LinearLayout, val header: LinearLayout, val list: LinearLayout, val footer: LinearLayout)
 
-    private fun createBottomSheet(title: String, subtitle: String?): SheetParts {
-        val column = LinearLayout(this).apply {
+    /** The content of a TakuBottomSheet: [subtitle], then fixed controls, a scrolling list and a footer. */
+    private fun createSheetBody(subtitle: String?): SheetBody {
+        val header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (!subtitle.isNullOrBlank()) {
+            header.addView(style.text(subtitle, TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary).apply {
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val footer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = style.topSheetShape(style.wall, 24)
-            clipToOutline = true
-            setPaddingRelative(style.dp(16), style.dp(10), style.dp(16), style.dp(18))
-            isClickable = true
+            addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(SheetScroll(this@BScreenActivity).apply {
+                addView(list, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
+            addView(footer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        column.addView(View(this).apply { background = style.shape(style.borderStrong, 2) },
-            LinearLayout.LayoutParams(style.dp(36), style.dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = style.dp(10)
-            })
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val col = LinearLayout(this@BScreenActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(style.text(title, 20f, style.ink, style.heading).apply { isAccessibilityHeading = true })
-                if (!subtitle.isNullOrBlank()) {
-                    addView(style.text(subtitle, 12.5f, style.muted),
-                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
-                }
-            }
-            addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(8) })
-            addView(style.iconButton(R.drawable.ic_taku_close, getString(R.string.workspace_done)) { dismissSheet() },
-                LinearLayout.LayoutParams(style.dp(40), style.dp(40)))
-        }
-        column.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(12) })
-
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scrollBox = ScrollView(this).apply {
-            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-        column.addView(scrollBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-
-        val overlay = object : FrameLayout(this) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                val maxH = (View.MeasureSpec.getSize(heightMeasureSpec) * 0.86f).toInt()
-                if (column.measuredHeight > maxH && maxH > 0) {
-                    column.measure(
-                        View.MeasureSpec.makeMeasureSpec(column.measuredWidth, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST),
-                    )
-                }
-            }
-        }.apply {
-            setBackgroundColor(0x66000000)
-            setOnClickListener { dismissSheet() }
-            isFocusableInTouchMode = true
-            addView(column, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-        }
-        return SheetParts(overlay, column, body)
+        return SheetBody(root, header, list, footer)
     }
 
-    private fun showBottomSheet(overlay: FrameLayout, column: LinearLayout) {
-        activeSheet = overlay
-        rootFrame.addView(overlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        overlay.alpha = 0f
-        column.translationY = style.dp(48).toFloat()
-        overlay.animate().alpha(1f).setDuration(160L).start()
-        column.animate().translationY(0f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start()
-        overlay.requestFocus()
+    private fun showSheet(title: String, body: SheetBody) {
+        val sheet = TakuBottomSheet(this).apply {
+            setContent(title, body.root, getString(R.string.workspace_done))
+            setCanceledOnTouchOutside(true)
+            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        sheet.setOnDismissListener { if (activeSheet === sheet) activeSheet = null }
+        activeSheet = sheet
+        sheet.show()
     }
 
     private fun dismissSheet(): Boolean {
         val current = activeSheet ?: return false
-        rootFrame.removeView(current)
         activeSheet = null
+        current.dismiss()
         return true
     }
 
-    private fun createSearchBox(hintText: String) = EditText(this).apply {
-        hint = hintText
-        textSize = 14.5f
-        typeface = style.body
-        setTextColor(style.ink)
-        setHintTextColor(style.muted)
-        setSingleLine(true)
-        background = style.card(14)
-        setPaddingRelative(style.dp(12), style.dp(10), style.dp(12), style.dp(10))
-        val searchIcon = getDrawable(R.drawable.ic_taku_search)?.mutate()?.apply {
-            setBounds(0, 0, style.dp(16), style.dp(16))
-            setTint(style.muted)
-        }
-        setCompoundDrawablesRelative(searchIcon, null, null, null)
-        compoundDrawablePadding = style.dp(8)
+    private fun createSearchBox(hintText: String) = TakuSearchField(this).apply {
+        editText.hint = hintText
     }
 
-    private fun metricTile(value: String, label: String, onClick: (() -> Unit)? = null) = LinearLayout(this).apply {
+    private fun emptyListMessage(message: String) = style.text(message, TakuText.BODY_14, style.colors.labelsSecondary).apply {
+        gravity = Gravity.CENTER
+        val side = style.dp(TakuSpace.STANDARD)
+        val vertical = style.dp(TakuSpace.SECTION)
+        setPadding(side, vertical, side, vertical)
+        background = style.card()
+    }
+
+    // A settings row led by the app's icon: TakuListRow has no leading slot, so the icon is added in front of its texts.
+    private fun appRow(app: AppAccess, rowType: TakuListRowType, note: String) = TakuListRow(this).apply {
+        type = rowType
+        setLabel(app.label)
+        setNote(note)
+        addView(appIconBadge(app.pkg, app.label, TakuSize.ICON_BUTTON_DEFAULT), 0,
+            LinearLayout.LayoutParams(style.dp(TakuSize.ICON_BUTTON_DEFAULT), style.dp(TakuSize.ICON_BUTTON_DEFAULT))
+                .apply { marginEnd = style.dp(TakuSpace.REGULAR) })
+    }
+
+    private fun metricTile(value: String, label: String, onClick: (() -> Unit)? = null) = PressableLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = if (onClick != null) style.ripple(style.wall, 12) else style.shape(style.wall, 12)
-        setPaddingRelative(style.dp(12), style.dp(10), style.dp(10), style.dp(10))
+        background = style.shape(style.colors.fillsInsetContentBackground, TakuRadius.MEDIUM_ELEMENTS)
+        setPaddingRelative(style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.INTERMEDIATE))
         if (onClick != null) {
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
         }
-        addView(style.text(value, 18f, style.ink, style.heading))
-        addView(style.text(label, 11.5f, style.muted).apply {
+        addView(style.text(value, TakuText.TITLE_20_COMPACT))
+        addView(style.text(label, TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(2) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
     }
 
     private fun telemetryCard(label: String, value: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = style.card(16)
-        setPaddingRelative(style.dp(14), style.dp(12), style.dp(14), style.dp(12))
-        addView(style.sectionLabel(label))
-        addView(style.text(value, 14f, style.ink, style.medium).apply {
+        background = style.card(TakuRadius.COMPACT_CARDS)
+        setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.REGULAR))
+        addView(style.text(label, TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary))
+        addView(style.text(value, TakuText.LABEL_14).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(4) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
     }
 
-    private fun microChip(label: String) = style.text(label, 11.5f, style.muted, style.medium).apply {
-        background = style.shape(style.wall, 8)
-        setPaddingRelative(style.dp(8), style.dp(3), style.dp(8), style.dp(3))
-    }
-
-    private fun statusBadge(screen: ManagedWorkspace): LinearLayout {
-        val (bg, fg, dot) = when {
-            screen.cleanupFailed -> Triple(style.errorSoft, style.error, style.error)
-            screen.inputOwner == R.string.workspace_input_you -> Triple(style.successSoft, style.success, style.success)
-            screen.inputOwner == R.string.workspace_input_paused -> Triple(style.wall, style.muted, style.muted)
-            else -> Triple(style.orangeSoft, style.orange, style.orange)
+    private fun statusBadge(screen: ManagedWorkspace) = TakuStatusIndicator(this).apply {
+        tone = when {
+            screen.cleanupFailed -> TakuStatusTone.ERROR
+            screen.inputOwner == R.string.workspace_input_paused -> TakuStatusTone.IDLE
+            else -> TakuStatusTone.ACTIVE
         }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = style.shape(bg, 12)
-            setPaddingRelative(style.dp(8), style.dp(4), style.dp(9), style.dp(4))
-            addView(View(this@BScreenActivity).apply { background = style.shape(dot, 3) },
-                LinearLayout.LayoutParams(style.dp(6), style.dp(6)).apply { marginEnd = style.dp(5) })
-            addView(style.text(screen.status, 11.5f, fg, style.medium).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-        }
+        setText(screen.status)
     }
 
     private fun createToggleRow(
@@ -1326,60 +1164,23 @@ class BScreenActivity : Activity() {
         checked: Boolean,
         enabled: Boolean,
         onToggle: (Boolean) -> Unit,
-    ): LinearLayout {
-        val toggle = createTakuSwitch(checked, enabled)
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(0, style.dp(12), 0, style.dp(12))
-            isEnabled = enabled
-            isClickable = enabled
-            isFocusable = enabled
-            alpha = if (enabled) 1f else 0.5f
-            setOnClickListener {
-                if (enabled) onToggle(!checked)
-            }
-            val labels = LinearLayout(this@BScreenActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(style.text(title, 15f, style.ink, style.medium))
-                addView(style.text(subtitle, 12.5f, style.muted),
-                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(3) })
-            }
-            addView(labels, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = style.dp(14) })
-            addView(toggle, LinearLayout.LayoutParams(style.dp(46), style.dp(26)))
-        }
+    ) = TakuListRow(this).apply {
+        type = TakuListRowType.TOGGLE
+        setLabel(title)
+        setNote(subtitle)
+        this.checked = checked
+        isEnabled = enabled
+        // The row switches its toggle before this runs; the change is the state it now shows.
+        setOnClickListener { if (enabled) onToggle(!checked) }
     }
 
-    private fun createTakuSwitch(checked: Boolean, enabled: Boolean): FrameLayout {
-        val thumb = View(this).apply {
-            background = style.shape(style.surface, 11)
-        }
-        return FrameLayout(this).apply {
-            setPadding(style.dp(3), style.dp(3), style.dp(3), style.dp(3))
-            addView(thumb, FrameLayout.LayoutParams(style.dp(20), style.dp(20), if (checked) Gravity.END else Gravity.START))
-            updateTakuSwitch(this, checked, enabled)
-        }
-    }
-
-    private fun updateTakuSwitch(container: FrameLayout, checked: Boolean, enabled: Boolean) {
-        container.background = style.shape(if (checked) style.orange else style.switchOffTrack, 13)
-        val thumb = container.getChildAt(0)
-        val lp = thumb.layoutParams as FrameLayout.LayoutParams
-        lp.gravity = if (checked) Gravity.END else Gravity.START
-        thumb.layoutParams = lp
-        container.alpha = if (enabled) 1f else 0.45f
-    }
-
-    private fun stepperButton(iconRes: Int, desc: String, enabled: Boolean, onClick: () -> Unit) = ImageButton(this).apply {
-        setImageResource(iconRes)
-        imageTintList = ColorStateList.valueOf(style.ink)
-        scaleType = ImageView.ScaleType.FIT_CENTER
-        setPadding(style.dp(9), style.dp(9), style.dp(9), style.dp(9))
-        background = style.ripple(style.surface, 10, style.border)
+    private fun stepperButton(icon: TakuIcon, desc: String, enabled: Boolean, onClick: () -> Unit) = TakuIconButton(this).apply {
+        this.icon = icon
+        hierarchy = TakuButtonHierarchy.SECONDARY
+        size = TakuButtonSize.COMPACT
         contentDescription = desc
         tooltipText = desc
         isEnabled = enabled
-        alpha = if (enabled) 1f else 0.35f
         setOnClickListener { onClick() }
     }
 
@@ -1387,34 +1188,38 @@ class BScreenActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(style.dp(4), 0, style.dp(4), 0)
-            addView(style.sectionLabel(title), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            // TakuListGroup's title style, so these headers match the settings groups below.
+            addView(style.text(title, TakuText.LABEL_16).apply { isAccessibilityHeading = true },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             if (!trailing.isNullOrBlank()) {
-                addView(style.text(trailing, 12f, style.muted, style.medium))
+                addView(style.text(trailing, TakuText.CAPTION_12_COMPACT, style.colors.labelsTertiary))
             }
         }
         content.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = style.dp(20)
-            bottomMargin = style.dp(8)
+            topMargin = style.dp(TakuSpace.SECTION)
+            bottomMargin = style.dp(TakuSpace.STANDARD)
         })
     }
 
-    private fun hairlineDivider() = View(this).apply {
-        setBackgroundColor(style.border)
-        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, style.dp(1))
+    private fun addGroup(title: String): TakuListGroup {
+        val group = TakuListGroup(this).apply { setTitle(title) }
+        content.addView(group, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SECTION) })
+        return group
     }
 
-    private fun appIconBadge(pkg: String, label: String, sizeDp: Int, radiusDp: Int): FrameLayout {
+    private fun appIconBadge(pkg: String, label: String, sizeDp: Float): FrameLayout {
         val icon = if (pkg.isNotEmpty()) {
             appIconCache.getOrPut(pkg) {
                 runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
             }
         } else null
+        val radius = if (sizeDp > TakuSize.ICON_BUTTON_COMFORTABLE) TakuRadius.COMPACT_CARDS else TakuRadius.MEDIUM_ELEMENTS
         return FrameLayout(this).apply {
             clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             if (icon != null) {
-                background = style.shape(style.surface, radiusDp)
-                foreground = style.shape(Color.TRANSPARENT, radiusDp, style.border)
+                background = style.shape(style.colors.backgroundsPrimary, radius)
+                foreground = TakuShapes.fill(context, 0, radius, style.colors.separatorsDefault, TakuSize.DIVIDER)
                 val iv = ImageView(this@BScreenActivity).apply {
                     setImageDrawable(icon)
                     scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1422,9 +1227,9 @@ class BScreenActivity : Activity() {
                 }
                 addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             } else {
-                background = style.shape(style.pastelFor(label), radiusDp)
+                background = style.shape(style.colors.fillsControlBackground, radius)
                 val letter = label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•"
-                addView(style.text(letter, if (sizeDp >= 44) 17f else 14f, style.ink, style.heading).apply {
+                addView(style.text(letter, if (sizeDp >= TakuSize.ICON_BUTTON_COMFORTABLE) TakuText.LABEL_18 else TakuText.LABEL_14).apply {
                     gravity = Gravity.CENTER
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -1525,7 +1330,6 @@ class BScreenActivity : Activity() {
 
     private inline fun <T> JSONArray.read(item: (JSONArray, Int) -> T): List<T> = List(length()) { item(this, it) }
 
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
     private enum class FeedbackArea { Page, Limit }
     private data class Feedback(val area: FeedbackArea, val message: String, val isError: Boolean)
     private data class Catalog(val policy: Policy, val limitRange: IntRange, val screens: List<ManagedWorkspace>, val revocations: List<Revocation>)
@@ -1571,153 +1375,112 @@ class BScreenActivity : Activity() {
         }
     }
 
+    /**
+     * BScreen's presentation helpers over the design system: every color, text style, size and
+     * radius comes from its tokens (TakuTheme.colors follows light and dark).
+     */
     private class BScreenStyle(private val activity: Activity) {
-        val ink = activity.getColor(R.color.taku_text_primary)
-        val muted = activity.getColor(R.color.taku_text_secondary)
-        val wall = activity.getColor(R.color.taku_surface_page)
-        val surface = activity.getColor(R.color.taku_surface_card)
-        val controlSoft = activity.getColor(R.color.taku_content_100)
-        val switchOffTrack = 0xFFD2D2D8.toInt()
-        val border = activity.getColor(R.color.taku_border)
-        val borderStrong = activity.getColor(R.color.taku_content_300)
-        val orange = activity.getColor(R.color.taku_status_attention)
-        val orangeSoft = 0x1AFF5A1F
-        val success = activity.getColor(R.color.taku_status_success_strong)
-        val successSoft = 0x2236A246
-        val error = activity.getColor(R.color.taku_status_error)
-        val errorSoft = activity.getColor(R.color.taku_status_error_surface)
-        val heading = activity.resources.getFont(R.font.space_grotesk_regular)
-        val body = activity.resources.getFont(R.font.hanken_grotesk_regular)
-        val medium = activity.resources.getFont(R.font.hanken_grotesk_medium)
+        val colors: TakuColors = TakuTheme.colors(activity)
 
-        private val pastels = intArrayOf(
-            activity.getColor(R.color.taku_sage),
-            activity.getColor(R.color.taku_peach),
-            activity.getColor(R.color.taku_sand),
-            activity.getColor(R.color.taku_lavender),
-            activity.getColor(R.color.taku_rose),
-            activity.getColor(R.color.taku_mist),
-        )
+        fun dp(value: Float): Int = TakuTheme.dpInt(activity, value)
 
-        fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).roundToInt()
+        fun shape(color: Int, radius: Float) = TakuShapes.fill(activity, color, radius)
 
-        fun shape(color: Int, radius: Int, stroke: Int? = null, strokeWidthDp: Int = 1) = GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-            if (stroke != null) setStroke(dp(strokeWidthDp), stroke)
-        }
+        /** A content card, filled like TakuListGroup's card. */
+        fun card(radius: Float = TakuRadius.CARDS_AND_MENUS) = shape(colors.fillsTagBackground, radius)
 
-        fun topSheetShape(color: Int, radius: Int = 24) = GradientDrawable().apply {
-            setColor(color)
-            val r = dp(radius).toFloat()
-            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-        }
-
-        fun card(radius: Int = 18) = shape(surface, radius, border)
-
-        fun ripple(color: Int, radius: Int, stroke: Int? = null): RippleDrawable {
-            val highlight = if (color == ink || color == orange) 0x33FFFFFF else border
-            return RippleDrawable(ColorStateList.valueOf(highlight), shape(color, radius, stroke), shape(Color.WHITE, radius))
-        }
-
-        fun text(value: CharSequence, size: Float = 15f, color: Int = ink, face: Typeface = body) =
+        fun text(value: CharSequence, textStyle: TakuTextStyle, color: Int = colors.labelsPrimary) =
             TextView(activity).apply {
                 text = value
-                textSize = size
-                typeface = face
-                setTextColor(color)
+                TakuTheme.text(this, textStyle, color)
             }
 
-        fun sectionLabel(value: CharSequence) = text(value.toString().uppercase(Locale.getDefault()), 11.5f, muted, medium).apply {
-            letterSpacing = 0.08f
+        fun glyph(icon: TakuIcon, color: Int, sizeDp: Float) = ImageView(activity).apply {
+            TakuIcons.apply(this, icon, color, sizeDp)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
-        fun pastelFor(key: String): Int = pastels[abs(key.lowercase(Locale.ROOT).hashCode()) % pastels.size]
+        /** A round badge holding an app glyph the library lacks (info, window). */
+        fun badge(glyphRes: Int, color: Int) = FrameLayout(activity).apply {
+            background = shape(colors.fillsControlBackground, TakuRadius.FULL)
+            val iv = ImageView(activity).apply {
+                setImageDrawable(activity.getDrawable(glyphRes)?.mutate()?.apply { setTint(color) })
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(iv, FrameLayout.LayoutParams(dp(TakuSize.ICON_BUTTON_ICON_COMFORTABLE), dp(TakuSize.ICON_BUTTON_ICON_COMFORTABLE), Gravity.CENTER))
+        }
 
-        fun iconButton(iconRes: Int, label: CharSequence, onClick: () -> Unit) = ImageButton(activity).apply {
-            setImageResource(iconRes)
-            imageTintList = ColorStateList.valueOf(ink)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = ripple(Color.TRANSPARENT, 12)
+        /** A small caption pill for metadata and receipt states; the library has no tag or chip component. */
+        fun tag(label: CharSequence) = text(label, TakuText.CAPTION_12_COMPACT, colors.labelsSecondary).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = shape(colors.fillsControlBackground, TakuRadius.FULL)
+            setPaddingRelative(dp(TakuSpace.SMALL), dp(TakuSpace.TIGHT), dp(TakuSpace.SMALL), dp(TakuSpace.TIGHT))
+        }
+
+        fun button(
+            label: CharSequence,
+            hierarchy: TakuButtonHierarchy,
+            size: TakuButtonSize,
+            icon: TakuIcon? = null,
+            onClick: () -> Unit,
+        ) = TakuButton(activity).apply {
+            text = label
+            this.hierarchy = hierarchy
+            this.size = size
+            this.icon = icon
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /** A tappable card with the design system's pressed (0.8) and disabled (0.4) opacity. */
+    private class PressableLayout(context: Context) : LinearLayout(context) {
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            TakuViews.stateAlpha(this)
+        }
+    }
+
+    /**
+     * TakuIconButton (Tertiary, 40dp) for a glyph TakuIcon does not have: refresh. TakuIconButton
+     * only shows TakuIcon glyphs, so this paints the same fill and icon colors from TakuButtonPaint.
+     */
+    private class GlyphButton(context: Context, private val glyphRes: Int, label: CharSequence, onClick: () -> Unit) :
+        ImageButton(context) {
+        init {
             contentDescription = label
             tooltipText = label
+            scaleType = ImageView.ScaleType.FIT_CENTER
             setOnClickListener { onClick() }
+            refresh()
         }
 
-        fun filterPill(label: CharSequence, active: Boolean, onClick: () -> Unit) = TextView(activity).apply {
-            text = label
-            textSize = 12.5f
-            typeface = medium
-            setTextColor(if (active) surface else ink)
-            background = ripple(if (active) ink else surface, 16, if (active) null else border)
-            setPaddingRelative(dp(12), dp(6), dp(12), dp(6))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
+        fun refresh() {
+            val paint = TakuButtonPaint.of(TakuTheme.colors(this), TakuButtonHierarchy.TERTIARY, isEnabled, iconButton = true)
+            background = TakuShapes.fill(context, paint.fill, TakuRadius.FULL)
+            setImageDrawable(context.getDrawable(glyphRes)?.mutate()?.apply { setTint(paint.icon) })
+            val inset = TakuTheme.dpInt(context, (TakuSize.ICON_BUTTON_DEFAULT - TakuSize.ICON_BUTTON_ICON_DEFAULT) / 2)
+            setPadding(inset, inset, inset, inset)
         }
 
-        fun iconPill(iconRes: Int, label: CharSequence, primary: Boolean, onClick: () -> Unit) = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = ripple(if (primary) ink else wall, 18, if (primary) null else border)
-            setPaddingRelative(dp(12), dp(6), dp(14), dp(6))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
-            val iv = ImageView(activity).apply {
-                setImageResource(iconRes)
-                imageTintList = ColorStateList.valueOf(if (primary) surface else ink)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(iv, LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(6) })
-            addView(text(label, 13f, if (primary) surface else ink, medium))
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val extent = MeasureSpec.makeMeasureSpec(TakuTheme.dpInt(context, TakuSize.ICON_BUTTON_DEFAULT), MeasureSpec.EXACTLY)
+            super.onMeasure(extent, extent)
         }
 
-        fun fullButton(
-            iconRes: Int,
-            label: CharSequence,
-            primary: Boolean,
-            accent: Boolean = false,
-            destructive: Boolean = false,
-            enabled: Boolean = true,
-            onClick: () -> Unit,
-        ) = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            val bg = when {
-                primary && accent -> orange
-                primary -> ink
-                destructive -> errorSoft
-                else -> wall
-            }
-            val fg = when {
-                primary -> surface
-                destructive -> error
-                else -> ink
-            }
-            val stroke = when {
-                primary -> null
-                destructive -> null
-                else -> border
-            }
-            background = ripple(bg, 14, stroke)
-            setPaddingRelative(dp(14), dp(10), dp(14), dp(10))
-            isEnabled = enabled
-            isClickable = enabled
-            isFocusable = enabled
-            alpha = if (enabled) 1f else 0.42f
-            setOnClickListener { onClick() }
-            val iv = ImageView(activity).apply {
-                setImageResource(iconRes)
-                imageTintList = ColorStateList.valueOf(fg)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(iv, LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(8) })
-            addView(text(label, 14.5f, fg, medium).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
+        override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); refresh() }
+        override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (isPressed) TakuOpacity.PRESSED else 1f }
+        override fun onAttachedToWindow() { super.onAttachedToWindow(); refresh(); TakuViews.expandTouchTarget(this) }
+    }
+
+    /** A sheet's list scrolls within half the screen, so the sheet's buttons stay on screen. */
+    private class SheetScroll(context: Context) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val cap = resources.displayMetrics.heightPixels / 2
+            val bound = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) cap
+                else minOf(cap, MeasureSpec.getSize(heightMeasureSpec))
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(bound, MeasureSpec.AT_MOST))
         }
     }
 
