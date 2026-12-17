@@ -21,8 +21,9 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * A filled value stays on screen after the turn that filled it, so both protections belong to
  * the conversation (thread), not the turn: they last until the thread ends or the runtime
- * restarts (secrets) and until its screen is released (screenshot masks). Neither expires on a
- * timer while the value may still be visible.
+ * restarts. Neither expires on a timer while the value may still be visible, and opening another
+ * app or address keeps a screen's masks: a failed or same-app launch, Back, or a frame drawn before
+ * the new app leaves the filled screen showing. Masking part of a later app is the safe failure.
  */
 object VaultSecretScrubber {
     data class RedactionRect(val x: Int, val y: Int, val width: Int, val height: Int)
@@ -122,11 +123,6 @@ object VaultSecretScrubber {
             }
             DisplayMask(thread, merged, System.currentTimeMillis())
         }
-    }
-
-    @JvmStatic
-    fun clearDisplay(displayId: Int) {
-        displayMasks.remove(displayId)
     }
 
     /**
@@ -234,15 +230,35 @@ object VaultSecretScrubber {
         return reply
     }
 
-    /** Applies bounding-box redaction directly onto PNG/JPEG screenshot bytes for a BScreen display. */
+    const val REDACTION_FAILED = "VAULT_REDACTION_FAILED"
+
+    /**
+     * The documented code with no cause attached: callers report a failure's deepest cause
+     * (`NativeBridge.publicError`), which would replace the code with a decoder's message.
+     */
+    private fun redactionFailed(cause: Exception?): java.io.IOException {
+        if (cause != null) System.err.println("$REDACTION_FAILED: ${cause.javaClass.name}: ${cause.message}")
+        return java.io.IOException(REDACTION_FAILED)
+    }
+
+    /**
+     * Applies bounding-box redaction directly onto PNG/JPEG screenshot bytes for a BScreen display.
+     * A screen with masks never yields its frame unmasked: if the image cannot be decoded, drawn on or
+     * encoded again, this throws `VAULT_REDACTION_FAILED` and the caller sends no picture at all.
+     */
     @JvmStatic
+    @Throws(java.io.IOException::class)
     fun redactImage(displayId: Int, mime: String, imageBytes: ByteArray): ByteArray {
         val mask = displayMasks[displayId] ?: return imageBytes
         if (mask.rects.isEmpty() || imageBytes.isEmpty()) return imageBytes
-        return try {
-            val opts = BitmapFactory.Options().apply { inMutable = true }
-            val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts) ?: return imageBytes
-            val bmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true)
+        val decoded = try {
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, BitmapFactory.Options().apply { inMutable = true })
+        } catch (error: Exception) {
+            throw redactionFailed(error)
+        } ?: throw redactionFailed(null)
+        var bmp: Bitmap? = null
+        try {
+            bmp = if (decoded.isMutable) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true) ?: throw redactionFailed(null)
             val canvas = Canvas(bmp)
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#1B1B1B")
@@ -271,12 +287,15 @@ object VaultSecretScrubber {
             } else {
                 Bitmap.CompressFormat.PNG
             }
-            bmp.compress(format, 92, out)
-            bmp.recycle()
+            if (!bmp.compress(format, 92, out) || out.size() == 0) throw redactionFailed(null)
+            return out.toByteArray()
+        } catch (error: java.io.IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw redactionFailed(error)
+        } finally {
+            bmp?.recycle()
             if (decoded !== bmp) decoded.recycle()
-            out.toByteArray()
-        } catch (_: Exception) {
-            imageBytes
         }
     }
 
