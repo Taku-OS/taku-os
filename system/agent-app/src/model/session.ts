@@ -2,7 +2,7 @@
 import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
 import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {parseMainReply} from './genuiCompose.ts';
-import {menuAppReply} from './menuAppReply.ts';
+import {endsWithMenuReceipt, menuAppReply} from './menuAppReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
@@ -350,7 +350,8 @@ export function projectSession(value: unknown): SessionView {
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
             const menu = menuAppReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
-            const menuReceipt = menu.text !== reply.readableText || !!menu.menuAppPackage;
+            // A complete receipt makes this a menu app reply; a receipt still being written leaves the card alone.
+            const menuReceipt = endsWithMenuReceipt(reply.readableText);
             parts.push({id: `${turnId}/reply/${reply.id}`, ...menu,
               active: replyActive, ...(!menu.menuAppPackage ? {replyState: reply.lifecycle} : {}),
               ...(!menuReceipt && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});

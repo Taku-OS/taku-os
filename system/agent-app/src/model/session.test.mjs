@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
+import {mainReply, replyItems} from './mainReplyFixtures.mjs';
 
 // Run with the project's tsx test runner (or Node 22.18+ type stripping).
 
@@ -184,11 +185,30 @@ test('an installed menu app receipt stays out of reply text and appears only aft
   const [final] = projectSession(input(`Your menu is ready.\r\n\r\n${receipt}\n`, 'completed')).blocks;
   assert.equal(final.text, 'Your menu is ready.');
   assert.deepEqual(final.parts[0], {id: '1/a', text: 'Your menu is ready.', active: false, menuAppPackage: packageName});
-  for (const unfinished of [receipt, receipt.slice(0, -4)]) {
-    const [interrupted] = projectSession(input(`Your menu is ready.\n${unfinished}`, 'interrupted')).blocks;
-    assert.equal(interrupted.parts[0].menuAppPackage, undefined);
-    assert.equal(interrupted.text, 'Your menu is ready.');
+  const [interrupted] = projectSession(input(`Your menu is ready.\n${receipt}`, 'interrupted')).blocks;
+  assert.equal(interrupted.parts[0].menuAppPackage, undefined);
+  assert.equal(interrupted.text, 'Your menu is ready.');
+  const unfinished = `Your menu is ready.\n${receipt.slice(0, -4)}`;
+  const [cut] = projectSession(input(unfinished, 'interrupted')).blocks;
+  assert.equal(cut.parts[0].menuAppPackage, undefined);
+  assert.equal(cut.text, unfinished, 'an interrupted partial receipt is shown as written');
+});
+
+test('a reply card stays a card unless its text ends with a complete menu receipt', () => {
+  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
+  const project = (readableText, phase, status) => {
+    const reply = mainReply('t', `menu-${phase}`, 1, phase, {readableText, provenance: {...mainReply('t', 'x').provenance, turnId: '1'}});
+    return projectSession({thread: {id: 't', turns: [{id: '1', status, items: replyItems(reply), mainReplies: {[reply.id]: reply}}]}}).blocks[0].parts[0];
+  };
+  for (const [text, phase, status] of [['Ready.\nt', 'streaming', 'inProgress'], ['Ready.\ntaku-', 'streaming', 'inProgress'],
+    ['Ready.\ntaku-', 'interrupted', 'interrupted'], ['Ready.\nt\n', 'completed', 'completed'], ['Ready.\ntaku-\n', 'completed', 'completed']]) {
+    const part = project(text, phase, status);
+    assert.equal(part.card?.kind, 'primary', `${JSON.stringify(text)} ${phase}`);
+    assert.equal(part.menuAppPackage, undefined);
   }
+  const receipt = project(`Ready.\ntaku-menu-app:${packageName}`, 'completed', 'completed');
+  assert.equal(receipt.card, undefined);
+  assert.deepEqual([receipt.text, receipt.menuAppPackage], ['Ready.', packageName]);
 });
 
 test('ordinary replies, plans, and user text do not create menu app cards', () => {

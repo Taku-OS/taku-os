@@ -18,10 +18,30 @@ test('a receipt inside a code or HTML block is shown as written, even while stre
   }
 });
 
-test('a partial receipt hidden while streaming stays hidden after an interruption', () => {
+test('only the line still being written hides while streaming, and only while it could become a receipt', () => {
   for (let length = 1; length <= receipt.length; length++) {
-    assert.deepEqual(menuAppReply(`Ready.\n${receipt.slice(0, length)}`, true, false), {text: 'Ready.\n'});
-    assert.deepEqual(menuAppReply(`Ready.\n${receipt.slice(0, length)}`, false, true), {text: 'Ready.'}, 'interrupted at ' + length);
+    assert.deepEqual(menuAppReply(`Ready.\n${receipt.slice(0, length)}`, true, false), {text: 'Ready.\n'}, 'streaming at ' + length);
   }
-  assert.deepEqual(menuAppReply('Ready.\ntaku-', false, false), {text: 'Ready.\ntaku-'});
+  for (const text of ['Ready.\ntaku-\n', 'Ready.\nt\n', 'Ready.\ntaku- ', 'Ready.\ntaku-menu-app: ', `Ready.\n${receipt}\n`, 'Ready.\ntask']) {
+    assert.deepEqual(menuAppReply(text, true, false), {text}, JSON.stringify(text));
+  }
+});
+
+// main showed these as written once the reply was over, and so does this.
+test('a finished or interrupted reply keeps a last line that only starts like a receipt', () => {
+  for (const text of ['Ready.\ntaku-', 'Ready.\ntaku-\n', 'Ready.\nt\n', 'Ready.\nt']) {
+    for (const interrupted of [false, true]) assert.deepEqual(menuAppReply(text, false, interrupted), {text}, `${JSON.stringify(text)} interrupted=${interrupted}`);
+  }
+});
+
+// main hid this one after an interruption; an unfinished receipt is ordinary text now.
+test('an interrupted reply shows a partial receipt that already has its tag', () => {
+  for (const text of [`Ready.\n${receipt.slice(0, -4)}`, `Ready.\n${receipt.slice(0, -4)}\n`]) {
+    for (const interrupted of [false, true]) assert.deepEqual(menuAppReply(text, false, interrupted), {text}, `${JSON.stringify(text)} interrupted=${interrupted}`);
+  }
+});
+
+test('only a complete receipt on a finished reply opens a card; an interrupted one is hidden without a card', () => {
+  assert.deepEqual(menuAppReply(`Ready.\r\n\r\n${receipt}\n`, false, false), {text: 'Ready.', menuAppPackage: menu});
+  assert.deepEqual(menuAppReply(`Ready.\n${receipt}`, false, true), {text: 'Ready.'});
 });
