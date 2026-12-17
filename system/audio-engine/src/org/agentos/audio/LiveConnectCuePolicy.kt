@@ -113,9 +113,9 @@ internal class LiveConnectCuePolicy(private val delayMs: Long = DELAY_MS, privat
          * Whether the engine plays the start cue when a client's `audio.session.open` starts Live Talk.
          * Never twice for one start: a client that cued its own entry says so ([clientCued],
          * `startCue: false`); a repeated request key returns the session it already opened ([repeated]).
-         * A muted session does not connect.
+         * A muted session does not connect. A "Hey Taku" call ([wake]) was cued when the keyword was heard.
          */
-        fun startCueOnOpen(purpose: String, muted: Boolean, clientCued: Boolean = false, repeated: Boolean = false): Boolean =
-            purpose == "LIVE_TALK" && !muted && !clientCued && !repeated
+        fun startCueOnOpen(purpose: String, muted: Boolean, clientCued: Boolean = false, repeated: Boolean = false, wake: Boolean = false): Boolean =
+            purpose == "LIVE_TALK" && !muted && !clientCued && !repeated && !wake
     }
 }
