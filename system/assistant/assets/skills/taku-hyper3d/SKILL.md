@@ -15,7 +15,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 2. **Prepare input photos (for image-to-3D)**:
    - Allowed broker upload roots are `/data/local/agentos/work` and `/data/local/agentos/tmp` (at most 8 files, 24 MiB total, no symlinks).
    - Copy or stage album photos under `/data/local/agentos/work/3d/input/` via `content read` first and inspect them with `view_image` to confirm the subject.
-3. **Submit generation (`POST /rodin` — 108 credits, ~$0.30 for `Gen-2.5-High` without add-ons)**:
+3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30 for `Gen-2.5-High` without add-ons)**:
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
      {
@@ -70,7 +70,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
    - The broker downloads all files over HTTPS into `save_dir`, using only public addresses it validated, connected directly or requested from the configured loopback HTTP proxy (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
    - Inspect the saved `preview.webp` with `view_image` to check the shape and subject before replying. It does not show the model's colors or textures: never judge or describe them from it.
-   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and credit charge (`108 credits`).
+   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
 
 ## Error handling and safety
 
@@ -78,7 +78,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 - `PAID_SAVE_FAILED`: A paid request succeeded upstream (HTTP 2xx) and charged credits, but reading or saving the response locally failed. **Never resubmit the paid request.** Check `taku_service.list_receipts` and report the `requestId`.
 - `REQUEST_CONFLICT`: The gateway reported an HTTP 409 idempotency conflict for an existing or in-flight `requestId`; do not resubmit unchanged. (`CONFLICT` is a non-idempotency business HTTP 409, such as an upstream asset not yet ready.)
 - `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Taku AI settings.
-- `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits (108 credits required for `Gen-2.5-High`). Do not retry.
+- `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits for this call. Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
 - `TOO_LARGE_TO_CONFIRM`: Request parameters exceed the native confirmation card's full-display limit (22 detail fields × 500 chars); shorten the prompt/parameters and retry.
 - `UI_CONFIRMATION_REQUIRED`: Paid service confirmation requires an explicit tap on a trusted user UI surface.
