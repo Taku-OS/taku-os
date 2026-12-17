@@ -148,15 +148,12 @@ foreground start. Shell/root audio protocol calls keep the existing protected CL
 bridge. A raw `am start-foreground-service` is not a replacement for `live-start`.
 
 `live-start` accepts the visible chat's `threadId`. Pass `""` for a new chat.
-A repeated
-start on the same active or connecting session returns its current state. To reconnect,
-repeat `live-start` while the same chat is visible. Reconnect uses the current
-provider selection and preserves the mute state and confirmed text context.
-The connection generation advances.
-A muted session keeps no provider connection open for either provider. When
-Gemini Live retires its connection after its fixed lifetime, the Audio Engine
-replaces it in place with the same confirmed text context: `lifecycle` stays
-`active`, the generation does not change and no error is reported.
+The first successful connection binds a new chat to a conversation. Read the assigned
+`threadId` from `result.liveTalk` and use that ID for subsequent operations. An
+initial connection failure creates no call record. Repeating `live-start` for the same
+active or connecting session returns its current state. During automatic recovery,
+wait for the Audio Engine. After closure, `live-start` opens a new session.
+Muting stops microphone upload while keeping playback and the connection active.
 
 `live-set-video` requires a nonempty `sessionId` and `source` (`none` or `screen`); starting
 `screen` requires an unlocked device. Screen sharing always starts off, for every provider and
@@ -268,7 +265,7 @@ Completed (connected) Live Talk calls are persisted as call records in the origi
 ```sh
 taku_call "$D" live/calls '{"threadId":"THREAD_UUID"}'
 ```
-`live/calls` uses the same third-party App Permission Center rules as chat messages (`taku.control`, default `deny`). Each record contains `{callId, threadId, title, startedAt, endedAt, durationSec, provider, endReason, transcript:[{role,text,at}]}`. Up to the latest 8,000 characters of each call transcript are injected into subsequent chat turns and Live Talk sessions in that conversation; deleting the conversation removes its stored call records.
+`live/calls` uses the same third-party App Permission Center rules as chat messages (`taku.control`, default `deny`). Each record contains `{callId, threadId, title, startedAt, endedAt, durationSec, provider, endReason, transcript:[{role,text,at}]}`. Up to the latest 8,000 characters of each call transcript are injected into subsequent chat turns and Live Talk sessions in that conversation; archiving the conversation preserves the records and a confirmed deletion removes them. The client saves up to 400 finalized entries per call (12,000 characters each). Check `lastError` for `LIVE_CALL_SAVE_FAILED` if saving failed. Pending records are retried by call ID when Live Talk opens again.
 
 `playback` exposes a local response ID and state. `input` has
 `itemId`, `text`, and `final`. `output` has `responseId`, `text`, `final`, and

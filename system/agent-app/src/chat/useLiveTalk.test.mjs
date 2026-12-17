@@ -71,6 +71,16 @@ function environment(t, threadId = '') {
   };
 }
 
+test('a late conversation binding after hangup still selects the hosted chat', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  env.emit(snapshot(null, false)); await env.settle();
+  env.emit(snapshot('saved-chat', false)); await env.settle();
+  assert.deepEqual(env.selected, ['saved-chat']);
+  assert.equal(env.host.result.active, false);
+});
+
 test('empty chat survives null thread and adopts its first lazily created conversation without stopping', async t => {
   const env = environment(t);
   await env.host.result.start();
