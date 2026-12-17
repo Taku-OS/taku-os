@@ -31,6 +31,8 @@ public final class FigurineInput {
     private static final long REFERENCE_PIXELS = 40_000_000;
     private static final int REFERENCE_EDGE = 1600;
     private static final int TITLE_LIMIT = 40;
+    // Allow about twice the 2.51 s measured for 500k triangles on one Pixel 9 efficiency core.
+    private static final int ICON_TIMEOUT_SECONDS = 5;
 
     public static void main(String[] args) {
         try {
@@ -155,7 +157,7 @@ public final class FigurineInput {
             Thread worker = new Thread(task, "figurine-icon");
             worker.setDaemon(true);
             worker.start();
-            long budget = TimeUnit.SECONDS.toNanos(3);
+            long budget = TimeUnit.SECONDS.toNanos(ICON_TIMEOUT_SECONDS);
             byte[] png = task.get(budget - (System.nanoTime()-start), TimeUnit.NANOSECONDS);
             if (System.nanoTime()-start > budget) throw new TimeoutException();
             Path staged = Files.write(project.resolve("subject.png"), png);
@@ -163,7 +165,7 @@ public final class FigurineInput {
                     StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             System.err.println("Figurine icon rendered in " + (System.nanoTime()-start)/1_000_000 + " ms");
         } catch (TimeoutException timeout) {
-            System.err.println("Figurine icon fallback: render timed out after 3 seconds");
+            System.err.println("Figurine icon fallback: render timed out after " + ICON_TIMEOUT_SECONDS + " seconds");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             System.err.println("Figurine icon fallback: interrupted");

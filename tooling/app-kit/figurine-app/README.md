@@ -28,7 +28,7 @@ arguments. Execution requires Android API 36+.
 The validator renders the launcher subject offline from the packaged GLB at its initial orientation.
 It omits the print base and places the figure over the template saucer. Themed icons use the shared
 monochrome layer. If a validated model cannot be drawn as opaque static triangles, rendering fails
-or takes over three seconds, the builder logs `Figurine icon fallback` and keeps the blank figure.
+or takes over five seconds, the builder logs `Figurine icon fallback` and keeps the blank figure.
 Invalid GLB containers and external resources still fail input validation.
 
 ## Output
