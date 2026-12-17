@@ -65,6 +65,21 @@ public final class BackgroundQuestionTest {
         invalid=params();invalid.getJSONObject("arguments").put("fields",new JSONArray());rejects(invalid);
         invalid=params();invalid.getJSONObject("arguments").put("confirmLabel","x".repeat(41));rejects(invalid);
 
+        // More facts than the surface's 8 blocks share the last blocks, 3 at most, so none is left out.
+        JSONArray nine=new JSONArray();
+        for(int i=1;i<=9;i++)nine.put(new JSONObject().put("label","Field."+i).put("value","v"+i).put("style",i==1?"notice":"fact"));
+        JSONObject nineFacts=params();nineFacts.getJSONObject("arguments").put("fields",nine);
+        SurfaceSpec nineSurface=BackgroundQuestion.fromPending("phone/confirmAction",nineFacts,Locale.ENGLISH).surface("nine",1);
+        check(nineSurface.blocks().size()==8,"Nine facts fit the surface's 8 blocks");
+        check(nineSurface.blocks().get(0).type().equals("notice") && nineSurface.blocks().get(6).text().equals("v7"),"Leading facts keep their own blocks");
+        check(nineSurface.blocks().get(7).type().equals("text") && nineSurface.blocks().get(7).text().equals("Field.8 v8\nField.9 v9"),"The last block holds the remaining facts");
+        JSONArray longest=new JSONArray();
+        for(int i=0;i<24;i++)longest.put(new JSONObject().put("label","L".repeat(80)).put("value","x".repeat(500)).put("style","fact"));
+        JSONObject fullCard=params();fullCard.getJSONObject("arguments").put("fields",longest);
+        SurfaceSpec fullSurface=BackgroundQuestion.fromPending("phone/confirmAction",fullCard,Locale.ENGLISH).surface("full",1);
+        check(fullSurface.blocks().size()==8 && fullSurface.blocks().stream().allMatch(block->block.text().split("\n").length==3),"24 facts of the longest size show 3 to a block");
+        longest.put(new JSONObject().put("label","Extra").put("value","y").put("style","fact"));rejects(fullCard);
+
         check(BackgroundTaskResult.message("failed","Execution timed out","I am about to book").equals("Execution timed out"),"Failure beats stale progress");
         check(BackgroundTaskResult.message("cancelled","Stopped by you","Booking in progress").equals("Stopped by you"),"Cancellation beats stale progress");
         check(BackgroundTaskResult.message("completed","Task completed","Request awaiting merchant confirmation").equals("Request awaiting merchant confirmation"),"Actual completed result preserved");
