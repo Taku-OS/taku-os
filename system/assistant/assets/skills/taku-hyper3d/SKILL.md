@@ -82,7 +82,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 - `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits for this call. Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
 - `TOO_LARGE_TO_CONFIRM`: The paying account and request parameters exceed the native confirmation card's full-display limit (22 detail fields × 500 chars); shorten the prompt/parameters and retry.
-- `ACCOUNT_UNIDENTIFIED`: The signed-in Taku account has no email for the card to name as the paying account, so no card was shown and nothing was charged. Tell the user; do not retry.
+- `ACCOUNT_UNIDENTIFIED`: A billable call (such as `/rodin`) needs the card to name the paying account, and the signed-in Taku account has no email to show, so no card was shown and nothing was charged. Tell the user; do not retry. Free `/status` and `/download` are not affected.
 - `UI_CONFIRMATION_REQUIRED`: Paid service confirmation requires an explicit tap on a trusted user UI surface.
 - `PATH_NOT_ALLOWED` / `FILE_NOT_FOUND`: Stage files directly under `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks before calling `taku_service.call`.
 - `TIMEOUT` / `RATE_LIMITED` / `OFFLINE`: Retry free `/status` or `/download` calls after a short pause; never auto-retry a paid `/rodin` without a clear pre-charge error.

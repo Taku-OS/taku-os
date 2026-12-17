@@ -1042,6 +1042,26 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 710);
             check(!server.replies.get(710).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
                     "cancelling ask-mode /status sends no request");
+            // A free call charges no one: without an account email it is still carded, just without an Account row.
+            token.set(noEmailJwt);
+            NativeBridge.request(server, new JSONObject().put("id", 719).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", statusArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject noAccountStatusReq = null;
+            while (System.nanoTime() < deadline && noAccountStatusReq == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) noAccountStatusReq = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            token.set(jwt);
+            check(noAccountStatusReq != null && noAccountStatusReq.toString().contains("sub-secret-ro")
+                    && !noAccountStatusReq.getJSONObject("params").getJSONObject("arguments").toString().contains("\"Account\""),
+                    "ask mode still cards a free /status whose token has no email, without an Account row");
+            NativeBridge.respond(noAccountStatusReq.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 719);
+            check(!server.replies.get(719).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
+                    "cancelling the account-less ask-mode /status sends no request");
 
             // ask mode requires confirmation card for disk-writing /download; cancel declines cleanly
             NativeBridge.setPhonePermission(th, "ask");
