@@ -21,6 +21,8 @@ public final class InvocationScreenshotsTest {
     private static final long[] NOW = {1_000_000L};
     private static final List<String> SAVED = new ArrayList<>();
     private static boolean saveSucceeds = true;
+    private static boolean screenshotsAllowed = true;
+    private static final kotlin.jvm.functions.Function0<Boolean> ALLOWED = () -> screenshotsAllowed;
 
     public static void main(String[] args) throws Exception {
         InvocationScreenshots<String> shots = shots();
@@ -32,7 +34,7 @@ public final class InvocationScreenshotsTest {
         text(send(shots, R1, null, false), "switch off and no grant: text");
         check(SAVED.size() == before, "switch off and no grant: nothing is saved");
         attached(send(shots, R2, null, true), R2, "switch on with a fresh capture: the screenshot goes with the message");
-        check(!shots.current().getGrant().getAvailable(), "a message without invocationId touches no grant");
+        check(!shots.current(ALLOWED).getGrant().getAvailable(), "a message without invocationId touches no grant");
 
         shots = shots();
         capture(shots, null, false, "screen");
@@ -40,6 +42,13 @@ public final class InvocationScreenshotsTest {
         attached(send(shots, R1, null, true), R1, "a capture exactly two minutes old is still attached");
         NOW[0] += 1;
         text(send(shots, R2, null, true), "switch on with an expired capture: the frozen options say text, with no screenshot ID or foreground");
+
+        shots = shots();
+        capture(shots, A, true, "screen");
+        screenshotsAllowed = false;
+        text(send(shots, R1, A, true), "screenshots turned off: text");
+        screenshotsAllowed = true;
+        check(shots.current(ALLOWED) == null, "turning screenshots off drops the held capture and its grant");
 
         shots = shots();
         String token = shots.begin(NOW[0], null, false);
@@ -53,39 +62,39 @@ public final class InvocationScreenshotsTest {
         capture(shots, B, true, "previous screen");
         text(send(shots, R1, A, true), "another invocation's capture never goes with this overlay's message");
         capture(shots, A, true, "screen");
-        check(!shots.grantPending(), "the invocation that sent first forfeits its grant");
+        check(!shots.grantPending(ALLOWED), "the invocation that sent first forfeits its grant");
 
         shots = shots();
         shots.begin(NOW[0], A, true);
         text(send(shots, R1, A, true), "the overlay's own capture has not arrived yet: text");
-        check(!shots.current().getGrant().getAvailable(), "that invocation loses its grant");
+        check(!shots.current(ALLOWED).getGrant().getAvailable(), "that invocation loses its grant");
 
         shots = shots();
         text(send(shots, R1, A, false), "no capture held for the overlay's invocation: text");
         capture(shots, A, true, "screen");
-        check(!shots.grantPending(), "a capture arriving after the message no longer carries the grant");
+        check(!shots.grantPending(ALLOWED), "a capture arriving after the message no longer carries the grant");
         text(send(shots, R2, A, false), "and the next message with the switch off stays text");
 
         shots = shots();
         capture(shots, A, true, "screen");
         attached(send(shots, R1, A, false), R1, "the power-key grant attaches the screenshot with the switch off");
-        check(R1.equals(shots.current().getGrant().getClaimedBy()), "the message holds the grant while it is delivered");
+        check(R1.equals(shots.current(ALLOWED).getGrant().getClaimedBy()), "the message holds the grant while it is delivered");
         text(send(shots, R2, A, false), "a grant held by another request: text with the switch off");
         attached(send(shots, R3, A, true), R3, "the switch on still attaches it");
-        check(R1.equals(shots.current().getGrant().getClaimedBy()), "without taking the other request's grant");
+        check(R1.equals(shots.current(ALLOWED).getGrant().getClaimedBy()), "without taking the other request's grant");
 
         shots = shots();
         capture(shots, A, true, "screen");
         NOW[0] += MAX_AGE + 1;
         text(send(shots, R1, A, false), "an expired capture with its grant: text");
-        check(shots.current().getGrant().getPending(), "the grant is not claimed by a message that cannot carry it");
+        check(shots.current(ALLOWED).getGrant().getPending(), "the grant is not claimed by a message that cannot carry it");
 
         shots = shots();
         capture(shots, A, true, "screen");
         saveSucceeds = false;
         text(send(shots, R1, A, false), "the screenshot could not be saved: text, never an error");
         saveSucceeds = true;
-        check(R1.equals(shots.current().getGrant().getClaimedBy()), "the text message keeps the grant it claimed");
+        check(R1.equals(shots.current(ALLOWED).getGrant().getClaimedBy()), "the text message keeps the grant it claimed");
         text(send(shots, R2, A, false), "no other message takes it meanwhile");
         shots.settle(R1, "deliveryUnknown");
         text(send(shots, R2, A, false), "an unknown delivery keeps it for a retry of the same request");
@@ -106,7 +115,7 @@ public final class InvocationScreenshotsTest {
         text(send(shots, R1, A, false), "save failed before the request was stored");
         saveSucceeds = true;
         shots.release(R1);
-        check(shots.grantPending(), "discarding the unstored request returns the grant");
+        check(shots.grantPending(ALLOWED), "discarding the unstored request returns the grant");
         System.out.println("PASS InvocationScreenshotsTest");
     }
 
@@ -129,7 +138,7 @@ public final class InvocationScreenshotsTest {
         JSONObject input = new JSONObject().put("threadId", THREAD).put("action", "sendMessage")
                 .put("revision", revision).put("requestId", requestId).put("attachmentIds", new JSONArray());
         return ComposerState.INSTANCE.reserveSubmission(prefs, input, (thread, options) -> {
-            shots.reserve(requestId, options, invocationId, image -> {
+            shots.reserve(requestId, options, invocationId, ALLOWED, image -> {
                 if (saveSucceeds) SAVED.add(requestId + ":" + image);
                 return saveSucceeds;
             });

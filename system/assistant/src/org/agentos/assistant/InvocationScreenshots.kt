@@ -9,8 +9,10 @@ import org.json.JSONObject
  * carries it. [reserve] is that decision: a message is sent with the screenshot only when a usable
  * image exists and was saved for it; otherwise it goes as plain text and is never refused for it.
  *
- * Android stays outside ([AssistantInvocationCapture]): the screenshot policy, decoding, files and
- * timers. [now] is the elapsed-realtime clock, and an image older than [maxAgeMs] is never attached.
+ * Android stays outside ([AssistantInvocationCapture]): decoding, files and timers. [now] is the
+ * elapsed-realtime clock, and an image older than [maxAgeMs] is never attached. Every read takes
+ * `allowed`, the assistant screenshot policy, and checks it under the same lock as the image it
+ * returns, so a capture is never handed out after the policy turned off while the read waited.
  */
 internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, private val now: () -> Long) {
     data class Invocation<I : Any>(
@@ -32,9 +34,10 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
     @Synchronized
     fun clear() { invocation = null }
 
-    /** The held invocation, its image dropped once older than [maxAgeMs]. */
+    /** The held invocation, none once screenshots are not [allowed], its image dropped once older than [maxAgeMs]. */
     @Synchronized
-    fun current(): Invocation<I>? {
+    fun current(allowed: () -> Boolean): Invocation<I>? {
+        if (!allowed()) invocation = null
         val current = invocation ?: return null
         if (current.image != null && now() - current.capturedAt > maxAgeMs) invocation = current.copy(image = null)
         return invocation
@@ -83,20 +86,21 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
      * Decides whether the message [requestId] carries the invocation screenshot and freezes that in
      * [options] (`includeScreenshot`, as the composer switch set it on entry). It is true only after
      * [save] stored the image for this request; every other outcome sends the message as text:
-     * - no invocation, or its image expired or was never taken (sensitive app, screenshots off);
+     * - screenshots not [allowed], no invocation, or its image expired or was never taken
+     *   (sensitive app, screenshots off);
      * - with [invocationId] (the overlay's own invocation): any other invocation's capture, or one
      *   not received yet, which also loses that invocation's grant so a quick send never carries
      *   the previous screen; without it, the latest capture only when the switch is on;
      * - [save] failing. A grant claimed by then stays with this request and settles with its
      *   delivery ([settle]), so a text message that was sent still spends it.
      */
-    fun reserve(requestId: String, options: JSONObject, invocationId: String?, save: (I) -> Boolean) {
+    fun reserve(requestId: String, options: JSONObject, invocationId: String?, allowed: () -> Boolean, save: (I) -> Boolean) {
         val requested = options.optBoolean("includeScreenshot")
         options.put("includeScreenshot", false)
         if (invocationId == null && !requested) return
         // Claim the grant and take its image together; a concurrent invocation may replace the capture.
         val chosen = synchronized(this) {
-            val capture = current()
+            val capture = current(allowed)
             if (invocationId != null && (capture == null || capture.id != invocationId || !capture.received)) {
                 if (capture != null && capture.id == invocationId) invocation = capture.copy(grant = InvocationGrant.NONE)
                 else forfeited = invocationId
@@ -127,7 +131,7 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
 
     /** Whether the next message from the overlay of the current invocation would carry its screenshot. */
     @Synchronized
-    fun grantPending(): Boolean = current()?.let { it.grant.pending && it.received && it.image != null } ?: false
+    fun grantPending(allowed: () -> Boolean): Boolean = current(allowed)?.let { it.grant.pending && it.received && it.image != null } ?: false
 
     companion object {
         /** How long after capture an invocation may begin and its capture be received. */
