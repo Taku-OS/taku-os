@@ -69,7 +69,7 @@ class MultiRuntimeContractTest(unittest.TestCase):
     def test_taku_ai_ui_and_skill_docs_cover_runtimes(self):
         activity = (ROOT / "system/taku-ai/src/org/taku/ai/TakuAiActivity.kt").read_text(encoding="utf-8")
         sheets = (ROOT / "system/taku-ai/src/org/taku/ai/TakuAiSheets.kt").read_text(encoding="utf-8")
-        skill = (ROOT / "system/assistant/assets/skills/taku-open-access/SKILL.md").read_text(encoding="utf-8")
+        skill = (ROOT / "system/assistant/assets/skills/taku-open-access/references/assistant.md").read_text(encoding="utf-8")
         self.assertIn("AGENT RUNTIMES", activity)
         self.assertIn("Magpie gateway", activity)
         self.assertIn("openRuntimeSheet", sheets)

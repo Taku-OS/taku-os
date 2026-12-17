@@ -107,7 +107,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
-                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.equals("nativeContentWellbeing") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -189,6 +189,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     RuntimeUiBridge.redactChallenges(result);
                 }
             }
+            else if (method.equals("nativeContentWellbeing")) result = ContentBudgetManager.execute(context, input);
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
@@ -267,7 +268,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
-                result = TaskDetails.read(context.getFilesDir(), AgentGatewayProtocol.request(method, arg).getString("taskId"));
+                String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");
+                result = TaskDetails.read(context.getFilesDir(), taskId);
             } else if (TURN_CONTROL.contains(method)) {
                 JSONObject validated = AgentGatewayProtocol.request(method, arg);
                 String thread = validated.getString("threadId");

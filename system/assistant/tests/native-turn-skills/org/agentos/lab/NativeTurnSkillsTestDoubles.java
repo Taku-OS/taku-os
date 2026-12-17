@@ -111,8 +111,8 @@ final class SessionRemovalRuntime {
 }
 final class HarnessCatalog {
     static String apk() { return new File(TaskBroker.ROOT, "assistant.apk").getPath(); }
-    static String asset(String path) throws Exception {
-        try (ZipFile zip = new ZipFile(apk()); InputStream input = zip.getInputStream(zip.getEntry(path))) {
+    static String asset(ZipFile zip, String path) throws Exception {
+        try (InputStream input = zip.getInputStream(zip.getEntry(path))) {
             return new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
     }
@@ -181,7 +181,11 @@ final class SkillVersion {
 }
 final class SkillUninstall {
     static void recover(CodexAppServer server) {}
-    static void deleteTree(java.nio.file.Path path) {}
+    static void deleteTree(java.nio.file.Path path) throws IOException {
+        try (var paths = Files.walk(path)) {
+            for (var entry : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(entry);
+        }
+    }
     static void remove(CodexAppServer server, JSONObject skill) { throw new AssertionError("Unexpected uninstall"); }
 }
 final class SkillCommunity {

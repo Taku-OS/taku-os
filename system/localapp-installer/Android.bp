@@ -1,6 +1,13 @@
+license {
+    name: "taku-localapp-apksig-license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+    license_text: ["licenses/apksig-LICENSE.txt"],
+    visibility: [":__pkg__"],
+}
+
 java_import {
     name: "taku-localapp-apksig",
-    notice: "licenses/apksig-LICENSE.txt",
+    licenses: ["taku-localapp-apksig-license"],
     jars: ["downloads/apksig.jar"],
     sdk_version: "current",
 }

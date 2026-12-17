@@ -42,6 +42,8 @@
   </receiver>
   <provider android:name=".AgentOpenAccessProvider" android:authorities="org.agentos.assistant.open-access" android:exported="true"/>
   <provider android:name=".AppPermissionProvider" android:authorities="org.agentos.assistant.permissions" android:exported="true"/>
+  <!-- Private to the root task broker. MailProvider also verifies the caller UID. -->
+  <provider android:name=".MailProvider" android:authorities="org.agentos.assistant.mail" android:exported="false"/>
   <!-- Bounded read-only images; code admits only root/system/shell and platform-signed callers. -->
   <provider android:name=".PhotoLibraryProvider" android:authorities="org.agentos.assistant.photos" android:exported="true" android:grantUriPermissions="false"/>
   <!-- First-party proactive event producers (platform-signed Taku APKs); the provider verifies the caller's signature in code. -->

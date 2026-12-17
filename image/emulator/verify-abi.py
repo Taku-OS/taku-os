@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 AGENT = 'system_ext/app/TakuAgent/TakuAgent.apk'
 # Installed locations of the modules listed in TAKU_ARM64_ONLY_PACKAGES.
 ARM64_ONLY = {
+    'taku-appkit-native-tools': 'system_ext/bin/taku-app-kit',
     'TakuInputMethod': 'system_ext/app/TakuInputMethod',
     'TakuAudioEngine': 'system_ext/priv-app/TakuAudioEngine',
     'taku-magpie-runtime': 'system_ext/bin/magpie-runtime',

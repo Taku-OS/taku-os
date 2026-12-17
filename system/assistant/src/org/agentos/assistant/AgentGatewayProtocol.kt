@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.regex.Pattern
 import org.json.JSONArray
 import org.json.JSONObject
+import org.agentos.lab.MailArgumentPrivacy
 
 /** The public UI capability list. No arbitrary RPC, file path, command, or model credentials. */
 internal class AgentGatewayProtocol private constructor() {
@@ -43,6 +44,8 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_READ = "live/task-read"
         const val LIVE_TASK_REPLACE = "live/task-replace"
         const val LIVE_TASK_CANCEL = "live/task-cancel"
+        /** `sendMessage` from Live Talk with the shared screen as a read-only PNG descriptor in extras `screenshot`. */
+        const val LIVE_SEND_MESSAGE = "live/sendMessage"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readMainThread", "setMainThread", "readSession", "createThread",
@@ -61,7 +64,7 @@ internal class AgentGatewayProtocol private constructor() {
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
-            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
+            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
@@ -283,7 +286,8 @@ internal class AgentGatewayProtocol private constructor() {
                 return input
             }
             val fields: Set<String> = when (action) {
-                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly")
+                // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
+                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
                 "subscribeSession" -> java.util.Set.of("threadId", "brokerEpoch", "afterSeq")
                 "unsubscribeSession" -> java.util.Set.of("subscriptionId")
@@ -296,11 +300,11 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
                 "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
-                "sendMessage" -> java.util.Set.of("threadId", "text", "requestId")
-                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId")
+                "sendMessage", LIVE_SEND_MESSAGE -> java.util.Set.of("threadId", "text", "requestId")
+                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
                 "cancelQueued" -> java.util.Set.of("threadId", "taskId")
-                "readTaskDetail" -> setOf("taskId")
+                "readTaskDetail" -> setOf("taskId", "live")
                 "answer" -> java.util.Set.of("threadId", "key", "response")
                 "openWorkspace" -> java.util.Set.of("threadId", "screenKey", "generation", "source", "allocationId", "takeControl")
                 "openSettings" -> java.util.Set.of("page")
@@ -343,6 +347,8 @@ internal class AgentGatewayProtocol private constructor() {
             if (fields.contains("subscriptionId")) requireId(input, "subscriptionId")
             if (fields.contains("taskId") && !Pattern.matches("[0-9]{1,20}", text(input, "taskId", 20))) throw IOException("INVALID_TASK_ID")
             if (fields.contains("expectedTurnId")) text(input, "expectedTurnId", 160)
+            if (input.has("sameTurn") && input.get("sameTurn") !is Boolean) throw IOException("INVALID_ARGUMENT")
+            if (input.has("live") && input.get("live") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (fields.contains("turnId")) text(input, "turnId", 160)
             if (action == "answer") {
                 requireId(input, "key")
@@ -676,9 +682,11 @@ internal class AgentGatewayProtocol private constructor() {
             if (depth > 40) throw IOException("RESPONSE_TOO_DEEP")
             if (value is JSONObject) {
                 val result = JSONObject()
+                val privateArguments = MailArgumentPrivacy.hidesArguments(value)
                 val keys = value.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (privateArguments && key == "arguments") continue
                     if (!SECRET_KEYS.contains(key.lowercase(Locale.ROOT).replace("_", "").replace("-", ""))) result.put(key, clean(value.get(key), depth + 1))
                 }
                 if (result.optString("type") == "userMessage") {

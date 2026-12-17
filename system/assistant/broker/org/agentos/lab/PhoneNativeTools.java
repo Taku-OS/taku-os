@@ -6,6 +6,7 @@ import java.util.Base64;
 final class PhoneNativeTools {
  static JSONArray definitions()throws Exception {
   JSONArray tools=new JSONArray();
+  tools.put(MailBridge.definition());
   tools.put(tool("payment_split","Exact USD-cent splits and untrusted payment signal summaries from supplied text. No app access, payment, request or transfer. See taku-venmo skill for fields.",PaymentSplitTool.schema(),"action"));
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
@@ -31,6 +32,7 @@ final class PhoneNativeTools {
     .put("mode",new JSONObject().put("type","string").put("enum",new JSONArray().put("auto").put("extract").put("transcript"))));
   understandVideo.getJSONObject("inputSchema").put("required",new JSONArray().put("url").put("question"));
   tools.put(understandVideo);
+  tools.put(PhoneSlack.definition());
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(tool("apps","Discover actual apps on this Android device and its current user before choosing apps for a task. Query a visible name (including Chinese) or package name; an empty query lists launcher apps. Results are paginated and refreshed from PackageManager. Installed/launchable/allowed do not prove login, background compatibility or business capabilities. This read-only discovery needs no execution screen.",new JSONObject()
     .put("query",new JSONObject().put("type","string").put("maxLength",200))
@@ -204,6 +206,12 @@ final class PhoneNativeTools {
   tools.put(FoodDeliveryBridge.definition());
   tools.put(MatterBridge.definition());
   tools.put(ProactiveEvents.definition());
+  tools.put(tool("content_wellbeing","Instagram daily usage limit. Read with evaluate. set_budget and clear_budget need native approval even in full mode. Usage comes only from Android. See taku-instagram.",
+    new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("set_budget").put("clear_budget").put("evaluate")))
+    .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer")).put("warnAtPercent",new JSONObject().put("type","integer")),"action","packageName"));
+  tools.put(tool("app_usage","Read current-user Android UsageStatsManager foreground activity time for Instagram (com.instagram.android) in [from,to), epoch ms, at most 31 days. Retention can undercount; coverage lower_bound and zero never prove no use. This is cross-display app activity, not attention or video watch time.",new JSONObject().put("packageName",string(120)).put("from",new JSONObject().put("type","integer")).put("to",new JSONObject().put("type","integer"))));
+  tools.put(tool("content_assess","Check quoted Instagram post labels for proposed product, place, restaurant, music and knowledge routes. Caller supplies types and evidence. No actions taken. See taku-instagram.",
+    new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("entities"))).put("input",new JSONObject().put("type","object")),"action","input"));
   tools.put(AudioBridge.definition());
   tools.put(CalendarBridge.definition());
   tools.put(LocationBridge.definition());
@@ -282,6 +290,11 @@ final class PhoneNativeTools {
    return () -> text(PhoneFoodDelivery.execute(frozen,NativeBridge.phonePermission(frozen.optString("threadId")),approved).toString());
   }
   DiningBookingInput.Request booking = bookingTurns.scope(call, CodexAppServer.currentRequest, CodexAppServer.activeThread);
+  if(toolName(call).equals("mail")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   String permission=NativeBridge.phonePermission(call.optString("threadId"));
+   return () -> MailBridge.execute(new JSONObject(snapshot),permission,approved);
+  }
   if(toolName(call).equals("spotify")) {
    String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
    String thread=call.optString("threadId");
@@ -293,7 +306,13 @@ final class PhoneNativeTools {
   }
   return () -> {
    PhoneActionObservation observation=observedAction(call)?new PhoneActionObservation(call,approved,ACTION_RECEIPTS):null;
-   try{return execute(call,booking,observation,approved);}
+   try{
+    if(toolName(call).equals("slack")){
+     JSONObject result=PhoneSlack.execute(call.optJSONObject("arguments"));
+     return text(result.toString()).put("success",result.optBoolean("ok"));
+    }
+    return execute(call,booking,observation,approved);
+   }
    catch(Exception error){
     if(observation==null)throw error;
     if(error instanceof InterruptedException)Thread.currentThread().interrupt();
@@ -366,6 +385,15 @@ final class PhoneNativeTools {
    }catch(Exception err){if(err instanceof InterruptedException ie)throw ie;return PhoneVault.failure(err);}
   }
   if(name.equals("apps"))return text(PhoneAppCatalog.query(args).toString());
+  if(name.equals("content_wellbeing"))return text(PhoneContentWellbeing.execute(p,approved).toString());
+  if(name.equals("app_usage"))return text(AppUsageReader.read(args).toString());
+  if(name.equals("content_assess")){
+   JSONObject input=args.getJSONObject("input");long now=System.currentTimeMillis();
+   JSONObject result=switch(args.getString("action")){
+    case "entities"->ContentSignals.entities(input,now);
+    default->throw new IllegalArgumentException("CONTENT_ACTION_INVALID");
+   };return text(result.toString());
+  }
   if(name.equals("media_playback"))return SpotifyApproval.toolReply(MediaPlayback.read(args),null);
   if(name.equals("card_layout_guide")){
    try{return text(HarnessCatalog.replyContract().getString("layoutGuide"));}

@@ -74,7 +74,10 @@ public final class AgentGatewaySubmissionTest {
             throw new java.io.IOException("TURN_CHANGED");
         }, () -> { throw new AssertionError("Steer ran after preflight rejection"); }, fallback);
         if (!preflightEnded.getString("state").equals("accepted") || fallbacks[0] != 2) throw new AssertionError("Preflight turn change should queue once");
-        JSONObject oldUnknown = store.steer("steer-lost", "thread", "turn", "Unknown", () -> {}, () -> {
+        store.steer("steer-lost-fallback", "thread", "turn", "Unknown", () -> {}, () -> {
+            throw new java.io.IOException("TURN_CHANGED");
+        }, fallback);
+        JSONObject oldUnknown = store.steer("steer-lost-fallback", "thread", "turn", "Unknown", () -> {}, () -> {
             throw new AssertionError("Unknown steer repeated");
         }, fallback);
         if (!oldUnknown.getString("state").equals("deliveryUnknown") || fallbacks[0] != 2) throw new AssertionError("Unknown steer must not be retried as a new turn");
@@ -118,10 +121,32 @@ public final class AgentGatewaySubmissionTest {
         }, before -> { throw new AssertionError("Publication must not run"); });
         if (!privateFailure.getString("state").equals("notSent") || !privateFailure.getString("code").equals("RUNTIME_UNAVAILABLE"))
             throw new AssertionError("Preflight error leaked detail");
+        sameTurnReplay(fallback);
         sameThreadSequencing();
         fallbackSequencing();
         liveTaskReceipts();
         System.out.println("AgentGatewaySubmissionTest: durable send/steer receipt/restart/reuse/failure checks passed");
+    }
+    /** `sameTurn` (no fallback) is part of the request: replaying the ID in the other mode conflicts. */
+    private static void sameTurnReplay(AgentGatewaySubmissions.Fallback fallback) throws Exception {
+        File root = Files.createTempDirectory("same-turn-replay-").toFile();
+        AgentGatewaySubmissions store = new AgentGatewaySubmissions(root);
+        int[] runs = {0};
+        JSONObject limited = store.steer("same-turn", "thread", "turn", "Extra", () -> {}, () -> {
+            runs[0]++; throw new AgentGatewaySubmissions.SteerNotSubmitted();
+        });
+        if (!limited.getString("state").equals("notSent") || !limited.getString("code").equals("TURN_CHANGED"))
+            throw new AssertionError("A sameTurn steer of an ended turn is refused: " + limited);
+        rejects("REQUEST_ID_REUSED", () -> new AgentGatewaySubmissions(root).steer("same-turn", "thread", "turn", "Extra", () -> {}, () -> {
+            throw new AssertionError("Conflicting replay steered");
+        }, fallback));
+        JSONObject replay = store.steer("same-turn", "thread", "turn", "Extra", () -> {}, () -> { runs[0]++; return new JSONObject(); });
+        if (!replay.getBoolean("replayed") || !replay.getString("state").equals("notSent") || runs[0] != 1)
+            throw new AssertionError("The same sameTurn request replays its receipt");
+        store.steer("follow-up", "thread", "turn", "Extra", () -> {}, () -> new JSONObject(), fallback);
+        rejects("REQUEST_ID_REUSED", () -> store.steer("follow-up", "thread", "turn", "Extra", () -> {}, () -> {
+            throw new AssertionError("Conflicting replay steered");
+        }));
     }
     private interface Checked { void run() throws Exception; }
     private static void rejects(String code, Checked operation) throws Exception {

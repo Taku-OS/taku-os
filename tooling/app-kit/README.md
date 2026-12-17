@@ -121,7 +121,7 @@ Generate the device lock before building the ROM. The packager derives the downl
 python3 tooling/app-kit/package-toolchain.py --print-device-lock > tooling/app-kit/toolchain.device.lock
 ```
 
-The SDK packages carry the Android SDK agreement and component-specific notices. Confirm redistribution rights for these inputs before publishing. Upload the verified archive under the locked tag and asset name, then check its published size and SHA-256 against the lock.
+The SDK packages carry the Android SDK agreement and component-specific notices. Confirm redistribution rights for these inputs before publishing. Upload the verified archive under the locked tag and asset name with `--latest=false` (so GitHub's `releases/latest` pointer continues tracking the latest full Taku OS ROM release rather than this standalone toolchain archive), then check its published size and SHA-256 against the lock.
 
 Once published, [the v1.0.1 archive](https://github.com/Taku-OS/taku-os/releases/download/app-kit-toolchain-v1.0.1/taku-app-kit-toolchain-v1.0.1-arm64-v8a.tar.gz) is available to ROMs built with this lock. The installer follows HTTPS redirects without credentials and rejects a replacement whose size or checksums differ. Before publication, or if the download fails, supply the same archive with `--archive FILE`. The ARM64 snapshot and on-device installer share the archive identity in `toolchain.lock.json`. General image asset preparation does not fetch this architecture-specific archive.
 

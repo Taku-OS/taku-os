@@ -170,7 +170,9 @@ contract; do not invent a `notebook_save` phone tool or insert private database 
    indicated `retryAfterMs` and repeat the same inputs in this conversation.
    This checks the existing Supadata job for up to 30 minutes while the broker
    is running. It does not start another job during that period. Gemini's
-   public YouTube analysis has a three-minute response read timeout. If a
+   public YouTube analysis has a three-minute response read timeout. On
+   `VIDEO_PROVIDER_RATE_LIMITED`, report the limit and stop automatic retries.
+   A later retry with the same inputs can resume the pending job. If a
    provider gives `VIDEO_UNDERSTAND_NOT_CONFIGURED`, `VIDEO_NOT_FOUND_OR_PRIVATE`,
    `VIDEO_PROVIDER_TIMEOUT` or `VIDEO_PROVIDER_BUSY`, use verified screen
    evidence for observations you can still make. The tool saves no gallery video.
