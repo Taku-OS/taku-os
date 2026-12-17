@@ -22,7 +22,7 @@ final class SpotifyApproval {
         JSONObject card=new JSONObject().put("title","Confirm spotify "+args.optString("action"))
             .put("summary","Confirm the Spotify action below. Search opens Spotify on the main screen and may start playback.")
             .put("fields",fields).put("confirmLabel","Confirm");
-        return new Prepared(snapshot,PhoneConfirmation.validate(card));
+        return new Prepared(snapshot,PhoneConfirmation.validate(PhoneConfirmation.Origin.STANDARD,card));
     }
 
     private static final Set<String> LOCAL_COMMANDS = Set.of("play", "pause");
