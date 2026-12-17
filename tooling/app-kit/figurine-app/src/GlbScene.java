@@ -197,16 +197,7 @@ final class GlbScene {
                 v[i+3+j] = inverse[4*j]*nx + inverse[4*j+1]*ny + inverse[4*j+2]*nz;
             }
         }
-        // A reflection reverses winding but the inverse-transpose normals still point out.
-        boolean mirror = world[0]*(world[5]*world[10]-world[6]*world[9])
-                + world[1]*(world[6]*world[8]-world[4]*world[10])
-                + world[2]*(world[4]*world[9]-world[5]*world[8]) < 0;
-        int[] faces = new int[count];
-        for (int i = 0; i < count; i++) {
-            int index = indices == null ? i : indices.index(i);
-            check(index >= 0 && index < positions.count, "Invalid vertex index");
-            faces[mirror ? i + 2 - 2*(i%3) : i] = index * Mesh.STRIDE;
-        }
+        int[] faces = readFaces(indices, count, positions.count, world);
         JSONObject material = p.has("material") ? item("materials", p.getInt("material")) : new JSONObject();
         check("OPAQUE".equals(material.optString("alphaMode", "OPAQUE")), "Unsupported transparent material");
         JSONObject pbr = material.optJSONObject("pbrMetallicRoughness");
@@ -215,6 +206,21 @@ final class GlbScene {
         Texture normal = texture(material, "normalTexture");
         check(a.has("TEXCOORD_0") || color == null && orm == null && normal == null, "Missing texture coordinates");
         return new Mesh(v, faces, material, pbr, color, orm, normal);
+    }
+
+    // Keep the million-index loop separate from the vertex transform so ART can optimize it independently.
+    private static int[] readFaces(Accessor indices, int count, int vertices, float[] world) {
+        // A reflection reverses winding but the inverse-transpose normals still point out.
+        boolean mirror = world[0]*(world[5]*world[10]-world[6]*world[9])
+                + world[1]*(world[6]*world[8]-world[4]*world[10])
+                + world[2]*(world[4]*world[9]-world[5]*world[8]) < 0;
+        int[] faces = new int[count];
+        for (int i = 0; i < count; i++) {
+            int index = indices == null ? i : indices.index(i);
+            check(index >= 0 && index < vertices, "Invalid vertex index");
+            faces[mirror ? i + 2 - 2*(i%3) : i] = index * Mesh.STRIDE;
+        }
+        return faces;
     }
 
     private Texture texture(JSONObject source, String key) throws JSONException {

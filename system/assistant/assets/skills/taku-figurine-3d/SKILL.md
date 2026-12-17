@@ -79,9 +79,11 @@ cannot be built on this phone yet and do not submit a paid generation.
 
 ## Build the figurine app
 
-1. Inspect the saved `preview.webp` with `view_image` when the download has one. Report visible
-   defects in the reply, especially a flat standee or unfinished back, without claiming the
-   figurine is complete. Never claim print readiness from a preview.
+1. Inspect the saved `preview.webp` with `view_image` when the download has one, only to check
+   the shape and subject. Report visible defects in the reply, especially a flat standee or
+   unfinished back, without claiming the figurine is complete. The preview does not show the
+   model's colors or textures: never judge or describe them from it. Never claim print readiness
+   from a preview.
 2. Build the app in the same build shell used for preflight. `--title` is a short name for this
    character in the user's language (1 to 40 characters); it becomes the app's name. Pass the
    saved `base_basic_pbr.glb` as `--model` and the verified crop as `--reference`. Leave out

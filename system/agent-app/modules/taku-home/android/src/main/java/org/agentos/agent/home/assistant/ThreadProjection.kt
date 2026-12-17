@@ -170,6 +170,8 @@ data class TurnView(
   val steps: List<Step>,
   val suggestions: List<Suggestion>,
   val options: ReplyOptions? = null,
+  /** The app a completed answer's receipt names; the receipt itself is never in [headline] or [reply]. */
+  val localApp: LocalAppReceipt? = null,
 )
 
 object ThreadProjection {
@@ -205,10 +207,12 @@ object ThreadProjection {
       }
     }
     val failed = status == "failed" || status == "errored"
-    val reply = if (!active) answer ?: commentary else null
+    val app = answer?.let { localAppReply(it, active, interrupted = !active && status != "completed") }
+    val readable = app?.text?.takeIf { it.isNotBlank() }
+    val reply = if (!active) readable ?: commentary else null
     return TurnView(
       turnId = turn.id, userText = userText, active = active, failed = failed,
-      headline = (if (active) answer ?: commentary else reply)?.let(::plainText),
+      headline = (if (active) readable ?: commentary else reply)?.let(::plainText),
       reply = reply?.let(::plainText),
       steps = steps,
       suggestions = if (active) emptyList() else suggestions(thread, turn.id),
@@ -216,6 +220,7 @@ object ThreadProjection {
         replies.keys().asSequence().mapNotNull { replies.optJSONObject(it) }
           .mapNotNull { ReplyOptions.from(it, thread.optString("id"), turn.id) }.lastOrNull()
       },
+      localApp = app?.localApp,
     )
   }
 
