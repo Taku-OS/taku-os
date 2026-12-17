@@ -26,8 +26,13 @@ public final class FigurineAppTest implements FigurineApp.Host {
     private boolean alreadyInstalled;
     /** The View installs the app and removes its APK while this read parses it. */
     private boolean installedWhileParsing;
+    /** The View installs the app and removes this APK right after the read's [installedAfterLookup]th installed-app lookup. */
+    private File installedApk;
+    private int installedAfterLookup;
+    private int lookups;
     private RuntimeException installedFailure;
     private Exception installFailure;
+    private RuntimeException openFailure;
     private boolean approved = true;
 
     private static void check(boolean ok, String message) {
@@ -48,7 +53,14 @@ public final class FigurineAppTest implements FigurineApp.Host {
     }
 
     @Override public FigurineApp.Card card(String packageName, File apk) {
-        if (apk == null) return alreadyInstalled ? new FigurineApp.Card(packageName, "Installed Nailong", "data:installed") : null;
+        if (apk == null) {
+            FigurineApp.Card installed = alreadyInstalled ? new FigurineApp.Card(packageName, "Installed Nailong", "data:installed") : null;
+            if (++lookups == installedAfterLookup) {
+                installedApk.delete();
+                alreadyInstalled = true;
+            }
+            return installed;
+        }
         if (installedWhileParsing) {
             apk.delete();
             alreadyInstalled = true;
@@ -79,7 +91,10 @@ public final class FigurineAppTest implements FigurineApp.Host {
         return new LocalAppUpload.Result(approved, packageName);
     }
 
-    @Override public void open(String packageName) { events.add("open " + packageName); }
+    @Override public void open(String packageName) {
+        if (openFailure != null) throw openFailure;
+        events.add("open " + packageName);
+    }
 
     @Override public void failed(String packageName, Exception failure) { events.add("failed " + failure.getMessage()); }
 
@@ -103,6 +118,7 @@ public final class FigurineAppTest implements FigurineApp.Host {
             views(ready(root, "views"));
             concurrentViews(ready(root, "concurrent"));
             failuresBeforeQueueing(ready(root, "failures"));
+            refusedLaunches();
         } finally {
             Locale.setDefault(previous);
         }
@@ -183,6 +199,14 @@ public final class FigurineAppTest implements FigurineApp.Host {
                 .put("opening", false).put("coverUri", "data:installed")),
                 "Installed: the card shows the installed app");
         check(host.events.isEmpty(), "Reading never reminds, installs or opens");
+
+        FigurineAppTest finishing = new FigurineAppTest();
+        stage(ready, "half-written", null);
+        finishing.installedApk = FigurineApp.apk(ready, PACKAGE);
+        finishing.installedAfterLookup = 2;
+        rejected(() -> FigurineApp.read(finishing, ready, views, REQUEST), "FIGURINE_APP_UNREADABLE");
+        check(FigurineApp.read(finishing, ready, views, REQUEST).getString("title").equals("Installed Nailong"),
+                "An install finishing after the read's last lookup asks for another read, never reads as missing");
     }
 
     private static List<String> view(FigurineAppTest host, File ready) throws IOException {
@@ -284,6 +308,28 @@ public final class FigurineAppTest implements FigurineApp.Host {
             throw new AssertionError("The rejection reached nobody");
         } catch (RejectedExecutionException expected) {
             check(!refusing.running(PACKAGE), "An install the executor refuses ends the View");
+        }
+    }
+
+    private static void refusedLaunches() throws Exception {
+        FigurineApp.Views views = new FigurineApp.Views(new Installs());
+        File none = new File("unused");
+        FigurineAppTest island = new FigurineAppTest();
+        island.alreadyInstalled = true;
+        island.openFailure = new SecurityException("Launch refused");
+        views.viewFromIsland(island, none, PACKAGE);
+        check(island.events.equals(List.of("cancel " + PACKAGE, "failed Launch refused")) && !views.running(PACKAGE),
+                "A refused launch from the island ends at failed, as a failed install does");
+
+        FigurineAppTest card = new FigurineAppTest();
+        card.alreadyInstalled = true;
+        card.openFailure = new SecurityException("Launch refused");
+        try {
+            views.view(card, none, PACKAGE);
+            throw new AssertionError("The card never heard of the refused launch");
+        } catch (SecurityException expected) {
+            check(card.events.equals(List.of("cancel " + PACKAGE)) && !views.running(PACKAGE),
+                    "A refused launch goes back to the chat card and ends the View");
         }
     }
 }

@@ -55,9 +55,9 @@ final class FigurineAppHost implements FigurineApp.Host {
     /** The island's View. */
     static void view(Context context, Intent intent) {
         try {
-            VIEWS.view(new FigurineAppHost(context), FigurineApp.READY, FigurineApp.packageName(intent.getStringExtra(EXTRA_PACKAGE)));
-        } catch (IOException unavailable) {
-            Log.w(TAG, "Ignored a figurine View with nothing to open", unavailable);
+            VIEWS.viewFromIsland(new FigurineAppHost(context), FigurineApp.READY, FigurineApp.packageName(intent.getStringExtra(EXTRA_PACKAGE)));
+        } catch (IOException invalid) {
+            Log.w(TAG, "Ignored an invalid figurine View", invalid);
         }
     }
 

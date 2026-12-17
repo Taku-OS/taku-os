@@ -105,10 +105,12 @@ final class FigurineApp {
             if (!packageName.equals(staged.packageName())) throw new IOException("FIGURINE_APP_MISSING");
             return staged;
         }
-        // A View that has just installed the app removes its APK, so look for the app once more.
+        // A View installs the app before it removes the APK: settle whether the APK is gone, then look
+        // for the app a last time, so an install finishing in between never reads as missing.
+        boolean stillStaged = apk.isFile();
         installed = host.card(packageName, null);
         if (installed != null) return installed;
-        throw new IOException(apk.isFile() ? "FIGURINE_APP_UNREADABLE" : "FIGURINE_APP_MISSING");
+        throw new IOException(stillStaged ? "FIGURINE_APP_UNREADABLE" : "FIGURINE_APP_MISSING");
     }
 
     /**
@@ -128,7 +130,10 @@ final class FigurineApp {
             return running.contains(packageName);
         }
 
-        /** FIGURINE_APP_MISSING when there is nothing to open. */
+        /**
+         * The chat card's View: FIGURINE_APP_MISSING when there is nothing to open, and a launch the
+         * system refuses, go back to the card.
+         */
         void view(Host host, File ready, String packageName) throws IOException {
             host.cancel(packageName);
             if (!running.add(packageName)) return;
@@ -153,6 +158,15 @@ final class FigurineApp {
                 queued = true;
             } finally {
                 if (!queued) running.remove(packageName);
+            }
+        }
+
+        /** The island's View answers no one, so whatever stops it ends at [Host.failed], as a failed install does. */
+        void viewFromIsland(Host host, File ready, String packageName) {
+            try {
+                view(host, ready, packageName);
+            } catch (Exception failure) {
+                host.failed(packageName, failure);
             }
         }
     }
