@@ -48,37 +48,56 @@ public class FigurineInputTest {
         copyTree(template().resolve("res"), project.resolve("res"));
     }
 
+    // A self-contained model: one green triangle, slanted to span all three axes, with its positions,
+    // normals and indices.
     private static JSONObject scene() throws Exception {
-        return new JSONObject().put("asset", new JSONObject().put("version", "2.0"))
-                .put("buffers", new JSONArray().put(new JSONObject().put("byteLength", 24)))
-                .put("meshes", new JSONArray().put(new JSONObject().put("primitives", new JSONArray())));
-    }
-
-    // A green triangle with interleaved position and normal. The distant print base must not affect fit.
-    private static byte[] triangle() throws Exception {
-        JSONObject scene = new JSONObject("""
+        return new JSONObject("""
                 {
                   "asset":{"version":"2.0"}, "buffers":[{"byteLength":80}],
-                  "scenes":[{"nodes":[0,2]}],
-                  "nodes":[{"children":[1],"translation":[1,2,3]}, {"mesh":0},
-                           {"name":"DishBase_1","mesh":0,"translation":[100,0,0]}],
-                  "bufferViews":[{"buffer":0,"byteStride":24,"byteLength":72},
+                  "scenes":[{"nodes":[0]}],
+                  "nodes":[{"children":[1]}, {"mesh":0}],
+                  "bufferViews":[{"buffer":0,"byteLength":36}, {"buffer":0,"byteOffset":36,"byteLength":36},
                                  {"buffer":0,"byteOffset":72,"byteLength":6}],
                   "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},
-                               {"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"byteOffset":12},
-                               {"bufferView":1,"componentType":5123,"type":"SCALAR","count":3}],
+                               {"bufferView":1,"componentType":5126,"type":"VEC3","count":3},
+                               {"bufferView":2,"componentType":5123,"type":"SCALAR","count":3}],
                   "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]}],
                   "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1],"metallicFactor":0}}]
                 }
                 """);
+    }
+
+    private static byte[] triangle() throws Exception {
+        return model(scene());
+    }
+
+    // The triangle's 80 bytes of vertex and index data under the given description.
+    private static byte[] model(JSONObject scene) {
         byte[] bytes = glb(scene, 80);
         ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         data.position(bytes.length - 80);
-        for (int x : new int[]{-1, 1, 0}) {
-            data.putFloat(x).putFloat(x == 0 ? 2 : 0).putFloat(0);
-            data.putFloat(0).putFloat(0).putFloat(1);
-        }
+        for (int x : new int[]{-1, 1, 0}) data.putFloat(x).putFloat(x == 0 ? 2 : 0).putFloat(x == 1 ? 1 : 0);
+        for (int i = 0; i < 3; i++) data.putFloat(0).putFloat(0).putFloat(1);
         data.putShort((short) 0).putShort((short) 1).putShort((short) 2);
+        return bytes;
+    }
+
+    // The triangle beside a distant print base, which the icon leaves out: it must not affect the fit.
+    private static byte[] withPrintBase() throws Exception {
+        JSONObject scene = scene();
+        at(scene, "buffers", 0).put("byteLength", 116);
+        at(scene, "scenes", 0).getJSONArray("nodes").put(2);
+        scene.getJSONArray("nodes").put(new JSONObject().put("name", "DishBase_1").put("mesh", 1));
+        scene.getJSONArray("bufferViews").put(new JSONObject().put("buffer", 0).put("byteOffset", 80).put("byteLength", 36));
+        scene.getJSONArray("accessors").put(new JSONObject().put("bufferView", 3).put("componentType", 5126)
+                .put("type", "VEC3").put("count", 3));
+        scene.getJSONArray("meshes").put(new JSONObject().put("primitives", new JSONArray().put(
+                new JSONObject().put("attributes", new JSONObject().put("POSITION", 3)))));
+        byte[] bytes = glb(scene, 116), geometry = triangle();
+        System.arraycopy(geometry, geometry.length - 80, bytes, bytes.length - 116, 80);
+        ByteBuffer base = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        base.position(bytes.length - 36);
+        for (int x : new int[]{99, 101, 100}) base.putFloat(x).putFloat(x == 100 ? 1 : 0).putFloat(x == 101 ? 1 : 0);
         return bytes;
     }
 
@@ -95,6 +114,7 @@ public class FigurineInputTest {
     }
 
     @Test public void packagesTheModelReferenceIconAndLabelIntoALinkableApp() throws Exception {
+        Files.write(model, withPrintBase());
         FigurineInput.prepare("  奶龙 & \"Pal\"  ", model, reference, project);
         Path figurine = project.resolve("assets/figurine");
         assertArrayEquals(Files.readAllBytes(model), Files.readAllBytes(figurine.resolve("model.glb")));
@@ -135,26 +155,15 @@ public class FigurineInputTest {
         assertTrue(link(project).contains("application-label:'Nailong'"));
     }
 
+    // The launcher keeps the template's blank figure.
     private void assertBlank() throws IOException {
         assertArrayEquals(Files.readAllBytes(template().resolve(SUBJECT)), Files.readAllBytes(project.resolve(SUBJECT)));
         assertFalse(Files.exists(project.resolve("subject.png")));
     }
 
-    @Test public void invalidVertexIndexKeepsBlankEvenWithAReference() throws Exception {
-        byte[] bad = triangle();
-        bad[bad.length - 4] = 3;
-        Files.write(model, bad);
-        FigurineInput.prepare("Bad mesh", model, reference, project);
+    @Test public void failedRenderKeepsBlank() throws Exception {
+        FigurineInput.writeIcon(project, () -> { throw new IOException("cannot draw"); });
         assertBlank();
-        assertTrue(link(project).contains("application-label:'Bad mesh'"));
-    }
-
-    @Test public void emptySceneKeepsBlankAndStillLinks() throws Exception {
-        JSONObject empty = scene().put("scenes", new JSONArray().put(new JSONObject().put("nodes", new JSONArray())));
-        Files.write(model, glb(empty, 24));
-        FigurineInput.prepare("Empty", model, null, project);
-        assertBlank();
-        assertTrue(link(project).contains("application-label:'Empty'"));
     }
 
     @Test public void timedOutRenderCannotPublishLate() throws Exception {
@@ -172,18 +181,170 @@ public class FigurineInputTest {
     }
 
     @Test public void rejectsModelsTheViewerCannotShowOffline() throws Exception {
+        FigurineInput.checkModel(model);
         JSONObject external = scene();
         external.getJSONArray("buffers").getJSONObject(0).put("uri", "model.bin");
         JSONObject draco = scene().put("extensionsRequired", new JSONArray().put("KHR_draco_mesh_compression"));
         JSONObject linked = scene().put("images", new JSONArray().put(new JSONObject().put("uri", "albedo.png")));
         JSONObject empty = scene().put("meshes", new JSONArray());
-        byte[] truncated = glb(scene(), 24);
+        byte[] truncated = triangle();
         truncated = java.util.Arrays.copyOf(truncated, truncated.length - 4);
-        for (byte[] invalid : new byte[][] {glb(external, 24), glb(draco, 24), glb(linked, 24), glb(empty, 24), truncated,
+        for (byte[] invalid : new byte[][] {model(external), model(draco), model(linked), model(empty), truncated,
                 "not a model".getBytes(StandardCharsets.UTF_8)}) {
             Files.write(model, invalid);
             assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
         }
+    }
+
+    private interface Change { void apply(JSONObject scene) throws Exception; }
+
+    private static JSONObject at(JSONObject scene, String array, int index) throws Exception {
+        return scene.getJSONArray(array).getJSONObject(index);
+    }
+
+    // Each is the valid triangle with one thing outside a static triangle mesh, or the loader would allocate unbacked.
+    @Test public void rejectsModelsWithoutAShowableSurface() throws Exception {
+        java.util.Map<String, Change> changes = new java.util.LinkedHashMap<>();
+        changes.put("listed extension", scene -> scene.put("extensionsUsed", new JSONArray().put("KHR_materials_unlit")));
+        changes.put("material extension", scene -> at(scene, "materials", 0).put("extensions",
+                new JSONObject().put("KHR_materials_unlit", new JSONObject())));
+        changes.put("interleaved view", scene -> at(scene, "bufferViews", 0).put("byteStride", 12));
+        // Each offset is misaligned, though together they would be aligned.
+        changes.put("misaligned offsets", scene -> {
+            at(scene, "bufferViews", 1).put("byteOffset", 38);
+            at(scene, "accessors", 1).put("byteOffset", 2).put("count", 2);
+        });
+        changes.put("numeric string", scene -> at(scene, "bufferViews", 0).put("byteLength", "36"));
+        changes.put("fractional count", scene -> at(scene, "accessors", 1).put("count", 3.5));
+        changes.put("normalized accessor", scene -> at(scene, "accessors", 1).put("normalized", true));
+        changes.put("transformed node", scene -> at(scene, "nodes", 0).put("scale", new JSONArray().put(1).put(0).put(1)));
+        changes.put("animations", scene -> scene.put("animations", new JSONArray()));
+        changes.put("skins", scene -> scene.put("skins", new JSONArray()));
+        changes.put("morph targets", scene -> primitive(scene).put("targets",
+                new JSONArray().put(new JSONObject().put("POSITION", 1))));
+        changes.put("sparse accessor", scene -> at(scene, "accessors", 1).put("sparse", new JSONObject().put("count", 1)));
+        changes.put("no scenes", scene -> scene.remove("scenes"));
+        changes.put("two scenes", scene -> scene.getJSONArray("scenes").put(new JSONObject().put("nodes", new JSONArray().put(1))));
+        changes.put("missing default scene", scene -> scene.put("scene", 1));
+        changes.put("empty scene", scene -> at(scene, "scenes", 0).put("nodes", new JSONArray()));
+        changes.put("scene without a mesh", scene -> at(scene, "nodes", 1).remove("mesh"));
+        changes.put("missing node", scene -> at(scene, "scenes", 0).put("nodes", new JSONArray().put(5)));
+        changes.put("node cycle", scene -> at(scene, "nodes", 1).put("children", new JSONArray().put(0)));
+        changes.put("mesh without primitives", scene -> at(scene, "meshes", 0).put("primitives", new JSONArray()));
+        changes.put("lines", scene -> primitive(scene).put("mode", 1));
+        changes.put("triangle strip", scene -> primitive(scene).put("mode", 5));
+        changes.put("no POSITION", scene -> primitive(scene).getJSONObject("attributes").remove("POSITION"));
+        changes.put("two-component POSITION", scene -> at(scene, "accessors", 0).put("type", "VEC2"));
+        changes.put("missing accessor", scene -> primitive(scene).getJSONObject("attributes").put("NORMAL", 7));
+        changes.put("two indices", scene -> at(scene, "accessors", 2).put("count", 2));
+        changes.put("indices of a part triangle", scene -> {
+            at(scene, "bufferViews", 2).put("byteLength", 8);
+            at(scene, "accessors", 2).put("count", 4);
+        });
+        changes.put("index past the vertices", scene -> at(scene, "accessors", 0).put("count", 2));
+        changes.put("unindexed part triangle", scene -> {
+            primitive(scene).remove("indices");
+            at(scene, "accessors", 0).put("count", 2);
+        });
+        changes.put("signed indices", scene -> at(scene, "accessors", 2).put("componentType", 5122));
+        changes.put("accessor without a view", scene -> at(scene, "accessors", 1).remove("bufferView"));
+        changes.put("accessors sharing a view", scene -> at(scene, "accessors", 1).put("bufferView", 0));
+        changes.put("texture sharing an accessor's view", scene -> scene.put("images",
+                new JSONArray().put(new JSONObject().put("bufferView", 1))));
+        changes.put("accessor past its view", scene -> at(scene, "accessors", 0).put("count", 4));
+        changes.put("view past the buffer", scene -> at(scene, "bufferViews", 2).put("byteLength", 200));
+        changes.put("misaligned indices", scene -> at(scene, "bufferViews", 2).put("byteOffset", 73));
+        for (var change : changes.entrySet()) {
+            JSONObject invalid = scene();
+            change.getValue().apply(invalid);
+            Files.write(model, model(invalid));
+            assertThrows(change.getKey(), IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+        }
+        JSONObject unindexed = scene();
+        primitive(unindexed).remove("indices");
+        Files.write(model, model(unindexed));
+        FigurineInput.checkModel(model);
+    }
+
+    private static JSONObject primitive(JSONObject scene) throws Exception {
+        return at(scene, "meshes", 0).getJSONArray("primitives").getJSONObject(0);
+    }
+
+    // The loader copies each named buffer view whole: views over the same bytes count once each, textures too.
+    @Test public void boundsTheBufferViewsTheLoaderCopies() throws Exception {
+        int binary = 20 << 20, vertices = 1024;
+        byte[] image = png(1, 1);
+        JSONObject scene = new JSONObject()
+                .put("asset", new JSONObject().put("version", "2.0"))
+                .put("buffers", new JSONArray().put(new JSONObject().put("byteLength", binary)))
+                .put("scenes", new JSONArray().put(new JSONObject().put("nodes", new JSONArray().put(0))))
+                .put("nodes", new JSONArray().put(new JSONObject().put("mesh", 0)));
+        JSONArray views = new JSONArray(), accessors = new JSONArray();
+        for (int i = 0; i < 2; i++) {
+            views.put(new JSONObject().put("buffer", 0).put("byteOffset", vertices).put("byteLength", binary - vertices));
+            accessors.put(new JSONObject().put("bufferView", i).put("componentType", 5126).put("type", "VEC3")
+                    .put("count", (binary - vertices) / 36 * 3));
+        }
+        scene.put("bufferViews", views).put("accessors", accessors);
+        scene.put("meshes", new JSONArray().put(new JSONObject().put("primitives", new JSONArray().put(
+                new JSONObject().put("attributes", new JSONObject().put("POSITION", 0).put("NORMAL", 1))))));
+        Files.write(model, sharedBytes(scene, binary, image, vertices));
+        FigurineInput.checkModel(model);
+        // The texture's view over the same 20 MiB takes the views past 56 MiB.
+        views.put(new JSONObject().put("buffer", 0).put("byteLength", binary));
+        scene.put("images", new JSONArray().put(new JSONObject().put("bufferView", 2).put("mimeType", "image/png")));
+        Files.write(model, sharedBytes(scene, binary, image, vertices));
+        assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+    }
+
+    // The picture at the start of the buffer, then the slanted triangle's positions at [vertices].
+    private static byte[] sharedBytes(JSONObject scene, int binary, byte[] image, int vertices) {
+        byte[] bytes = glb(scene, binary);
+        System.arraycopy(image, 0, bytes, bytes.length - binary, image.length);
+        ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        data.position(bytes.length - binary + vertices);
+        for (int x : new int[]{-1, 1, 0}) data.putFloat(x).putFloat(x == 0 ? 2 : 0).putFloat(x == 1 ? 1 : 0);
+        return bytes;
+    }
+
+    // The viewer and the STL scale the model by its box: a flat or non-finite one is refused.
+    @Test public void rejectsGeometryWithoutAFiniteBox() throws Exception {
+        for (float z : new float[] {0, Float.NaN}) {
+            byte[] bytes = triangle();
+            ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            for (int vertex = 0; vertex < 3; vertex++) data.putFloat(bytes.length - 80 + vertex * 12 + 8, z);
+            Files.write(model, bytes);
+            assertThrows(Float.toString(z), IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+        }
+    }
+
+    // Only each texture's header is read: one wider or taller than 4096 pixels is refused, as is one unreadable.
+    @Test public void boundsTheTexturesTheViewerDecodes() throws Exception {
+        Files.write(model, textured(png(4096, 1)));
+        FigurineInput.checkModel(model);
+        for (byte[] invalid : new byte[][] {png(4097, 1), png(1, 4097), "not an image".getBytes(StandardCharsets.UTF_8)}) {
+            Files.write(model, textured(invalid));
+            assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+        }
+    }
+
+    // The triangle with one embedded texture after its 80 bytes of geometry.
+    private static byte[] textured(byte[] image) throws Exception {
+        JSONObject scene = scene();
+        at(scene, "buffers", 0).put("byteLength", 80 + image.length);
+        scene.getJSONArray("bufferViews").put(new JSONObject().put("buffer", 0).put("byteOffset", 80).put("byteLength", image.length));
+        scene.put("images", new JSONArray().put(new JSONObject().put("bufferView", 3).put("mimeType", "image/png")));
+        int binary = (80 + image.length + 3) / 4 * 4;
+        byte[] bytes = glb(scene, binary), geometry = triangle();
+        System.arraycopy(geometry, geometry.length - 80, bytes, bytes.length - binary, 80);
+        System.arraycopy(image, 0, bytes, bytes.length - binary + 80, image.length);
+        return bytes;
+    }
+
+    private static byte[] png(int width, int height) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out));
+        return out.toByteArray();
     }
 
     @Test public void titlesNeedOneToFortyVisibleCharacters() {
