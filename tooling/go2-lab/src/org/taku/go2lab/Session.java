@@ -75,6 +75,8 @@ final class Session {
     c.setSSLSocketFactory(current.factory);
     c.setInstanceFollowRedirects(false);
     c.setUseCaches(false);
+    // Python serves one request per TLS connection, including error replies.
+    c.setRequestProperty("Connection", "close");
     c.setRequestProperty("Authorization", "Bearer " + current.secret);
     return c;
   }

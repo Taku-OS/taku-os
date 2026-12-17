@@ -47,6 +47,11 @@ def server(port, handler, directory, secret):
     context.load_cert_chain(Path(directory) / 'cert.pem', Path(directory) / 'key.pem')
 
     class Authenticated(handler):
+        def end_headers(self):
+            self.send_header('Connection', 'close')
+            self.close_connection = True
+            super().end_headers()
+
         def parse_request(self):
             if not super().parse_request():
                 return False
