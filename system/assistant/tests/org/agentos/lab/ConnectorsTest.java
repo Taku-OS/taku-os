@@ -26,6 +26,7 @@ public final class ConnectorsTest {
         final List<String> requests = new ArrayList<>();
         final List<JSONObject> bodies = new ArrayList<>();
         final JSONArray items = new JSONArray();
+        volatile JSONObject refreshOverride, storedOverride;
         int revision = 1, status = 200, staleOnce;
         String expectedToken = "token-1";
         boolean dropExecute, hugeExecute, failRefresh, flatLink, expiredUpstream;
@@ -83,7 +84,9 @@ public final class ConnectorsTest {
                         answer = new JSONObject().put("outcome", "applied");
                     }
                 } else if (path.startsWith("/integrations/composio/v1/projection")) {
-                    answer = new JSONObject().put("projection", new JSONObject().put("revision", revision).put("items", items));
+                    JSONObject override = path.contains("refresh=manual") ? refreshOverride : storedOverride;
+                    answer = override != null ? override : new JSONObject().put("projection",
+                            new JSONObject().put("revision", revision).put("items", items));
                 } else if (path.equals("/integrations/composio/v1/connections/link")) {
                     String toolkit = new JSONObject(body).getString("toolkit");
                     if (!new JSONObject(body).optString("returnTo", "taku-account://composio/callback").equals("taku-account://composio/callback")) {
@@ -519,6 +522,43 @@ public final class ConnectorsTest {
             check(stale.getString("code").equals("GATEWAY_ERROR") && stale.getBoolean("stale") && app(stale, "notion").getString("state").equals("connected"), "a failed refresh falls back to the stored connections");
             check(connectors.control(new JSONObject().put("action", "tools").put("id", "notion")).has("tools"), "and tools still work from them");
             gateway.failRefresh = false;
+            gateway.refreshOverride = new JSONObject();
+            JSONObject recovered = call(connectors, "list", null);
+            check("GATEWAY_INVALID_RESPONSE".equals(recovered.optString("code")) && recovered.optBoolean("stale")
+                    && "connected".equals(app(recovered, "notion").getString("state")),
+                    "a missing projection falls back to stored connections");
+            check(recovered.getJSONObject("gateway").getInt("status") == 200
+                    && recovered.getJSONObject("gateway").getString("ray").equals("ray-test"),
+                    "stored fallback keeps the failed refresh response metadata");
+            gateway.storedOverride = new JSONObject().put("projection", new JSONObject());
+            gateway.failRefresh = true;
+            JSONObject doubleFailure = call(connectors, "list", null);
+            check("GATEWAY_ERROR".equals(doubleFailure.getString("code")) && !doubleFailure.getBoolean("statesKnown")
+                    && doubleFailure.getJSONObject("gateway").getInt("status") == 500,
+                    "an invalid fallback preserves the original gateway error");
+            gateway.failRefresh = false;
+            int mutations = gateway.count("/projection/mutations");
+            for (JSONObject malformed : new JSONObject[] {
+                    new JSONObject(), new JSONObject().put("projection", new JSONObject()),
+                    new JSONObject().put("projection", new JSONObject().put("items", "invalid")) }) {
+                gateway.refreshOverride = malformed;
+                JSONObject unknown = call(connectors, "list", null);
+                check("GATEWAY_INVALID_RESPONSE".equals(unknown.getString("code"))
+                        && !unknown.getBoolean("statesKnown") && !unknown.has("stale"),
+                        "two malformed projections leave connection states unknown");
+                check(unknown.getJSONObject("gateway").getInt("status") == 200
+                        && unknown.getJSONObject("gateway").getString("ray").equals("ray-test"),
+                        "invalid projection retains the gateway HTTP status and request id");
+                check(code(() -> connectors.target("notion")).equals("GATEWAY_INVALID_RESPONSE"),
+                        "invalid projections cannot establish a disconnection");
+                check(code(() -> call(connectors, "disconnect", "notion")).equals("GATEWAY_INVALID_RESPONSE"),
+                        "a missing connection list cannot confirm a disconnect");
+            }
+            check(mutations == gateway.count("/projection/mutations"), "no mutation with an invalid projection");
+            gateway.refreshOverride = new JSONObject().put("projection", new JSONObject().put("items", new JSONArray()));
+            check(!call(connectors, "list", null).has("code")
+                    && code(() -> connectors.target("notion")).equals("NOT_CONNECTED"), "a real empty list is authoritative");
+            gateway.refreshOverride = gateway.storedOverride = null;
             check(!call(connectors, "list", null).has("code"), "a working gateway reports no failure");
             check(code(() -> call(connectors, "connect", "nope")).equals("UNKNOWN_CONNECTOR") && code(() -> call(connectors, "connect", "yelp")).equals("UNKNOWN_CONNECTOR"), "unknown app");
             check(code(() -> call(connectors, "frobnicate", null)).equals("UNSUPPORTED_CONNECTOR_ACTION"), "unknown action");

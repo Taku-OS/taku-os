@@ -391,6 +391,7 @@ public final class NotebookLibraryActivity extends Activity {
                         .put("sourceHandle", entry.sourceHandle)
                         .put("sourceKey", sourceKey).put("savedAt", entry.savedAt)
                         .put("summary", entry.summary).put("description", entry.description)
+                        .put("hasImage", entry.hasImage()).put("kind", entry.kind)
                         .put("automaticSource", platform == null ? "" : platform.displayName())
                         .put("sourceResolution", entry.sourceResolution)
                         .put("sourceUrl", url == null ? "" : url.toString()));

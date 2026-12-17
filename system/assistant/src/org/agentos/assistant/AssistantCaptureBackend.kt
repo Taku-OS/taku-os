@@ -266,13 +266,13 @@ internal object AssistantCaptureBackend {
         }
     }
 
-    private fun foreground(context: Context): String {
+    internal fun foreground(context: Context, includeTaku: Boolean = false): String {
         try {
             val manager = context.getSystemService(ActivityManager::class.java)
             for (task in manager.getRunningTasks(20)) {
                 val activity = task.topActivity ?: continue
                 if (task.javaClass.getField("displayId").getInt(task) == 0 &&
-                    activity.packageName != context.packageName && activity.packageName != "org.agentos.agent")
+                    (includeTaku || activity.packageName != context.packageName && activity.packageName != "org.agentos.agent"))
                     return activity.flattenToShortString()
             }
         } catch (_: Exception) { }

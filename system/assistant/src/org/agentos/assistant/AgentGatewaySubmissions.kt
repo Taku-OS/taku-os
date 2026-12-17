@@ -70,7 +70,9 @@ internal class AgentGatewaySubmissions(private val root: File) {
         val gate = sequence(threadId)
         try {
             val receipt = File(root, "steer-$requestId.json")
-            val hash = digest("steer\n$threadId\n$turnId\n$text")
+            // A steer without a fallback is limited to its turn (`sameTurn`); replaying the ID with the
+            // other mode is a conflict, never a second steer or a publish the first request ruled out.
+            val hash = steerHash(threadId, turnId, fallback == null, text)
             val state = reserve(receipt, requestId, threadId, hash)
             if (state.has("replayed")) {
                 val prior = read(receipt)
@@ -205,7 +207,8 @@ internal class AgentGatewaySubmissions(private val root: File) {
         val missing = JSONObject().put("requestId", requestId).put("threadId", threadId).put("state", "missing")
         if (!file.isFile) return missing
         val saved = read(file)
-        val hash = digest(if (turnId == null) "$threadId\n$text" else "steer\n$threadId\n$turnId\n$text")
+        // Only the composer looks steers up, and its steers always carry the publish-after-turn fallback.
+        val hash = if (turnId == null) digest("$threadId\n$text") else steerHash(threadId, turnId, false, text)
         if (requestId != saved.optString("requestId") || threadId != saved.optString("threadId") || hash != saved.optString("hash"))
             throw IOException("REQUEST_ID_REUSED")
         val receipt = publicReceipt(saved)
@@ -277,6 +280,10 @@ internal class AgentGatewaySubmissions(private val root: File) {
                 if (state.has(key)) result.put(key, state.get(key))
             return result
         }
+
+        @Throws(Exception::class)
+        private fun steerHash(threadId: String, turnId: String, sameTurn: Boolean, text: String): String =
+            digest("steer\n$threadId\n$turnId\nsameTurn=$sameTurn\n$text")
 
         @Throws(Exception::class)
         private fun digest(value: String): String {

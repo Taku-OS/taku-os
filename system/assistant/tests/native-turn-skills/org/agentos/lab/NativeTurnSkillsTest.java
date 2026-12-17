@@ -3,6 +3,7 @@ package org.agentos.lab;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.*;
@@ -15,12 +16,15 @@ public final class NativeTurnSkillsTest {
     private static final String LIBTV = "taku-libtv";
     private static final String MUSIC_WIDGETS = "taku-music-widgets";
     private static final String HIGGSFIELD = "taku-higgsfield";
+    private static final String HYPER3D = "taku-hyper3d";
+    private static final String SPOTIFY = "taku-spotify";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
-    private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
-            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar", "taku-tiktok");
+    private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
+            NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
+            "taku-tiktok", HYPER3D, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -55,7 +59,8 @@ public final class NativeTurnSkillsTest {
         }
     }
     private static String document(String name) throws IOException {
-        if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS) || name.equals("taku-calendar")) {
+        if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)
+                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(SPOTIFY)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -93,13 +98,15 @@ public final class NativeTurnSkillsTest {
                     .put("repo", "assistant-apk").put("commit", "builtin-1").put("bodySha256", HarnessStore.hash(V1));
             if (retainedReason.equals("LOCAL_MODIFIED")) TaskBroker.write(body, V1 + "Local note.\n");
             if (retainedReason.equals("UNVERIFIED_BASELINE")) receipt.remove("bodySha256");
-            TaskBroker.write(new File(HarnessContext.store().root, "installed-skills/" + NAME + ".json"), receipt.toString());
+            if (!NAME.equals(newBuiltin))
+                TaskBroker.write(new File(HarnessContext.store().root, "installed-skills/" + NAME + ".json"), receipt.toString());
             JSONArray old = scan(home);
             for (int i = 0; i < old.length(); i++) {
                 JSONObject row = old.getJSONObject(i);
                 row.put("bodySha256", HarnessStore.hash(TaskBroker.read(new File(row.getString("path")))));
             }
             field(AgentSkills.class, "discovered", old);
+            field(AgentSkills.class, "discoveredReferences", Map.of());
             if (existingBase) HarnessContext.started(thread, HarnessContext.seed());
             bundle(V1, newBuiltin);
             server = new CodexAppServer(root, event -> {
@@ -114,11 +121,19 @@ public final class NativeTurnSkillsTest {
             bundle(text, null);
         }
         private void bundle(String text, String excludedSkill) throws Exception {
+            bundle(text, excludedSkill, Map.of());
+        }
+        private void bundle(String text, String excludedSkill, Map<String,String> references) throws Exception {
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(new File(root, "assistant.apk")))) {
                 for (String name : packagedSkills()) {
                     if (name.equals(excludedSkill)) continue;
                     zip.putNextEntry(new ZipEntry("assets/skills/" + name + "/SKILL.md"));
                     zip.write((name.equals(NAME) ? text : document(name)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    zip.closeEntry();
+                }
+                for (var file : references.entrySet()) {
+                    zip.putNextEntry(new ZipEntry("assets/skills/" + NAME + "/references/" + file.getKey()));
+                    zip.write(file.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
                 }
             }
@@ -179,6 +194,58 @@ public final class NativeTurnSkillsTest {
             rig.start("turn/start");
             check(!rig.requests("skills/list").get(1).getJSONObject("params").getBoolean("forceReload"),
                     "unchanged " + name + " skill reuses native cache");
+        }
+    }
+    private static void referenceChanges() throws Exception {
+        try (Rig rig = new Rig(false, "", NAME)) {
+            rig.bundle(V2, null, Map.of("audio.md", "audio", "vault.md", "vault"));
+            rig.start("turn/start");
+            check(TaskBroker.read(rig.body).equals(V2)
+                    && TaskBroker.read(new File(rig.body.getParentFile(), "references/audio.md")).equals("audio")
+                    && TaskBroker.read(new File(rig.body.getParentFile(), "references/vault.md")).equals("vault"),
+                    "first native turn installs the entire open-access bundle");
+        }
+        try (Rig rig = new Rig(false, "")) {
+            File ref = new File(rig.body.getParentFile(), "references/audio.md");
+            for (String value : List.of("first", "second")) {
+                rig.bundle(V1, null, Map.of("audio.md", value));
+                rig.start("turn/start");
+                check(TaskBroker.read(ref).equals(value), "reference installed with unchanged entry point");
+            }
+            rig.start("turn/start");
+            TaskBroker.write(ref, "local edit");
+            rig.start("turn/start");
+            check(rig.skill(rig.thread).getJSONObject("builtinUpdate").getString("reason").equals("LOCAL_MODIFIED"),
+                    "reference conflict reaches the active catalog");
+            List<JSONObject> scans = rig.requests("skills/list");
+            for (int i = 0; i < 4; i++) check(scans.get(i).getJSONObject("params").getBoolean("forceReload") == (i != 2),
+                    "reference addition, change and local edit refresh only when needed: " + i);
+        }
+    }
+    private static void unsupportedExtra() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            Path notes = Files.createDirectory(rig.body.getParentFile().toPath().resolve("notes"));
+            Path fifo = notes.resolve("events");
+            check(new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor() == 0, "create user FIFO");
+            Object original = Files.readAttributes(fifo, BasicFileAttributes.class).fileKey();
+            File receipt = new File(HarnessContext.store().root, "installed-skills/" + NAME + ".json");
+            for (int turn = 0; turn < 2; turn++) {
+                rig.start("turn/start");
+                JSONObject record = new JSONObject(TaskBroker.read(receipt));
+                JSONObject notice = rig.skill(rig.thread).getJSONObject("builtinUpdate");
+                check(notice.getString("status").equals("retained") && notice.getString("reason").equals("UNSUPPORTED_FILE"),
+                        "unsupported user file reported to the turn");
+                check(record.getJSONObject("builtinUpdate").similar(notice) && !record.has("pendingBuiltinUpdate"),
+                        "retention is durable and no transaction remains pending");
+                check(TaskBroker.read(rig.body).equals(V1) && record.getString("bodySha256").equals(HarnessStore.hash(V1)),
+                        "turn keeps the previous official version");
+                var kept = Files.readAttributes(fifo, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                check(kept.isOther() && original.equals(kept.fileKey()), "original FIFO preserved");
+            }
+            Files.delete(fifo);
+            rig.start("turn/start");
+            check(TaskBroker.read(rig.body).equals(V2) && !rig.skill(rig.thread).has("builtinUpdate"),
+                    "upgrade resumes when the unsupported file is removed");
         }
     }
     private static void upgrade(String method, boolean existingBase, String retainedReason) throws Exception {
@@ -475,10 +542,14 @@ public final class NativeTurnSkillsTest {
         File original = AgentSkills.HOME;
         try {
             installsFigmaMotionFromBundle();
+            referenceChanges();
+            unsupportedExtra();
             for (String name : packagedSkills()) if (!BUILTINS.contains(name)) installBuiltinOnNativeTurn(name);
             installBuiltinOnNativeTurn(LIBTV);
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(MUSIC_WIDGETS);
+            installBuiltinOnNativeTurn(HYPER3D);
+            installBuiltinOnNativeTurn(SPOTIFY);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
                 for (boolean existing : new boolean[]{false, true})
                     for (String reason : List.of("", "LOCAL_MODIFIED", "UNVERIFIED_BASELINE")) upgrade(method, existing, reason);

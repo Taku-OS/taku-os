@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import org.json.JSONObject
+import org.agentos.lab.MailArgumentPrivacy
 
 internal class AgentRepository(context: Context) : AutoCloseable {
     interface Callback<T> {
@@ -90,7 +91,10 @@ internal class AgentRepository(context: Context) : AutoCloseable {
             } else {
                 val bytes = file.inputStream().use { it.readNBytes(1024 * 1024 + 1) }
                 if (bytes.size > 1024 * 1024) throw IOException("PROJECTION_TOO_LARGE")
-                JSONObject(bytes.toString(Charsets.UTF_8)).also { cachedProjection = Projection(thread, modified, length, it) }
+                JSONObject(bytes.toString(Charsets.UTF_8)).also {
+                    MailArgumentPrivacy.scrubThread(it)
+                    cachedProjection = Projection(thread, modified, length, it)
+                }
             }
             result.put("thread", value)
         } else cachedProjection = null

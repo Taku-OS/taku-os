@@ -73,6 +73,30 @@ public final class CodexTaskOwnershipTest {
                 JSONObject params=request.optJSONObject("params");
                 if(method.equals("turn/start")) {
                     String text=params.getJSONArray("input").getJSONObject(0).getString("text");
+                    if (text.startsWith("owned:failure-")) {
+                        String id = text.substring("owned:".length());
+                        emit(result(request, new JSONObject().put("turn", turn(id, "inProgress"))));
+                        event("turn/started", THREAD, id, null);
+                        failed(OTHER, id, "serverOverloaded");
+                        failed(THREAD, "foreign-turn", "unauthorized");
+                        failed(THREAD, id, switch (id) {
+                            case "failure-usage" -> "usageLimitExceeded";
+                            case "failure-http" -> new JSONObject().put("httpConnectionFailed",
+                                    new JSONObject().put("httpStatusCode", 429));
+                            case "failure-unknown" -> "newProviderTag";
+                            default -> null;
+                        });
+                        continue;
+                    }
+                    if (text.equals("owned:refused")) {
+                        // The account refuses the model this turn named before its start is answered.
+                        JSONObject ended = turn("refused-turn", "failed").put("error", new JSONObject()
+                                .put("message", "{\"code\":\"model_not_found\"}"));
+                        emit(new JSONObject().put("method", "turn/completed").put("params",
+                                new JSONObject().put("threadId", THREAD).put("turn", ended)));
+                        emit(result(request, new JSONObject().put("turn", turn("refused-turn", "inProgress"))));
+                        continue;
+                    }
                     if (text.equals("owned:live")) {
                         emit(result(request, new JSONObject().put("turn", turn("live-turn", "inProgress"))));
                         event("turn/started", THREAD, "live-turn", null);
@@ -140,6 +164,85 @@ public final class CodexTaskOwnershipTest {
             }
         }
     }
+    private static void failed(String thread, String id, Object info) {
+        JSONObject ended = turn(id, "failed");
+        if (info != null) ended.put("error", new JSONObject().put("codexErrorInfo", info)
+                .put("message", "private fixture text 401").put("additionalDetails", "private fixture identifier"));
+        emit(new JSONObject().put("method", "turn/completed").put("params",
+                new JSONObject().put("threadId", thread).put("turn", ended)));
+    }
+
+    private static void failureDiagnostics() throws Exception {
+        for (String[] pair : new String[][] {
+                {"usageLimitExceeded", "TURN_USAGE_LIMIT"}, {"sessionBudgetExceeded", "TURN_SESSION_BUDGET"},
+                {"serverOverloaded", "TURN_OVERLOADED"}, {"internalServerError", "TURN_SERVER_ERROR"},
+                {"rateLimitExceeded", "TURN_RATE_LIMIT"}, {"badRequest", "TURN_BAD_REQUEST"},
+                {"unauthorized", "TURN_UNAUTHORIZED"}, {"contextWindowExceeded", "TURN_CONTEXT_LIMIT"}}) {
+            TurnFailure classified = TurnFailure.from(new JSONObject().put("codexErrorInfo", pair[0]));
+            check(classified.name().equals(pair[1]), "Known provider category " + pair[0]);
+            check(TurnFailure.fromMessage(classified.message) == classified
+                    && TurnFailure.fromMessage(classified.message + " private") == null,
+                    "The task's localized message code must match an exact safe diagnostic");
+        }
+        for (String[] pair : new String[][] {
+                {"httpConnectionFailed", "TURN_HTTP_FAILED"}, {"responseStreamDisconnected", "TURN_DISCONNECTED"},
+                {"responseStreamConnectionFailed", "TURN_STREAM_FAILED"},
+                {"responseTooManyFailedAttempts", "TURN_ATTEMPTS_EXHAUSTED"}}) {
+            JSONObject detail = new JSONObject().put("httpStatusCode", JSONObject.NULL);
+            JSONObject error = new JSONObject().put("codexErrorInfo", new JSONObject().put(pair[0], detail));
+            check(TurnFailure.from(error).name().equals(pair[1]), "Known transport category " + pair[0]);
+            detail.put("httpStatusCode", 401);
+            check(TurnFailure.from(error) == TurnFailure.TURN_UNAUTHORIZED, "Known upstream authentication error");
+            detail.put("httpStatusCode", 403);
+            check(TurnFailure.from(error) == TurnFailure.TURN_FORBIDDEN, "Known upstream access error");
+            detail.put("httpStatusCode", 503);
+            check(TurnFailure.from(error) == TurnFailure.TURN_SERVER_ERROR, "Known upstream server error");
+        }
+        for (Object unknown : List.of(JSONObject.NULL, "other", "usageLimitExceeded: private", 429,
+                new JSONObject().put("newVariant", new JSONObject().put("httpStatusCode", 401)),
+                new JSONObject().put("httpConnectionFailed", "private"),
+                new JSONObject().put("httpConnectionFailed", new JSONObject()).put("responseStreamDisconnected", new JSONObject()))) {
+            check(TurnFailure.from(new JSONObject().put("codexErrorInfo", unknown)
+                    .put("message", "usageLimitExceeded")) == null, "Unknown and ambiguous causes must stay generic");
+        }
+
+        TaskBroker.ROOT = Files.createTempDirectory("codex-task-failures-").toFile();
+        try {
+            int n = 400;
+            // Sequential turns share one real pump. A foreign event or the previous failure must not leak.
+            for (String[] pair : new String[][] {
+                    {"usage", "[TURN_USAGE_LIMIT] The model usage limit has been reached."},
+                    {"missing", "This turn failed. Please retry."},
+                    {"http", "[TURN_RATE_LIMIT] The model service is limiting requests."},
+                    {"unknown", "This turn failed. Please retry."}}) {
+                String id = String.valueOf(++n);
+                File directory = new File(TaskBroker.ROOT, id);
+                directory.mkdirs();
+                CodexAppServer.run(directory, new JSONObject().put("id", id).put("conversationId", THREAD)
+                        .put("prompt", "owned:failure-" + pair[0]));
+                JSONObject state = new JSONObject(TaskBroker.read(new File(directory, "state.json")));
+                check("failed".equals(state.getString("state")) && "failed".equals(TaskBroker.read(new File(directory, "done"))),
+                        "Diagnostics must not alter task state");
+                check(pair[1].equals(state.getString("message")), "Wrong or unsafe diagnostic for " + pair[0]);
+            }
+            // The previous turns ran on host-model; this one names another model, and the refusal
+            // of it is buffered until the start response (issue #262).
+            File refused = new File(TaskBroker.ROOT, "410");
+            refused.mkdirs();
+            CodexAppServer.run(refused, new JSONObject().put("id", "410").put("conversationId", THREAD)
+                    .put("prompt", "owned:refused").put("model", "refused-model"));
+            check("failed".equals(TaskBroker.read(new File(refused, "done"))), "The refused turn failed");
+            check(CodexAppServer.shared.refusals.refused("refused-model") && !CodexAppServer.shared.refusals.refused("host-model"),
+                    "A refusal buffered before the start response is charged to the model the turn named");
+        } finally {
+            if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
     private static void ownership(String mode) throws Exception {
         File root=Files.createTempDirectory("codex-task-ownership-").toFile();TaskBroker.ROOT=root;
         File directory=new File(root,"101");directory.mkdirs();File info=new File(directory,"runtime-info.json");
@@ -304,11 +407,41 @@ public final class CodexTaskOwnershipTest {
                 if (!params.getJSONObject("turn").getString("id").equals("live-turn")) return;
                 JSONObject query = liveInput("203", "owned:live", "read"), stop = liveInput("203", "owned:live", action);
                 check(live(query).getString("turnId").equals("live-turn"), "Live read lost the exact owning turn");
+                // Real-time execution progress from active turn items, plan and non-secret pending questions.
+                AgentViews.threads.put(THREAD, new JSONObject().put("id", THREAD).put("turns", new JSONArray().put(
+                        new JSONObject().put("id", "live-turn").put("status", "inProgress").put("items", new JSONArray()
+                                .put(new JSONObject().put("id", "u1").put("type", "userMessage").put("text", "Open Xiaohongshu"))
+                                .put(new JSONObject().put("id", "s1").put("type", "dynamicToolCall").put("tool", "taku_phone.open_app")
+                                        .put("arguments", new JSONObject().put("app", "小红书")).put("status", "inProgress"))
+                                .put(new JSONObject().put("id", "m1").put("type", "agentMessage").put("phase", "commentary")
+                                        .put("text", "Launching Xiaohongshu now"))))));
+                NativeBridge.state.get(THREAD).put("plan", new JSONObject().put("plan", new JSONArray()
+                        .put(new JSONObject().put("step", "Launch Xiaohongshu").put("status", "in_progress"))
+                        .put(new JSONObject().put("step", "Confirm home feed").put("status", "pending"))));
+                JSONObject runningProgress = live(query);
+                check(runningProgress.getInt("stepCount") == 1
+                        && runningProgress.getString("progress").contains("Opening an app")
+                        && !runningProgress.getString("progress").contains("小红书")
+                        && runningProgress.getString("progress").contains("Plan 1/2: Launch Xiaohongshu")
+                        && runningProgress.getString("progress").contains("Launching Xiaohongshu now"),
+                        "Live read omitted real-time step/plan/note progress: " + runningProgress);
                 NativeBridge.requests.put("foreign", new JSONObject().put("params", new JSONObject().put("threadId", THREAD).put("turnId", "other-turn")));
                 check(!live(query).getBoolean("needsUser"), "An unrelated pending request leaked into the owned task");
-                NativeBridge.requests.put("owned", new JSONObject().put("params", new JSONObject().put("threadId", THREAD).put("turnId", "live-turn")));
-                check(live(query).getBoolean("needsUser"), "The owned pending request was omitted");
+                NativeBridge.requests.put("owned", new JSONObject().put("key", "owned-question-1").put("params", new JSONObject().put("threadId", THREAD).put("turnId", "live-turn")
+                        .put("arguments", new JSONObject().put("question", "Choose an account"))));
+                JSONObject askSnapshot = live(query);
+                check(askSnapshot.getBoolean("needsUser") && askSnapshot.getString("progress").contains("Choose an account"),
+                        "Owned non-secret question was omitted from progress: " + askSnapshot);
+                // CON-373 R5-M4: each pending question carries its identity so Live Talk announces it once.
+                check("owned-question-1".equals(askSnapshot.optString("pendingKey")), "Pending question identity missing: " + askSnapshot);
+                NativeBridge.requests.put("owned", new JSONObject().put("params", new JSONObject().put("threadId", THREAD).put("turnId", "live-turn")
+                        .put("arguments", new JSONObject().put("question", "Enter banking PIN").put("isSecret", true))));
+                JSONObject secretSnapshot = live(query);
+                check(secretSnapshot.getBoolean("needsUser") && !secretSnapshot.getString("progress").contains("banking PIN"),
+                        "Secret question leaked into live progress: " + secretSnapshot);
                 NativeBridge.requests.clear();
+                AgentViews.threads.remove(THREAD);
+                NativeBridge.state.get(THREAD).remove("plan");
                 File info = new File(running, "runtime-info.json");
                 String binding = TaskBroker.read(info);
                 TaskBroker.write(info, new JSONObject(binding).put("turnId", "foreign-turn").toString());
@@ -332,7 +465,8 @@ public final class CodexTaskOwnershipTest {
             AgentViews.eventHook = null;
             JSONObject stopped = live(liveInput("203", "owned:live", "read"));
             check(stopped.getBoolean("terminal") && stopped.getString("state").equals("cancelled")
-                    && stopped.getString("turnId").equals("live-turn") && !stopped.has("reply"), "Cancelled work exposed a completion reply");
+                    && stopped.getString("turnId").equals("live-turn") && !stopped.has("reply") && !stopped.has("progress"),
+                    "Cancelled work exposed a completion reply or stale progress");
             check(!new File(running, "cancel").exists(), "Running cancellation armed the ordinary queued-cancel path");
             JSONObject observed = server.call("test/observed", new JSONObject());
             JSONArray interruptions = observed.getJSONArray("interruptions");
@@ -490,6 +624,7 @@ public final class CodexTaskOwnershipTest {
 
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
+        failureDiagnostics();
         ownership("success");ownership("conflict");ownership("reject");
         liveTaskControl("replace");
         liveTaskControl("cancel");

@@ -36,6 +36,57 @@ public final class VideoUnderstandClientTest {
         void run() throws Exception;
     }
 
+    private static void supadataPollRateLimitRecovery(VideoUnderstandClient.Config config) throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger polls = new AtomicInteger();
+        long[] timestamps = new long[2];
+        VideoUnderstandClient spaced = new VideoUnderstandClient((method, url, headers, body) -> {
+            if ("POST".equals(method) && url.equals("https://api.supadata.ai/v1/extract")) {
+                posts.incrementAndGet();
+                timestamps[0] = System.nanoTime();
+                return new VideoUnderstandClient.HttpResponse(202, "{\"jobId\":\"job_rate429\"}");
+            }
+            if ("GET".equals(method) && url.equals("https://api.supadata.ai/v1/extract/job_rate429")) {
+                int n = polls.incrementAndGet();
+                if (n == 1) {
+                    timestamps[1] = System.nanoTime();
+                    return new VideoUnderstandClient.HttpResponse(429, "{\"error\":\"rate limited\"}");
+                }
+                return new VideoUnderstandClient.HttpResponse(200,
+                        "{\"status\":\"completed\",\"data\":{\"answer\":\"Recovered after 429\"}}");
+            }
+            throw new AssertionError("Unexpected request: " + method + " " + url);
+        }, 5_000L, 40L);
+        JSONObject recovered = spaced.understand("https://vm.tiktok.com/ZM8abc123/", "What song?", "auto", config);
+        check(recovered.getBoolean("ok") && "supadata".equals(recovered.getString("provider")), "recovers from transient 429 during polling");
+        check(posts.get() == 1 && polls.get() == 2, "does not recreate paid job on poll 429");
+        check(recovered.getJSONObject("data").getString("answer").equals("Recovered after 429"), "returns recovered answer");
+        check(timestamps[1] - timestamps[0] >= 30_000_000L, "waits pollIntervalMs before first GET after POST");
+
+        AtomicInteger accepted = new AtomicInteger();
+        AtomicInteger limited = new AtomicInteger();
+        long[] pollsAt = new long[6];
+        VideoUnderstandClient busy = new VideoUnderstandClient((method, url, headers, body) -> {
+            if ("POST".equals(method)) {
+                accepted.incrementAndGet();
+                return new VideoUnderstandClient.HttpResponse(202, "{\"jobId\":\"job_busy\"}");
+            }
+            check(url.endsWith("/job_busy"), "poll only the accepted job");
+            pollsAt[limited.get()] = System.nanoTime();
+            if (limited.incrementAndGet() <= 5) return new VideoUnderstandClient.HttpResponse(429, "{}");
+            return new VideoUnderstandClient.HttpResponse(200, "{\"status\":\"completed\",\"data\":{}}");
+        }, 5_000L, 10L);
+        String clip = "https://vm.tiktok.com/ZM8abc123/";
+        JSONObject pending = busy.understand("owner", clip, "Read", "auto", config);
+        check("pending".equals(pending.getString("status")) && limited.get() == 4, "bounded retries yield a pending job");
+        check(pending.getLong("retryAfterMs") >= 40L, "pending retains backoff");
+        expectError(() -> busy.understand("owner", clip, "Read", "auto", config), "VIDEO_PROVIDER_RATE_LIMITED");
+        check(pollsAt[4] - pollsAt[3] >= 40_000_000L, "early resume honors prior backoff");
+        check("job_busy".equals(busy.understand("owner", clip, "Read", "auto", config).getString("jobId")),
+                "same owner resumes after repeated rate limits");
+        check(accepted.get() == 1 && limited.get() == 6, "no duplicate submission on resume");
+    }
+
     public static void main(String[] args) throws Exception {
         // 1. URL and input validation
         check(VideoUnderstandClient.validateVideoUrl("https://www.tiktok.com/@scout2015/video/6718335390845095173")
@@ -75,6 +126,7 @@ public final class VideoUnderstandClientTest {
         }, 5_000L, 0L);
 
         VideoUnderstandClient.Config supadataOnly = new VideoUnderstandClient.Config("test-supadata-key", "", "");
+        supadataPollRateLimitRecovery(supadataOnly);
         JSONObject extracted = supadataClient.understand(
                 "https://www.tiktok.com/@scout2015/video/6718335390845095173",
                 "What dog appears?", "auto", supadataOnly);

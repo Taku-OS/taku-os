@@ -7,6 +7,7 @@ SERIAL="${TAKU_TEST_SERIAL:-}"
 OUTPUT=system/assistant/out/agent-view-projection-tests
 mkdir -p "$OUTPUT/classes" "$OUTPUT/dex"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$OUTPUT/classes" \
+  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
   system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
   system/assistant/tests/org/agentos/lab/AgentViewProjectionTest.java
 "$JDK/bin/jar" --create --file "$OUTPUT/classes.jar" -C "$OUTPUT/classes" .

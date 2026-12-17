@@ -36,7 +36,7 @@ Future standalone promotions follow the [versioning rules](versioning.md) and [a
 
 1. Pin the accepted ZIP/APK bytes, checksums, signature, source, matching runtime, and acceptance receipts, and record maintainer approval of the exact version on the build host.
 2. Redownload the published ZIP and verify its complete size, SHA-256, ZIP CRC, APK signature, and package identity. Promotion does not rebuild, recompress, resign, or replace the archive.
-3. Add an immutable stable manifest at `docs/releases/agent-app/<version>.json`. Point the stable release tag to the original build source; mark the GitHub Release non-prerelease, attach the manifest and checksum file, and link the existing ZIP.
+3. Add an immutable stable manifest at `docs/releases/agent-app/<version>.json`. Point the stable release tag to the original build source; mark the GitHub Release non-prerelease with `--latest=false` (API: `make_latest=false`), otherwise `releases/latest` moves to the agent-app release and the ROM download links return 404; attach the manifest and checksum file, and link the existing ZIP.
 4. After publication, update `stable.json` in this directory, binding the version manifest's SHA-256; update `main` through an ordinary Git fast-forward commit, refusing to overwrite concurrent changes. Verify the remote manifest, tag, Release status, and download checksum.
 5. Before and after promotion, compare the bytes, ETag, and LastModified of Desktop `apps/taku/releases/latest/active.json` and `beta/active.json` read-only. This component's registration, tag, Release, and archive are independent of Desktop update pointers; do not change Desktop metadata or releases.
 
