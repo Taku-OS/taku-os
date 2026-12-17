@@ -130,6 +130,15 @@ final class NativeBridge {
   if(media==null)throw new IOException("TURN_NOT_ACTIVE");
   return media;
  }
+ /**
+  * Holds the subject crops a turn saves or uploads while this turn's media is the current one, as
+  * swipeGrant does: the turn completing, stopping or the runtime closing removes it and ends the hold.
+  */
+ static BooleanSupplier turnHolder(JSONObject params){
+  String key=params.optString("threadId")+"\n"+params.optString("turnId");
+  TurnMedia media=turnMedia.get(key);
+  return ()->media!=null&&turnMedia.get(key)==media;
+ }
  static final Map<String,String> phonePermissions=new HashMap<>();
  static final Map<String,Set<Thread>> phoneWorkers=new HashMap<>();
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();
@@ -1039,6 +1048,7 @@ final class NativeBridge {
     TakuServices.CallIntent intent=TakuServices.inspectIntent(callControl);
     String preRefusal=TakuServiceTools.refusal(mode,intent);
     if(preRefusal!=null)return PhoneNativeTools.failure(preRefusal);
+    GeneratedFiles.DEVICE.hold(TakuServiceTools.uploadPaths(callControl),turnHolder(params));
     if(TakuServiceTools.requiresConfirmation(mode,intent)){
      try(CleanupWork.Held held=lock()){
       if(!phoneTurnActive(params))return null;
