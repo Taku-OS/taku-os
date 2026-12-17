@@ -1048,6 +1048,11 @@ public final class CodexAppServer implements AutoCloseable {
             activeThread = thread.getString("id");
             if (chat) AgentViews.saveMetadata(thread);
             else AgentViews.save(thread);
+            // Also protect composer requests queued before this build. Never filter explicit attachments.
+            if (chat && request.optBoolean("includeScreenshot") && ComposerInput.omitStickerClawScreenshot(
+                    request.optString("foreground"), request.optString("prompt"))) {
+                request.put("includeScreenshot", false).remove("screenshot");
+            }
             HarnessContext.prepare(server, activeThread,
                     new JSONObject(request.toString()).put("replyMode", chat ? "primary" : "disabled"));
             JSONArray content = ComposerInput.text(request.getString("prompt"));

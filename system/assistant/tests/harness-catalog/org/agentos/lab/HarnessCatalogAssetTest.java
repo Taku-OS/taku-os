@@ -48,6 +48,14 @@ public final class HarnessCatalogAssetTest {
             reject(CONTRACT);
             System.out.println("PASS: " + files.size() + " real skill files, 256 KiB skill boundary, ordinary asset and contract caps");
 
+            String cabinet = "assets/skills/taku-sticker-claw/scripts/game/shell.html";
+            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
+                entry(out, cabinet, new byte[768 * 1024 + 1]);
+                entry(out, "assets/skills/other/scripts/game/shell.html", new byte[SKILL_LIMIT + 1]);
+            }
+            reject(cabinet);
+            reject("assets/skills/other/scripts/game/shell.html");
+
             // The main reply suite also supplies its generated contract. The skill gate needs only a JDK.
             if (args.length == 2) {
                 byte[] contract = Files.readAllBytes(Path.of(args[1]));

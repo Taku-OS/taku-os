@@ -79,7 +79,7 @@ internal object ComposerDelivery {
                     if (userWords) output.put("userWords", true)
                     if (pollSendIntent.isEmpty()) {
                         AssistantInvocationCapture.reserve(context, id, output,
-                            input.optString("invocationId").ifEmpty { null })
+                            input.optString("invocationId").ifEmpty { null }, ComposerPreferences.draftText(prefs, target))
                     }
                 }
             }

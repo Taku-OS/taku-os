@@ -210,6 +210,7 @@ final class ThreadActivity {
     static String readable(String raw) {
         if (raw == null || isProtocol(raw)) return "";
         String text = raw.replaceAll("(?m)^taku-menu-app:\\S+\\s*$", "")
+                .replaceAll("(?m)^taku-web-app:[a-z][a-z0-9-]{0,47}@[0-9a-f]{64}\\s*\\z", "")
                 .replaceAll("(?m)^\\s{0,3}(#{1,6}|[-*+]|\\d+[.)]|>)\\s+", "")
                 // Emphasis and code marks only, in pairs around words: report_2026_q4.csv and a*b stay as they are.
                 .replaceAll("\\*\\*(\\S(?:[^*\\n]*?\\S)?)\\*\\*", "$1")
