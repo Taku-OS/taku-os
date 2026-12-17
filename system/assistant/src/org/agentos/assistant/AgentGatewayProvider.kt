@@ -151,12 +151,14 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             method.startsWith("runtime/") ||
+            // A figurine app installs for the owner, as the local app installer accepts.
+            method.startsWith("figurine/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
+        if (method in NATIVE_METHODS) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
@@ -174,7 +176,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
+            if (method in NATIVE_METHODS) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else if (method == AgentGatewayProtocol.LIVE_SAVE_CALL && extras?.containsKey("liveCallFile") == true) {
@@ -237,6 +239,9 @@ class AgentGatewayProvider : ContentProvider() {
         when (action) {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
             "nativeMatter" -> return matters.nativeAction(input)
+            "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
+            "figurine/read" -> return FigurineAppHost.read(context!!, input)
+            "figurine/view" -> return FigurineAppHost.view(context!!, input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
@@ -821,18 +826,11 @@ class AgentGatewayProvider : ContentProvider() {
         }
     }
 
-    /** [packageName]'s launcher icon (adaptive icons included) drawn at 96 px as a PNG. */
+    /** [packageName]'s launcher icon drawn at 96 px as a PNG. */
     private fun appIcon(packageName: String): ByteArray {
         val drawable = try { context!!.packageManager.getApplicationIcon(packageName) }
             catch (_: PackageManager.NameNotFoundException) { throw IOException("APP_NOT_INSTALLED") }
-        val bitmap = android.graphics.Bitmap.createBitmap(APP_ICON_PX, APP_ICON_PX, android.graphics.Bitmap.Config.ARGB_8888)
-        try {
-            drawable.setBounds(0, 0, APP_ICON_PX, APP_ICON_PX)
-            drawable.draw(android.graphics.Canvas(bitmap))
-            return ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        } finally {
-            bitmap.recycle()
-        }
+        return AppIcons.png(drawable, APP_ICON_PX)
     }
 
     @Synchronized
@@ -999,6 +997,8 @@ class AgentGatewayProvider : ContentProvider() {
     override fun delete(u: Uri, s: String?, a: Array<out String>?): Int = throw UnsupportedOperationException()
 
     companion object {
+        /** Called by the on-device runtime (root, system or shell) with a plain JSON request. */
+        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch", "nativeFigurineReady")
         private const val INLINE_BYTES = 256 * 1024
         private const val APP_ICON_PX = 96
         private const val MAX_RESULT_BYTES = 8 * 1024 * 1024

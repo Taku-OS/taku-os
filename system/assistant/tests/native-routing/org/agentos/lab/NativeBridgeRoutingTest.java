@@ -156,6 +156,39 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);awaitCleanup();PhoneNativeTools.executions.set(initial);
     }
 
+    private static void turnImages(CodexAppServer server) throws Exception {
+        String thread = "images", turn = "capture";
+        JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+        String screen = "/data/local/agentos/runtime/tasks/123/context.png";
+        NativeBridge.taskImages(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
+        start(thread, turn);
+        check(NativeBridge.media(params).images().equals(java.util.List.of(screen)), "Bound before turn started");
+        for (int i = 0; i < 3; i++) {
+            JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                    .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","attached")));
+            NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
+            call.userWords = i != 0;
+            NativeBridge.calls.put(6010+i,call);
+            NativeBridge.complete(new JSONObject().put("id",6010+i).put(i == 1 ? "error" : "result", new JSONObject()));
+            check(NativeBridge.media(params).images().equals(java.util.List.of(i == 2 ? "attached" : screen)),
+                    "Only an accepted steer from the user can replace inputs");
+        }
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        int id = 6020;
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.get(id).getBoolean("success"), "crop_subject_image blocked in read-only mode");
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(!server.replies.get(id).getBoolean("success"), "An old approval cannot override a downgrade");
+        awaitCleanup();
+        complete(thread, turn);
+        try { NativeBridge.media(params); throw new AssertionError("Completed turn retained its images"); }
+        catch (IOException expected) { check("TURN_NOT_ACTIVE".equals(expected.getMessage()),"Images released"); }
+    }
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
         int[] codes={-32600,-32603,-32600,-32600};
@@ -1168,6 +1201,10 @@ public final class NativeBridgeRoutingTest {
             JSONObject deepSvcMarker = deepPending.getJSONObject("params").getJSONObject("takuService");
             check(!deepSvcMarker.has("call") && !deepSvcMarker.has("pin") && !deepSvcMarker.has("stageId"),
                     "pending takuService snapshot keeps execution call, pin, and stageId broker-private");
+            JSONObject deepGlance = deepSvcMarker.getJSONObject("glance");
+            check(deepGlance.getString("service").equals("Images")
+                    && deepGlance.getJSONObject("estimate").getString("credits").equals("Unavailable"),
+                    "pending takuService card carries the broker's glance of the prepared call");
             check(maxJsonDepth(deepPending) <= 10,
                     "pending confirmation snapshot stays well under 40-level gateway depth limit (depth=" + maxJsonDepth(deepPending) + ")");
             expectedDecision.set("confirm");
@@ -1230,6 +1267,31 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 711);
             check(server.replies.get(711).getBoolean("success") && upstreamHits.get() == 3,
                     "off-lock confirmed taku_service.call executed once");
+
+            // The broker's own card shows more than the model's 8 facts, and answering it follows the same rule.
+            String tuWide = "turn-svc-wide";
+            start(th, tuWide);
+            JSONObject wideFields = new JSONObject().put("tier", "Gen-2.5-High").put("prompt", "lamp");
+            for (int i = 1; i <= 6; i++) wideFields.put("option_" + i, "v" + i);
+            NativeBridge.request(server, new JSONObject().put("id", 713).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuWide)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", new JSONObject()
+                                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("json_body", "")
+                                    .put("fields_json", wideFields.toString()).put("files_json", "")
+                                    .put("query_json", "").put("save_dir", "").put("request_id", ""))));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject widePending = null;
+            while (System.nanoTime() < deadline && widePending == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) widePending = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            check(widePending != null && widePending.getJSONObject("params").getJSONObject("arguments").getJSONArray("fields").length() == 10,
+                    "a taku_service card holds all ten of its facts");
+            NativeBridge.respond(widePending.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 713);
+            check(!server.replies.get(713).getBoolean("success") && upstreamHits.get() == 3 && NativeBridge.state(th).getJSONArray("requests").length() == 0,
+                    "a ten-fact taku_service card is answered and its cancel spends nothing");
         } finally {
             NativeBridge.uiVoucherVerifier = prevVerifier;
             TakuServices.setSharedForTest(null);
@@ -1488,6 +1550,10 @@ public final class NativeBridgeRoutingTest {
             check(PhoneNativeTools.executions.get()==0,"Confirmation itself never performs the action");
             JSONObject bad=args().put("title",42);NativeBridge.request(server,call(6,THREAD,TURN,"confirm_action",bad));
             check(!server.replies.get(6).getBoolean("success") && NativeBridge.requests.isEmpty(),"Malformed confirmation rejected");
+            JSONObject nine=args();for(int i=0;i<8;i++)nine.getJSONArray("fields").put(new JSONObject().put("label","Detail "+i).put("value","v").put("style","fact"));
+            NativeBridge.request(server,call(7,THREAD,TURN,"confirm_action",nine));
+            check(!server.replies.get(7).getBoolean("success") && server.replies.get(7).toString().contains("1 to 8 facts")
+                && NativeBridge.requests.isEmpty(),"The model's confirm_action keeps its 8 facts: "+server.replies.get(7));
 
             // A synchronous send callback may immediately dispatch the next tool for this turn.
             NativeBridge.request(server,call(40,THREAD,TURN,"confirm_action",args()));String racing=key(THREAD);
@@ -1605,6 +1671,7 @@ public final class NativeBridgeRoutingTest {
             takuServiceConfirmationBoundary(server);
             acpApprovalRouting();
             explicitMemory(server);
+            turnImages(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

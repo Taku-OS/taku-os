@@ -68,6 +68,9 @@ public final class ThreadActivityTest {
         check("My trip".equals(own.getString("name")), "a title the user set wins");
 
         ThreadActivity.reset(new JSONObject());
+        ThreadActivity.event("item/completed", new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
+                .put("phase", "final_answer").put("text", "Your figurine is ready.\ntaku-figurine-app:org.x")), true, 9_500);
+        check("Your figurine is ready.".equals(row(A).getString("lastReplyText")), "a figurine receipt is not reply text");
         JSONObject reply = new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
                 .put("phase", "final_answer").put("text", "## Done\n**The overall layout** is ready for review.\ntaku-menu-app:org.x"));
         ThreadActivity.event("item/completed", reply, true, 10_000);

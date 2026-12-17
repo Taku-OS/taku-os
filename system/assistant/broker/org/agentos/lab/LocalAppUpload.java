@@ -1,0 +1,74 @@
+package org.agentos.lab;
+
+import android.os.Bundle;
+import android.os.SystemClock;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.Arrays;
+
+/**
+ * The system local app installer's upload protocol: stage the APK in bounded chunks, then wait
+ * while the installer shows its approval card. LocalAppCli and the Assistant both submit here.
+ */
+public final class LocalAppUpload {
+    private static final long MAX_BYTES = 64 * 1024 * 1024;
+    private static final int CHUNK_BYTES = 131072;
+    private static final long DECISION_MS = 420_000;
+
+    /** One call to content://org.agentos.localinstaller as the trusted caller. */
+    public interface Installer {
+        Bundle call(String method, String arg, Bundle extras) throws Exception;
+    }
+
+    /** Told once, when the approval card is up. */
+    public interface Waiting {
+        void forUser(String packageName);
+    }
+
+    public record Result(boolean installed, String packageName) {}
+
+    /**
+     * Installed or cancelled by the user; a rejected, failed or unanswered request throws. With a
+     * [packageName] the installer rejects an APK that declares any other package.
+     */
+    public static Result submit(Installer installer, File file, String owner, String packageName, Waiting waiting) throws Exception {
+        try (FileInputStream apk = new FileInputStream(file)) {
+            long size = apk.getChannel().size();
+            if (size <= 0 || size > MAX_BYTES) throw new IOException("APK exceeds the size limit");
+            Bundle request = new Bundle();
+            if (owner != null && !owner.isBlank()) request.putString("owner", owner);
+            if (packageName != null) request.putString("package", packageName);
+            String id = installer.call("begin", null, request).getString("id");
+            byte[] buffer = new byte[CHUNK_BYTES];
+            int offset = 0, count;
+            while ((count = apk.read(buffer)) != -1) {
+                Bundle chunk = new Bundle();
+                chunk.putInt("offset", offset);
+                chunk.putByteArray("bytes", count == buffer.length ? buffer : Arrays.copyOf(buffer, count));
+                installer.call("append", id, chunk);
+                offset += count;
+            }
+            Bundle complete = new Bundle();
+            complete.putLong("size", size);
+            installer.call("finish", id, complete);
+            long deadline = SystemClock.elapsedRealtime() + DECISION_MS;
+            boolean shown = false;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                Bundle status = installer.call("status", id, null);
+                String state = status.getString("state"), name = status.getString("package");
+                if ("installed".equals(state)) return new Result(true, name);
+                if ("cancelled".equals(state)) return new Result(false, name);
+                if ("failed".equals(state)) throw new IOException(status.getString("error"));
+                if ("waiting_for_user".equals(state) && !shown) {
+                    waiting.forUser(name);
+                    shown = true;
+                }
+                SystemClock.sleep(250);
+            }
+            throw new IOException("Timed out waiting for installation");
+        }
+    }
+
+    private LocalAppUpload() {}
+}

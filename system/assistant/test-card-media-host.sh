@@ -1,5 +1,5 @@
 #!/bin/bash
-# Card image rules (broker CardMediaPolicy): crop geometry, public HTTPS sources, entity cover images.
+# Card image rules and local subject crops for 3D generation.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
@@ -11,5 +11,8 @@ task_out="$(mktemp -d "$PWD/out/card-media-host.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
-  system/assistant/tests/card-media/org/agentos/lab/CardMediaPolicyTest.java
+  system/assistant/broker/org/agentos/lab/{CardMedia,GeneratedFiles,TurnMedia}.java \
+  system/assistant/tests/card-media/android/graphics/*.java \
+  system/assistant/tests/card-media/org/agentos/lab/*.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.lab.CardMediaPolicyTest
+"$JDK/bin/java" -Djava.awt.headless=true -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json" org.agentos.lab.GeneratedMediaTest "$task_out"

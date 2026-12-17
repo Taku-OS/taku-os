@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixed dish under the subject. The template's subject is the blank figure; a per-character
+     build replaces drawable-nodpi/figurine_icon_subject.png with this figurine's render. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/figurine_icon_plinth"/>
+    <item android:drawable="@drawable/figurine_icon_subject"/>
+</layer-list>
