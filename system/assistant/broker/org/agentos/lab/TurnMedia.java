@@ -7,16 +7,20 @@ import org.json.JSONObject;
 
 /** Only inputs submitted to this turn issue media capabilities. */
 final class TurnMedia {
-    private volatile List<String> images = List.of();
+    private final GeneratedFiles files;
+    private volatile List<GeneratedFiles.Submitted> pictures = List.of();
 
-    List<String> images() { return images; }
+    TurnMedia(GeneratedFiles files) { this.files = files; }
 
+    List<GeneratedFiles.Submitted> pictures() { return pictures; }
+
+    // Each picture's file identity is taken now, when the user submits it, not when a tool reads it.
     void submitted(JSONArray input) {
         List<String> paths = new ArrayList<>();
         for (int i = 0; input != null && i < input.length(); i++) {
             JSONObject item = input.optJSONObject(i);
             if (item != null && "localImage".equals(item.optString("type"))) paths.add(item.optString("path"));
         }
-        if (!paths.isEmpty()) images = List.copyOf(paths);
+        if (!paths.isEmpty()) pictures = files.submitted(paths);
     }
 }
