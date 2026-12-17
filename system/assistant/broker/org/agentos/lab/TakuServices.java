@@ -3052,12 +3052,32 @@ final class TakuServices {
                 deadlineNanos, cancelled, incompletePaths);
     }
 
+    private static SecureDirectoryStream<Path> openChildNoFollow(
+            SecureDirectoryStream<Path> parent, Path name) throws IOException {
+        try {
+            return parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException missing) {
+            throw missing;
+        } catch (IOException failure) {
+            // Some hosts report a generic ELOOP for a link. Classify it using the held parent.
+            BasicFileAttributes attrs;
+            try {
+                attrs = parent.getFileAttributeView(
+                        name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+            } catch (IOException unavailable) {
+                throw failure;
+            }
+            if (attrs.isSymbolicLink() || !attrs.isDirectory()) throw new NotDirectoryException(name.toString());
+            throw failure;
+        }
+    }
+
     private static SecureDirectoryStream<Path> openOrCreateChildSecureDir(
             SecureDirectoryStream<Path> parent, Path parentPath, Object parentKey, String seg)
             throws IOException, Failure {
         Path segPath = Paths.get(seg);
         try {
-            return parent.newDirectoryStream(segPath, LinkOption.NOFOLLOW_LINKS);
+            return openChildNoFollow(parent, segPath);
         } catch (NoSuchFileException missing) {
             // Verify held directory identity before & after mkdir; mkdir never follows a final symlink.
             verifyDirIdentity(parentPath, parentKey);
@@ -3066,7 +3086,7 @@ final class TakuServices {
             } catch (FileAlreadyExistsException ignored) {
             }
             verifyDirIdentity(parentPath, parentKey);
-            return parent.newDirectoryStream(segPath, LinkOption.NOFOLLOW_LINKS);
+            return openChildNoFollow(parent, segPath);
         }
     }
 

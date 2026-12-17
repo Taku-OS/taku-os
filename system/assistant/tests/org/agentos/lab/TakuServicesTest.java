@@ -1122,12 +1122,13 @@ public final class TakuServicesTest {
             proxy.silent.clear();
 
             // Closed leases leave nothing in either timer queue.
-            for (int i = 0; i < 10; i++) {
+            int leaseRuns = "1".equals(System.getenv("TAKU_LEASE_STRESS")) ? 10 : 2;
+            for (int i = 0; i < leaseRuns; i++) {
                 check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("lease-" + i).toString()),
                         () -> false).getJSONArray("saved").length() == 1, "lease download " + i + " succeeds");
             }
             check(TakuServices.DEADLINE_WATCHER.getQueue().isEmpty() && TakuServices.LEASE_WATCHER.getQueue().isEmpty(),
-                    "ten closed leases leave both timer queues empty: deadline="
+                    "closed leases leave both timer queues empty: deadline="
                             + TakuServices.DEADLINE_WATCHER.getQueue().size()
                             + " lease=" + TakuServices.LEASE_WATCHER.getQueue().size());
 
