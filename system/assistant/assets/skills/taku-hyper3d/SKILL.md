@@ -15,7 +15,8 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 2. **Prepare input photos (for image-to-3D)**:
    - Allowed broker upload roots are `/data/local/agentos/work` and `/data/local/agentos/tmp` (at most 8 files, 24 MiB total, no symlinks).
    - Copy or stage album photos under `/data/local/agentos/work/3d/input/` via `content read` first and inspect them with `view_image` to confirm the subject.
-3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30 for `Gen-2.5-High` without add-ons)**:
+3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30, only for tier `Gen-2.5-High` with no `addons` and an empty query)**:
+   - The estimate applies only when all three hold: `tier` is `Gen-2.5-High`, `fields_json` has no `addons`, and `query_json` is empty. Otherwise the card shows "Billed in Taku credits" with no number; for example, the request below with `"query_json": "{\"mode\":\"fast\"}"` has no estimate. An estimate is not a charge: the credits charged are those the service's response or receipt states.
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
      {
