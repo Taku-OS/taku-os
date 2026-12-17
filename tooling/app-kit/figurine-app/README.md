@@ -7,8 +7,8 @@ after the figurine's GLB has been downloaded.
 ```sh
 kit=/system_ext/etc/taku/app-kit
 sh "$kit/figurine-app/build.sh" --check-env
-sh "$kit/figurine-app/build.sh" --title 'Nailong' --model /data/local/agentos/work/3d/<task>/base_basic_pbr.glb \
-  --reference /data/local/agentos/work/3d/input/<crop>.jpg
+sh "$kit/figurine-app/build.sh" --title 'Nailong' --model '/data/local/agentos/work/3d/<task>/base_basic_pbr.glb' \
+  --reference '/data/local/agentos/work/3d/input/<crop>.jpg'
 ```
 
 Preflight and its exit codes match the [menu builder](../menu-app/README.md): 0 prints
