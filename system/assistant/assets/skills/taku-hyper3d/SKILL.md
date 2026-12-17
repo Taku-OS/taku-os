@@ -29,7 +29,8 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
 - **Box**: normalized `[left, top, right, bottom]` edges from 0 to 1 on the original photo as it appears upright (EXIF orientation is applied before cropping). Look at the photo with `view_image` first and leave a little margin around the subject. Each side must cover at least 24 pixels of the original photo.
 - **Result**: `{"path": "/data/local/agentos/work/3d/input/….jpg", "width": 1050, "height": 700}`. The crop keeps full resolution up to 2048 pixels on the longer side (larger crops are scaled down). Inspect it with `view_image` before submitting it.
 - **Mode**: `full` crops immediately. `ask` shows "Allow saving this image crop in the local 3D workspace?"; the crop runs only after the user allows it, and a decline saves nothing. `readOnly` refuses with `PERMISSION_DENIED`; switching to `readOnly` while the card waits also refuses.
-- **Lifetime**: attached pictures are croppable only during the turn they were submitted in. Once the turn ends, `image:N` no longer resolves; in a later turn ask the user to attach the photo again. A saved crop file stays in `work/3d/input/` and can still be uploaded later.
+- **Lifetime**: attached pictures are croppable only during the turn they were submitted in. Once the turn ends, `image:N` no longer resolves; in a later turn ask the user to attach the photo again.
+- **Crop storage**: crops share a budget of 32 files and 64 MiB. Cropping the same region of the same photo again returns the same file. A crop is kept while the turn that made it, or a turn that passes its `path` to `taku_service.call`, is still running. After that it stays until a new crop needs room; then the least recently used crops are deleted first. If a later `/rodin` call reports `FILE_NOT_FOUND` for an old crop, ask the user to attach the photo again and crop it. Only crops made by this tool are ever deleted. Photos you stage in `work/3d/input/` yourself, and crop files changed since they were saved, are never deleted.
 - **Image steers**: when the user sends a new message with pictures during the turn and the runtime accepts it, those pictures replace the turn's list: `image:1` now means the first newly attached picture. A message without pictures keeps the list. A crop that was already requested (for example while its `ask` card waits) still uses the picture it named when it was called.
 - **Errors**:
   - `IMAGE_NOT_ATTACHED`: no picture with that number in this turn. Ask the user to attach the photo.
@@ -38,6 +39,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
   - `INVALID_IMAGE_BOX`: `box` is missing or is not four numbers between 0 and 1.
   - `IMAGE_BOX_TOO_SMALL`: the box is narrower or shorter than 24 pixels of the original photo, or right/bottom are not greater than left/top. Widen it around the subject.
   - `INVALID_IMAGE_SIZE`: the photo is over 16384 pixels on a side or over 64 megapixels. A photo the decoder cannot read fails with the decoder's message. Ask for a different photo.
+  - `CROP_STORAGE_FULL`: crops held by running turns fill the budget, so nothing was saved and nothing was deleted. Upload or finish with the crops you already have, then try again in a later turn.
   - `TURN_NOT_ACTIVE`: the turn ended before the crop ran. Ask the user to attach the photo again.
 3. **Submit generation (`POST /rodin` — 108 credits, ~$0.30)**:
    - Call `taku_service.call` with string arguments, e.g.:
