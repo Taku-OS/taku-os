@@ -1,0 +1,8 @@
+<!-- Placeholder foreground for builds without a reference crop, until the icon design is final:
+     a figure on a round plinth inside the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FF6D26" android:pathData="M54,30a8,8 0 1,1 -0.01,0Z"/>
+    <path android:fillColor="#FF6D26" android:pathData="M42,64C42,52 47,46 54,46C61,46 66,52 66,64L66,68L42,68Z"/>
+    <path android:fillColor="#B8490F" android:pathData="M34,72C34,69 43,67 54,67C65,67 74,69 74,72L74,75C74,78 65,80 54,80C43,80 34,78 34,75Z"/>
+</vector>

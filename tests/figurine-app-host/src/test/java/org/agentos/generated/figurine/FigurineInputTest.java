@@ -1,0 +1,166 @@
+package org.agentos.generated.figurine;
+
+import static org.junit.Assert.*;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.zip.ZipFile;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 36, manifest = Config.NONE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class FigurineInputTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    private Path model;
+    private Path reference;
+    private Path project;
+
+    @Before public void inputs() throws Exception {
+        model = temp.getRoot().toPath().resolve("base_basic_pbr.glb");
+        Files.write(model, glb(scene(), 24));
+        reference = temp.getRoot().toPath().resolve("crop.png");
+        Bitmap picture = Bitmap.createBitmap(3000, 2000, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(Color.RED);
+        try (OutputStream out = Files.newOutputStream(reference)) {
+            assertTrue(picture.compress(Bitmap.CompressFormat.PNG, 100, out));
+        }
+        project = temp.newFolder("project").toPath();
+    }
+
+    private static JSONObject scene() throws Exception {
+        return new JSONObject().put("asset", new JSONObject().put("version", "2.0"))
+                .put("buffers", new JSONArray().put(new JSONObject().put("byteLength", 24)))
+                .put("meshes", new JSONArray().put(new JSONObject().put("primitives", new JSONArray())));
+    }
+
+    // A glTF 2 binary: 12-byte header, a space-padded JSON chunk and a binary chunk.
+    private static byte[] glb(JSONObject scene, int binary) {
+        byte[] json = scene.toString().getBytes(StandardCharsets.UTF_8);
+        int padded = (json.length + 3) / 4 * 4;
+        ByteBuffer out = ByteBuffer.allocate(28 + padded + binary).order(ByteOrder.LITTLE_ENDIAN);
+        out.putInt(0x46546c67).putInt(2).putInt(out.capacity());
+        out.putInt(padded).putInt(0x4e4f534a).put(json);
+        for (int i = json.length; i < padded; i++) out.put((byte) ' ');
+        out.putInt(binary).putInt(0x004e4942);
+        return out.array();
+    }
+
+    @Test public void packagesTheModelReferenceIconAndLabelIntoALinkableApp() throws Exception {
+        FigurineInput.prepare("  奶龙 & \"Pal\"  ", model, reference, project);
+        Path figurine = project.resolve("assets/figurine");
+        assertArrayEquals(Files.readAllBytes(model), Files.readAllBytes(figurine.resolve("model.glb")));
+        JSONObject meta = new JSONObject(text(figurine.resolve("figurine.json")));
+        assertEquals("奶龙 & \"Pal\"", meta.getString("title"));
+        assertTrue(meta.getBoolean("reference"));
+
+        Bitmap shown = BitmapFactory.decodeFile(figurine.resolve("reference.jpg").toString());
+        assertEquals(1600, shown.getWidth());
+        assertEquals(1067, shown.getHeight());
+        Bitmap icon = BitmapFactory.decodeFile(project.resolve("res/drawable-nodpi/figurine_icon_foreground.png").toString());
+        assertEquals(432, icon.getWidth());
+        assertEquals(432, icon.getHeight());
+        assertEquals(0, Color.alpha(icon.getPixel(4, 4)));
+        assertEquals(Color.RED, icon.getPixel(216, 216));
+        assertEquals(0, Color.alpha(icon.getPixel(216, 80)));
+
+        // Badging escapes the quotes it prints; the label resource holds them as typed.
+        String badging = link(project);
+        assertTrue(badging, badging.contains("application: label='奶龙 & \\\"Pal\\\"' icon='res/mipmap-anydpi-v26/ic_launcher.xml'"));
+        try (ZipFile apk = new ZipFile(project.resolve("figurine.apk").toFile())) {
+            for (String entry : new String[] {"assets/figurine/model.glb", "assets/figurine/reference.jpg",
+                    "assets/figurine/figurine.json", "res/drawable-nodpi-v4/figurine_icon_foreground.png"}) {
+                assertNotNull(entry, apk.getEntry(entry));
+            }
+        }
+    }
+
+    @Test public void buildsWithoutAReferenceLinkTheFixedIcon() throws Exception {
+        FigurineInput.prepare("Nailong", model, null, project);
+        assertFalse(new JSONObject(text(project.resolve("assets/figurine/figurine.json"))).getBoolean("reference"));
+        assertFalse(Files.exists(project.resolve("assets/figurine/reference.jpg")));
+        Files.createDirectories(project.resolve("res/drawable"));
+        Files.copy(template().resolve("icon/fallback_foreground.xml"), project.resolve("res/drawable/figurine_icon_foreground.xml"));
+        assertTrue(link(project).contains("application-label:'Nailong'"));
+    }
+
+    @Test public void rejectsModelsTheViewerCannotShowOffline() throws Exception {
+        JSONObject external = scene();
+        external.getJSONArray("buffers").getJSONObject(0).put("uri", "model.bin");
+        JSONObject draco = scene().put("extensionsRequired", new JSONArray().put("KHR_draco_mesh_compression"));
+        JSONObject linked = scene().put("images", new JSONArray().put(new JSONObject().put("uri", "albedo.png")));
+        JSONObject empty = scene().put("meshes", new JSONArray());
+        byte[] truncated = glb(scene(), 24);
+        truncated = java.util.Arrays.copyOf(truncated, truncated.length - 4);
+        for (byte[] invalid : new byte[][] {glb(external, 24), glb(draco, 24), glb(linked, 24), glb(empty, 24), truncated,
+                "not a model".getBytes(StandardCharsets.UTF_8)}) {
+            Files.write(model, invalid);
+            assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+        }
+    }
+
+    @Test public void titlesNeedOneToFortyVisibleCharacters() {
+        assertEquals("Nailong", FigurineInput.title(" Nailong\n"));
+        assertEquals("龙".repeat(40), FigurineInput.title("龙".repeat(40)));
+        for (String invalid : new String[] {"", "   ", "龙".repeat(41), "Nai\u0000long"}) {
+            assertThrows(invalid, IllegalArgumentException.class, () -> FigurineInput.title(invalid));
+        }
+    }
+
+    private static String text(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private static Path template() {
+        return Path.of(System.getProperty("figurine.template"));
+    }
+
+    // Links the generated project with the template manifest and resources as the phone does.
+    private static String link(Path project) throws Exception {
+        Path kit = template();
+        copyTree(kit.resolve("res"), project.resolve("res"));
+        String aapt2 = System.getProperty("figurine.aapt2");
+        run(project, aapt2, "compile", "--dir", "res", "-o", "resources.zip");
+        run(project, aapt2, "link", "-I", System.getProperty("figurine.androidJar"),
+                "--manifest", kit.resolve("AndroidManifest.xml").toString(),
+                "-A", "assets", "resources.zip", "-o", "figurine.apk");
+        return run(project, aapt2, "dump", "badging", "figurine.apk");
+    }
+
+    private static void copyTree(Path from, Path to) throws IOException {
+        try (var files = Files.walk(from)) {
+            for (Path source : (Iterable<Path>) files::iterator) {
+                Path target = to.resolve(from.relativize(source).toString());
+                if (Files.isDirectory(source)) Files.createDirectories(target);
+                else Files.copy(source, target);
+            }
+        }
+    }
+
+    private static String run(Path directory, String... command) throws Exception {
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        process.getInputStream().transferTo(output);
+        String text = output.toString(StandardCharsets.UTF_8);
+        assertEquals(text, 0, process.waitFor());
+        return text;
+    }
+}

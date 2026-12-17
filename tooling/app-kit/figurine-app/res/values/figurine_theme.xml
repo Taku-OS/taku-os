@@ -1,0 +1,15 @@
+<resources>
+    <color name="figurine_background">#FFF6E9</color>
+    <!-- Placeholder backdrop until the icon design is final. -->
+    <color name="figurine_icon_background">#FFE9C9</color>
+    <style name="FigurineTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/figurine_background</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
