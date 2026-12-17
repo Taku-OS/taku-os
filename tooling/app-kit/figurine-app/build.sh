@@ -63,7 +63,7 @@ MODEL=$(absolute "$MODEL")
 [ -z "$REFERENCE" ] || REFERENCE=$(absolute "$REFERENCE")
 export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
 
-for command in dalvikvm app_process content; do
+for command in dalvikvm app_process; do
   command -v "$command" >/dev/null || { echo "Missing Android build tool: $command" >&2; exit 1; }
 done
 
@@ -130,13 +130,12 @@ case "${CODEX_THREAD_ID:-}" in
   *) printf '%s' "$CODEX_THREAD_ID" > "$READY/$PACKAGE.owner";;
 esac
 mv "$PROJECT/build/aligned.apk" "$READY/$PACKAGE.apk"
-
-# Installation waits for the user's View on the chat card. The island only reminds them, so a
-# reminder that cannot be shown never fails the build.
-reminder=$(content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
-  --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}" 2>&1) || true
-case "$reminder" in
-  *'"ok":true'*) ;;
-  *) echo "The island reminder was not shown: $reminder" >&2;;
-esac
 printf 'taku-figurine-app:%s\n' "$PACKAGE"
+
+# Installation waits for the user's View on the chat card. The island only reminds them, so the
+# receipt never waits on the reminder: it runs on its own for a bounded time, and a device without
+# the tools for it simply shows none.
+if command -v content >/dev/null && command -v timeout >/dev/null; then
+  timeout 20 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+    --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}" </dev/null >/dev/null 2>&1 &
+fi

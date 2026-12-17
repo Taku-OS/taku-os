@@ -43,9 +43,10 @@ On success, stdout contains one line `taku-figurine-app:<package>`. The Agent en
 it, and the chat shows the figurine card with the app's name, icon and **View**. Validation and
 packaging failures exit nonzero with diagnostics on stderr and leave no package behind.
 
-The builder also asks the Assistant (`content://org.agentos.assistant.agent-gateway` method
-`nativeFigurineReady`) to remind the user on the island with **View** and **Dismiss**. The
-reminder is best effort: whether or not it shows, the build succeeds and prints the receipt.
+After printing the receipt, the builder asks the Assistant in the background
+(`content://org.agentos.assistant.agent-gateway` method `nativeFigurineReady`, for at most 20
+seconds) to remind the user on the island with **View** and **Dismiss**. The reminder is best
+effort: the receipt never waits on it, and without `content` or `timeout` there is no reminder.
 Dismiss only closes the reminder.
 
 The first time the Assistant sees the package (the reminder or the chat card's first read), it

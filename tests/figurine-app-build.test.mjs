@@ -42,7 +42,8 @@ test('usage errors exit 2 without touching the device', t => {
 });
 
 // Runs the real script with the verified toolchain, Android commands and Assistant stubbed out.
-// The Assistant stub answers ok or the given error code; every call is logged to $TMPDIR/assistant.
+// The Assistant stub answers ok or the given error code, or hangs; every call is logged to
+// $TMPDIR/assistant. With reminder 'missing' the device has no `content` command.
 function build(root, args, {reminder = 'ok', thread = 'thread-1'} = {}) {
   const native = join(root, 'native');
   mkdirSync(native, {recursive: true});
@@ -70,12 +71,14 @@ app_process() {
   mkdir -p "$4/assets/figurine" "$4/res/values"
   printf '%s|%s|%s' "$1" "$2" "$3" > "$4/assets/figurine/inputs"
 }
-content() {
+timeout() { shift; "$@"; }
+${reminder === 'missing' ? '' : `content() {
   printf '%s\\n' "$*" >> "$TMPDIR/assistant"
   answer=$TEST_REMINDER
-  if [ "$answer" = ok ]; then echo 'Result: Bundle[{result={"ok":true,"result":{}}}]'
+  if [ "$answer" = hang ]; then sleep 10
+  elif [ "$answer" = ok ]; then echo 'Result: Bundle[{result={"ok":true,"result":{}}}]'
   else echo "Result: Bundle[{result={\\"ok\\":false,\\"code\\":\\"$answer\\",\\"message\\":\\"$answer\\"}}]"; fi
-}
+}`}
 `;
   const script = readFileSync(builder, 'utf8')
     .replace('set -eu\n', `set -eu\n${commands}`)
@@ -93,6 +96,13 @@ content() {
 const assistantCall = (method, arg) =>
   `call --user 0 --uri content://org.agentos.assistant.agent-gateway --method ${method} --arg ${arg}\n`;
 
+// The reminder runs after the build has exited, so its call is logged a moment later.
+async function assistantLog(root) {
+  const log = join(root, 'assistant');
+  for (let attempt = 0; attempt < 50 && !existsSync(log); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+  return readFileSync(log, 'utf8');
+}
+
 test('preflight checks only the build environment, never the island', t => {
   const root = fixture(t);
   const ready = build(root, ['--check-env']);
@@ -101,12 +111,12 @@ test('preflight checks only the build environment, never the island', t => {
   assert.ok(!existsSync(join(root, 'assistant')));
 });
 
-test('packages one uninstalled APK per figurine with its owner and reminds the user', t => {
+test('packages one uninstalled APK per figurine with its owner and reminds the user', async t => {
   const root = fixture(t);
   const result = build(root, ['--title', 'Nailong "Pal"', '--model', 'model.glb', '--reference', 'crop.jpg']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'), assistantCall('nativeFigurineReady', `{"package":"${pkg}"}`));
+  assert.equal(await assistantLog(root), assistantCall('nativeFigurineReady', `{"package":"${pkg}"}`));
   assert.equal(readFileSync(join(root, 'light-app-lab/figurine', pkg + '.owner'), 'utf8'), 'thread-1');
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.match(apk, new RegExp(`package="${pkg.replaceAll('.', '\\.')}"`));
@@ -135,14 +145,17 @@ test('builds without a reference keep the layered icon and an invalid thread is 
   assert.ok(apk.includes('\nres/drawable-nodpi/figurine_icon_subject.png\n'));
 });
 
-test('a reminder the island cannot show still ends with the receipt', t => {
-  const root = fixture(t);
-  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {reminder: 'RUNTIME_UNAVAILABLE'});
-  assert.equal(result.status, 0, result.stderr);
-  const [, pkg] = result.stdout.match(receipt);
-  assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')));
-  assert.match(result.stderr, /The island reminder was not shown: .*RUNTIME_UNAVAILABLE/);
-  assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), []);
+test('a reminder that fails, hangs or has no tool never holds back the receipt', t => {
+  for (const reminder of ['RUNTIME_UNAVAILABLE', 'hang', 'missing']) {
+    const root = fixture(t);
+    const started = Date.now();
+    const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {reminder});
+    assert.equal(result.status, 0, `${reminder}: ${result.stderr}`);
+    assert.ok(Date.now() - started < 5000, `${reminder}: the build returned without waiting for the reminder`);
+    const [, pkg] = result.stdout.match(receipt);
+    assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')), reminder);
+    assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), [], reminder);
+  }
 });
 
 test('the viewer resolves every module offline and its CSP admits exactly the import map', () => {
