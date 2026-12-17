@@ -77,7 +77,9 @@ taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/
 
 The broker, Codex and Magpie send their traffic through the HTTP proxy in
 `/data/local/agentos/network-proxy` (one line, `http://HOST:PORT`, root-only, mode 0600)
-when the file exists. Read it with `su 0 cat /data/local/agentos/network-proxy`; set it with
+when the file exists. The broker accepts only a proxy on this phone: `HOST` must be `127.0.0.1`,
+`[::1]` or `localhost`, which it maps to a fixed address without a DNS lookup; any other host
+fails its network calls with a configuration error. Read it with `su 0 cat /data/local/agentos/network-proxy`; set it with
 `su 0 sh -c 'umask 077; printf "%s\n" http://127.0.0.1:7890 > /data/local/agentos/network-proxy; rm -f /data/local/agentos/network-proxy.auto'`
 and remove it with `su 0 rm -f /data/local/agentos/network-proxy /data/local/agentos/network-proxy.auto`. Codex and Magpie read it when
 they start; the broker reads it for every request. It is written automatically only for the

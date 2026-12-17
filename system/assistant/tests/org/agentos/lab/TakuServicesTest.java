@@ -739,12 +739,35 @@ public final class TakuServicesTest {
                 expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy blocks " + url);
             }
             gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/file\"}]}";
-            Files.writeString(setting, "http://192.0.2.1:7890");
-            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "remote proxy cannot resolve artifact hosts");
             Files.delete(setting);
             expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "removing proxy restores fake-IP rejection");
         } finally {
             gateway.customDownloadManifest = null;
+        }
+    }
+
+    private static void testProxySetting(Path temp) throws Exception {
+        Path setting = temp.resolve("network-proxy-setting");
+        PhoneNetwork network = new PhoneNetwork(setting.toFile());
+        check(network.proxy() == null, "a missing proxy setting means a direct route");
+        for (String host : List.of("127.0.0.1", "localhost", "LocalHost", "[::1]")) {
+            Files.writeString(setting, "http://" + host + ":7890\n");
+            InetSocketAddress address = (InetSocketAddress) network.proxy().address();
+            check(!address.isUnresolved() && address.getAddress().isLoopbackAddress() && address.getPort() == 7890,
+                    "proxy " + host + " maps to a fixed loopback address");
+        }
+        // Each of these would have needed a resolver lookup, or pointed outside the phone.
+        for (String host : List.of("proxy.example.com", "192.0.2.1", "127.0.0.2", "0.0.0.0", "localhost.localdomain")) {
+            Files.writeString(setting, "http://" + host + ":7890\n");
+            long started = System.nanoTime();
+            expectIoError(network::proxy, "Phone network proxy must be http://127.0.0.1, http://[::1] or http://localhost",
+                    "proxy host " + host);
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 200,
+                    "proxy host " + host + " is refused before any lookup");
+        }
+        for (String value : List.of("https://127.0.0.1:7890", "http://user@127.0.0.1:7890", "http://127.0.0.1", "127.0.0.1:7890")) {
+            Files.writeString(setting, value);
+            expectIoError(network::proxy, "Invalid phone network proxy configuration", "proxy setting " + value);
         }
     }
 
@@ -2640,6 +2663,7 @@ public final class TakuServicesTest {
                     "PATH_NOT_ALLOWED", "dot-dot upload rejected");
 
             // 9. Pinned DNS SSRF defense & redirect rebinding (#10)
+            testProxySetting(tempRoot);
             testPhoneProxy(gateway, supplier, allowedDir, tempRoot);
             TakuServices strictDefault = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),

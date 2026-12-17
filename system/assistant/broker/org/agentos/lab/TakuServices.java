@@ -12,7 +12,6 @@ import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -2435,10 +2434,6 @@ final class TakuServices {
         if (proxy != null) {
             // FlClash assigns synthetic local DNS answers. Only the trusted local proxy may
             // resolve the CONNECT hostname; never pass those answers to the direct connector.
-            InetAddress endpoint = ((InetSocketAddress) proxy.address()).getAddress();
-            if (endpoint == null || !endpoint.isLoopbackAddress()) {
-                throw new Failure("DOWNLOAD_BLOCKED", "Artifact proxy must be local");
-            }
             if (host.length() > 253 || !ARTIFACT_DOMAIN.matcher(host).matches()
                     || PRIVATE_SUFFIXES.contains(host.substring(host.lastIndexOf('.') + 1))) {
                 throw new Failure("DOWNLOAD_BLOCKED", "Refusing non-public artifact host");
