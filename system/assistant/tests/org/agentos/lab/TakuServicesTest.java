@@ -2,12 +2,16 @@ package org.agentos.lab;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,10 +24,13 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import org.agentos.assistant.AgentOpenAccessPolicy;
 import org.agentos.assistant.TakuServiceRequest;
 import org.agentos.assistant.UiConfirmationVouchers;
@@ -657,6 +664,182 @@ public final class TakuServicesTest {
             return true;
         }
         return false;
+    }
+
+    private static String readRequestLine(Socket socket) throws IOException {
+        BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+        String request = in.readLine();
+        String header;
+        while ((header = in.readLine()) != null && !header.isEmpty()) {
+            if (header.regionMatches(true, 0, "Authorization:", 0, 14)) {
+                throw new AssertionError("Gateway credentials leaked to proxy or CDN");
+            }
+        }
+        return request;
+    }
+
+    /** Act as the CONNECT proxy and the HTTPS origin without opening any external sockets. */
+    private static String serveTunnel(ServerSocket proxy, String response) throws IOException {
+        try (Socket socket = proxy.accept()) {
+            socket.setSoTimeout(5000);
+            String connect = readRequestLine(socket);
+            socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            try (SSLSocket tls = (SSLSocket) factory.createSocket(socket, "localhost", socket.getPort(), false)) {
+                tls.setUseClientMode(false);
+                String request = readRequestLine(tls);
+                tls.getOutputStream().write(("HTTP/1.1 " + response).getBytes(StandardCharsets.US_ASCII));
+                return connect + " / " + request;
+            }
+        }
+    }
+
+    private static void testPhoneProxy(FakeGateway gateway, TakuProxyRelay.TokenSupplier supplier,
+            Path work, Path temp) throws Exception {
+        Path setting = temp.resolve("network-proxy");
+        PhoneNetwork network = new PhoneNetwork(setting.toFile());
+        Path output = work.resolve("proxied");
+        JSONObject request = new JSONObject().put("action", "call").put("service", "hyper3d")
+                .put("method", "POST").put("path", "/download").put("saveDir", output.toString())
+                .put("body", new JSONObject().put("task_uuid", "task-proxy")).put("deadlineMs", 5000);
+        try (ServerSocket proxy = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            proxy.setSoTimeout(5000);
+            Files.writeString(setting, "http://127.0.0.1:" + proxy.getLocalPort() + "\n");
+            Future<List<String>> requests = gateway.executor.submit(() -> List.of(
+                    serveTunnel(proxy, "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ndocs"),
+                    serveTunnel(proxy, "302 Found\r\nConnection: close\r\nLocation: /model.glb?sig=test\r\n\r\n"),
+                    serveTunnel(proxy, "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nglTF"),
+                    serveTunnel(proxy, "302 Found\r\nConnection: close\r\nLocation: https://vault.internal/file\r\n\r\n")));
+            TakuServices remote = new TakuServices("https://worker.example.com", supplier, List.of(work.toFile()),
+                    temp.resolve("remote-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check("docs".equals(remote.docs("").getString("markdown")), "gateway uses configured HTTPS tunnel");
+            TakuServices local = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
+                    temp.resolve("local-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check(local.docs("").getString("markdown").contains("hyper3d"), "loopback gateway bypasses proxy");
+            check("198.18.0.7".equals(InetAddress.getByName("cdn.example.com").getHostAddress()),
+                    "host resolver supplies a FlClash fake IP");
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            JSONObject result = local.control(request);
+            check(result.getJSONArray("saved").length() == 1 && "glTF".equals(Files.readString(output.resolve("m.glb"))),
+                    "proxy resolves CDN hostname and publishes HTTPS download after redirect");
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy rejects redirect to private hostname");
+            check(requests.get(5, TimeUnit.SECONDS).equals(List.of(
+                    "CONNECT worker.example.com:443 HTTP/1.1 / GET /service/docs.md HTTP/1.1",
+                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /start HTTP/1.1",
+                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /model.glb?sig=test HTTP/1.1",
+                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /start HTTP/1.1")),
+                    "proxy sees the original gateway and CDN names on every allowed hop");
+
+            for (String url : List.of("http://cdn.example.com", "https://user@cdn.example.com",
+                    "https://cdn.example.com:8443", "https://127.0.0.1", "https://8.8.8.8", "https://198.18.0.7",
+                    "https://[::1]", "https://[2606:4700:4700::1111]", "https://2130706433", "https://0x7f.0x1",
+                    "https://localhost", "https://app.localhost", "https://printer.LOCAL", "https://vault.internal.",
+                    "https://intranet", "https://nas.home.arpa")) {
+                gateway.customDownloadManifest = "{\"list\":[{\"url\":\"" + url + "/file\"}]}";
+                expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy blocks " + url);
+            }
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/file\"}]}";
+            Files.delete(setting);
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "removing proxy restores fake-IP rejection");
+        } finally {
+            gateway.customDownloadManifest = null;
+        }
+    }
+
+    private static void testProxySetting(Path temp) throws Exception {
+        Path setting = temp.resolve("network-proxy-setting");
+        PhoneNetwork network = new PhoneNetwork(setting.toFile());
+        check(network.proxy() == null, "a missing proxy setting means a direct route");
+        for (String host : List.of("127.0.0.1", "localhost", "LocalHost", "[::1]")) {
+            Files.writeString(setting, "http://" + host + ":7890\n");
+            InetSocketAddress address = (InetSocketAddress) network.proxy().address();
+            check(!address.isUnresolved() && address.getAddress().isLoopbackAddress() && address.getPort() == 7890,
+                    "proxy " + host + " maps to a fixed loopback address");
+        }
+        // Each of these would have needed a resolver lookup, or pointed outside the phone.
+        for (String host : List.of("proxy.example.com", "192.0.2.1", "127.0.0.2", "0.0.0.0", "localhost.localdomain")) {
+            Files.writeString(setting, "http://" + host + ":7890\n");
+            long started = System.nanoTime();
+            expectIoError(network::proxy, "Phone network proxy must be http://127.0.0.1, http://[::1] or http://localhost",
+                    "proxy host " + host);
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 200,
+                    "proxy host " + host + " is refused before any lookup");
+        }
+        for (String value : List.of("https://127.0.0.1:7890", "http://user@127.0.0.1:7890", "http://127.0.0.1", "127.0.0.1:7890")) {
+            Files.writeString(setting, value);
+            expectIoError(network::proxy, "Invalid phone network proxy configuration", "proxy setting " + value);
+        }
+    }
+
+    private static JSONObject callRodinWithCredentials(TakuServices services, FakeGateway gateway,
+            JSONObject input, String id, String uuid, Object key) throws Exception {
+        JSONObject request = new JSONObject(input.toString()).put("requestId", "req-rodin-" + id);
+        TakuServices.PreparedCall prepared = services.prepareCall(request, true, () -> false);
+        gateway.customRodinRawBody = new JSONObject().put("uuid", uuid)
+                .put("jobs", new JSONObject().put("subscription_key", key)).toString();
+        try {
+            return services.control(request.put("confirmed", true)
+                    .put("pin", prepared.pin).put("stageId", prepared.stageId));
+        } finally {
+            gateway.customRodinRawBody = null;
+        }
+    }
+
+    private static void testRodinCredentials(TakuServices services, FakeGateway gateway, JSONObject input) throws Exception {
+        String uuid = "23c4809b-4a6e-4313-842e-85b1c11f41c6";
+        JSONObject status = new JSONObject().put("action", "call").put("service", "hyper3d")
+                .put("method", "POST").put("path", "/status");
+        for (int length : List.of(512, 4096)) {
+            String key = "aB9+/_-=".repeat(length / 8);
+            JSONObject rodin = callRodinWithCredentials(services, gateway, input, "key-" + length, uuid, key);
+            String returned = rodin.getJSONObject("data").getJSONObject("jobs").getString("subscription_key");
+            check(rodin.getInt("status") == 201 && key.equals(returned), "/rodin preserves " + length + "-char key");
+            JSONObject poll = services.control(status.put("body", new JSONObject().put("subscription_key", returned)));
+            byte[] sent = gateway.last("/service/hyper3d/status").body;
+            check(poll.getInt("status") == 201
+                    && key.equals(new JSONObject(new String(sent, StandardCharsets.UTF_8)).getString("subscription_key")),
+                    "/status sends the unmodified " + length + "-char key");
+        }
+
+        String secret = "private-key-marker";
+        record BadUuid(String id, String value, String reason) {}
+        for (BadUuid bad : List.of(
+                new BadUuid("missing-uuid", null, "missing"),
+                new BadUuid("257-uuid", "a".repeat(257), "invalid"),
+                new BadUuid("ctrl-uuid", "\u0000job\n", "invalid"))) {
+            TakuServices.Failure failure = expectFailure(
+                    () -> callRodinWithCredentials(services, gateway, input, bad.id(), bad.value(), secret),
+                    "PAID_SAVE_FAILED", bad.id());
+            check(failure.getMessage().contains("uuid is " + bad.reason()) && !failure.getMessage().contains(secret),
+                    "/rodin reports only the UUID error for " + bad.id());
+        }
+
+        record BadKey(String id, Object value, String reason) {}
+        for (BadKey bad : List.of(
+                new BadKey("missing-key", null, "is missing"),
+                new BadKey("null-key", JSONObject.NULL, "is missing"),
+                new BadKey("non-string-key", new JSONArray().put(secret), "must be a string"),
+                new BadKey("empty-key", "", "is empty"),
+                new BadKey("long-key", secret + "x".repeat(4097 - secret.length()), "has 4097 characters, maximum 4096"),
+                new BadKey("blank-key", "  ", "contains whitespace"),
+                new BadKey("padded-key", " " + secret + " ", "contains whitespace"),
+                new BadKey("space-key", secret + "\u00a0x", "contains whitespace"),
+                new BadKey("nul-key", secret + "\u0000", "contains a control character"),
+                new BadKey("control-key", secret + "\u0085x", "contains a control character"))) {
+            TakuServices.Failure rodin = expectFailure(
+                    () -> callRodinWithCredentials(services, gateway, input, bad.id(), uuid, bad.value()),
+                    "PAID_SAVE_FAILED", "/rodin " + bad.id());
+            check(rodin.getMessage().contains("jobs.subscription_key " + bad.reason())
+                    && !rodin.getMessage().contains(secret), "/rodin gives a safe diagnosis for " + bad.id());
+            TakuServices.Failure poll = expectFailure(() -> services.prepareCall(
+                    status.put("body", new JSONObject().put("subscription_key", bad.value()))),
+                    "INVALID_ARGUMENT", "/status " + bad.id());
+            check(!poll.getMessage().contains(secret), "/status does not echo " + bad.id());
+        }
+        JSONObject receipt = services.control(new JSONObject().put("action", "receipts")
+                .put("requestId", "req-rodin-long-key")).getJSONArray("receipts").getJSONObject(0);
+        check("save_failed".equals(receipt.getString("state")) && uuid.equals(receipt.getString("taskUuid"))
+                && !receipt.toString().contains(secret), "a rejected key leaves only the recoverable task UUID in the receipt");
     }
 
     public static void main(String[] args) throws Exception {
@@ -1949,22 +2132,7 @@ public final class TakuServicesTest {
                     "PAID_SAVE_FAILED", "HTTP 206 application/json without saveDir returns PAID_SAVE_FAILED");
 
             // R8 P2 #2: Rodin enforces credential length/format & rejects binary response even when saveDir is set
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "a".repeat(257))
-                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
-            JSONObject rodin257UuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-uuid");
-            expectFailure(() -> services.control(new JSONObject(rodin257UuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodin257UuidIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin 257-char uuid fails with PAID_SAVE_FAILED");
-
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "task-ok-1")
-                    .put("jobs", new JSONObject().put("subscription_key", "s".repeat(257))).toString();
-            JSONObject rodin257SubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-sub");
-            expectFailure(() -> services.control(new JSONObject(rodin257SubIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodin257SubIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin 257-char subscription_key fails with PAID_SAVE_FAILED");
-            gateway.customRodinRawBody = null;
+            testRodinCredentials(services, gateway, rodinInput);
 
             gateway.rodinBinaryResponse = true;
             Path rodinBinDir = allowedDir.resolve("3d/rodin-binary");
@@ -2175,32 +2343,7 @@ public final class TakuServicesTest {
                     && Files.exists(mediaMalDir.resolve("model.mp4")),
                     "malformed managed-media manifest salvages valid asset on paid call");
 
-            // R9 P2 #3: Raw credential validation rejects leading/trailing control chars and whitespace
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "\u0000job\n")
-                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
-            JSONObject rodinCtrlUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-uuid");
-            expectFailure(() -> services.control(new JSONObject(rodinCtrlUuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlUuidIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin uuid with leading/trailing control chars fails raw validation");
-
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "job-ok")
-                    .put("jobs", new JSONObject().put("subscription_key", "test\u0000")).toString();
-            JSONObject rodinCtrlSubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-sub");
-            expectFailure(() -> services.control(new JSONObject(rodinCtrlSubIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlSubIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin subscription_key with trailing NUL fails raw validation");
-            gateway.customRodinRawBody = null;
-
-            expectFailure(() -> services.prepareCall(new JSONObject()
-                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", new JSONObject().put("subscription_key", "test\u0000"))),
-                    "INVALID_ARGUMENT", "free /status rejects subscription_key with NUL");
-            expectFailure(() -> services.prepareCall(new JSONObject()
-                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", new JSONObject().put("subscription_key", " sub-canon-1 "))),
-                    "INVALID_ARGUMENT", "free /status rejects subscription_key with surrounding whitespace");
+            // R9 P2 #3: /download also validates the raw task UUID.
             expectFailure(() -> services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/download")
                     .put("body", new JSONObject().put("task_uuid", "\u0000job\n"))
@@ -2426,7 +2569,7 @@ public final class TakuServicesTest {
             // Stage TTL expiry is enforced at claim time even without concurrent calls
             TakuServices shortTtl = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
-                    stagingDir.toFile(), true, InetAddress::getAllByName, null, TimeUnit.MILLISECONDS.toNanos(10));
+                    stagingDir.toFile(), true, InetAddress::getAllByName, null, TimeUnit.MILLISECONDS.toNanos(10), PhoneNetwork.SYSTEM);
             TakuServices.PreparedCall ttlPrep = shortTtl.prepareCall(rodinInput, true, () -> false);
             Thread.sleep(30);
             expectFailure(() -> shortTtl.control(new JSONObject(rodinInput.toString())
@@ -2594,6 +2737,8 @@ public final class TakuServicesTest {
                     "PATH_NOT_ALLOWED", "dot-dot upload rejected");
 
             // 9. Pinned DNS SSRF defense & redirect rebinding (#10)
+            testProxySetting(tempRoot);
+            testPhoneProxy(gateway, supplier, allowedDir, tempRoot);
             TakuServices strictDefault = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
                     stagingDir.toFile(), false, InetAddress::getAllByName, null);
