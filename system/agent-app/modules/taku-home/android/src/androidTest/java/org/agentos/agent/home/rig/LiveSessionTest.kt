@@ -79,6 +79,7 @@ internal class LiveSessionTest {
         override val wantsOutline = true
         override fun scene(number: Long, outline: ScreenOutline?) { this.number = number; this.outline = outline }
         override fun frame(frame: VideoFrame, image: Bitmap, takenAt: Long, closeUp: Boolean) { pictures += Seen(takenAt, number, outline) }
+        override fun turned(display: SkydiveDisplay): String? = null
         override fun takenOver(): Boolean { stops += SystemClock.uptimeMillis(); return true }
         override fun note(text: String): Boolean { notes += text; return true }
         override fun send(event: String): Boolean {

@@ -16,6 +16,7 @@ import org.agentos.live.data.SettingsSnapshot
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
 import org.agentos.live.skydive.PhoneActionStep
+import org.agentos.live.recording.RecordingState
 import org.agentos.live.skydive.SessionPhase
 import org.agentos.live.ui.PanelActions
 import org.agentos.live.ui.PanelState
@@ -62,6 +63,8 @@ class PanelPicturesTest {
     override fun setQwenWorkspace(text: String) = true
     override fun setLocalUrl(text: String) = true
     override fun setDailyLimit(yuan: Int) = Unit
+    override fun setRecordSession(on: Boolean) = Unit
+    override fun setFishWhole(on: Boolean) = Unit
     override fun togglePreview() = Unit
     override fun setEffort(effort: String) = Unit
     override fun setThemeMode(mode: ThemeMode) = Unit
@@ -82,7 +85,10 @@ class PanelPicturesTest {
     "consent" to ready.copy(confirming = true),
     "connecting" to ready.copy(session = SessionUiState(active = true)),
     "paused" to ready.copy(session = SessionUiState(active = true, phase = SessionPhase.LISTENING, steps = steps, latestReply = "已经打开计算器。")),
-    "settings" to ready.copy(settingsOpen = true),
+    "filming" to ready.copy(session = SessionUiState(active = true, phase = SessionPhase.LISTENING),
+      recording = RecordingState.Running(System.currentTimeMillis() - 83_000)),
+    "settings" to ready.copy(settingsOpen = true, settings = SettingsSnapshot(speech = false, recordSession = true),
+      recording = RecordingState.Saved("Movies/TakuLive/taku_live_20261217_200500.mp4")),
     "qwen-setup" to PanelState(settings = qwen.copy(qwenKeySavedAt = 0)),
     "qwen-ready" to PanelState(settings = qwen, screenReady = true),
     "qwen-consent" to PanelState(settings = qwen, screenReady = true, confirming = true),

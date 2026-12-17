@@ -46,6 +46,7 @@ import kotlin.math.roundToInt
 internal class LocalBackend(
     private val url: String,
     private val ears: (Ears.Listener, speaking: () -> Boolean) -> Ears,
+    private val lanAllowed: () -> Boolean = { true },
     private val loadLibrary: () -> Unit,
 ) : ModelBackend {
     override val level = MicrophoneLevel()
@@ -54,8 +55,6 @@ internal class LocalBackend(
     @Volatile override var microphoneFailed = false
         private set
 
-    /** It sees one picture when it is asked and answers in about a second. */
-    override val aimedWithinMs get() = 5_000L
     override val showsPointer get() = false
     override val sharesVoice get() = true
 
@@ -64,7 +63,7 @@ internal class LocalBackend(
         log: SessionLog,
     ): ModelLink {
         loadLibrary()
-        return LocalLink(url, level, log, { ears(it) { gate.speaking } }) { microphoneFailed = it }
+        return LocalLink(url, level, log, { ears(it) { gate.speaking } }, lanAllowed) { microphoneFailed = it }
     }
 }
 
@@ -77,6 +76,7 @@ private class LocalLink(
     private val level: MicrophoneLevel,
     log: SessionLog,
     ears: (Ears.Listener) -> Ears,
+    private val lanAllowed: () -> Boolean,
     private val onMicrophoneFailed: (Boolean) -> Unit,
 ) : DialogLink(level, log) {
     private class Asked(
@@ -89,6 +89,7 @@ private class LocalLink(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val model by lazy { LocalModel(url) }
+    private lateinit var tools: QwenTools
     private lateinit var judge: LocalJudge
     private val homophones = Homophones(TakuLiveApps::syllable)
     private var question: QwenDialog.Question? = null
@@ -145,14 +146,16 @@ private class LocalLink(
     ) {
         if (url.isBlank()) throw SkydiveFailure("先在设置里填写局域网模型的服务地址，例如 ${LocalEndpoint.EXAMPLE}。")
         val started = SystemClock.elapsedRealtime()
-        judge = LocalJudge(QwenTools(display), TakuLiveApps::isName) { words, names -> homophones.mend(words, names + TakuLiveApps.names()) }
-        dialog = QwenDialog(QwenTools(display), wire, log = log, service = SERVICE)
+        tools = QwenTools(display)
+        judge = LocalJudge(tools, TakuLiveApps::isName) { words, names -> homophones.mend(words, names + TakuLiveApps.names()) }
+        dialog = QwenDialog(tools, wire, log = log, service = SERVICE)
         val models =
             withContext(Dispatchers.IO) {
                 try {
                     model.models()
                 } catch (unreachable: IOException) {
-                    log.trouble(Trouble.CONNECTION, "connection failed, ${unreachable.javaClass.simpleName}")
+                    val blocked = if (lanAllowed()) "" else ", no local network permission"
+                    log.trouble(Trouble.CONNECTION, "connection failed, ${unreachable.javaClass.simpleName}$blocked")
                     throw SkydiveFailure(unreachable())
                 } catch (refused: LocalModel.Refused) {
                     throw SkydiveFailure("$url 不是可用的模型服务（HTTP ${refused.code}）。")
@@ -166,7 +169,15 @@ private class LocalLink(
         if (goal.isNotBlank()) dialog.typed(goal, byUser = true)
     }
 
-    private fun unreachable() = "连不上局域网模型 $url。请确认电脑开着、服务在运行，手机和它在同一个网络，或在设置里改用 Tailscale 地址。"
+    /** The model counts from 0 to 1000 on both axes, whatever the size. */
+    override fun turned(display: SkydiveDisplay): String? {
+        tools.display = display
+        return null
+    }
+
+    private fun unreachable() =
+        if (!lanAllowed()) "系统没有允许 Taku 访问本地网络，所以连不上 $url。请打开 Taku Live 面板开始会话，在弹窗里点「允许」。"
+        else "连不上局域网模型 $url。请确认电脑开着、服务在运行，手机和它在同一个网络，或在设置里改用 Tailscale 地址。"
 
     override fun ask(question: QwenDialog.Question) {
         this.question = question

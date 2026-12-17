@@ -14,11 +14,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.agentos.live.skydive.LOCAL_COMMAND
 import org.json.JSONObject
 import java.util.UUID
 
 /**
- * `@ff task`: hands what the user said to one standing agy conversation on this phone and reports its answer.
+ * `@taku task`: hands what the user said to one standing agy conversation on this phone and reports its answer.
  *
  * Every request goes to the same conversation. When it is idle the request starts a turn; while a turn runs the
  * request steers it (`steer` in system/assistant/agent-gateway.md). A runtime that takes input into a running turn
@@ -440,10 +441,10 @@ internal class TakuLiveTasks internal constructor(
       "\"" + (if (line.length <= max) line else line.take(max - 1).dropLastWhile(Char::isHighSurrogate) + "…") + "\""
     }
 
-    /** Text to be read aloud, without Markdown. It can quote web pages, so it must not carry a local `@ff` command. */
+    /** Text to be read aloud, without Markdown. It can quote web pages, so it must not carry a local `@taku` command. */
     internal fun plain(text: String): String = text
       .filter { it == '\n' || it == '\t' || !it.isISOControl() && it.category != CharCategory.FORMAT }
-      .replace(Regex("@(?=ff)", RegexOption.IGNORE_CASE), "")
+      .replace(LOCAL_COMMAND, LOCAL_COMMAND.drop(1), ignoreCase = true)
       .replace(Regex("```[^\\n]*"), "")
       .replace(Regex("!?\\[([^\\]\\n]*)]\\([^)\\n]*\\)"), "$1")
       .replace(Regex("(?m)^[ \\t]*(?:#{1,6}|>|[-*+])[ \\t]+"), "")

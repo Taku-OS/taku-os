@@ -82,7 +82,7 @@ class ScreenGestureTest {
         for ((size, ms) in listOf("small" to 300L, "medium" to 350L, "large" to 400L)) {
             for (direction in listOf("in", "out")) {
                 for (center in listOf("80,160", "0,160", "80,0", "159,319")) {
-                    val request = "@ff zoom $direction $center $size"
+                    val request = "@taku zoom $direction $center $size"
                     val input = translate("""{"type":"computer.text","text":"$request"}""") as ScreenCommand.Input
                     val visual = input.visual as InputVisual.Pinch
                     assertEquals(
@@ -216,7 +216,7 @@ class ScreenGestureTest {
 
     @Test
     fun acceptsOnlyWellFormedTextAndKnownEdits() {
-        val text = "你好 😀\n@ff zoom in"
+        val text = "你好 😀\n@taku zoom in"
         assertEquals(ScreenGesture.Type(text), parse(ScreenPrimitives.inputCommand(text, false)))
         val typed = ScreenPrimitives.inputCommand("a", false)
         assertNull(parse(ScreenPrimitives.inputCommand("a", true)))

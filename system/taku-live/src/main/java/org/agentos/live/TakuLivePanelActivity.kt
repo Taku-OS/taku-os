@@ -25,6 +25,8 @@ import androidx.core.view.WindowCompat
 import org.agentos.live.data.LiveBackend
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
+import org.agentos.live.local.LanPermission
+import org.agentos.live.recording.FilmConsent
 import org.agentos.live.service.TakuLiveService
 import org.agentos.live.ui.DictateSpeech
 import org.agentos.live.ui.DictationResult
@@ -76,6 +78,15 @@ class TakuLivePanelActivity : ComponentActivity() {
             if (granted) beginApproved(prompt) else toast("请允许会话通知，便于随时结束共享。")
         }
 
+    /** A refusal does not stop anything: an address in a VPN works without this, and the session says what is missing. */
+    private val lanPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            val next = afterLanPermission
+            afterLanPermission = null
+            next?.invoke()
+        }
+    private var afterLanPermission: (() -> Unit)? = null
+
     private val dictation =
         registerForActivityResult(DictateSpeech()) { result ->
             dictating = false
@@ -102,6 +113,7 @@ class TakuLivePanelActivity : ComponentActivity() {
             val account by controller.account.collectAsState()
             val signIn by controller.signInState.collectAsState()
             val screenReady by controller.screenReady.collectAsState()
+            val recording by controller.recording.collectAsState()
             val dark =
                 when (settings.themeMode) {
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -127,6 +139,7 @@ class TakuLivePanelActivity : ComponentActivity() {
                         confirming = confirming != null,
                         starting = startPending,
                         previewing = previewing,
+                        recording = recording,
                     ),
                     actions,
                 )
@@ -204,6 +217,7 @@ class TakuLivePanelActivity : ComponentActivity() {
                 settings.setBackendByUser(backend)
                 controller.clearErrorBanner()
                 controller.warmUp(connect = true)
+                withLanPermission {}
             }
 
             override fun setQwenKey(key: String?) = controller.setQwenKey(key)
@@ -216,6 +230,10 @@ class TakuLivePanelActivity : ComponentActivity() {
                 settings.setDailyLimitByUser(yuan)
                 controller.clearErrorBanner()
             }
+
+            override fun setRecordSession(on: Boolean) = controller.setRecordSession(on)
+
+            override fun setFishWhole(on: Boolean) = settings.setFishWhole(on)
 
             override fun togglePreview() = this@TakuLivePanelActivity.togglePreview()
 
@@ -252,7 +270,7 @@ class TakuLivePanelActivity : ComponentActivity() {
         stopPreview()
         if (resumeOnHide && !dictating && live.controller.isSessionActive()) {
             if (requireSessionNotification()) SystemTakuLive.share()
-        } else if (!dictating && !isChangingConfigurations && live.controller.isSessionActive()) {
+        } else if (!dictating && !FilmConsent.asking && !isChangingConfigurations && live.controller.isSessionActive()) {
             // Leaving a paused panel by Back/Home must never resume capture.
             live.controller.endSession()
         }
@@ -302,7 +320,15 @@ class TakuLivePanelActivity : ComponentActivity() {
     private fun inFront() =
         lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED && org.agentos.agent.home.ScreenState.usable(this)
 
-    private fun beginApproved(text: String?) {
+    private fun beginApproved(text: String?) = withLanPermission { begin(text) }
+
+    private fun withLanPermission(next: () -> Unit) {
+        if (live.settings.current.backend != LiveBackend.LOCAL || LanPermission.granted(this)) return next()
+        afterLanPermission = next
+        lanPermission.launch(LanPermission.NAME)
+    }
+
+    private fun begin(text: String?) {
         val controller = live.controller
         if (!controller.isSessionActive() && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -358,9 +384,10 @@ class TakuLivePanelActivity : ComponentActivity() {
         }
     }
 
-    /** MAIN is how Android's accessibility page opens a service's own settings. */
+    /** A plain MAIN is how Android's accessibility page opens a service's own settings. The icon on the desktop adds LAUNCHER. */
     private fun opensSettings(intent: Intent?) =
-        intent != null && (intent.action == Intent.ACTION_MAIN || intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false))
+        intent != null &&
+            (intent.action == Intent.ACTION_MAIN && !intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false))
 
     companion object {
         private const val PREVIEW = "你好，我是你的手机助手。会议改到周五下午三点，需要我提醒你吗？"

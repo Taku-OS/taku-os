@@ -665,13 +665,7 @@ internal data class SpeechText(val text: String, val language: String) {
     private val gap = Regex("\\s+(?=[$ENDS$PAUSES])|(?<=\\s)\\s+")
     private val arrow = Regex("\\s*(?:->|=>|[←-⇿➔➜➡])\\uFE0F?\\s*")
     private val keycap = Regex("([0-9#*])\\uFE0F?\\u20E3")
-    private val date = Regex("(?<!\\d)(\\d{4})-(\\d{1,2})-(\\d{1,2})(?!\\d)")
-    private val time = Regex("(?<![\\d:])([01]?\\d|2[0-3])[:：]([0-5]\\d)(?![\\d:：])")
-    private val percent = Regex("(\\d+(?:\\.\\d+)?)\\s*[%％]")
     private val degrees = Regex("\\s*(?:°\\s*[Cc]?|℃)")
-    private val yuan = Regex("[¥￥]\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)")
-    private val dollars = Regex("\\$\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)")
-    private val slash = Regex("(?<=\\D)\\s*/\\s*(?=\\D)")
 
     fun of(raw: String): SpeechText? {
       var text = raw.take(4_000)
@@ -681,9 +675,10 @@ internal data class SpeechText(val text: String, val language: String) {
         .replace(rule, "")
         .replace(lineStart, "")
         .replace(keycap, "$1")
-      val chinese = text.any(::han)
+      // A number on its own is read in Chinese either way.
+      val chinese = text.any(::han) || text.none(Char::isLetter)
       text = text.replace(arrow, if (chinese) "，" else ", ")
-      text = if (chinese) chineseSymbols(text) else text.replace(degrees, " degrees")
+      text = if (chinese) SpokenChinese.of(text) else text.replace(degrees, " degrees")
       text = speakable(text.replace(emphasis, "").replace(markup, " ")).lines()
         .map { it.replace(gap, "").trim() }.filter { line -> line.any(Char::isLetterOrDigit) }
         // A line is a sentence of its own even without punctuation.
@@ -693,22 +688,6 @@ internal data class SpeechText(val text: String, val language: String) {
       val letters = text.filter(Char::isLetter)
       if (text.none(Char::isLetterOrDigit) || letters.count(::readable) * 2 < letters.length) return null
       return SpeechText(text, if (text.any(::han)) CHINESE else ENGLISH)
-    }
-
-    /** Kokoro's Chinese front end reads these as letters or drops them. */
-    private fun chineseSymbols(text: String) = text
-      .replace(date, "$1年$2月$3日")
-      .replace(time) { it.groupValues[1].trimStart('0').ifEmpty { "0" } + "点" + minutes(it.groupValues[2]) }
-      .replace(percent, "百分之$1")
-      .replace(degrees, "度")
-      .replace(yuan) { it.groupValues[1].replace(",", "") + "元" }
-      .replace(dollars) { it.groupValues[1].replace(",", "") + "美元" }
-      .replace(slash, "、")
-
-    private fun minutes(value: String) = when {
-      value == "00" -> ""
-      value[0] == '0' -> "零${value[1]}分"
-      else -> "${value}分"
     }
 
     private fun speakable(text: String) = buildString {

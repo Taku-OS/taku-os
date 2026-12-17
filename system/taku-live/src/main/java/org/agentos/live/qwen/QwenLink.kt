@@ -15,6 +15,7 @@ import org.agentos.live.skydive.ModelLink
 import org.agentos.live.skydive.SkydiveAbilities
 import org.agentos.live.skydive.SkydiveDisplay
 import org.agentos.live.skydive.SkydiveFailure
+import org.agentos.live.skydive.SoundTap
 import org.agentos.live.skydive.SpeechGate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -43,12 +44,11 @@ internal class QwenBackend(
 ) : ModelBackend {
     override val level = MicrophoneLevel()
     override val gate = SpeechGate(SpeechTurns.RATE)
+    override val sound = SoundTap(SpeechTurns.RATE)
 
     @Volatile override var microphoneFailed = false
         private set
 
-    /** It sees one picture when it is asked and answers in one to two seconds, more on a mobile network. */
-    override val aimedWithinMs get() = 5_000L
     override val showsPointer get() = false
 
     override fun link(
@@ -56,7 +56,7 @@ internal class QwenBackend(
         log: SessionLog,
     ): ModelLink {
         loadLibrary()
-        return QwenLink(settings, level, gate, log) { microphoneFailed = it }
+        return QwenLink(settings, level, gate, sound, log) { microphoneFailed = it }
     }
 }
 
@@ -65,17 +65,20 @@ private class QwenLink(
     private val settings: TakuLiveSettings,
     level: MicrophoneLevel,
     gate: SpeechGate,
+    sound: SoundTap,
     log: SessionLog,
     onMicrophoneFailed: (Boolean) -> Unit,
 ) : DialogLink(level, log) {
     private val created = CompletableDeferred<Unit>()
     private val ready = CompletableDeferred<Unit>()
     private var socket: WebSocket? = null
+    private lateinit var tools: QwenTools
 
     private val microphone =
         QwenMicrophone(
             level,
             gate,
+            sound,
             object : SpeechTurns.Listener {
                 override fun started() = dialog.speechStarted()
 
@@ -169,7 +172,8 @@ private class QwenLink(
         abilities: SkydiveAbilities,
     ) {
         val started = SystemClock.elapsedRealtime()
-        dialog = QwenDialog(QwenTools(display), wire, log = log)
+        tools = QwenTools(display)
+        dialog = QwenDialog(tools, wire, log = log)
         val key = withContext(Dispatchers.IO) { settings.qwenKey() } ?: throw SkydiveFailure("没有可用的百炼 API Key，请在设置里填写。")
         val request =
             Request
@@ -206,6 +210,12 @@ private class QwenLink(
                 put("tools", QwenTools.DEFINITIONS)
             }
         }
+
+    /** The model counts from 0 to 1000 on both axes, whatever the size. */
+    override fun turned(display: SkydiveDisplay): String? {
+        tools.display = display
+        return null
+    }
 
     override fun listen(enabled: Boolean) = microphone.set(enabled && !closed.get())
 

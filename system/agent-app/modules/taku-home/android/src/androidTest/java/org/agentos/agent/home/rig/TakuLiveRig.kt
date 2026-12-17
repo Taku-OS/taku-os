@@ -200,7 +200,7 @@ internal class TakuLiveRig : TestWatcher() {
   /** [direction] is in or out, [size] is small, medium or large. */
   fun zoom(direction: String, at: ScreenPoint, size: String) {
     val (x, y) = image(at)
-    wire("text") { put("text", "@ff zoom $direction $x,$y $size") }
+    wire("text") { put("text", "@taku zoom $direction $x,$y $size") }
   }
   fun back() = wire("hotkey") { put("name", "escape") }
   fun home() = wire("hotkey") { put("name", "show_desktop") }

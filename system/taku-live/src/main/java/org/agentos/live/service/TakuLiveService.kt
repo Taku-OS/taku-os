@@ -35,6 +35,8 @@ data class NotificationSnapshot(
     val pausedInApp: Boolean,
     val micMuted: Boolean,
     val canToggleMic: Boolean,
+    /** Wall clock. Null while the session is not being filmed. */
+    val recordingSince: Long? = null,
 )
 
 interface TakuLiveServiceHost {
@@ -150,13 +152,45 @@ class TakuLiveService : Service() {
             return false
         }
         coverage = mode
+        running = this
         return true
+    }
+
+    private fun film(): Boolean {
+        // Android allows no other type next to a short service.
+        if (coverage != ServiceCoverage.LONG_RUNNING) return false
+        val content = host?.notificationSnapshot() ?: return false
+        filming = true
+        try {
+            bind(buildNotification(content), coverage, boundMicrophone)
+        } catch (_: RuntimeException) {
+            filming = false
+        }
+        return filming
     }
 
     private fun bind(
         notification: Notification,
         mode: ServiceCoverage,
         wantedMic: Boolean,
+    ) {
+        if (filming) {
+            try {
+                return bind(notification, mode, wantedMic, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } catch (_: RuntimeException) {
+                // No film, or no longer. That is no reason to end the session.
+                filming = false
+            }
+        }
+        bind(notification, mode, wantedMic, filmType = 0)
+    }
+
+    /** Filming needs a type of its own, which no other session may ask for. */
+    private fun bind(
+        notification: Notification,
+        mode: ServiceCoverage,
+        wantedMic: Boolean,
+        filmType: Int,
     ) {
         var refused = false
         if (Build.VERSION.SDK_INT < 30) {
@@ -167,7 +201,7 @@ class TakuLiveService : Service() {
                     Build.VERSION.SDK_INT < 34 -> 0
                     mode == ServiceCoverage.SHORT_SERVICE -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
                     else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                }
+                } or filmType
             if (wantedMic && mode == ServiceCoverage.LONG_RUNNING) {
                 try {
                     startForeground(NOTIFICATION_ID, notification, baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -218,6 +252,7 @@ class TakuLiveService : Service() {
                 .addAction(0, "结束", stopIntent)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
 
+        snapshot.recordingSince?.let { builder.setSubText("● 录屏中").setWhen(it).setShowWhen(true).setUsesChronometer(true) }
         if (!snapshot.pausedInApp && snapshot.canToggleMic) {
             val muteIntent =
                 PendingIntent.getService(
@@ -240,6 +275,7 @@ class TakuLiveService : Service() {
 
     private fun stopCoverage() {
         coverage = ServiceCoverage.NONE
+        filming = false
         promotion.value = ServiceCoverage.NONE
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -249,6 +285,8 @@ class TakuLiveService : Service() {
         handler.removeCallbacks(ticker)
         val unexpected = coverage != ServiceCoverage.NONE && host?.isSessionActive() == true
         coverage = ServiceCoverage.NONE
+        filming = false
+        if (running === this) running = null
         if (promotion.value != null) promotion.value = ServiceCoverage.NONE
         gate.destroyed()
         if (unexpected) {
@@ -287,6 +325,19 @@ class TakuLiveService : Service() {
 
         @Volatile var microphoneRefused = false
             private set
+
+        private var running: TakuLiveService? = null
+
+        /** A film of the session is being made, see [film]. */
+        private var filming = false
+
+        /** Once the user has agreed and before the projection begins. False when Android refuses. Main thread. */
+        fun film(): Boolean = running?.film() == true
+
+        /** The film has ended, the session goes on. */
+        fun filmed() {
+            filming = false
+        }
 
         private val gate = ForegroundServiceGate()
         private val promotion = MutableStateFlow<ServiceCoverage?>(ServiceCoverage.NONE)

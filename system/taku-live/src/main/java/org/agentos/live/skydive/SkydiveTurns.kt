@@ -48,7 +48,10 @@ internal class SkydiveTurns(
             "error" -> {
                 val error = event.obj("error") ?: event
                 log.trouble(Trouble.SERVICE, listOfNotNull(error.str("code"), error.str("message")).joinToString(" "))
+                log.service(event)
             }
+
+            !in ORDINARY -> log.service(event)
         }
     }
 
@@ -80,6 +83,9 @@ internal class SkydiveTurns(
     }
 
     private companion object {
-        const val OWN = "@ff "
+        const val OWN = "@taku "
+
+        /** They come all the time. What is not here can end or hold up a session, or is new. */
+        val ORDINARY = setOf("computer.label.updated", "input.accepted", "annotations.clear", "computer.inspect.started", "session.created")
     }
 }

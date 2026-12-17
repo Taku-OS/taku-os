@@ -319,6 +319,7 @@ class SessionLog(
     private var executing: Turn? = null
     private var executingSince = 0L
     private var numbers = 0
+    private var notable = 0
     private val totals = Totals()
     private var lastUsage = Usage.NONE
 
@@ -486,6 +487,19 @@ class SessionLog(
         )
     }
 
+    /** Something rare that the service said, word for word. */
+    @Synchronized
+    fun service(event: JsonObject) {
+        if (closed || ++notable > MOST_NOTABLE) return
+        emit(
+            line("service_event", now()) {
+                put("after_turn", numbers)
+                val raw = event.toString()
+                if (raw.length <= LONGEST_TEXT) put("event", event) else put("event", raw.take(LONGEST_TEXT))
+            },
+        )
+    }
+
     /** Writes the turns that nothing can change any more, in order. */
     private fun flush(all: Boolean = false) {
         while (true) {
@@ -604,6 +618,7 @@ class SessionLog(
         /** Their `text` goes into a field of the app in front. */
         private val TYPING = setOf("type_text", "text")
         private const val LONGEST_TEXT = 2_000
+        private const val MOST_NOTABLE = 200
         private const val PICTURES = 16
         private const val WAITING = 2
 

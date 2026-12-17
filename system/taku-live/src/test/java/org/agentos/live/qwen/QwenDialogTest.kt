@@ -308,7 +308,7 @@ class QwenDialogTest {
         created()
         receive("""{"type":"response.text.done","text":"今天是星期四。"}""")
         done()
-        assertEquals("@ff say 今天是星期四。", commands().single()["command"]!!.jsonObject.text("text"))
+        assertEquals("@taku say 今天是星期四。", commands().single()["command"]!!.jsonObject.text("text"))
         execute()
         assertTrue(reports().isEmpty())
         assertEquals(1, askedFor())
