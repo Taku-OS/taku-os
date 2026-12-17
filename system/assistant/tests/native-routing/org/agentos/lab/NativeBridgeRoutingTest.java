@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -156,6 +157,100 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);awaitCleanup();PhoneNativeTools.executions.set(initial);
     }
 
+    private static List<String> pictures(JSONObject params) throws IOException {
+        return NativeBridge.media(params).pictures().stream().map(GeneratedFiles.Submitted::path).toList();
+    }
+    private static void steerPicture(String thread, String turn, int id, String path, boolean userWords, boolean accepted) throws Exception {
+        JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path",path)));
+        NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
+        if (userWords) call.fromUser();
+        NativeBridge.calls.put(id,call);
+        NativeBridge.complete(new JSONObject().put("id",id).put(accepted ? "result" : "error", new JSONObject()));
+    }
+    private static void turnImages(CodexAppServer server) throws Exception {
+        String thread = "images", turn = "capture";
+        JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+        String screen = "/data/local/agentos/runtime/tasks/123/context.png";
+        NativeBridge.imagesSubmitted(thread, turn, NativeBridge.pictures(new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen))));
+        start(thread, turn);
+        check(pictures(params).equals(List.of(screen)), "Bound before turn started");
+        steerPicture(thread, turn, 6010, "attached", false, true);
+        check(pictures(params).equals(List.of(screen)), "A steer that is not the user's words keeps the pictures");
+        steerPicture(thread, turn, 6011, "attached", true, false);
+        check(pictures(params).equals(List.of(screen)), "A refused steer keeps the pictures");
+        steerPicture(thread, turn, 6012, "attached", true, true);
+        check(pictures(params).equals(List.of("attached")), "An accepted steer from the user replaces the pictures");
+
+        // A crop waiting for approval keeps the picture it named; a later steer cannot swap it.
+        int id = 6020;
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        steerPicture(thread, turn, 6013, "replacement", true, true);
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("[attached]"),
+                "The approved crop reads the picture bound when it was requested: " + server.replies.get(id));
+        awaitCleanup();
+
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.get(id).getBoolean("success"), "crop_subject_image blocked in read-only mode");
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(!server.replies.get(id).getBoolean("success"), "An old approval cannot override a downgrade");
+        awaitCleanup();
+        complete(thread, turn);
+        try { NativeBridge.media(params); throw new AssertionError("Completed turn retained its images"); }
+        catch (IOException expected) { check("TURN_NOT_ACTIVE".equals(expected.getMessage()),"Images released"); }
+    }
+    // An ACP runtime's steer records the user's pictures through the same entry as Codex.
+    private static void acpTurnImages() throws Exception {
+        String thread = "acp-images", turn = "acp-capture";
+        RuntimeManager.acpThreads.add(thread);
+        try {
+            start(thread, turn);
+            JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+            check(pictures(params).isEmpty(), "An ACP turn starts with the pictures it was given");
+            NativeBridge.Call steer = new NativeBridge.Call("turn/steer", new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                    .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","acp-attached"))));
+            steer.fromUser();
+            check(NativeBridge.enqueue(steer), "ACP steer dispatched");
+            steer.result.get(5, TimeUnit.SECONDS);
+            check(pictures(params).equals(List.of("acp-attached")), "An accepted ACP steer from the user records its pictures");
+            complete(thread, turn);
+        } finally { RuntimeManager.acpThreads.remove(thread); }
+    }
+    // A turn's hold on its subject crops ends when the turn completes, stops or the runtime closes.
+    private static void cropHolders() throws Exception {
+        String thread = "crop-holders";
+        start(thread, "completed");
+        java.util.function.BooleanSupplier completed = NativeBridge.turnHolder(call(0, thread, "completed", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(completed.getAsBoolean(), "An active turn holds its crops");
+        complete(thread, "completed");
+        check(!completed.getAsBoolean(), "A completed turn's hold ends");
+        start(thread, "completed");
+        check(!completed.getAsBoolean(), "The same turn id started again is a new holder");
+        complete(thread, "completed");
+        start(thread, "stopped");
+        java.util.function.BooleanSupplier stopped = NativeBridge.turnHolder(call(0, thread, "stopped", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(stopped.getAsBoolean(), "A second turn holds its crops");
+        NativeBridge.stopPhoneTurn(thread, "stopped");
+        check(!stopped.getAsBoolean(), "A stopped turn's hold ends");
+        complete(thread, "stopped");
+        start(thread, "closed");
+        java.util.function.BooleanSupplier closed = NativeBridge.turnHolder(call(0, thread, "closed", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(closed.getAsBoolean(), "A third turn holds its crops");
+        NativeBridge.closed();
+        check(!closed.getAsBoolean(), "Closing the runtime ends every hold");
+        check(!NativeBridge.turnHolder(call(0, thread, "never", "crop_subject_image", new JSONObject()).getJSONObject("params")).getAsBoolean(),
+                "A turn that never started holds nothing");
+    }
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
         int[] codes={-32600,-32603,-32600,-32600};
@@ -1718,6 +1813,9 @@ public final class NativeBridgeRoutingTest {
             takuServiceConfirmationBoundary(server);
             acpApprovalRouting();
             explicitMemory(server);
+            turnImages(server);
+            acpTurnImages();
+            cropHolders();
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

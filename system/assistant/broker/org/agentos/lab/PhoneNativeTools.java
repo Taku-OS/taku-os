@@ -126,6 +126,10 @@ final class PhoneNativeTools {
     .put("text",new JSONObject().put("type","string").put("maxLength",4000))
     .put("target",new JSONObject().put("type","string").put("enum",new JSONArray().put("native").put("web"))),"text");
   tools.put(typeText);
+  tools.put(tool("crop_subject_image",
+    "Crop the original picture for 3D generation. path is image:1 through image:9 or the exact path of an image submitted with this turn. Other files are rejected. box is normalized [left,top,right,bottom] (0 to 1). Returns local JPEG path, width and height. Inspect with view_image before submitting.",
+    new JSONObject().put("path",string(1024)).put("box",new JSONObject().put("type","array").put("minItems",4).put("maxItems",4)
+      .put("items",new JSONObject().put("type","number").put("minimum",0).put("maximum",1)))));
   tools.put(tool("crop_card_image",
     "Cut a picture shown whole on your background screen (a product, hotel, dish or place photo, or a brand logo) for a card's image field."
       + " observe_background first; box is [x, y, width, height] in the same 720x1280 coordinates as tap, tight around the picture only."
@@ -290,6 +294,17 @@ final class PhoneNativeTools {
   if(observedAction(call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).failed(message);
   if(PhoneActionObservation.attempted(ACTION_RECEIPTS,call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).replay();
   return failure(message);
+ }
+ /**
+  * Binds a crop_subject_image call to the picture it names now, when the call arrives: a picture
+  * submitted later in the turn cannot take its place while the user decides on the call.
+  */
+ static Dispatch subjectCrop(JSONObject call)throws Exception {
+  JSONObject args=call.getJSONObject("arguments");
+  GeneratedFiles.FileRef source=GeneratedFiles.DEVICE.source(args.getString("path"),NativeBridge.media(call).pictures());
+  JSONArray box=args.optJSONArray("box")==null?null:new JSONArray(args.getJSONArray("box").toString());
+  java.util.function.BooleanSupplier holder=NativeBridge.turnHolder(call);
+  return () -> text(CardMedia.cropSubject(GeneratedFiles.DEVICE,source,box,holder).toString());
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   return bindForDispatch(call,approved,null);
