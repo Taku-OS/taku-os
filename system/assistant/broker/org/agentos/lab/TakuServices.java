@@ -64,11 +64,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -132,21 +131,10 @@ final class TakuServices {
     private static final Set<PosixFilePermission> DIR_0700 = PosixFilePermissions.fromString("rwx------");
     private static final Set<PosixFilePermission> FILE_0600 = PosixFilePermissions.fromString("rw-------");
 
-    private static final ScheduledExecutorService DEADLINE_WATCHER =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "taku-service-deadline");
-                t.setDaemon(true);
-                return t;
-            });
-
+    static final ScheduledThreadPoolExecutor DEADLINE_WATCHER = singleThreadTimer("taku-service-deadline");
     // Separate from DEADLINE_WATCHER: sampling a cancel flag may wait on a lock, and must never
     // delay any deadline abort.
-    private static final ScheduledExecutorService LEASE_WATCHER =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "taku-service-lease");
-                t.setDaemon(true);
-                return t;
-            });
+    static final ScheduledThreadPoolExecutor LEASE_WATCHER = singleThreadTimer("taku-service-lease");
 
     private static final ExecutorService DNS_EXECUTOR = new ThreadPoolExecutor(
             0, 4, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(16),
@@ -1548,6 +1536,17 @@ final class TakuServices {
         return tok;
     }
 
+    /** A daemon timer whose cancelled tasks leave its queue at once instead of at their due time. */
+    private static ScheduledThreadPoolExecutor singleThreadTimer(String name) {
+        ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
+
     private static ScheduledFuture<?> armDeadlineAbort(
             HttpURLConnection conn, long deadlineNanos, AtomicBoolean expiredFlag) {
         long delayNs = Math.max(1L, deadlineNanos - System.nanoTime());
@@ -2459,7 +2458,7 @@ final class TakuServices {
             throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
         LeasedSockets sockets = new LeasedSockets(
-                lease, proxy == null ? null : (InetSocketAddress) proxy.address(), deadlineNanos);
+                lease, proxy == null ? null : (InetSocketAddress) proxy.address());
         // Behind FlClash, local DNS answers are synthetic 198.18.0.0/15 addresses. The broker then
         // resolves through the proxy itself and asks the proxy to tunnel to the address it validated.
         InetAddress[] resolved = proxy == null
@@ -2479,7 +2478,7 @@ final class TakuServices {
             addresses.add(addr);
         }
         HttpURLConnection conn = downloadConnector.open(uri, addresses, sockets);
-        lease.register(conn::disconnect);
+        lease.register(conn::disconnect, 0);
         return conn;
     }
 
@@ -2493,7 +2492,7 @@ final class TakuServices {
         HttpURLConnection conn = downloadConnector.open(
                 query, List.of(InetAddress.getByAddress("1.1.1.1", DOH_RESOLVER_ADDRESS)), sockets);
         try {
-            lease.register(conn::disconnect);
+            lease.register(conn::disconnect, 0);
             int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
             conn.setConnectTimeout(remainingMs);
             conn.setReadTimeout(remainingMs);
@@ -4402,9 +4401,10 @@ final class TakuServices {
 
     /**
      * The single guard for everything one artifact download opens: its connections and every raw
-     * socket, all closed when the download ends. Each resource registers right before it connects,
-     * and registration reads the cancel flag and the deadline itself, so a stop between two watcher
-     * samples still refuses the connection. A cancellation or the deadline aborts the lease once:
+     * socket, all closed when the download ends. Each resource registers right before it connects;
+     * registration, like every other step that is about to send, goes through {@link #budgetMs},
+     * which reads the cancel flag and the deadline itself, so a stop between two watcher samples
+     * still refuses the step. A cancellation or the deadline aborts the lease once:
      * the abort closes every registered resource and refuses later ones, and its reason outranks
      * whatever I/O error it caused.
      */
@@ -4421,25 +4421,48 @@ final class TakuServices {
             this.cancelled = cancelled;
             deadlineAbort = DEADLINE_WATCHER.schedule(() -> abort(timedOut()),
                     Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
-            // A blocking cancel flag delays only cancellations, never the deadline abort above.
+            // A blocking cancel flag delays only cancellations, never the deadline abort above. With a
+            // fixed delay, the next sample is queued only after the previous one has returned.
             cancelWatch = cancelled == null ? null : LEASE_WATCHER.scheduleWithFixedDelay(() -> {
                 if (cancelled.getAsBoolean()) abort(stopped());
             }, LEASE_WATCH_MS, LEASE_WATCH_MS, TimeUnit.MILLISECONDS);
         }
 
-        void register(Closeable resource) throws Failure {
-            if (cancelled != null && cancelled.getAsBoolean()) {
-                abort(stopped());
-            } else if (System.nanoTime() >= deadlineNanos) {
-                abort(timedOut());
-            }
-            synchronized (this) {
-                if (abortedWith != null) {
-                    closeQuietly(resource);
-                    throw new Failure(abortedWith.code, abortedWith.getMessage());
+        /**
+         * Registers a resource about to connect and returns its time budget (see {@link #budgetMs});
+         * a refused resource is closed.
+         */
+        int register(Closeable resource, int capMs) throws Failure {
+            try {
+                int budget = budgetMs(capMs);
+                synchronized (this) {
+                    refuseIfAborted();
+                    resources.add(resource);
                 }
-                resources.add(resource);
+                return budget;
+            } catch (Failure refused) {
+                closeQuietly(resource);
+                throw refused;
             }
+        }
+
+        /**
+         * Reads the cancel flag and the deadline now and refuses once the download is stopped;
+         * otherwise returns the milliseconds left, capped at {@code capMs} when it is positive.
+         */
+        int budgetMs(int capMs) throws Failure {
+            if (cancelled != null && cancelled.getAsBoolean()) abort(stopped());
+            long remainingNs = deadlineNanos - System.nanoTime();
+            if (remainingNs <= 0) abort(timedOut());
+            synchronized (this) {
+                refuseIfAborted();
+            }
+            int remainingMs = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
+            return capMs > 0 ? Math.min(capMs, remainingMs) : remainingMs;
+        }
+
+        private void refuseIfAborted() throws Failure {
+            if (abortedWith != null) throw new Failure(abortedWith.code, abortedWith.getMessage());
         }
 
         private static Failure stopped() {
@@ -4514,12 +4537,10 @@ final class TakuServices {
         private static final int MAX_PROXY_REPLY_BYTES = 8 * 1024;
         private final DownloadLease lease;
         private final InetSocketAddress proxy;
-        private final long deadlineNanos;
 
-        LeasedSockets(DownloadLease lease, InetSocketAddress proxy, long deadlineNanos) {
+        LeasedSockets(DownloadLease lease, InetSocketAddress proxy) {
             this.lease = lease;
             this.proxy = proxy;
-            this.deadlineNanos = deadlineNanos;
         }
 
         @Override
@@ -4560,20 +4581,20 @@ final class TakuServices {
                 if (!(endpoint instanceof InetSocketAddress) || ((InetSocketAddress) endpoint).isUnresolved()) {
                     throw new SocketException("Artifact sockets accept only validated addresses");
                 }
-                lease.register(this);
-                int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-                int budgetMs = timeout > 0 ? Math.min(timeout, remainingMs) : remainingMs;
+                int connectMs = lease.register(this, timeout);
                 if (proxy == null) {
-                    super.connect(endpoint, budgetMs);
+                    super.connect(endpoint, connectMs);
                     return;
                 }
                 InetSocketAddress target = (InetSocketAddress) endpoint;
                 String literal = target.getAddress().getHostAddress();
                 String authority = (target.getAddress() instanceof Inet6Address ? "[" + literal + "]" : literal)
                         + ":" + target.getPort();
-                super.connect(proxy, budgetMs);
+                super.connect(proxy, connectMs);
+                // The proxy acts on CONNECT at once, so a stop during the TCP connect must not reach it.
+                int replyMs = lease.budgetMs(timeout);
                 int readTimeout = getSoTimeout();
-                setSoTimeout(budgetMs);
+                setSoTimeout(replyMs);
                 getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 String statusLine = readProxyReply(getInputStream());

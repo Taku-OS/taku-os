@@ -698,6 +698,7 @@ public final class TakuServicesTest {
      */
     private static final class TunnelProxy implements AutoCloseable {
         final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        final AtomicInteger accepted = new AtomicInteger();
         final List<String> connects = Collections.synchronizedList(new ArrayList<>());
         final List<String> log = Collections.synchronizedList(new ArrayList<>());
         final Map<String, String> dns = new ConcurrentHashMap<>();
@@ -721,6 +722,7 @@ public final class TakuServicesTest {
                 while (!server.isClosed()) {
                     try {
                         Socket socket = server.accept();
+                        accepted.incrementAndGet();
                         executor.submit(() -> serve(socket));
                     } catch (IOException closed) {
                         return;
@@ -736,7 +738,9 @@ public final class TakuServicesTest {
         private Void serve(Socket socket) throws Exception {
             try (socket) {
                 socket.setSoTimeout(5000);
-                String target = readRequestLine(socket).split(" ")[1];
+                String connect = readRequestLine(socket);
+                if (connect == null) return null;
+                String target = connect.split(" ")[1];
                 connects.add(target);
                 if (reset.contains(target)) {
                     log.add(target + " reset");
@@ -1045,6 +1049,31 @@ public final class TakuServicesTest {
             check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("after-race").toString()))
                     .getJSONArray("saved").length() == 1, "the next download right after that cancel succeeds");
 
+            // The cancel lands after the TCP connection to the proxy is up but before CONNECT is sent.
+            // Armed when the resolver socket is created; only the download's own checks see it.
+            proxy.connects.clear();
+            Thread downloadThread = Thread.currentThread();
+            AtomicInteger acceptedBeforeSocket = new AtomicInteger(-1);
+            beforeConnect.set(() -> acceptedBeforeSocket.set(proxy.accepted.get()));
+            BooleanSupplier stopOnceProxyTcpIsUp = () -> {
+                int baseline = acceptedBeforeSocket.get();
+                if (baseline < 0 || Thread.currentThread() != downloadThread) return false;
+                long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
+                while (proxy.accepted.get() == baseline && System.nanoTime() < until) {
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return true;
+                    }
+                }
+                return proxy.accepted.get() > baseline;
+            };
+            expectFailure(() -> local.control(request, stopOnceProxyTcpIsUp), "TURN_NOT_ACTIVE",
+                    "a cancel after the proxy TCP connect stops the download");
+            check(proxy.accepted.get() > acceptedBeforeSocket.get(), "the proxy accepted the TCP connection");
+            check(proxy.connects.isEmpty(), "no CONNECT is sent after that cancel: " + proxy.connects);
+
             // Another download's cancel check blocks the shared cancel watcher; this deadline must not wait for it.
             proxy.dns.put("slow.example.com", "151.101.9.9");
             proxy.stalled.add("151.101.9.9:443");
@@ -1083,12 +1112,24 @@ public final class TakuServicesTest {
             expectFailure(() -> local.control(new JSONObject(request.toString()).put("deadlineMs", 1000)), "TIMEOUT",
                     "a silent tunnel ends at deadlineMs while another cancel check blocks");
             long isolatedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - isolatedStart);
+            int queuedWhileBlocked = TakuServices.LEASE_WATCHER.getQueue().size();
             deadlineChecked.set(true);
+            check(queuedWhileBlocked == 0, "a blocked cancel check queues no further samples (" + queuedWhileBlocked + ")");
             check(isolatedMs < 1300, "the deadline abort does not wait for another download's cancel check ("
                     + isolatedMs + " ms)");
             check("TURN_NOT_ACTIVE".equals(other.get(5, TimeUnit.SECONDS)), "the other download ends when cancelled");
             proxy.stalled.clear();
             proxy.silent.clear();
+
+            // Closed leases leave nothing in either timer queue.
+            for (int i = 0; i < 10; i++) {
+                check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("lease-" + i).toString()),
+                        () -> false).getJSONArray("saved").length() == 1, "lease download " + i + " succeeds");
+            }
+            check(TakuServices.DEADLINE_WATCHER.getQueue().isEmpty() && TakuServices.LEASE_WATCHER.getQueue().isEmpty(),
+                    "ten closed leases leave both timer queues empty: deadline="
+                            + TakuServices.DEADLINE_WATCHER.getQueue().size()
+                            + " lease=" + TakuServices.LEASE_WATCHER.getQueue().size());
 
             // Direct downloads create their sockets through the same lease.
             TakuServices direct = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
