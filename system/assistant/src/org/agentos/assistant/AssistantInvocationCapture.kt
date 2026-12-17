@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import android.provider.Settings
 import java.io.File
 import java.io.FileOutputStream
@@ -20,35 +21,19 @@ import org.json.JSONObject
 
 internal object AssistantInvocationCapture {
     private const val SCREENSHOT_RETENTION_MS = 60L * 60 * 1000
-    private data class Invocation(
-        val token: String,
-        val capturedAt: Long,
-        val received: Boolean = false,
-        val foreground: String = "Current app",
-        val image: Bitmap? = null,
-        /** The power-key one-shot screenshot; only a submit naming [id] can claim it. */
-        val grant: InvocationGrant = InvocationGrant.NONE,
-        /** The invoking client's ID for this invocation; a submit naming it may read this capture. */
-        val id: String? = null,
-    )
-
-    private var invocation: Invocation? = null
-    /** An invocation a message was already sent for before its capture arrived: it forfeits the grant. */
-    private var forfeited: String? = null
+    private val screenshots = InvocationScreenshots<Bitmap>(JevScreenDecision.MAX_AGE_MS, SystemClock::elapsedRealtime)
     private val main = Handler(Looper.getMainLooper())
     private var observingPolicy = false
 
     @JvmStatic
-    @Synchronized
-    fun clear() { invocation = null }
+    fun clear() { screenshots.clear() }
 
-    @Synchronized
-    private fun current(context: Context): Invocation? {
-        if (!screenshotsAllowed(context)) clear()
-        val current = invocation ?: return null
-        if (SystemClock.elapsedRealtime() - current.capturedAt > JevScreenDecision.MAX_AGE_MS && current.image != null)
-            invocation = current.copy(image = null)
-        return invocation
+    /** Drops the held capture once assistant screenshots are turned off. */
+    private fun enforcePolicy(context: Context) { if (!screenshotsAllowed(context)) clear() }
+
+    private fun current(context: Context): InvocationScreenshots.Invocation<Bitmap>? {
+        enforcePolicy(context)
+        return screenshots.current()
     }
 
     @Synchronized
@@ -59,49 +44,27 @@ internal object AssistantInvocationCapture {
             when (input.optString("operation")) {
                 "begin" -> {
                     if (!InvocationGrant.validBegin(input) || descriptor != null) throw IOException("INVALID_ARGUMENT")
-                    val id = input.opt("invocationId") as String?
-                    val at = input.getLong("capturedAt")
-                    val age = SystemClock.elapsedRealtime() - at
-                    if (age !in 0..10_000) throw IOException("CAPTURE_EXPIRED")
                     if (!observingPolicy) {
                         context.applicationContext.contentResolver.registerContentObserver(
                             Settings.Secure.getUriFor("assist_screenshot_enabled"), false, object : ContentObserver(main) {
-                                override fun onChange(selfChange: Boolean) {
-                                    if (!screenshotsAllowed(context)) clear()
-                                }
+                                override fun onChange(selfChange: Boolean) = enforcePolicy(context)
                             })
                         observingPolicy = true
                     }
-                    // A grant needs an invocation ID to be claimed by, and is lost to a message sent first.
-                    val granted = input.optBoolean("autoScreenshot") && id != null && id != forfeited
-                    val current = Invocation(UUID.randomUUID().toString(), at,
-                        grant = if (granted) InvocationGrant(true) else InvocationGrant.NONE, id = id)
-                    if (id != null && id == forfeited) forfeited = null
-                    invocation = current
-                    main.postDelayed({
-                        synchronized(this) {
-                            invocation?.takeIf { it.token == current.token }?.let { invocation = it.copy(image = null) }
-                        }
-                    }, JevScreenDecision.MAX_AGE_MS - age + 1)
-                    JSONObject().put("token", current.token)
+                    val at = input.getLong("capturedAt")
+                    val token = screenshots.begin(at, input.opt("invocationId") as String?, input.optBoolean("autoScreenshot"))
+                    main.postDelayed({ screenshots.expire(token) }, JevScreenDecision.MAX_AGE_MS - (SystemClock.elapsedRealtime() - at) + 1)
+                    JSONObject().put("token", token)
                 }
                 "receive" -> {
                     if (input.length() != 3 || input.opt("token") !is String || input.opt("foreground") !is String ||
                         input.getString("foreground").length > 512) throw IOException("INVALID_ARGUMENT")
-                    val current = invocation
-                    if (current == null || current.received || input.getString("token") != current.token ||
-                        SystemClock.elapsedRealtime() - current.capturedAt > 10_000) throw IOException("CAPTURE_EXPIRED")
-                    invocation = current.copy(received = true)
                     val foreground = input.getString("foreground")
-                    val sensitive = SensitiveAppPolicy.isSensitiveForeground(foreground)
-                    val image = if (!sensitive && screenshotsAllowed(context)) descriptor?.let { AssistantCaptureBackend.decode(it, false) } else null
-                    invocation = current.copy(
-                        received = true,
-                        foreground = foreground,
-                        image = image,
-                        grant = if (sensitive) InvocationGrant.NONE else current.grant,
-                    )
-                    JSONObject().put("available", image != null)
+                    val available = screenshots.receive(input.getString("token"), foreground,
+                        SensitiveAppPolicy.isSensitiveForeground(foreground)) {
+                        if (screenshotsAllowed(context)) descriptor?.let { AssistantCaptureBackend.decode(it, false) } else null
+                    }
+                    JSONObject().put("available", available)
                 }
                 else -> throw IOException("INVALID_ARGUMENT")
             }
@@ -133,62 +96,35 @@ internal object AssistantInvocationCapture {
     }
 
     /**
-     * Adds the invocation screenshot to a submission. With [invocationId] (the client's ID for the
-     * invocation its composer belongs to) only that invocation's received capture is used: until
-     * its capture has arrived, or when the gateway holds another invocation's, the message goes as
-     * plain text and the invocation loses its automatic screenshot, so a quick send never carries
-     * the previous invocation's screen. Without it, the latest capture is used only when the
-     * composer screenshot switch (`includeScreenshot`) is on.
-     *
-     * The power-key one-shot screenshot ([InvocationGrant]) is claimed only by a submit naming its
-     * invocation, so it stays with the overlay that invocation opened; the agent and the GUI apply
-     * the same rule. The claim returns if this request fails before it is sent.
+     * Decides whether the submission [requestId] carries the invocation screenshot
+     * ([InvocationScreenshots.reserve]): with [invocationId] (the client's ID for the invocation its
+     * composer belongs to) only that invocation's received capture, without it the latest capture
+     * when the composer screenshot switch is on. A message without a usable, saved screenshot goes
+     * as text. The power-key one-shot screenshot ([InvocationGrant]) is claimed only by a submit
+     * naming its invocation and settles with that request's delivery ([settle], [discard]).
      */
     fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String? = null) {
         sweep(context)
-        if (invocationId == null && !options.optBoolean("includeScreenshot")) return
-        var claimed = false
-        // Claim the grant and its image together; a concurrent invocation may replace the capture.
-        val current = synchronized(this) {
-            val capture = current(context)
-            if (invocationId != null && (capture == null || capture.id != invocationId || !capture.received)) {
-                if (capture?.id == invocationId) invocation = capture!!.copy(grant = InvocationGrant.NONE)
-                else forfeited = invocationId
-                options.put("includeScreenshot", false)
-                return
-            }
-            if (capture == null) return
-            if (invocationId != null) capture.grant.claim(requestId)?.let { invocation = capture.copy(grant = it); claimed = true }
-            capture
-        }
-        if (!options.optBoolean("includeScreenshot") && !claimed) return
-        val image = current.image
-        if (image == null) {
-            if (claimed) release(requestId)
-            return
-        }
-        val file = screenshotFile(context, requestId)
-        try {
-            val root = file.parentFile!!
-            if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("SCREENSHOT_UNAVAILABLE")
-            FileOutputStream(file).use { output ->
-                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("SCREENSHOT_UNAVAILABLE")
-                output.fd.sync()
-            }
-            options.put("includeScreenshot", true)
-            options.put("invocationScreenshot", requestId).put("invocationForeground", current.foreground)
-        } catch (failure: Exception) {
-            file.delete()
-            if (claimed) release(requestId)
-            throw if (failure is IOException && failure.message == "SCREENSHOT_UNAVAILABLE") failure
-                else IOException("SCREENSHOT_UNAVAILABLE", failure)
-        }
+        enforcePolicy(context)
+        screenshots.reserve(requestId, options, invocationId) { image -> save(context, requestId, image) }
     }
 
-    /** Returns a grant [requestId] claimed: that request will not be sent. */
-    @Synchronized
-    private fun release(requestId: String) {
-        invocation?.let { invocation = it.copy(grant = it.grant.release(requestId)) }
+    /** Stores [image] as the screenshot of [requestId]; a failure leaves no file behind. */
+    private fun save(context: Context, requestId: String, image: Bitmap): Boolean {
+        val file = screenshotFile(context, requestId)
+        return try {
+            val root = file.parentFile!!
+            if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("cannot create ${root.path}")
+            FileOutputStream(file).use { output ->
+                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("PNG encoding failed")
+                output.fd.sync()
+            }
+            true
+        } catch (failure: Exception) {
+            file.delete()
+            Log.w("AssistantInvocationCapture", "Invocation screenshot not saved; the message goes as text", failure)
+            false
+        }
     }
 
     /**
@@ -196,9 +132,10 @@ internal object AssistantInvocationCapture {
      * screenshot automatically (read through `manageSystemAi` `readComposerScreenshots`).
      */
     @JvmStatic
-    @Synchronized
-    fun grantPending(context: Context): Boolean =
-        current(context)?.let { it.grant.pending && it.received && it.image != null } ?: false
+    fun grantPending(context: Context): Boolean {
+        enforcePolicy(context)
+        return screenshots.grantPending()
+    }
 
     fun check(context: Context, request: JSONObject) {
         val options = request.optJSONObject("options") ?: return
@@ -227,9 +164,7 @@ internal object AssistantInvocationCapture {
     fun settle(context: Context, request: JSONObject, receipt: JSONObject) {
         sweep(context)
         val state = receipt.optString("state")
-        synchronized(this) {
-            invocation?.let { invocation = it.copy(grant = it.grant.settle(request.getString("requestId"), state)) }
-        }
+        screenshots.settle(request.getString("requestId"), state)
         if (state == "notSent" || state == "queued" ||
             state == "accepted" && receipt.optJSONObject("result")?.optBoolean("queuedAfterTurn") == true) {
             if (request.optJSONObject("options")?.optString("invocationScreenshot") == request.getString("requestId"))
@@ -238,7 +173,7 @@ internal object AssistantInvocationCapture {
     }
 
     fun discard(context: Context, requestId: String) {
-        release(requestId)
+        screenshots.release(requestId)
         screenshotFile(context, requestId).delete()
     }
 
