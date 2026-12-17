@@ -380,3 +380,15 @@ final class ThreadActivity {
         throw new AssertionError("Thread activity is outside this fixture");
     }
 }
+
+/** The routing fixtures exercise Codex. ACP runs separately against the loopback fixture. */
+final class RuntimeManager {
+    static boolean isActiveCodex() { return true; }
+    static boolean isCodexThread(String threadId) { return true; }
+    static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
+    static String threadRuntimeId(String threadId) { return "codex"; }
+    static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
+    static JSONObject createAcpThread() { throw new AssertionError("Unexpected ACP thread"); }
+    static void interruptAcpTurn(String threadId) { throw new AssertionError("Unexpected ACP interrupt"); }
+    static JSONObject steerAcpTurn(String threadId, String text) { throw new AssertionError("Unexpected ACP steer"); }
+}
