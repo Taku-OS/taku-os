@@ -10,9 +10,10 @@ import org.json.JSONObject
 internal object ConnectorsRequest {
     /**
      * What the Connector page does: the list, connecting, one app's sheet with its tool permissions,
-     * and the app's triggers (what it reports to Taku when it happens there) with their switches.
+     * the app's triggers (what it reports to Taku when it happens there) with their switches, and
+     * its automatic reminders switch.
      */
-    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger")
+    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger", "reminders")
     /**
      * What an Agent can also do: find a connected app's tools and run one, and read which Home Feed
      * cards were made from the apps' events (`feed`; the cards themselves are the Home Feed's). A
@@ -34,6 +35,7 @@ internal object ConnectorsRequest {
             "list", "feed" -> emptySet()
             "connect", "disconnect", "detail", "triggers" -> setOf("id")
             "trigger" -> setOf("id", "trigger", "enabled", "config")
+            "reminders" -> setOf("id", "enabled")
             "permit" -> setOf("id", "risk", "policy")
             "tools" -> setOf("id", "query", "limit")
             else -> setOf("id", "tool", "arguments")
@@ -50,6 +52,10 @@ internal object ConnectorsRequest {
             val policy = input.opt("policy") as? String ?: throw IOException("INVALID_ARGUMENT")
             if (risk !in RISKS || policy !in POLICIES) throw IOException("INVALID_ARGUMENT")
             request.put("risk", risk).put("policy", policy)
+        }
+        if (operation == "reminders") {
+            val enabled = input.opt("enabled") as? Boolean ?: throw IOException("INVALID_ARGUMENT")
+            request.put("enabled", enabled)
         }
         if (operation == "trigger") {
             val trigger = input.opt("trigger") as? String ?: throw IOException("INVALID_ARGUMENT")

@@ -10,6 +10,7 @@ mkdir -p "$task_out/classes"
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/BuiltinMcpConfig.java \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
+ system/assistant/broker/org/agentos/lab/FeedTurns.java \
  system/assistant/broker/org/agentos/lab/ModelRefusals.java \
  system/assistant/broker/org/agentos/lab/TurnFailure.java \
  system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
@@ -24,6 +25,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \

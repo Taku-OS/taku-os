@@ -197,6 +197,8 @@ public final class TaskBroker {
     }
 
     static void notifyUser(String id) {
+        // The automatic reminders conversation is hidden: its turns are never announced.
+        if (FeedTurns.hiddenTask(TASKS, id)) return;
         try {
             command(
                     "/system/bin/am",

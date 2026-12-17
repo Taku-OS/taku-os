@@ -1,5 +1,5 @@
 /** An in-memory connector gateway for the component catalog and tests: no device, no network. */
-import type {ConnectorApp, ConnectorDetail, ConnectorList, ConnectorPolicy, ConnectorRisk, ConnectorTool, ConnectorTrigger} from './model';
+import type {ConnectorApp, ConnectorDetail, ConnectorList, ConnectorPolicy, ConnectorRisk, ConnectorTool} from './model';
 import type {ConnectorGateway} from './repository';
 
 /** A copy of the broker's catalog (`Connectors.CATALOG`) for off-device use; `model.test.mjs` fails when it differs. */
@@ -21,10 +21,10 @@ const tools: [name: string, risk: ConnectorTool['risk']][] = [
   ['SEND_ITEM', 'high_risk'], ['DELETE_ITEM', 'high_risk'],
 ];
 
-/** What a connected app reports in the fixture: one the service recommends, one more, and one that asks for settings. */
-const triggers: [name: string, label: string, recommended: boolean, needsSetup: boolean][] = [
-  ['NEW_ITEM', 'New item', true, false], ['ITEM_UPDATED', 'Item updated', false, false], ['ITEM_IN_FOLDER', 'New item in a folder', false, true],
-];
+/** How automatic reminders follow each app (Connectors.DEFAULT_TRIGGERS and Connectors.POLLS in the broker). */
+const triggerApps = new Set(['gmail', 'slack', 'notion', 'google-calendar', 'google-drive', 'google-tasks', 'zoom', 'github']);
+const polledApps = new Set(['google-sheets', 'google-docs', 'google-meet', 'instagram', 'reddit', 'google-photos']);
+const remindersSource = (id: string): 'triggers' | 'polling' | 'none' => triggerApps.has(id) ? 'triggers' : polledApps.has(id) ? 'polling' : 'none';
 
 export type FixtureConnectorVariant = 'connected' | 'single' | 'many' | 'new' | 'signed-out' | 'unavailable';
 
@@ -33,10 +33,10 @@ export type FixtureConnectorVariant = 'connected' | 'single' | 'many' | 'new' | 
  * `single`: only Gmail connected; `many`: the first nine apps connected, more than the strip holds;
  * `new`: signed in with nothing connected; `signed-out`: no Taku account; `unavailable`: signed in
  * while the connector service fails, so nothing is known about the connections.
- * [faults] makes connect, permit or a trigger's switch fail with the error it returns, to show how a failure reads.
+ * [faults] makes connect, permit or the reminders switch fail with the error it returns, to show how a failure reads.
  */
 export function createFixtureConnectorGateway(variant: FixtureConnectorVariant = 'connected',
-  faults: {connect?: () => Error; permit?: () => Error; trigger?: () => Error} = {}): ConnectorGateway {
+  faults: {connect?: () => Error; permit?: () => Error; reminders?: () => Error} = {}): ConnectorGateway {
   const apps: ConnectorApp[] = catalog.map(([id, name, category]) => ({id, name, category, state: 'available'}));
   const find = (id: string) => apps.find(app => app.id === id);
   if (variant === 'connected') {
@@ -49,12 +49,11 @@ export function createFixtureConnectorGateway(variant: FixtureConnectorVariant =
   if (variant === 'many') apps.slice(0, 9).forEach(app => Object.assign(app, {state: 'connected', accountLabel: 'ada@example.com'}));
   const signedIn = variant !== 'signed-out';
   const permissions: Record<string, Partial<Record<ConnectorRisk, ConnectorPolicy>>> = {};
-  const switchedOn = new Set<string>();
-  const slug = (id: string, name: string) => `${id.replace(/-/g, '').toUpperCase()}_${name}`;
+  const remindersOff = new Set<string>();
   return {
     async list(): Promise<ConnectorList> {
       return {signedIn, ...(signedIn ? {} : {code: 'SIGN_IN_REQUIRED'}), ...(variant === 'unavailable' ? {code: 'GATEWAY_ERROR', statesKnown: false} : {}),
-        apps: apps.map(app => ({...app}))};
+        apps: apps.map(app => ({...app, ...(app.state === 'connected' ? {reminders: !remindersOff.has(app.id)} : {}), remindersSource: remindersSource(app.id)}))};
     },
     async connect(id) {
       if (faults.connect) throw faults.connect();
@@ -82,14 +81,10 @@ export function createFixtureConnectorGateway(variant: FixtureConnectorVariant =
       if (faults.permit) throw faults.permit();
       permissions[id] = {...permissions[id], [risk]: policy};
     },
-    async triggers(id): Promise<ConnectorTrigger[]> {
-      if (find(id)?.state !== 'connected') throw new Error('NOT_CONNECTED');
-      return triggers.map(([name, label, recommended, needsSetup]) => ({trigger: slug(id, name), name: label, recommended, enabled: switchedOn.has(slug(id, name)), needsSetup, feed: recommended}));
-    },
-    async setTrigger(_id, trigger, enabled) {
-      if (faults.trigger) throw faults.trigger();
-      if (enabled) switchedOn.add(trigger);
-      else switchedOn.delete(trigger);
+    async setReminders(id, enabled) {
+      if (faults.reminders) throw faults.reminders();
+      if (enabled) remindersOff.delete(id);
+      else remindersOff.add(id);
     },
   };
 }

@@ -3,27 +3,30 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {validateFeedSpec} from './feedCatalog.ts';
 
-// The cards the task service makes from a connected app's events (ConnectorFeed in system/assistant),
-// exactly as its host test generates them: that test fails when they differ from this file, and
-// this one checks them with the Home Feed's own validator, which the task service cannot run.
+// Cards of automatic reminders exactly as the Home Feed receives them from the task service
+// (ConnectorFeed in system/assistant): the Feed agent's design example and a card it published.
+// The host test there fails when they differ from this file; this test checks them with the Home
+// Feed's own validator, which the task service cannot run.
 const cards = JSON.parse(readFileSync(new URL('./fixtures/connectorFeedCards.json', import.meta.url), 'utf8'));
 const ID = /^rec\.connector\.[a-z][a-z0-9-]{1,39}\.[0-9a-f]{20}$/;
-const INTENTS = {'ask-taku': ['prompt'], 'open-url': ['url'], dismiss: []};
+const INTENTS = {'ask-taku': ['prompt'], 'open-url': ['url'], 'open-app': ['package'], dismiss: [], none: []};
 
-test('connector cards cover an email, a direct message, an event and a page', () => {
-  assert.deepEqual(cards.map(card => card.source.app), ['Gmail', 'Slack', 'Google Calendar', 'Notion']);
+test('the fixture holds the design example and a published card', () => {
+  assert.equal(cards.length, 2);
+  assert.deepEqual(cards.map(card => card.source.app), ['Gmail', 'Gmail']);
 });
 
 for (const card of cards) {
-  test(`connector card of ${card.source.app} is a valid Home Feed card`, () => {
+  test(`automatic reminders card ${card.id} is a valid Home Feed card`, () => {
     assert.equal(card.schema, 'taku.feed-card/1');
     assert.match(card.id, ID);
     assert.equal(card.source.id, 'agent');
     assert.deepEqual(card.layout, {span: 'full', surface: 'card'});
     assert.equal(card.pinned, false);
     assert.ok(card.summary.length > 0 && card.summary.length <= 200);
-    assert.ok(card.expiresAt > card.createdAt);
-    assert.ok(card.pin.label.length <= 24 && card.pin.detail.length <= 32 && card.pin.icon.kind === 'pixel');
+    assert.ok(Number.isFinite(card.rank) && card.rank > 1 && card.rank < 1.5);
+    assert.ok(card.createdAt > 0 && card.expiresAt > card.createdAt);
+    assert.ok(card.pin.label.length <= 24 && (card.pin.detail ?? '').length <= 32 && card.pin.icon.kind === 'pixel');
     assert.equal(card.ui.catalog, 'taku-feed-1');
     assert.deepEqual(validateFeedSpec(card.ui.spec, card.ui.state, new Set(Object.keys(card.actions))), []);
     for (const [id, action] of Object.entries(card.actions)) {
@@ -33,5 +36,7 @@ for (const card of cards) {
       for (const field of fields) assert.equal(typeof action.intent[field], 'string', `${id}.${field}`);
       if (action.intent.type === 'open-url') assert.ok(action.intent.url.startsWith('https://'), id);
     }
+    // The task service's own fields stay out of the Feed's card.
+    for (const field of ['score', 'kind', 'showAt']) assert.equal(field in card, false, field);
   });
 }

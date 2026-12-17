@@ -372,6 +372,10 @@ internal object RuntimeManager {
             return
         }
         remoteSessionId = attachment.session
+        if (request.optString("modelPreference") == "economy" && !request.has("model") && runtime.capabilities.modelSelection) {
+            // Automatic reminders run on the runtime's cheaper model when its catalog has one.
+            runCatching { FeedTurns.economyModel(runtime.listModels())?.let { runtime.setModel(remoteSessionId, it) } }
+        }
         try {
             if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
             activeAcpTurn = ActiveAcpTurn(runtimeId, threadId, remoteSessionId, turnId)

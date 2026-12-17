@@ -309,7 +309,8 @@ final class ProactiveEventSources {
      * short, nesting limited, {@code dataTruncated} when anything was left out, here or by the
      * gateway's own size limit. An agent that needs the whole item reads it with the app's connector tools.
      *
-     * Like text messages, an event that carries a one-time code or a credential is dropped whole.
+     * An event with a code, an account-security notice or private text ({@link ConnectorSafety}) is
+     * dropped whole, with its category as the reason.
      */
     static Normalized connector(JSONObject in, long now) throws Exception {
         String app = in.optString("app"), id = in.optString("eventId");
@@ -317,9 +318,11 @@ final class ProactiveEventSources {
         long received = in.optLong("receivedAt");
         if (received > 0 && now - received > CONNECTOR_MAX_AGE_MS) return Normalized.skip("stale");
         int[] room = {CONNECTOR_DATA_BYTES};
-        boolean[] flags = new boolean[2];
+        boolean[] flags = new boolean[1];
+        // The reader drops these already; the bus enforces it again for every producer of this source.
+        String sensitive = ConnectorSafety.category(in.opt("payload"));
+        if (sensitive != null) return Normalized.skip(sensitive);
         Object data = bounded(in.opt("payload"), 0, room, flags);
-        if (flags[1]) return Normalized.skip("one_time_code");
         // The gateway cut the payload for its size before the phone read it: what is here is only what could still be read.
         if (in.optBoolean("payloadTruncated")) flags[0] = true;
         JSONObject payload = new JSONObject().put("app", app).put("appName", clip(in.optString("appName"), MAX_NAME, false))
@@ -337,12 +340,11 @@ final class ProactiveEventSources {
 
     /**
      * A copy of {@code value} within the connector bounds. {@code room} is the bytes still free;
-     * {@code flags[0]} is set when something was cut or left out, {@code flags[1]} when a text is a
-     * one-time code. Null when the value has no place left or no JSON form.
+     * {@code flags[0]} is set when something was cut or left out. Null when the value has no place
+     * left or no JSON form.
      */
     private static Object bounded(Object value, int level, int[] room, boolean[] flags) throws Exception {
         if (value instanceof String text) {
-            if (OneTimeCodeFilter.matches(text)) flags[1] = true;
             String kept = clip(text, CONNECTOR_TEXT, true);
             if (kept.length() < text.trim().length()) flags[0] = true;
             return take(room, flags, kept.getBytes(StandardCharsets.UTF_8).length + 2) ? kept : null;

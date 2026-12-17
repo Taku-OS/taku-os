@@ -34,7 +34,8 @@ import org.json.JSONObject;
  * It belongs to one Taku account: another account signing in starts from nothing. Beside it,
  * {@code threads.json} lists the conversations that ran a connected app's tool ({@link #recordUse}),
  * {@code events.json} holds how far this device has read the account's event queue ({@link #pull}),
- * and {@code feed.json} what the Home Feed cards made from those events show ({@link ConnectorFeed}).
+ * and {@code reminders.json} each app's automatic reminders: whether they are off, the default
+ * triggers this device switched on for them, what polling has seen and today's filtered counts.
  *
  * Gateway contract (Taku Workers, Composio gateway v1):
  * <ul>
@@ -169,8 +170,19 @@ final class Connectors {
     /** Guards {@code state.json}; never held across a network request, so a slow tool does not block the page. */
     private final Object stateLock = new Object();
     private volatile Checked checked;
-    /** Where events also become Home Feed cards; none until {@link #attach} (and in tests that do not look at cards). */
-    private volatile ConnectorFeed feed;
+    /** The Feed side of automatic reminders ({@link FeedAgent}); none until {@link #attach}. */
+    interface Reminders {
+        /** {@code app}'s reminders were switched off, or it was disconnected: its cards and items go. */
+        void forget(String account, String app);
+
+        /** The Feed side of {@code connectors/feed}. */
+        JSONObject status(String account) throws Exception;
+    }
+
+    private volatile Reminders reminders;
+    /** Set when the connected apps changed (or at start), so automatic reminders are brought in line at once. */
+    private volatile boolean reconcileSoon = true;
+    private volatile java.util.Set<String> lastConnected = java.util.Set.of();
 
     Connectors(String workerBase, TakuProxyRelay.TokenSupplier tokens, File directory, Clock clock) {
         this.base = workerBase.replaceAll("/+$", "") + GATEWAY_PATH;
@@ -199,7 +211,7 @@ final class Connectors {
     /**
      * {@code list [refresh]}, {@code connect id}, {@code disconnect id}, {@code tools id [query] [limit]},
      * {@code execute id tool arguments [confirmed] [target]}, {@code triggers id}, {@code trigger id trigger enabled [config]},
-     * {@code feed}. Failures are {@link Failure} with a code.
+     * {@code reminders id enabled}, {@code feed}. Failures are {@link Failure} with a code.
      */
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
@@ -212,7 +224,8 @@ final class Connectors {
             case "tools": return tools(find(input), input.optString("query"), input.optInt("limit", 20));
             case "triggers": return triggers(find(input));
             case "trigger": return trigger(find(input), text(input, "trigger", 160), input.optBoolean("enabled"), input.optJSONObject("config"));
-            case "feed": return feedCards();
+            case "reminders": return setReminders(find(input), input.optBoolean("enabled", true));
+            case "feed": return feedStatus();
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
                 return execute(find(input), text(input, "tool", 160), arguments == null ? new JSONObject() : arguments,
@@ -316,10 +329,12 @@ final class Connectors {
         // Signed out, nothing stored is shown: it may be another account's.
         JSONObject state = readState(projection == null ? null : account);
         JSONObject pending = state.getJSONObject("pending");
+        JSONArray remindersOff = projection == null || account == null ? new JSONArray() : readReminders(account).getJSONArray("off");
         boolean changed = false;
         long now = clock.now();
         for (App app : CATALOG) {
-            JSONObject entry = new JSONObject().put("id", app.id).put("name", app.name).put("category", app.category).put("readOnly", app.readOnly);
+            JSONObject entry = new JSONObject().put("id", app.id).put("name", app.name).put("category", app.category).put("readOnly", app.readOnly)
+                    .put("remindersSource", DEFAULT_TRIGGERS.containsKey(app.id) ? "triggers" : POLLS.containsKey(app.id) ? "polling" : "none");
             JSONObject started = pending.optJSONObject(app.id);
             if (started != null && (connected.containsKey(app.toolkit) || now - started.optLong("at") > PENDING_MS)) {
                 pending.remove(app.id);
@@ -327,7 +342,7 @@ final class Connectors {
                 changed = true;
             }
             if (connected.containsKey(app.toolkit)) {
-                entry.put("state", "connected");
+                entry.put("state", "connected").put("reminders", !contains(remindersOff, app.id));
                 connections.put(app.id, connected.get(app.toolkit).optString("connectionRef"));
                 String label = connected.get(app.toolkit).optString("accountLabel");
                 if (!label.isEmpty()) {
@@ -347,6 +362,10 @@ final class Connectors {
         if (changed) writeState(state);
         }
         checked = projection == null || account == null || failed != null ? null : new Checked(account, clock.now(), connections, labels);
+        if (projection != null && !connections.keySet().equals(lastConnected)) {
+            lastConnected = new java.util.HashSet<>(connections.keySet());
+            reconcileSoon = true;
+        }
         JSONObject result = new JSONObject().put("signedIn", signInCode == null).put("apps", apps);
         if (signInCode != null) result.put("code", signInCode);
         if (failed != null) {
@@ -419,8 +438,15 @@ final class Connectors {
             if (attempt >= 8) throw new Failure("GATEWAY_ERROR", "The connection could not be removed");
         }
         checked = null;
-        ConnectorFeed cards = feed;
-        if (cards != null) cards.forget(account, app.id, null);
+        // The gateway removed the connection's triggers; its cards go too.
+        synchronized (stateLock) {
+            JSONObject state = readReminders(account);
+            state.getJSONObject("created").remove(app.id);
+            state.getJSONObject("polls").remove(app.id);
+            writeReminders(state);
+        }
+        Reminders hooks = reminders;
+        if (hooks != null) hooks.forget(account, app.id);
         return new JSONObject().put("id", app.id).put("state", "available");
     }
 
@@ -600,7 +626,7 @@ final class Connectors {
      * each trigger with its name, whether it is switched on for the app's connection, and
      * {@code recommended} for the few the gateway suggests. {@code requires} names the settings a
      * trigger cannot be switched on without; {@code config} is what a switched-on one was given;
-     * {@code feed} marks the triggers whose events become Home Feed cards ({@link ConnectorFeed}).
+     * {@code default} marks the triggers automatic reminders switch on for the app ({@link #DEFAULT_TRIGGERS}).
      * {@code enabledTotal} counts the account's switched-on triggers across apps, out of {@code limit}.
      */
     private JSONObject triggers(App app) throws Exception {
@@ -613,7 +639,7 @@ final class Connectors {
             String slug = type.optString("slug");
             JSONObject row = new JSONObject().put("trigger", slug).put("name", clipped(type.optString("name", slug), 120))
                     .put("description", clipped(type.optString("description"), 400)).put("recommended", type.optBoolean("recommended"))
-                    .put("feed", ConnectorFeed.TRIGGERS.contains(slug.toUpperCase(Locale.ROOT)));
+                    .put("default", defaultTrigger(app, slug) != null);
             JSONObject on = null;
             for (int at = 0; at < active.length() && on == null; at++) if (matches(active.getJSONObject(at), connection, slug)) on = active.getJSONObject(at);
             row.put("enabled", on != null);
@@ -663,8 +689,6 @@ final class Connectors {
                 left--;
             }
             expect(account, left);
-            ConnectorFeed cards = feed;
-            if (cards != null) cards.forget(account, app.id, trigger);
         }
         return new JSONObject().put("id", app.id).put("trigger", trigger).put("enabled", enabled);
     }
@@ -733,7 +757,9 @@ final class Connectors {
      * its size is handed on as the few plain fields still readable in what is left of it
      * ({@link #recovered}), with {@code payloadTruncated}.
      *
-     * Each event also goes to the Home Feed's cards first, when they are attached ({@link ConnectorFeed}).
+     * Before the sink, an event of an app whose automatic reminders are off is passed over, and an
+     * event with a code, an account-security notice or private text ({@link ConnectorSafety}) is
+     * dropped and only counted.
      *
      * At most {@value #EVENT_PAGES} pages are read at a time; the rest waits for the next call.
      *
@@ -752,7 +778,6 @@ final class Connectors {
         Exception refused = null;
         int handed = 0;
         boolean triggersChanged = false;
-        ConnectorFeed cards = feed;
         for (int page = 0; page < EVENT_PAGES && refused == null; page++) {
             JSONObject data = data(request("GET", "/v1/events?after=" + cursor + "&limit=" + EVENT_PAGE, null, READ_TIMEOUT_MS));
             // The answer is for whoever is signed in now; a position is never carried from one account to another.
@@ -778,9 +803,7 @@ final class Connectors {
                         if (payload instanceof JSONObject cut && cut.optBoolean("truncated") && cut.length() <= 3 && (cut.has("preview") || cut.has("reason")))
                             report.put("payload", recovered(cut.optString("preview"))).put("payloadTruncated", true);
                         else report.put("payload", payload);
-                        if (cards != null) cards.accept(account, report);
-                        sink.accept(report);
-                        handed++;
+                        if (deliver(account, app, report, sink)) handed++;
                     } catch (Exception later) {
                         refused = later;
                         break;
@@ -840,30 +863,412 @@ final class Connectors {
         return found;
     }
 
-    /** Has the events {@link #pull} reads, the trigger switches and disconnecting also keep the Home Feed's cards. */
-    void attach(ConnectorFeed cards) {
-        feed = cards;
-    }
+    // ---------------------------------------------------------------- automatic reminders
 
-    /** Lets the cards expire and retries what could not reach the Home Feed; called now and again by the queue's reader. */
-    void tendFeed() {
-        ConnectorFeed cards = feed;
-        if (cards == null) return;
-        String account = null;
+    /** One trigger automatic reminders switch on for an app, with the settings it is given. */
+    record DefaultTrigger(String slug, JSONObject config) {}
+
+    /** One read tool polled for an app that has no trigger usable without the user choosing a target. */
+    record Poll(String tool, JSONObject arguments) {}
+
+    /**
+     * The triggers automatic reminders switch on per app (fifteen in all, inside the gateway's twenty).
+     * Apps that need the user to choose a channel, a file or a list are not here.
+     */
+    static final Map<String, List<DefaultTrigger>> DEFAULT_TRIGGERS = new LinkedHashMap<>();
+    /** Apps read every {@link #POLL_MS} instead: the newest of what the user was sent or shared. */
+    static final Map<String, Poll> POLLS = new LinkedHashMap<>();
+    static {
         try {
-            account = account();
-        } catch (Exception unknown) {
-            // Expiry needs no account.
+            defaults("gmail", "GMAIL_NEW_GMAIL_MESSAGE", new JSONObject().put("labelIds", "INBOX"));
+            defaults("slack", "SLACK_DIRECT_MESSAGE_RECEIVED", null);
+            defaults("notion", "NOTION_PAGE_CREATED", null);
+            defaults("notion", "NOTION_COMMENT_CREATED", null);
+            defaults("google-calendar", "GOOGLECALENDAR_EVENT_STARTING_SOON_TRIGGER", new JSONObject().put("minutesBeforeStart", 60).put("countdownWindowMinutes", 60));
+            defaults("google-calendar", "GOOGLECALENDAR_EVENT_CANCELED_DELETED_TRIGGER", null);
+            defaults("google-calendar", "GOOGLECALENDAR_GOOGLE_CALENDAR_EVENT_UPDATED_TRIGGER", null);
+            defaults("google-calendar", "GOOGLECALENDAR_ATTENDEE_RESPONSE_CHANGED_TRIGGER", null);
+            defaults("google-drive", "GOOGLEDRIVE_COMMENT_ADDED_TRIGGER", null);
+            defaults("google-drive", "GOOGLEDRIVE_FILE_SHARED_PERMISSIONS_ADDED", null);
+            defaults("google-tasks", "GOOGLETASKS_NEW_TASK_CREATED_TRIGGER", null);
+            defaults("google-tasks", "GOOGLETASKS_TASK_UPDATED_TRIGGER", null);
+            defaults("zoom", "ZOOM_NEW_CLOUD_RECORDING_TRIGGER", null);
+            defaults("zoom", "ZOOM_NEW_MEETING_CREATED_TRIGGER", null);
+            defaults("github", "GITHUB_ISSUE_ASSIGNED_TO_ME_TRIGGER", null);
+            POLLS.put("google-sheets", new Poll("GOOGLESHEETS_SEARCH_SPREADSHEETS", new JSONObject().put("shared_with_me", true).put("max_results", 10)));
+            POLLS.put("google-docs", new Poll("GOOGLEDOCS_SEARCH_DOCUMENTS", new JSONObject().put("shared_with_me", true).put("max_results", 10)));
+            POLLS.put("google-meet", new Poll("GOOGLEMEET_LIST_CONFERENCE_RECORDS", new JSONObject().put("page_size", 10)));
+            POLLS.put("instagram", new Poll("INSTAGRAM_LIST_ALL_CONVERSATIONS", new JSONObject().put("limit", 10)));
+            POLLS.put("reddit", new Poll("REDDIT_LIST_INBOX_MESSAGES", new JSONObject().put("limit", 10)));
+            POLLS.put("google-photos", new Poll("GOOGLEPHOTOS_LIST_SHARED_ALBUMS", new JSONObject().put("pageSize", 10)));
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
         }
-        cards.tend(account);
     }
 
-    /** The Home Feed cards made from the account's events: {@code cards[]} of what each is about, and the most an app keeps. */
-    private JSONObject feedCards() throws Exception {
+    private static void defaults(String app, String slug, JSONObject config) {
+        DEFAULT_TRIGGERS.computeIfAbsent(app, key -> new ArrayList<>()).add(new DefaultTrigger(slug, config));
+    }
+
+    static final long POLL_MS = 10 * 60_000L, RETRY_TRIGGERS_MS = 60 * 60_000L;
+    private static final int POLL_SEEN = 100;
+
+    private static DefaultTrigger defaultTrigger(App app, String slug) {
+        for (DefaultTrigger trigger : DEFAULT_TRIGGERS.getOrDefault(app.id, List.of())) if (trigger.slug().equalsIgnoreCase(slug)) return trigger;
+        return null;
+    }
+
+    /** Whether automatic reminders should be brought in line now (an app was connected or disconnected); clears the flag. */
+    boolean takeReconcileSoon() {
+        boolean soon = reconcileSoon;
+        reconcileSoon = false;
+        return soon;
+    }
+
+    /** The signed-in account's key, or null when signed out or unknown right now. */
+    String signedInAccount() {
+        try {
+            return account();
+        } catch (Exception unknown) {
+            return null;
+        }
+    }
+
+    /** The Feed side of reminders; until then switching reminders off only changes triggers. */
+    void attach(Reminders hooks) {
+        reminders = hooks;
+    }
+
+    /** Whether {@code app}'s automatic reminders are on for {@code account}: on unless the user switched them off. */
+    boolean remindersOn(String account, String app) {
+        synchronized (stateLock) {
+            try {
+                return !contains(readReminders(account).getJSONArray("off"), app);
+            } catch (Exception unreadable) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Switches {@code app}'s automatic reminders on or off. On, its default triggers are switched on
+     * now (as far as the gateway allows; the rest at the next {@link #reconcile}). Off, the triggers
+     * automatic reminders switched on are switched off, polling stops and its cards are withdrawn.
+     */
+    private JSONObject setReminders(App app, boolean enabled) throws Exception {
         String account = requireAccount();
-        ConnectorFeed cards = feed;
-        return new JSONObject().put("cards", cards == null ? new JSONArray() : cards.list(account)).put("perApp", ConnectorFeed.PER_APP)
-                .put("triggers", new JSONArray(new java.util.TreeSet<>(ConnectorFeed.TRIGGERS)));
+        synchronized (stateLock) {
+            JSONObject state = readReminders(account);
+            JSONArray off = state.getJSONArray("off"), kept = new JSONArray();
+            for (int index = 0; index < off.length(); index++) if (!off.optString(index).equals(app.id)) kept.put(off.optString(index));
+            if (!enabled) kept.put(app.id);
+            state.put("off", kept);
+            if (!enabled) state.getJSONObject("polls").remove(app.id);
+            writeReminders(state);
+        }
+        String connection = connections().get(app.id);
+        JSONObject result = new JSONObject().put("id", app.id).put("reminders", enabled).put("connected", connection != null);
+        if (connection != null) {
+            JSONArray failed = new JSONArray();
+            try {
+                reconcileApp(account, app, enabled, connection, activeTriggers(account), failed);
+            } catch (Failure unavailable) {
+                failed.put(unavailable.code);
+            }
+            if (failed.length() > 0) result.put("pending", failed);
+        }
+        if (!enabled) {
+            Reminders hooks = reminders;
+            if (hooks != null) hooks.forget(account, app.id);
+        }
+        return result;
+    }
+
+    /**
+     * Brings every app's default triggers in line with its reminders: on for connected apps whose
+     * reminders are on, off (only those this device switched on) for the others. A trigger the
+     * gateway does not offer is not asked for again; a limit (the account's twenty triggers, thirty
+     * changes an hour) waits an hour.
+     *
+     * @return the connected apps whose reminders are on
+     */
+    java.util.Set<String> reconcile() throws Exception {
+        String account = account();
+        java.util.Set<String> on = new java.util.TreeSet<>();
+        if (account == null) return on;
+        Map<String, String> connections = connections();
+        JSONArray active = null;
+        for (App app : CATALOG) {
+            boolean want = connections.containsKey(app.id) && remindersOn(account, app.id);
+            if (want) on.add(app.id);
+            if (!DEFAULT_TRIGGERS.containsKey(app.id) || connections.get(app.id) == null) continue;
+            if (active == null) active = activeTriggers(account);
+            reconcileApp(account, app, want, connections.get(app.id), active, new JSONArray());
+        }
+        return on;
+    }
+
+    private void reconcileApp(String account, App app, boolean want, String connection, JSONArray active, JSONArray failed) throws Exception {
+        long now = clock.now();
+        for (DefaultTrigger trigger : DEFAULT_TRIGGERS.getOrDefault(app.id, List.of())) {
+            boolean present = false;
+            for (int index = 0; index < active.length(); index++) present |= matches(active.getJSONObject(index), connection, trigger.slug());
+            JSONObject state;
+            synchronized (stateLock) {
+                state = readReminders(account);
+            }
+            JSONObject created = state.getJSONObject("created").optJSONObject(app.id);
+            boolean ours = created != null && created.has(trigger.slug());
+            if (want && !present) {
+                if (contains(state.getJSONArray("unavailable"), trigger.slug()) || now < state.optLong("retryAt")) continue;
+                try {
+                    trigger(app, trigger.slug(), true, trigger.config());
+                    remember(account, app.id, trigger.slug(), true);
+                } catch (Failure refused) {
+                    failed.put(trigger.slug());
+                    synchronized (stateLock) {
+                        JSONObject latest = readReminders(account);
+                        if (java.util.Set.of("TRIGGER_NOT_FOUND", "UNKNOWN_CONNECTOR", "ACTION_BLOCKED", "INVALID_ARGUMENT", "UNSUPPORTED_PARAMETER").contains(refused.code))
+                            latest.getJSONArray("unavailable").put(trigger.slug());
+                        else if (java.util.Set.of("RATE_LIMITED", "TRIGGER_LIMIT").contains(refused.code)) latest.put("retryAt", now + RETRY_TRIGGERS_MS);
+                        else if (refused.code.equals("NOT_CONNECTED") || refused.code.equals("OFFLINE")) { writeReminders(latest); return; }
+                        writeReminders(latest);
+                    }
+                }
+            } else if (!want && present && ours) {
+                try {
+                    trigger(app, trigger.slug(), false, null);
+                    remember(account, app.id, trigger.slug(), false);
+                } catch (Failure unavailable) {
+                    failed.put(trigger.slug());
+                }
+            } else if (want && present && !ours) {
+                // Switched on elsewhere (another device, the API): reminders now own it.
+                remember(account, app.id, trigger.slug(), true);
+            }
+        }
+    }
+
+    private void remember(String account, String app, String slug, boolean on) throws Exception {
+        synchronized (stateLock) {
+            JSONObject state = readReminders(account);
+            JSONObject created = state.getJSONObject("created");
+            JSONObject mine = created.optJSONObject(app) == null ? new JSONObject() : created.getJSONObject(app);
+            if (on) mine.put(slug, true);
+            else mine.remove(slug);
+            created.put(app, mine);
+            writeReminders(state);
+        }
+    }
+
+    /**
+     * Reads, for each app in {@code apps} that is in {@link #POLLS} and whose last read is
+     * {@link #POLL_MS} old, the newest of what the user was sent or shared, with the app's read tool.
+     * The first read only notes what is there; later, each new item, or one whose time field
+     * changed, goes to {@code sink} like a queued event, after the same checks. An app whose read
+     * permission is not "allow" is not polled.
+     *
+     * @return how many items were handed on
+     */
+    int poll(java.util.Set<String> apps, EventSink sink) throws Exception {
+        String account = account();
+        if (account == null) return 0;
+        int handed = 0;
+        for (Map.Entry<String, Poll> entry : POLLS.entrySet()) {
+            String id = entry.getKey();
+            App app = find(id);
+            if (app == null || !apps.contains(id)) continue;
+            long now = clock.now();
+            JSONObject seen;
+            synchronized (stateLock) {
+                JSONObject state = readReminders(account);
+                JSONObject polls = state.getJSONObject("polls");
+                seen = polls.optJSONObject(id) == null ? new JSONObject() : polls.getJSONObject(id);
+            }
+            long wait = POLL_MS * (1L << Math.min(seen.optInt("failures"), 3));
+            if (seen.optLong("at") > 0 && now - seen.optLong("at") < wait && now >= seen.optLong("at")) continue;
+            List<JSONObject> items;
+            try {
+                JSONObject result = execute(app, entry.getValue().tool(), new JSONObject(entry.getValue().arguments().toString()), false, "");
+                if (!result.optBoolean("successful")) throw new Failure("GATEWAY_ERROR", "The read failed");
+                items = pollItems(result.opt("data"));
+                if (items == null) throw new Failure("GATEWAY_INVALID_RESPONSE", "No list in the answer");
+            } catch (Failure failure) {
+                seen.put("at", now).put("failures", seen.optInt("failures") + 1).put("error", failure.code);
+                storePoll(account, id, seen);
+                continue;
+            }
+            JSONObject known = seen.optJSONObject("seen") == null ? new JSONObject() : seen.getJSONObject("seen");
+            boolean baseline = !seen.has("seen");
+            JSONObject next = new JSONObject();
+            for (JSONObject item : items) {
+                String[] identity = pollIdentity(item);
+                if (identity == null) continue;
+                next.put(identity[0], identity[1]);
+                if (baseline || known.has(identity[0]) && known.optString(identity[0]).equals(identity[1])) continue;
+                JSONObject report = new JSONObject().put("app", app.id).put("appName", app.name).put("trigger", entry.getValue().tool())
+                        .put("eventId", "poll:" + app.id + ":" + sha256(identity[0] + "\n" + identity[1]).substring(0, 32))
+                        .put("eventType", "taku.poll").put("occurredAt", now).put("receivedAt", now).put("payload", item);
+                if (deliver(account, app, report, sink)) handed++;
+            }
+            // What was there before and is not in this page stays known, so it does not come back as new.
+            for (java.util.Iterator<String> keys = known.keys(); keys.hasNext() && next.length() < POLL_SEEN; ) {
+                String key = keys.next();
+                if (!next.has(key)) next.put(key, known.get(key));
+            }
+            storePoll(account, id, new JSONObject().put("at", now).put("seen", next));
+        }
+        return handed;
+    }
+
+    private void storePoll(String account, String app, JSONObject seen) throws Exception {
+        synchronized (stateLock) {
+            JSONObject state = readReminders(account);
+            state.getJSONObject("polls").put(app, seen);
+            writeReminders(state);
+        }
+    }
+
+    /**
+     * The items of a read tool's answer: the first array of objects in it (the answer may be JSON
+     * text), breadth first; an empty list when its only arrays are empty; null when it has none.
+     */
+    static List<JSONObject> pollItems(Object data) {
+        Object root = data;
+        if (data instanceof String text) {
+            try {
+                root = new org.json.JSONTokener(text).nextValue();
+            } catch (Exception notJson) {
+                return null;
+            }
+        }
+        java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
+        queue.add(root);
+        boolean empty = false;
+        for (int visited = 0; !queue.isEmpty() && visited < 400; visited++) {
+            Object value = queue.poll();
+            if (value instanceof JSONArray array) {
+                if (array.length() == 0) { empty = true; continue; }
+                if (array.opt(0) instanceof JSONObject) {
+                    List<JSONObject> items = new ArrayList<>();
+                    for (int index = 0; index < array.length() && items.size() < 50; index++) if (array.opt(index) instanceof JSONObject item) items.add(item);
+                    return items;
+                }
+            } else if (value instanceof JSONObject object) {
+                for (java.util.Iterator<String> keys = object.keys(); keys.hasNext(); ) queue.add(object.opt(keys.next()));
+            }
+        }
+        return empty ? new ArrayList<>() : null;
+    }
+
+    /** An item's ID and the time it last changed (or an empty state), or null without an ID. */
+    static String[] pollIdentity(JSONObject item) {
+        JSONObject nested = item.optJSONObject("data"), body = nested != null && item.has("kind") ? nested : item;
+        String id = "";
+        for (String field : new String[] {"id", "name", "message_id", "conversation_id", "spreadsheetId", "documentId", "resourceName"}) {
+            Object value = body.opt(field);
+            if (value instanceof String text && !text.isBlank() || value instanceof Number) { id = value.toString(); break; }
+        }
+        if (id.isEmpty() || id.length() > 300) return null;
+        String state = "";
+        for (String field : new String[] {"modifiedTime", "modified_time", "updatedTime", "updated_time", "updated", "endTime", "end_time", "mediaItemsCount", "created_utc", "createdTime", "created_time"}) {
+            Object value = body.opt(field);
+            if (value != null && !JSONObject.NULL.equals(value) && !value.toString().isBlank()) { state = value.toString(); break; }
+        }
+        return new String[] {id, state};
+    }
+
+    /**
+     * Hands one event to {@code sink} unless its app's reminders are off or it is sensitive
+     * ({@link ConnectorSafety}), which is counted under its category and nothing else is kept.
+     *
+     * @return whether it was handed on
+     */
+    private boolean deliver(String account, App app, JSONObject report, EventSink sink) throws Exception {
+        if (!remindersOn(account, app.id)) return false;
+        String category = ConnectorSafety.category(report.opt("payload"));
+        if (category != null) {
+            synchronized (stateLock) {
+                JSONObject state = readReminders(account);
+                String today = java.time.LocalDate.now(java.time.ZoneId.systemDefault()).toString();
+                JSONObject filtered = state.optJSONObject("filtered");
+                if (filtered == null || !today.equals(filtered.optString("day"))) filtered = new JSONObject().put("day", today).put("counts", new JSONObject());
+                JSONObject counts = filtered.getJSONObject("counts");
+                counts.put(category, counts.optInt(category) + 1);
+                state.put("filtered", filtered);
+                writeReminders(state);
+            }
+            return false;
+        }
+        sink.accept(report);
+        return true;
+    }
+
+    /**
+     * {@code connectors/feed}: each catalog app's automatic reminders (on or off, connected, its
+     * default triggers and whether it is polled), today's filtered event counts by category, and the
+     * Feed side (budget, tracked items, cards, what the user did with them).
+     */
+    private JSONObject feedStatus() throws Exception {
+        String account = requireAccount();
+        JSONObject state;
+        synchronized (stateLock) {
+            state = readReminders(account);
+        }
+        Map<String, String> connections;
+        try {
+            connections = connections();
+        } catch (Failure unknown) {
+            connections = Map.of();
+        }
+        JSONArray apps = new JSONArray();
+        for (App app : CATALOG) {
+            JSONArray triggers = new JSONArray();
+            for (DefaultTrigger trigger : DEFAULT_TRIGGERS.getOrDefault(app.id, List.of())) triggers.put(trigger.slug());
+            JSONObject row = new JSONObject().put("id", app.id).put("reminders", !contains(state.getJSONArray("off"), app.id))
+                    .put("connected", connections.containsKey(app.id)).put("defaultTriggers", triggers)
+                    .put("source", triggers.length() > 0 ? "triggers" : POLLS.containsKey(app.id) ? "polling" : "none");
+            JSONObject poll = state.getJSONObject("polls").optJSONObject(app.id);
+            if (poll != null) row.put("polledAt", poll.optLong("at")).put("pollError", poll.optString("error"));
+            apps.put(row);
+        }
+        JSONObject filtered = state.optJSONObject("filtered");
+        String today = java.time.LocalDate.now(java.time.ZoneId.systemDefault()).toString();
+        JSONObject result = new JSONObject().put("apps", apps)
+                .put("filteredToday", filtered != null && today.equals(filtered.optString("day")) ? filtered.getJSONObject("counts") : new JSONObject());
+        Reminders hooks = reminders;
+        if (hooks != null) {
+            JSONObject feed = hooks.status(account);
+            for (java.util.Iterator<String> keys = feed.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                result.put(key, feed.get(key));
+            }
+        }
+        return result;
+    }
+
+    private static boolean contains(JSONArray values, String value) {
+        for (int index = 0; values != null && index < values.length(); index++) if (values.optString(index).equals(value)) return true;
+        return false;
+    }
+
+    /** The account's reminder state; a fresh one (everything on) for another account's file or a damaged one. */
+    private JSONObject readReminders(String account) throws org.json.JSONException {
+        JSONObject state = null;
+        try {
+            File file = new File(directory, "reminders.json");
+            if (file.isFile()) state = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (Exception unreadable) {
+            // Starts over: everything on, nothing switched on yet.
+        }
+        if (state == null || !state.optString("account").equals(account)) state = new JSONObject().put("account", account);
+        for (String field : new String[] {"off", "unavailable"}) if (state.optJSONArray(field) == null) state.put(field, new JSONArray());
+        for (String field : new String[] {"created", "polls"}) if (state.optJSONObject(field) == null) state.put(field, new JSONObject());
+        return state;
+    }
+
+    private void writeReminders(JSONObject state) throws IOException {
+        write("reminders.json", state.toString());
     }
 
     /**

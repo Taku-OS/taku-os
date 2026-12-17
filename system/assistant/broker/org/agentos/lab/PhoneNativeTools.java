@@ -212,6 +212,7 @@ final class PhoneNativeTools {
   tools.put(FoodDeliveryBridge.definition());
   tools.put(MatterBridge.definition());
   tools.put(ProactiveEvents.definition());
+  tools.put(FeedAgent.definition());
   tools.put(tool("content_wellbeing","Instagram daily usage limit. Read with evaluate. set_budget and clear_budget need native approval even in full mode. Usage comes only from Android. See taku-instagram.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("set_budget").put("clear_budget").put("evaluate")))
     .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer")).put("warnAtPercent",new JSONObject().put("type","integer")),"action","packageName"));
@@ -454,6 +455,12 @@ final class PhoneNativeTools {
   }
   if(name.equals("memory_get"))return text(MemoryBridge.provider("get",new JSONObject().put("id",args.getString("id"))).toString());
   if(name.equals("matter"))return text(MatterBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());
+  if(name.equals("feed")){
+   FeedAgent agent=FeedAgent.shared();
+   if(agent==null)return failure("FEED_UNAVAILABLE: automatic reminders are not running");
+   try{return text(agent.tool(p.getString("threadId"),args).toString());}
+   catch(SecurityException|IOException|IllegalStateException refused){return failure(refused.getMessage()==null?"FEED_REQUEST_REJECTED":refused.getMessage());}
+  }
   if(name.equals("events")){
    try{return text(ProactiveEvents.shared().tool(p.getString("threadId"),args).toString());}
    catch(IllegalArgumentException|IllegalStateException|SecurityException|IOException refused){return failure(refused.getMessage()==null?"EVENT_REQUEST_REJECTED":refused.getMessage());}

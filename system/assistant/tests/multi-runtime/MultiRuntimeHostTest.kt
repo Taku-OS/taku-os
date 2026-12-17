@@ -200,11 +200,22 @@ object MultiRuntimeHostTest {
         val bridge = TakuMcpBridge(
             listenPort = 0,
             toolDefinitionsProvider = {
+                // The phone's tools come as one namespace, as PhoneNativeTools.definitions() returns them.
                 JSONArray().put(
-                    JSONObject()
-                        .put("name", "device_info")
-                        .put("description", "Read device model")
-                        .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
+                    JSONObject().put("type", "namespace").put("name", "taku_phone").put("description", "phone").put(
+                        "tools",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("name", "device_info")
+                                .put("description", "Read device model")
+                                .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
+                        ).put(
+                            JSONObject()
+                                .put("name", "feed")
+                                .put("description", "Automatic reminders")
+                                .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject().put("action", JSONObject().put("type", "string")))),
+                        ),
+                    ),
                 )
             },
             toolExecutor = { call ->
@@ -234,7 +245,9 @@ object MultiRuntimeHostTest {
             val listed = postJson(url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", 2).put("method", "tools/list"))
             check(listed.first == 200) { "expected 200, got ${listed.first}" }
             val tools = JSONObject(listed.second).getJSONObject("result").getJSONArray("tools")
-            check(tools.length() == 1 && tools.getJSONObject(0).getString("name") == "device_info")
+            // Each tool of the namespace by its own name and schema, not the namespace as one tool.
+            check(tools.length() == 2 && tools.getJSONObject(0).getString("name") == "device_info" && tools.getJSONObject(1).getString("name") == "feed"
+                && tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties").has("action")) { "namespace tools are listed one by one: $tools" }
 
             // 4. Valid token -> tools/call binds threadId & turnId
             val called = postJson(

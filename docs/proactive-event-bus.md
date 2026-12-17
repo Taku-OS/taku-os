@@ -171,24 +171,30 @@ flowchart LR
 - **Not an app's report.** The queue also carries notices about the triggers themselves (`composio.trigger.disabled`). They are never published; the account's triggers are listed again instead.
 - **Cut by the gateway.** The gateway keeps at most 12 KB of an event and sends a larger one as the first 8,000 characters of its JSON text. The reader takes the plain fields that can still be read from it (IDs, subject, sender, labels) and the event says `dataTruncated`.
 
-### Home Feed cards
+### Automatic reminders
 
-The same reader hands each event to [`ConnectorFeed`](../system/assistant/broker/org/agentos/lab/ConnectorFeed.java) before the bus, so cards need no binding and no conversation is woken for them. The bus is unchanged: it still routes by binding and never reads a payload.
+The Feed agent ([`FeedAgent`](../system/assistant/broker/org/agentos/lab/FeedAgent.java)) is an ordinary conversation of the bus. The bus itself is unchanged: it routes by binding and never reads a payload.
 
 ```mermaid
 flowchart LR
-    Reader["ConnectorEvents → Connectors.pull"] --> Cards["ConnectorFeed<br/>fixed rules, no model"]
-    Reader --> Sources["ProactiveEventSources.publish(broker, connector)"]
-    Cards -->|"feed/publish · feed/retract"| Feed["Home Feed<br/>content://org.agentos.agent.home-feed"]
+    Queue["Workers queue (triggers)"] --> Reader["ConnectorEvents"]
+    Poll["Read tools every 10 min<br/>(apps without triggers)"] --> Reader
+    Reader --> Safety["ConnectorSafety<br/>codes, security, private: dropped"]
+    Safety --> Bus["Event bus, source connector"]
+    Bus -->|"binding: every app, batched,<br/>pre-authorized, read-only, quiet 22-08"| Turn["Hidden Feed conversation<br/>(selected runtime, cheaper model)"]
+    Cron["cron 0 8 * * *"] --> Turn
+    Turn -->|"taku_phone.feed: context, track,<br/>publish, digest, retract"| Cards["ConnectorFeed<br/>items, kinds, time windows"]
+    Cards -->|"feed/publish · feed/retract"| Feed["Home Feed"]
+    Feed -->|"event stream: removed, done, opened"| Cards
 ```
 
-- **Which events.** The four triggers the gateway recommends for the Feed: a new Gmail message, a Slack direct message, a Google Calendar event starting soon, a Notion page created. Not Gmail mail outside the inbox or filed as promotions, social or forums; not an event carrying a one-time code; not a calendar event already over when it is read.
-- **One item, one card.** The card's ID comes from the app and the ID of the thread, conversation, event or page (`rec.connector.<app id>.<20 hex>`), so a later event about the same one replaces its card through `feed/publish`. The same event offered twice publishes once.
-- **Leaving.** A card is withdrawn (`feed/retract`) when it expires (a day after a message or page arrived; when a calendar event ends, or 30 minutes after its start), when its trigger is switched off, when its app is disconnected, when another account signs in, and when its app already has three newer cards.
-- **Out of reach.** A card the Home Feed could not take is kept (`connectors/feed.json`, owner-only) and published at the next look, within three minutes; one it refuses as invalid is dropped.
-- **Reading it.** `connectors/feed` lists what each card is about; the cards themselves are read with `feed/list` and `feed/get`.
+- **Who creates the bindings.** Each connected app's automatic reminders switch is on by default; while any is on, the task service creates the two bindings of the hidden conversation on the user's behalf (`authorization:"preauthorized"`, `permissionMode:"readOnly"`), since the switch is the user's word. They are labelled "Automatic reminders" and listed with the others. A new runtime gets a new conversation; the bindings move to it.
+- **The turn.** The wake's task record carries IDs, the Feed prompt, `feedAgent:true` and `modelPreference:"economy"` (the runtime's cheaper model). ACP runtimes do not receive the Harness context, so the turn reads its events with `taku_phone.feed {action:"context", wake}` on every runtime: the events as untrusted records, the conversation's buffered events (cleared by that read), the tracked items, the cards, the rules, the card kinds and the design guide.
+- **Cards.** The agent decides whether a card is worth it, its kind, its score and its body; when it is shown and when it expires come from the kind's time window in [`ConnectorFeed`](../system/assistant/broker/org/agentos/lab/ConnectorFeed.java). A card waiting for its time, an expired card and a retry after the Feed was unreachable are handled by the task service without the model. The user's removals and actions come back from the Feed's event stream.
+- **Budget.** At most 100 Feed turns a day. Past that the binding becomes `silent_buffer` until the next day, and the 08:00 digest turn takes the buffered events.
+- **Hidden.** The conversation is left out of `thread/list` and its turns send no notification.
 
-Whether an event deserves a card is decided by these fixed rules. A model's judgment, follow-up items and learning from what the user does with a card are not part of this.
+Whether an event deserves a card is the agent's judgment. Learning from what the user does with cards is not part of this yet; the actions are only recorded.
 
 ## Sender selectors
 
@@ -261,7 +267,7 @@ Taku Agent (`system/agent-app`) reaches the bus through the Assistant gateway's 
 | **Quiet hours** | `set {id, doNotDisturb}` on every standing binding, `doNotDisturb:null` to switch them off. The bus keeps one window per binding: the page shows one window only while all of them carry the same one, and otherwise says how many differ |
 | **New schedule** | `set {threadId, cron:{expr}, label?, instructions}` for every day, weekdays or chosen weekdays at a time |
 | **Delete subscription** | `delete {id}` |
-| An event's switch in an app's sheet on the **Connector** page | The `connectors` action's `trigger {id, trigger, enabled}`; for a trigger that makes no Home Feed card, switching it on first makes sure a `connector` binding covers the app, creating `set {threadId: TAKU's conversation, source:"connector", matchKey: app id, cadence:"batch"` of 5 minutes or 1 minute of silence`, authorization:"proposal", permissionMode:"readOnly"}` when none does. The binding shows on this page under other subscriptions |
+| The **Automatic reminders** switch in an app's sheet on the **Connector** page | The `connectors` action's `reminders {id, enabled}`; while any app's reminders are on, the task service keeps the Feed conversation's two bindings (see [Automatic reminders](#automatic-reminders)). `connectors/trigger` switches one trigger and adds no binding |
 | A proposal card's **Confirm** / **Dismiss** (in the chat and under "Waiting for you") | `confirm {taskId}` / `decline {taskId}`; after a confirm the card follows the queued job with `readTaskDetail` until it ends |
 | A proposal card's **Later** | Nothing: the card folds on that device for up to an hour and unfolds again. The proposal stays `proposed`, keeps its 24-hour expiry and is still listed by `proposals` |
 

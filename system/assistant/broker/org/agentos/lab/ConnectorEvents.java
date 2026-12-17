@@ -1,5 +1,7 @@
 package org.agentos.lab;
 
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -7,37 +9,46 @@ import java.util.function.LongSupplier;
 
 /**
  * Brings what the user's connected apps report (a new email, a direct message) onto the proactive
- * event bus as source {@code connector}. Nothing pushes to the phone: the gateway queues the events
- * of the triggers the user switched on, and this reads the queue ({@link Connectors#pull}) and
- * publishes each event through {@link ProactiveEventSources}, which bounds it and applies the bus's
- * rules. Which conversation hears of an event, and whether it wakes, is the bus's and its bindings'.
+ * event bus as source {@code connector}, and runs automatic reminders. Nothing pushes to the phone:
+ * the gateway queues the events of the triggers that are on, and this reads the queue
+ * ({@link Connectors#pull}) and publishes each event through {@link ProactiveEventSources}, which
+ * bounds it and applies the bus's rules. Apps without usable triggers are read with their tools
+ * every ten minutes ({@link Connectors#poll}). Which conversation hears of an event, and whether it
+ * wakes, is the bus's and its bindings'.
  *
- * The same events make the Home Feed's cards ({@link ConnectorFeed}), which need no binding: a
- * switched-on trigger is what the user asked to see.
+ * <p>Every {@link #RECONCILE_MS} (at once after an app was connected or disconnected) it brings
+ * each app's default triggers in line with its reminders switch ({@link Connectors#reconcile}) and
+ * keeps the automatic reminders conversation and its subscriptions ({@link FeedAgent#ensure}).
+ * Every {@link #POLL_MS} it also tends the Feed cards: their time windows, the user's actions, and
+ * tracked items due for another look.
  *
- * So the queue is read every {@link #POLL_MS} while the account has a trigger on as far as this
- * device knows. While none is known to be on it is read only if a switched-on binding listens to
- * {@code connector}, every {@link #IDLE_POLL_MS}, which is how a trigger switched on from another
+ * <p>The queue is read every {@link #POLL_MS} while a trigger is on as far as this device knows;
+ * while none is, every {@link #IDLE_POLL_MS} and only if something listens (an app's reminders, or
+ * a switched-on binding on {@code connector}), which is how a trigger switched on from another
  * device is noticed. A failed read is tried again later, further apart each time up to
  * {@link #MAX_RETRY_MS}. It has its own thread: the requests must hold up neither the task loop
  * nor the bus timer.
  */
 final class ConnectorEvents {
-    static final long POLL_MS = 3 * 60_000L, IDLE_POLL_MS = 60 * 60_000L, MAX_RETRY_MS = 30 * 60_000L;
+    static final long POLL_MS = 3 * 60_000L, IDLE_POLL_MS = 60 * 60_000L, MAX_RETRY_MS = 30 * 60_000L, RECONCILE_MS = 15 * 60_000L;
     private static final long LOOK_SECONDS = 30;
     private static boolean installed;
 
     private final Connectors connectors;
     private final ProactiveEvents events;
+    private final FeedAgent agent;
     private final LongSupplier clock;
-    /** When the queue was last read (or the read last tried), and when the triggers were last looked up; zero before the first. */
-    private long polledAt, lookedAt;
+    /** When the queue was last read (or tried), the triggers last looked up, and reminders last reconciled; zero before the first. */
+    private long polledAt, lookedAt, reconciledAt;
     private boolean expecting;
     private int failures;
+    /** Connected apps whose reminders are on, as of the last reconcile. */
+    private Set<String> on = new TreeSet<>();
 
-    ConnectorEvents(Connectors connectors, ProactiveEvents events, LongSupplier clock) {
+    ConnectorEvents(Connectors connectors, ProactiveEvents events, FeedAgent agent, LongSupplier clock) {
         this.connectors = connectors;
         this.events = events;
+        this.agent = agent;
         this.clock = clock;
     }
 
@@ -47,8 +58,10 @@ final class ConnectorEvents {
         ConnectorEvents reader;
         try {
             Connectors connectors = Connectors.shared();
-            connectors.attach(ConnectorFeedOnDevice.create());
-            reader = new ConnectorEvents(connectors, ProactiveEvents.shared(), System::currentTimeMillis);
+            FeedAgent agent = FeedAgentOnDevice.create(connectors);
+            FeedAgent.install(agent);
+            connectors.attach(agent);
+            reader = new ConnectorEvents(connectors, ProactiveEvents.shared(), agent, System::currentTimeMillis);
         } catch (Exception unavailable) {
             System.err.println("Connector events unavailable: " + unavailable.getMessage());
             return;
@@ -62,42 +75,65 @@ final class ConnectorEvents {
         timer.scheduleWithFixedDelay(reader::run, LOOK_SECONDS, LOOK_SECONDS, TimeUnit.SECONDS);
     }
 
-    /** Timer hook: reads the queue when it is time. Never throws, so the timer keeps running. */
+    /** Timer hook: reconciles, tends, reads the queue and polls when it is time. Never throws, so the timer keeps running. */
     void run() {
+        long now = clock.getAsLong();
+        if (connectors.takeReconcileSoon() || reconciledAt == 0 || now < reconciledAt || now - reconciledAt >= RECONCILE_MS) {
+            reconciledAt = now;
+            try {
+                on = connectors.reconcile();
+                if (agent != null) agent.ensure(!on.isEmpty());
+            } catch (Throwable failure) {
+                // Tried again at the next interval; what was on stays on meanwhile.
+                reconciledAt = now - RECONCILE_MS + POLL_MS;
+                System.err.println("Automatic reminders not reconciled: " + message(failure));
+            }
+        }
         try {
-            long now = clock.getAsLong();
             // Whether a trigger is on asks the account's token and a file: once per short interval is enough.
             if (lookedAt == 0 || now < lookedAt || now - lookedAt >= POLL_MS) {
                 lookedAt = now;
                 expecting = connectors.expectsEvents();
-                connectors.tendFeed();
+                if (agent != null) agent.tend(events);
             }
-            if (!expecting && !events.bound(ProactiveEventSources.CONNECTOR)) {
+            if (expecting || !on.isEmpty() || events.bound(ProactiveEventSources.CONNECTOR)) {
+                if (due(now)) {
+                    polledAt = now;
+                    connectors.pull(this::publish);
+                    failures = 0;
+                }
+            } else {
                 // The next binding is served at once rather than a whole interval later; a trigger at the next look.
                 polledAt = 0;
-                return;
             }
-            if (!due(now)) return;
-            polledAt = now;
-            connectors.pull(event -> {
-                try {
-                    events.connectorEvent(event);
-                } catch (IllegalArgumentException malformed) {
-                    // The event itself cannot be published, now or later: it is passed over, not offered again.
-                    System.err.println("Connector event not published: " + malformed.getMessage());
-                }
-            });
-            failures = 0;
         } catch (Throwable failure) {
             failures++;
-            System.err.println("Connector events not read: " + (failure instanceof Connectors.Failure known ? known.code : failure.getMessage()));
+            System.err.println("Connector events not read: " + message(failure));
         }
+        try {
+            if (!on.isEmpty()) connectors.poll(on, this::publish);
+        } catch (Throwable failure) {
+            System.err.println("Connected apps not polled: " + message(failure));
+        }
+    }
+
+    private void publish(org.json.JSONObject event) throws Exception {
+        try {
+            events.connectorEvent(event);
+        } catch (IllegalArgumentException malformed) {
+            // The event itself cannot be published, now or later: it is passed over, not offered again.
+            System.err.println("Connector event not published: " + malformed.getMessage());
+        }
+    }
+
+    private static String message(Throwable failure) {
+        return failure instanceof Connectors.Failure known ? known.code : failure.getMessage();
     }
 
     private boolean due(long now) {
         // A clock set back counts as time passed.
         if (polledAt == 0 || now < polledAt) return true;
-        long wait = expecting ? POLL_MS : IDLE_POLL_MS;
+        long wait = expecting || !on.isEmpty() ? POLL_MS : IDLE_POLL_MS;
         if (failures > 0) wait = Math.max(wait, Math.min(MAX_RETRY_MS, POLL_MS << Math.min(failures, 4)));
         return now - polledAt >= wait;
     }

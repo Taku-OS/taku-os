@@ -6,9 +6,15 @@
 export type ConnectorState = 'connected' | 'authorizing' | 'available';
 
 /** One app as the broker lists it (`Connectors.list`). */
+/**
+ * [reminders]: a connected app's automatic reminders switch (on unless the user switched it off);
+ * [remindersSource]: how Taku follows the app's activity: its triggers, reading it every ten
+ * minutes, or not at all yet.
+ */
 export type ConnectorApp = {
   id: string; name: string; category: string; state: ConnectorState;
   readOnly?: boolean; needsAttention?: boolean; accountLabel?: string;
+  reminders?: boolean; remindersSource?: 'triggers' | 'polling' | 'none';
 };
 
 /**
@@ -115,6 +121,8 @@ export function parseConnectorList(value: unknown): ConnectorList {
       ...(item.readOnly === true ? {readOnly: true} : {}),
       ...(item.needsAttention === true ? {needsAttention: true} : {}),
       ...(typeof item.accountLabel === 'string' && item.accountLabel ? {accountLabel: item.accountLabel} : {}),
+      ...(typeof item.reminders === 'boolean' ? {reminders: item.reminders} : {}),
+      ...(item.remindersSource === 'triggers' || item.remindersSource === 'polling' || item.remindersSource === 'none' ? {remindersSource: item.remindersSource} : {}),
     }];
   });
   return {signedIn: record.signedIn === true, ...(typeof record.code === 'string' ? {code: record.code} : {}),
@@ -179,52 +187,11 @@ export function parseConnectorDetail(value: unknown): ConnectorDetail {
 }
 
 /**
- * Something a connected app can report to Taku when it happens there (`Connectors.triggers`): a
- * new email, a direct message. One that `needsSetup` asks for settings the sheet has no fields
- * for; an Agent can still switch it on through the open-access interface.
+ * The message key for an automatic reminders switch that did not take. Limits at the service
+ * (twenty triggers, thirty changes an hour) do not fail the switch: the broker finishes the change later.
  */
-/** [feed]: the trigger's events become cards on the Home Feed; the others reach Taku through a subscription. */
-export type ConnectorTrigger = {trigger: string; name: string; recommended: boolean; enabled: boolean; needsSetup: boolean; feed: boolean};
-
-/** Reads the broker's trigger list for one app; malformed entries are dropped. */
-export function parseConnectorTriggers(value: unknown): ConnectorTrigger[] {
-  const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  return (Array.isArray(record.triggers) ? record.triggers : []).flatMap((entry): ConnectorTrigger[] => {
-    const item = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
-    if (typeof item.trigger !== 'string' || !item.trigger) return [];
-    return [{trigger: item.trigger, name: typeof item.name === 'string' && item.name ? item.name : connectorToolLabel(item.trigger),
-      recommended: item.recommended === true, enabled: item.enabled === true, needsSetup: Array.isArray(item.requires) && item.requires.length > 0,
-      feed: item.feed === true}];
-  });
-}
-
-/**
- * The triggers an app's sheet has switches for: every one a switch alone can turn on, and any
- * that is on. The service's recommended ones stand first; the rest wait behind Show more, which
- * starts open when one of them is on or nothing is recommended.
- */
-export function connectorTriggerRows(triggers: readonly ConnectorTrigger[]): {main: ConnectorTrigger[]; more: ConnectorTrigger[]; open: boolean} {
-  const offered = triggers.filter(item => item.enabled || !item.needsSetup);
-  const main = offered.filter(item => item.recommended), more = offered.filter(item => !item.recommended);
-  return main.length ? {main, more, open: more.some(item => item.enabled)} : {main: more, more: [], open: false};
-}
-
-/**
- * The note under an app's events: what switching one on leads to. Events that become Home Feed
- * cards say so; the others reach Taku's conversation, which asks first; an app with both says both.
- */
-export function connectorEventsNoteKey(triggers: readonly ConnectorTrigger[]): 'connectorEventsFeedNote' | 'connectorEventsNote' | 'connectorEventsMixedNote' {
-  const feed = triggers.some(item => item.feed), other = triggers.some(item => !item.feed);
-  return feed && other ? 'connectorEventsMixedNote' : feed ? 'connectorEventsFeedNote' : 'connectorEventsNote';
-}
-
-/** The message key for a trigger whose switch did not take. */
-export function connectorTriggerErrorKey(code: string): 'connectorEventLimit' | 'connectorEventNoChat' | 'connectorOffline' | 'connectorBusy' | 'connectorEventFailed' {
-  if (code === 'TRIGGER_LIMIT') return 'connectorEventLimit';
-  if (code === 'NO_CONVERSATION') return 'connectorEventNoChat';
-  if (code === 'OFFLINE') return 'connectorOffline';
-  if (code === 'RATE_LIMITED') return 'connectorBusy';
-  return 'connectorEventFailed';
+export function connectorRemindersErrorKey(code: string): 'connectorOffline' | 'connectorRemindersFailed' {
+  return code === 'OFFLINE' ? 'connectorOffline' : 'connectorRemindersFailed';
 }
 
 /**

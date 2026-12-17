@@ -171,7 +171,7 @@ internal class TakuMcpBridge(
     }
 
     private fun mcpTools(): JSONArray {
-        val raw = toolDefinitionsProvider()
+        val raw = flatten(toolDefinitionsProvider())
         val out = JSONArray()
         for (i in 0 until raw.length()) {
             val tool = raw.optJSONObject(i) ?: continue
@@ -184,6 +184,22 @@ internal class TakuMcpBridge(
                     .put("description", tool.optString("description"))
                     .put("inputSchema", schema),
             )
+        }
+        return out
+    }
+
+    /**
+     * The phone's tools come as one `taku_phone` namespace (the form Codex takes); an MCP client
+     * gets each tool in it by its own name and schema.
+     */
+    private fun flatten(raw: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until raw.length()) {
+            val entry = raw.optJSONObject(i) ?: continue
+            val nested = entry.optJSONArray("tools")
+            if (entry.optString("type") == "namespace" && nested != null) {
+                for (j in 0 until nested.length()) nested.optJSONObject(j)?.let { out.put(it) }
+            } else out.put(entry)
         }
         return out
     }
