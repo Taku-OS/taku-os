@@ -148,15 +148,12 @@ foreground start. Shell/root audio protocol calls keep the existing protected CL
 bridge. A raw `am start-foreground-service` is not a replacement for `live-start`.
 
 `live-start` accepts the visible chat's `threadId`. Pass `""` for a new chat.
-A repeated
-start on the same active or connecting session returns its current state. To reconnect,
-repeat `live-start` while the same chat is visible. Reconnect uses the current
-provider selection and preserves the mute state and confirmed text context.
-The connection generation advances.
-A muted session keeps no provider connection open for either provider. When
-Gemini Live retires its connection after its fixed lifetime, the Audio Engine
-replaces it in place with the same confirmed text context: `lifecycle` stays
-`active`, the generation does not change and no error is reported.
+The first successful connection binds a new chat to a conversation. Read the assigned
+`threadId` from `result.liveTalk` and use that ID for subsequent operations. An
+initial connection failure creates no call record. Repeating `live-start` for the same
+active or connecting session returns its current state. During automatic recovery,
+wait for the Audio Engine. After closure, `live-start` opens a new session.
+Muting stops microphone upload while keeping playback and the connection active.
 
 `live-set-video` requires a nonempty `sessionId` and `source` (`none` or `screen`); starting
 `screen` requires an unlocked device. Screen sharing always starts off, for every provider and
@@ -186,17 +183,12 @@ Taku Audio's `audio.session.status` carries the engine part as `connectTiming`, 
 Distinct failure codes include `PROVIDER_BILLING` (HTTP 402 / insufficient
 credits), `PROVIDER_AUTH_FAILED` (401/403), `PROVIDER_RATE_LIMITED` (429), `PROVIDER_NOT_CONFIGURED`,
 `PROVIDER_PROTOCOL_ERROR`, `CONNECT_TIMEOUT`, `NETWORK_FAILED`, `PERMISSION_DENIED`, `AEC_UNAVAILABLE`,
-and `DEVICE_LOCKED`. With `provider:"moss-live"` the Audio Engine keeps the
-conversation through network drops itself: it retries with 1/2/4/8/16 s backoff for up to 60 s while
-microphone, speaker route and the listening notification stay up, and reports
-`connection.phase:"reconnecting"` (`attempt` stays 0) with `lifecycle` still `active`. When the provider
-retires a connection (about every 60 minutes) it switches to a new one at the next quiet moment. If the
-network is still down after 60 s the call ends `disconnected` with `NETWORK_FAILED`; Live Talk does
-not retry it again. For other providers, transient post-connect network drops
-auto-reconnect up to 3 times per conversation (`connection.phase:"reconnecting"`,
-`attempt`/`maxAttempts`); a reconnect that drops again soon after uses the next attempt, after the
-third the session ends `disconnected`, and only `live-start` or a connection that stays up for 60 s
-restores the attempts. Reconnecting keeps the video source last chosen (`none` stays off).
+and `DEVICE_LOCKED`. For every provider the Audio Engine handles reconnects.
+During recovery, `lifecycle:"active"` and `connection.phase:"reconnecting"` mean
+the call is still running. Wait for `connection.phase:"connected"` or a terminal
+`lifecycle:"closed"`. A closed call with `endReason:"call_interrupted"` previously
+connected. `endReason:"connect_failed"` means the initial connection failed.
+Read `error` for the cause. Start a new call with `live-start` only after closure.
 Billing/auth/config/protocol failures never auto-retry. `lockScreenMode:true` means the phone is locked: every
 delegated `submit`, `steer`, `cancel` and `confirm` is refused with `state:"blocked"` and
 `code:"UNLOCK_REQUIRED"`, while `status` and `history` answer as usual (they only read), and a finished task is announced only
@@ -229,12 +221,11 @@ instead.
 While it runs without its chat, the island shows a separate Live capsule
 (notification tag `taku-island:live`, read it with `cmd statusbar island state`):
 the capsule text is `Live`, `Listening`, `Speaking`, `Muted`, `Sharing`,
-`Connecting`, `Reconnecting` or `Disconnected`, and its card offers Open chat (`live_open`), Pause/Resume mic
+`Connecting` or `Reconnecting`, and its card offers Open chat (`live_open`), Pause/Resume mic
 (`live_mute`, only while active) and End (`live_stop`). With a Chinese system language the capsule,
 card and buttons are Simplified Chinese (for example `实时`; 打开对话, 暂停麦克风/恢复麦克风, 结束);
 the action keys stay the same. Agents use the
-same `live-set-mic` and `live-stop` methods. Reconnecting after a disconnect still
-requires the chat. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
+same `live-set-mic` and `live-stop` methods. Automatic reconnect continues while the chat is off screen. The errors are `DEVICE_LOCKED`, `HOST_REQUIRED`, and `VOICE_UNAVAILABLE`
 when Taku Audio is absent. Audio Engine errors appear in `result.liveTalk.error`.
 `PROVIDER_NOT_CONFIGURED` means the selected provider's key is missing or
 unreadable. `PROVIDER_AUTH_FAILED` means the provider rejected the key. For
@@ -263,13 +254,20 @@ same notice.
 
 `assistant/get` and Live Talk actions return the same `result.liveTalk` shown by the GUI.
 It is null before the first session. Read `sessionId`, `threadId`, `sequence`, `generation`,
-`lifecycle`, `provider`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`,
+`lifecycle`, `provider`, `connectedAt`, `capabilities` (`{screenShare}`), `endReason`, `muted`, `capturing`, `speech`, `playback`, `input`, `output`, `transcript` (`[{id,role,text,final,at}]`),
 `levels`, `task`, `error`, `setup`, `duplex`, and `degradedReason`. `provider` is the effective `moss-live`, `fal-grok` or
 `gemini-live` returned by the Audio Engine. It is null until the engine
 accepts the open request for that connection. `liveTalkDisclosure` names the
 provider while that connection is in use and explains the selection otherwise.
-Lifecycle values are `connecting`, `active`, `disconnected`, `closed`, and
-`failed`. `playback` exposes a local response ID and state. `input` has
+Lifecycle values are `connecting`, `active`, and `closed` (all three providers reconnect inside the Audio Engine and run continuously in background and while locked; `connectedAt` is the wall-clock epoch ms when the call first connected and persists across reconnects). In-call mute (`live-set-mic`) stops user microphone upload only while keeping the call connection and AI speech playback alive. Calls auto-hangup after 10 minutes of inactivity (`endReason:"idle_timeout"`), or close with `endReason:"call_interrupted"` if the engine exhausts reconnect retries, or `endReason:"connect_failed"` if opening failed before connecting.
+
+Completed (connected) Live Talk calls are persisted as call records in the originating conversation and returned both inside `readSession` (as `liveCalls` and inline `liveCall` turns) and via open access:
+```sh
+taku_call "$D" live/calls '{"threadId":"THREAD_UUID"}'
+```
+`live/calls` uses the same third-party App Permission Center rules as chat messages (`taku.control`, default `deny`). Each record contains `{callId, threadId, title, startedAt, endedAt, durationSec, provider, endReason, transcript:[{role,text,at}]}`. Up to the latest 8,000 characters of each call transcript are injected into subsequent chat turns and Live Talk sessions in that conversation; archiving the conversation preserves the records and a confirmed deletion removes them. The client saves up to 400 finalized entries per call (12,000 characters each). Check `lastError` for `LIVE_CALL_SAVE_FAILED` if saving failed. Pending records are retried by call ID when Live Talk opens again.
+
+`playback` exposes a local response ID and state. `input` has
 `itemId`, `text`, and `final`. `output` has `responseId`, `text`, `final`, and
 `source:"generated"`. Generated subtitles have no sample-aligned timestamps.
 `task` carries `requestId`, `taskId`, `turnId`, `state`, `version`, `error` and `progress` (the latest bounded execution step while running, null when terminal). `tasks` lists every

@@ -36,6 +36,21 @@ internal class LiveTalkDelivery {
     gatewayReads.add("readSession" to args)
     return LiveHistoryContext.recent(onGateway("readSession", args))
   }
+  val savedCalls = mutableListOf<JSONObject>()
+  var onSaveCall: (JSONObject) -> JSONObject? = { it }
+  private val recorded = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  suspend fun recoverCalls() = Unit
+  suspend fun saveCall(record: JSONObject): JSONObject {
+    val result = onSaveCall(record) ?: throw GatewayException("BUSY", "Busy")
+    savedCalls.add(JSONObject(record.toString()))
+    recorded.send(Unit)
+    return result
+  }
+  suspend fun awaitSave() {
+    kotlinx.coroutines.withTimeout(2_000L) { recorded.receive() }
+    kotlinx.coroutines.yield()
+    check(recorded.tryReceive().isFailure)
+  }
   suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null
   /** Read-only receipt lookups (never a resend); the default finds nothing was sent. */
   val reconciled = mutableListOf<LiveRequest>()
@@ -53,7 +68,11 @@ internal class LiveTalkDelivery {
     return JSONObject(status.toString()).apply { remove("progress"); remove("reply"); remove("replyTruncated"); put("unlockRequired", true) }
   }
   private var threadCount = 0
-  suspend fun createThread() = "thread-${++threadCount}"
+  /** Conversations created so far. */
+  val threadsCreated get() = threadCount
+  /** Holds a conversation creation until completed (an exception fails it), to model a slow gateway. */
+  var threadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  suspend fun createThread(): String { threadGate?.await(); return "thread-${++threadCount}" }
   /** Holds a submit (or an answer) inside the gateway until completed, to model a slow gateway. */
   var submitGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
   var answerGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null

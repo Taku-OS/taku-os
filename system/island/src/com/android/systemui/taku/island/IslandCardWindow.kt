@@ -43,9 +43,11 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
     private var activity = initial
     private val nativeAssistant = initial.nativeAssistant
     private val nativeView = if (nativeAssistant) IslandAssistantCard(windowContext, command, collapse) else null
+    private val nativeLiveCall = initial.nativeLiveCall
+    private val callView = if (nativeLiveCall) IslandLiveCallCard(windowContext, command, collapse, lockScreen = false) else null
     private val nativeProgress = initial.nativeProgressCard
     private val progressView = if (nativeProgress) IslandProgressCard(windowContext, command, collapse) else null
-    private val nativeContent = nativeAssistant || nativeProgress
+    private val nativeContent = nativeAssistant || nativeLiveCall || nativeProgress
     /** Every other activity is drawn by the native template card. */
     private val templateView = if (nativeContent) null else IslandTemplateCard(windowContext, command, collapse)
     private val cardWidth = minOf(dp(420), metrics.bounds.width() - dp(16))
@@ -94,7 +96,7 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
     }
 
     init {
-        root.addView(nativeView ?: progressView ?: templateView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(nativeView ?: callView ?: progressView ?: templateView, FrameLayout.LayoutParams(-1, -1))
         root.setOnApplyWindowInsetsListener { _, insets ->
             // The keyboard bounds the card's height; it never moves the card off the cutout.
             if (attached) {
@@ -149,6 +151,7 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
         val template = templateView
         when {
             nativeView != null -> nativeView.update(next)
+            callView != null -> callView.update(next)
             progressView != null -> progressView.update(next)
             else -> template!!.update(next)
         }
@@ -212,9 +215,10 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
 
     fun state(): JSONObject = JSONObject().put("key", activity.key).put("windowType", params.type)
         .put("cover", cover).put("backdropBlur", backdropBlurred)
-        .put("fill", "#%08X".format(IslandStyle.cardFill(activity))).put("focusable", params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0).put("layout", if (nativeAssistant) "native-assistant" else if (nativeProgress) "native-progress" else if (fullCard) "card" else "body").put("richReady", richReady)
+        .put("fill", "#%08X".format(IslandStyle.cardFill(activity))).put("focusable", params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0).put("layout", if (nativeAssistant) "native-assistant" else if (nativeLiveCall) "native-call" else if (nativeProgress) "native-progress" else if (fullCard) "card" else "body").put("richReady", richReady)
         .put("renderer", if (richReady) "remote-surface" else "systemui-native").put("nativeReady", attached && !richReady)
         .put("assistant", nativeView?.state() ?: JSONObject.NULL)
+        .put("call", callView?.state() ?: JSONObject.NULL)
         .put("template", templateView?.state() ?: JSONObject.NULL)
         .put("progress", progressView?.state() ?: JSONObject.NULL)
         .put("width", root.width).put("height", root.height).put("top", params.y)
@@ -234,6 +238,7 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
 
     private fun desiredHeight(item: IslandActivity): Int {
         val cap = metrics.bounds.height() / 3
+        if (callView != null) return minOf(callView.desiredHeight(), cap)
         if (progressView != null) return minOf(progressView.desiredHeight(item, cardWidth), cap)
         if (nativeView != null) return minOf(nativeView.desiredHeight(item, cardWidth), cap)
         // A remote full card asks for its height; everything else follows its native content.

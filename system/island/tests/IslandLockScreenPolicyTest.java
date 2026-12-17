@@ -75,13 +75,28 @@ public final class IslandLockScreenPolicyTest {
         check(!IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_ALARM, false, null, true), "alarm button requiring authentication waits");
         check(IslandLockScreenPolicy.actionWhileLocked(IslandStore.TIER_CALL, false, null, false), "an ordinary call button still runs");
 
-        // Narrow exception: platform-signed Taku Agent Live Talk End (broadcast, non-auth-required) stops Live while locked.
+        // Spec B 2.5: platform-signed Taku Agent Live Talk Mic & Hangup run while locked without unlocking;
+        // screen share, open chat, untrusted packages, activity intents, and auth-required intents still wait.
+        for (String callAction : new String[] {IslandLockScreenPolicy.LIVE_STOP_ACTION, IslandLockScreenPolicy.LIVE_MUTE_ACTION}) {
+            check(IslandLockScreenPolicy.trustedLiveCallActionWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                    callAction, false, false), "trusted Live " + callAction + " qualifies");
+            check(!IslandLockScreenPolicy.trustedLiveCallActionWhileLocked(false, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                    callAction, false, false), "untrusted package cannot bypass lock for " + callAction);
+            check(!IslandLockScreenPolicy.trustedLiveCallActionWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                    callAction, true, false), "activity intent cannot bypass lock for " + callAction);
+            check(!IslandLockScreenPolicy.trustedLiveCallActionWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                    callAction, false, true), "auth-required cannot bypass lock for " + callAction);
+        }
+        for (String blocked : new String[] {"live_open", "live_share", "open", "confirm", "stop", ""}) {
+            check(!IslandLockScreenPolicy.trustedLiveCallActionWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
+                    blocked, false, false), "non-call action " + blocked + " still requires authentication");
+        }
         check(IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "custom", IslandLockScreenPolicy.LIVE_TAG,
                 IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "trusted Live End qualifies");
         check(IslandLockScreenPolicy.actionWhileLocked(activity, false, null, false, true),
-                "trusted Live End runs while locked without bouncer");
+                "trusted Live call action runs while locked without bouncer");
         check(!IslandLockScreenPolicy.actionWhileLocked(activity, false, null, true, true),
-                "auth-required button still waits even if trustedLiveStop passed");
+                "auth-required button still waits even if trustedLiveCall passed");
         check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(false, "custom", IslandLockScreenPolicy.LIVE_TAG,
                 IslandLockScreenPolicy.LIVE_STOP_ACTION, false, false), "untrusted package cannot bypass lock with live tag");
         check(!IslandLockScreenPolicy.trustedLiveStopWhileLocked(true, "live-update", IslandLockScreenPolicy.LIVE_TAG,

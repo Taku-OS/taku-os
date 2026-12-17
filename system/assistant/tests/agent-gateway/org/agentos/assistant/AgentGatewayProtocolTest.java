@@ -117,6 +117,15 @@ public final class AgentGatewayProtocolTest {
 
     public static void main(String[] args) throws Exception {
         cachedAndStreamedMailPrivacy();
+        JSONArray speech = new JSONArray();
+        for (int i = 0; i < 400; i++) speech.put(new JSONObject().put("role", i % 2 == 0 ? "user" : "assistant")
+                .put("text", "a".repeat(150)).put("at", i));
+        JSONObject callRecord = new JSONObject().put("threadId", THREAD).put("callId", KEY).put("transcript", speech);
+        check(callRecord.toString().length() > 48000);
+        check(AgentGatewayProtocol.request("live/saveCall", callRecord.toString()).getJSONArray("transcript").length() == 400);
+        rejects(() -> AgentGatewayProtocol.request("live/calls", callRecord.toString()));
+        speech.put(speech.get(0));
+        rejects(() -> AgentGatewayProtocol.request("live/saveCall", callRecord.toString()));
         // BUG-0063: TAKU's conversation is one shared record; "" (no thread yet) is a value, not a missing ID.
         check(AgentGatewayProtocol.request("readMainThread", "{}").length() == 0);
         check(AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"\"}").getString("threadId").isEmpty());

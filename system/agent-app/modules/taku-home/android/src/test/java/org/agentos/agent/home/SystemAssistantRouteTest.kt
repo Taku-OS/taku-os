@@ -18,6 +18,14 @@ class SystemAssistantRouteTest {
     assertTrue(allowsHomeAssistantCall("assistant/get", { false }, { true }))
   }
 
+  @Test fun onlyTakuAudioCanWakeLive() {
+    assertTrue(allowsHomeAssistantCall("assistant/live-wake", { false }, { false }, audioEngine = { true }))
+    // Trusted callers, grants and system gestures do not reach the wake.
+    assertFalse(allowsHomeAssistantCall("assistant/live-wake", { true }, { true }, audioEngine = { false }))
+    assertFalse(allowsHomeAssistantCall("assistant/live-wake", { true }, { true }))
+    assertFalse(allowsHomeAssistantCall("assistant/get", { false }, { false }, audioEngine = { true }))
+  }
+
   @Test fun menuHoldDoesNotRequireInvocationAuthorization() {
     assertTrue(menuHoldCanOpen(held = true, locked = false))
     assertFalse(menuHoldCanOpen(held = false, locked = false))
