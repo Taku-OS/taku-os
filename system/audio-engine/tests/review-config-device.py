@@ -279,8 +279,9 @@ def public_roundtrip():
 
 
 def live_roundtrip():
+    locked = public({'action': 'read'})['live']['allowLockedReads']
     grok = public({'action': 'selectLiveProvider', 'profileId': 'fal-grok'})
-    assert grok['live'] == {'profileId': 'fal-grok', 'configured': True,
+    assert grok['live'] == {'profileId': 'fal-grok', 'configured': True, 'allowLockedReads': locked,
                             'gemini': {'configured': False, 'masked': None, 'error': None},
                             'moss': {'configured': False, 'masked': None, 'error': None}}, grok
     missing = public({'action': 'selectLiveProvider', 'profileId': 'gemini-live'})
@@ -291,7 +292,7 @@ def live_roundtrip():
 
     write('gemini-live.json', json.dumps({'key': gemini_key}))
     legacy = public({'action': 'read'})
-    assert legacy['live'] == {'profileId': 'gemini-live', 'configured': True,
+    assert legacy['live'] == {'profileId': 'gemini-live', 'configured': True, 'allowLockedReads': locked,
                              'gemini': {'configured': True, 'masked': '•••• ture', 'error': None},
                              'moss': {'configured': False, 'masked': None, 'error': None}}, legacy
     probe('legacy-gemini-key', liveProfile='gemini-live', liveConfigured=True, geminiConfigured=True,
