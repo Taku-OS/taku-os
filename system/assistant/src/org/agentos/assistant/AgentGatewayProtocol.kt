@@ -63,7 +63,7 @@ internal class AgentGatewayProtocol private constructor() {
             "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
-            "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
+            "decide", "generateUi", "mainReply", "memoryCitation", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
             "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
@@ -313,6 +313,7 @@ internal class AgentGatewayProtocol private constructor() {
             val fields: Set<String> = when (action) {
                 // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
                 "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
+                "memoryCitation" -> java.util.Set.of("action", "threadId", "turnId", "replyId", "replyRevision", "index", "replacement")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
                 "subscribeSession" -> java.util.Set.of("threadId", "brokerEpoch", "afterSeq")
                 "unsubscribeSession" -> java.util.Set.of("subscriptionId")
@@ -411,6 +412,17 @@ internal class AgentGatewayProtocol private constructor() {
                 // service validates every other field of `args`, as it does for `events/<operation>`.
                 val args = input.getJSONObject("args")
                 if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            }
+            if (action == "memoryCitation") {
+                val operation = text(input, "action", 12)
+                text(input, "turnId", 160)
+                text(input, "replyId", 160)
+                if (input.opt("replyRevision") !is Int || input.getInt("replyRevision") < 1 || operation !in setOf("check", "read", "edit", "stop", "forget"))
+                    throw IOException("INVALID_ARGUMENT")
+                val write = operation != "read" && operation != "check"
+                if (write != input.has("index") || write && (input.opt("index") !is Int || input.getInt("index") !in 0..1) ||
+                    (operation == "edit") != input.has("replacement")) throw IOException("INVALID_ARGUMENT")
+                if (operation == "edit") text(input, "replacement", 500)
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")

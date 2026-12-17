@@ -652,11 +652,39 @@ public final class MainReplyHostTest {
         check(phase(groupedView(false,true,true)).equals("failed"),"Expansion writes require the same first group member accepted by the client");
     }
 
+    private static void memoryCitations() throws Exception {
+        String claims = line(new JSONObject().put("n",6).put("type","done")
+            .put("memoryIds",new JSONArray().put("not-offered").put("selected")).toString());
+        JSONArray offered = new JSONArray().put(new JSONObject().put("id","selected").put("revision",3))
+            .put(new JSONObject().put("id","offered-only").put("revision",1));
+        reset();
+        JSONObject message = user("user","Recommend a restaurant");
+        AgentViews.save(thread(turn("inProgress",message)));
+        AgentViews.prepareReply(THREAD,contract,true,offered);
+        event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
+        JSONObject card = answer("answer",prefix()+claims);
+        event("item/completed",new JSONObject().put("turnId",TURN).put("item",card));
+        check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"do not expose unfinished citations");
+        event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
+        JSONObject reply=currentReply();
+        JSONArray refs=reply.getJSONObject("provenance").getJSONArray("memoryCitations");
+        check(refs.length()==1 && refs.getJSONObject(0).getString("id").equals("selected")
+            && refs.getJSONObject(0).getInt("revision")==3,"bind only the intersection, with the supplied revision");
+        check(!reply.toString().contains("not-offered") && !reply.toString().contains("offered-only"),"discard invented and unused IDs");
+        AgentViews.prepareReply(THREAD,contract,true,new JSONArray());
+        check(currentReply().getJSONObject("provenance").has("memoryCitations"),"new context keeps original attribution");
+        reset();
+        AgentViews.save(thread(turn("completed",message,card)));
+        AgentViews.prepareReply(THREAD,contract,true,offered);
+        check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"historical claims cannot use new evidence");
+        reset();
+    }
+
     public static void main(String[] args) throws Exception {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
+        memoryCitations();incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }

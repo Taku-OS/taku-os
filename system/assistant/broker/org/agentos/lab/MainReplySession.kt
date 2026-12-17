@@ -31,11 +31,20 @@ internal class MainReplySession(private val threadId: String, private var contra
     private val modes = HashMap<String, Boolean>()
     private var nextMode = true
 
-    fun prepare(enabled: Boolean) { nextMode = enabled }
+    private var nextEvidence: JSONArray? = null
+    private val evidenceByTurn = HashMap<String, JSONArray>()
+    fun prepare(enabled: Boolean, provided: JSONArray? = null) {
+        nextMode = enabled
+        nextEvidence = if (enabled && provided != null && provided.length() > 0) JSONArray(provided.toString()) else null
+    }
     fun install(value: JSONObject) { contract = value }
     fun hasContract(): Boolean = contract != null
     fun started(turnId: String) {
-        modes[turnId] = nextMode
+        if (!modes.containsKey(turnId)) {
+            modes[turnId] = nextMode
+            nextEvidence?.let { evidenceByTurn[turnId] = it }
+            nextEvidence = null
+        }
         for ((identity, source) in sources) if (!identity.startsWith("$turnId/") && source.stream.hasSource()) {
             source.stream.fail("USER_ANCHOR_CHANGED")
             if (source.revision != source.stream.snapshotRevision()) dirty.add(source)
@@ -216,6 +225,19 @@ internal class MainReplySession(private val threadId: String, private var contra
     private fun materialize(source: Source, saved: JSONObject?, status: String): JSONObject? {
         if (source.revision == source.stream.snapshotRevision() && source.reply === saved) return source.reply
         var reply = source.stream.snapshot() ?: run { source.revision = source.stream.snapshotRevision(); return null }
+        if (reply.getJSONObject("lifecycle").optString("phase") == "completed" && source.stream.memoryIds.isNotEmpty()) {
+            // A restored reply may keep only its own previously bound references.
+            // Do not attribute a historical turn to the most recent selection.
+            val offered = evidenceByTurn[source.turnId]
+                ?: saved?.optJSONObject("provenance")?.optJSONArray("memoryCitations")
+            if (offered != null) {
+                val refs = JSONArray()
+                for (id in source.stream.memoryIds) MainReplyStream.find(offered, id)?.let { ref ->
+                    refs.put(JSONObject().put("id", id).put("revision", ref.getInt("revision")))
+                }
+                if (refs.length() > 0) reply.getJSONObject("provenance").put("memoryCitations", refs)
+            }
+        }
         if (saved != null) {
             if (saved.getJSONObject("provenance").optString("anchorHash") != source.anchor) {
                 source.stream.fail("SOURCE_CHANGED")

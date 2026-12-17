@@ -22,7 +22,13 @@ def fit(encode):
     # Automatic chat rows already have a vector with the capture title as prefix.
     chats = [encode("Taku \n" + text) for _, text, _ in rows]
     y = [1 if group != "-" else -1 for group, _, _ in rows]
-    topics = [[float(group == label) for label in labels] for group, _, _ in rows]
+    # Supplemental aligned pairs refine the shared projection independently of
+    # whether a question needs personalization or a captured fact is reusable.
+    aligned = [line.split("\t") for line in (HERE / "projection.tsv").read_text().splitlines()
+               if line and not line.startswith("#")]
+    topics = [[float(group == label) for label in labels] for group, _, _ in rows + aligned]
+    topic_facts = facts + [encode(text) for _, text, _ in aligned]
+    topic_asks = asks + [encode(query) for _, _, query in aligned]
     # Matched subject, different intent. Only train the decision to personalize.
     intent = [s.split("\t") for s in (HERE / "intent.tsv").read_text().splitlines()
               if s and not s.startswith("#")]
@@ -30,7 +36,7 @@ def fit(encode):
     return np.column_stack((
         ridge(asks + extra, y + [1 if sign == "+" else -1 for sign, _ in intent]),
         ridge(facts + chats + asks, y + y + [-1] * len(asks)),
-        ridge(facts + asks, topics * 2),
+        ridge(topic_facts + topic_asks, topics * 2),
     ))
 
 

@@ -151,3 +151,18 @@ test('completed Menu App rich replies promote the proven readable receipt to one
   const ordinary = mainReply('thread', 'ordinary-stream', 1, 'streaming');
   assert.ok(project(ordinary, 'inProgress').parts[0].card);
 });
+
+test('completed memory references carry only an ID and positive revision through the chat projection', () => {
+  const reply = mainReply('thread', 'memory', 7, 'completed');
+  const reference = {id: 'm-entry', revision: 3};
+  reply.provenance.memoryCitations = [reference];
+  const state = reduceSessionEvent(emptySessionStream('thread'), snapshot(0, reply));
+  assert.deepEqual(replyPart(display(state)).card.reply.provenance.memoryCitations, [reference]);
+  for (const bad of [[], [reference, reference], [{...reference, body: 'stale text'}], [{...reference, revision: 0}]]) {
+    reply.provenance.memoryCitations = bad;
+    assert.equal(parseMainReply(reply, 'thread'), null);
+  }
+  reply.provenance.memoryCitations = [reference];
+  reply.lifecycle.phase = 'streaming';
+  assert.equal(parseMainReply(reply, 'thread'), null);
+});

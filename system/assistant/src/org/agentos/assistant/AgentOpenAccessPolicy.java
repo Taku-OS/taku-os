@@ -57,7 +57,7 @@ public final class AgentOpenAccessPolicy {
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
-                method.startsWith("matter/") || method.equals("reply/read") || method.startsWith("events/") ||
+                method.startsWith("matter/") || method.equals("reply/read") || method.equals("reply/memory") || method.startsWith("events/") ||
                 TRUSTED_TASKS.contains(method)) {
             return trusted ? null : "PERMISSION_DENIED";
         }

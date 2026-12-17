@@ -68,7 +68,7 @@ export type AgentAction =
   | 'accounts/read' | 'accounts/refresh' | 'accounts/login' | 'accounts/cancel' | 'accounts/keys' | 'accounts/saveKey' | 'accounts/removeKey'
   | 'accounts/agyRead' | 'accounts/agyRefresh' | 'accounts/agySignIn' | 'accounts/agyCancel' | 'accounts/agyCode' | 'accounts/agyUse'
   | 'decide' | 'generateUi' | 'panels' | 'cardView'
-  | 'mainReply' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
+  | 'mainReply' | 'memoryCitation' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
   | 'audioCapabilities' | 'audioCommand'
   | 'readSystemAi' | 'setSystemAi' | 'bindSystemAi' | 'bindSystemAiModel' | 'reorderSystemAi' | 'restoreSystemAi' | 'deleteSystemAiGroup' | 'openMagpieManagement' | 'pluginManager'
   // Connector page: `{operation: 'list' | 'connect' | 'disconnect', id?}`, see connectors/repository.

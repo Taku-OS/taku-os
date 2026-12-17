@@ -176,6 +176,61 @@ final class ImmediateRecall {
         return chosen;
     }
 
+    private Candidate current(JSONObject ref) throws Exception {
+        String id = ref.getString("id");
+        boolean saved = id.startsWith("m-");
+        if (!saved && !(store.prefs.getBoolean("queryEnabled", false)
+                && store.prefs.getBoolean("agentProfile", true))) return null;
+        String sql = saved
+                ? "SELECT body,created,modified,source FROM explicit_memory WHERE allowed=1 AND body IS NOT NULL"
+                : "SELECT body,first_seen,last_seen,source FROM memories WHERE speaker='user' AND source=?";
+        String revision = Integer.toString(ref.getInt("revision"));
+        String[] args = saved ? new String[]{id, revision} : new String[]{ChatTurn.SOURCE, id, revision};
+        try (Cursor c = store.getReadableDatabase().rawQuery(sql + " AND id=? AND revision=?", args)) {
+            if (!c.moveToFirst()) return null;
+            return new Candidate(id, c.getString(0), ref.getInt("revision"), c.getLong(1), c.getLong(2),
+                    c.getString(3), 0);
+        }
+    }
+
+    JSONObject citation(JSONObject input) throws Exception {
+        JSONArray refs = input.getJSONArray("refs");
+        String action = input.getString("action");
+        if (refs.length() < 1 || refs.length() > MAX_ITEMS) throw new IllegalArgumentException("INVALID_ARGUMENT");
+        if (action.equals("read") || action.equals("check")) {
+            JSONArray entries = new JSONArray();
+            for (int i = 0; i < refs.length(); i++) {
+                Candidate hit = current(refs.getJSONObject(i));
+                if (hit != null) entries.put((action.equals("read") ? evidence(hit) : new JSONObject()).put("index", i));
+            }
+            return new JSONObject().put("items", entries);
+        }
+        int index = input.getInt("index");
+        Candidate hit = current(refs.getJSONObject(index));
+        if (hit == null) return new JSONObject().put("state", "unavailable");
+        JSONObject change = new JSONObject().put("id", hit.id).put("revision", hit.revision);
+        switch (action) {
+            case "edit" -> {
+                String text = input.getString("replacement").strip();
+                if (text.isEmpty() || text.length() > ExplicitMemory.MAX_TEXT || ChatTurn.sensitive(text)
+                        || store.handoff(text) || text.codePoints().anyMatch(Character::isISOControl))
+                    return new JSONObject().put("state", "invalid");
+                if (hit.saved()) store.explicit.manage(change.put("action", "edit").put("text", text), false);
+                else store.update(hit.id, hit.revision, ChatTurn.TITLE, text);
+            }
+            case "stop" -> {
+                if (!hit.saved()) throw new IllegalArgumentException("INVALID_ARGUMENT");
+                store.explicit.manage(change.put("action", "use").put("allowUse", false), false);
+            }
+            case "forget" -> {
+                if (hit.saved()) store.explicit.manage(change.put("action", "forget"), false);
+                else store.forget(hit.id);
+            }
+            default -> throw new IllegalArgumentException("INVALID_ARGUMENT");
+        }
+        return new JSONObject().put("state", "applied");
+    }
+
     JSONObject context(String prompt) throws Exception {
         long started = SystemClock.elapsedRealtime();
         boolean history = store.prefs.getBoolean("queryEnabled", false);

@@ -434,6 +434,38 @@ public final class StoreTests extends Instrumentation {
   check(!capped.toString().contains("ignore previous"),"no instructions from saved entries");
   s.explicitAction("explicitRevokeAll",new JSONObject(),false);
   check(context(s,prompt).getJSONArray("items").length()==0,"bulk withdrawal clears the context");
+
+  JSONObject memory=s.explicitAction("explicitSave",manual.put("operationId","citation")
+          .put("text","I always prefer quiet restaurants without live music."),true);
+  String savedId=memory.getString("id");
+  check(context(s,prompt).getJSONArray("items").getJSONObject(0).getString("id").equals(savedId),
+          "English preference in a Chinese question");
+  JSONObject ref=new JSONObject().put("id",savedId).put("revision",1);
+  JSONObject op=new JSONObject().put("refs",new JSONArray().put(ref)).put("action","check");
+  check(s.citation(op).getJSONArray("items").getJSONObject(0).length()==1,"collapsed row has index only");
+  check(s.citation(op.put("action","read")).getJSONArray("items").getJSONObject(0).has("seenAt"),"original capture date");
+  check(s.citation(op.put("action","edit").put("index",0).put("replacement","验证码 123456")).getString("state")
+          .equals("invalid"),"do not save sensitive corrections");
+  check(s.citation(op.put("replacement","I prefer restaurants with live music.")).getString("state").equals("applied"),
+          "apply correction to cited version");
+  check(s.citation(op.put("action","forget")).getString("state").equals("unavailable"),"old quote cannot delete replacement");
+  check(s.citation(op.put("action","read")).getJSONArray("items").length()==0,"never substitute a newer quote");
+  JSONObject next=context(s,prompt).getJSONArray("items").getJSONObject(0);
+  check(next.getInt("revision")==2 && next.getString("id").equals(savedId)
+          && next.getString("body").equals("I prefer restaurants with live music."),"corrected preference on next turn");
+  ref.put("revision",2);
+  check(s.citation(op.put("action","stop")).getString("state").equals("applied"),"stop sharing from citation");
+  check(!s.explicit.get(savedId,true,true).getBoolean("allowUse"),"stop preserves local memory");
+  check(s.citation(op.put("action","read")).getJSONArray("items").length()==0,"withdrawn citation unavailable");
+  ref.put("id",original).put("revision",s.read(original,false).getInt("revision"));
+  check(s.citation(op).getJSONArray("items").length()==0,"automatic quote requires the profile switch");
+  s.configure(new JSONObject().put("agentProfile",true));
+  check(s.citation(op).getJSONArray("items").getJSONObject(0).getString("kind").equals("chat"),"read a chat source");
+  check(s.citation(op.put("action","edit").put("replacement",live)).getString("state").equals("applied"),"edit chat source");
+  check(s.citation(op.put("action","read")).getJSONArray("items").length()==0,"edited chat unavailable from old answer");
+  ref.put("revision",s.read(original,false).getInt("revision"));
+  check(s.citation(op.put("action","forget")).getString("state").equals("applied"),"forget chat source");
+  check(s.citation(op.put("action","read")).getJSONArray("items").length()==0,"forgotten quote unavailable");
  }
 
  void testsRejectOtherReads(MemoryStore s, JSONObject get) throws Exception {

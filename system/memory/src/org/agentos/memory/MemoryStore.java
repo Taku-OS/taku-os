@@ -145,6 +145,12 @@ final class MemoryStore extends SQLiteOpenHelper {
     return query(method, p, true, true);
  }
 
+ /** Check the original grant and revision under the same lock as any requested correction. */
+ synchronized JSONObject citation(JSONObject input) throws Exception {
+    prune();
+    return immediate.citation(input);
+ }
+
  synchronized JSONArray explicitPage(int limit) throws Exception {
     prune();
     return explicit.list(true, "", Recall.Scope.AUTO, limit, 0);

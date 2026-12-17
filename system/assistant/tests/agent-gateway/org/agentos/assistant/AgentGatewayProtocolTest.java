@@ -97,6 +97,20 @@ public final class AgentGatewayProtocolTest {
         });
         check(summaries.getJSONArray("replies").length() == 1 && !summaries.has("reply"));
         JSONObject protectedRead = new JSONObject(input.toString()).put("action", "read");
+        JSONObject reference = new JSONObject(protectedRead.toString()).put("replyRevision", 4);
+        check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getInt("replyRevision") == 4);
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("memoryCitation",
+                new JSONObject(reference.toString()).put("id", "unrelated").toString()));
+        reference.put("action", "edit").put("index", 0);
+        rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("memoryCitation", reference.toString()));
+        reference.put("replacement", "I like tea.");
+        check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getString("replacement").equals("I like tea."));
+        for (Object invalid : new Object[]{-1, 2, 0.5, "0"}) {
+            rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("memoryCitation",
+                    new JSONObject(reference.toString()).put("index", invalid).toString()));
+        }
+        reference.put("action", "forget").remove("replacement");
+        check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getInt("index") == 0);
         check(AgentGatewayProtocol.request("mainReply", protectedRead.toString()).getString("replyId").equals("reply-1"));
         rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("mainReply", new JSONObject(protectedRead.toString()).put("action", "write").toString()));
     }

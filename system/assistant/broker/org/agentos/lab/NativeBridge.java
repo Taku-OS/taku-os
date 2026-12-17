@@ -290,6 +290,24 @@ final class NativeBridge {
  static boolean assistantPeer(int uid,String peerDomain) {
   return uid == 1000 && peerDomain != null && ASSISTANT_DOMAINS.contains(peerDomain);
  }
+ // No record ID, revision or quote is accepted from the caller. Resolve against the
+ // completed reply first, then have Memory check the current row and grant atomically.
+ static JSONObject memoryCitation(JSONObject input)throws Exception {
+  JSONObject view=AgentViews.mainReplyRead(new JSONObject().put("action","read")
+      .put("threadId",input.getString("threadId")).put("turnId",input.getString("turnId"))
+      .put("replyId",input.getString("replyId")));
+  JSONObject reply=view.optJSONObject("reply");
+  if(reply==null || reply.getInt("revision")!=input.getInt("replyRevision")
+      || !"completed".equals(reply.getJSONObject("lifecycle").optString("phase")))
+   return new JSONObject().put("state","unavailable").put("items",new JSONArray());
+  JSONArray refs=reply.getJSONObject("provenance").optJSONArray("memoryCitations");
+  if(refs==null || refs.length()==0)throw new IllegalArgumentException("INVALID_ARGUMENT");
+  JSONObject request=new JSONObject().put("refs",refs).put("action",input.getString("action"));
+  if(input.has("index"))request.put("index",input.getInt("index"));
+  if(input.has("replacement"))request.put("replacement",input.getString("replacement"));
+  return MemoryBridge.provider("memoryCitation",request);
+ }
+
  // Only the assistant's signature-gated MemoryGatewayProvider forwards settings from Taku Memory.
  // Do not let other system processes set the recorder state or advance its settings generation.
  static boolean memoryCaller(int uid,java.util.function.Supplier<String> peerDomain,JSONObject input) {
@@ -389,6 +407,9 @@ final class NativeBridge {
   }
    case "matter":answer=MatterBridge.control(input);break;
    case "matterAudio":answer=AudioBridge.control(input);break;
+   case "memoryCitation":
+    if(!assistantPeer(uid,peerDomain(s)) && uid!=0 && uid!=2000)throw new SecurityException("PERMISSION_DENIED");
+    answer=memoryCitation(input);break;
    case "mainReply":answer=AgentViews.mainReplyRead(input);break;
    case "diningPollInput":answer=DiningPollInput.control(input);break;
    case "liveTask":Call live=new Call("taku/liveTask",input);if(!enqueue(live))throw new IOException("BUSY");answer=live.result.get(40,TimeUnit.SECONDS);break;

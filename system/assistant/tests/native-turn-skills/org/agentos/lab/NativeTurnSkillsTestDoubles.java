@@ -140,7 +140,7 @@ final class MemoryBridge {
         return context;
     }
 }
-final class TakuChatMemory { static boolean userWords(JSONObject request) { return request.optBoolean("userWords"); } static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class TakuChatMemory { static String typed(JSONArray input) {return input==null?null:input.optJSONObject(0).optString("text");}  static boolean userWords(JSONObject request) { return request.optBoolean("userWords"); } static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }
@@ -157,6 +157,7 @@ final class AgentViews {
     static final File ROOT = new File("unused-view-fixture");
     static final Map<String, JSONObject> threads = new HashMap<>();
     static void prepareReply(String thread, JSONObject contract, boolean enabled) {}
+    static void prepareReply(String thread, JSONObject contract, boolean enabled, JSONArray provided) {}
     static void interruptReply(String thread, String turn) {}
     static void event(JSONObject event) {}
     static void runtimeClosed() {}

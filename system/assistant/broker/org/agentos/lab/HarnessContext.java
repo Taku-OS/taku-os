@@ -197,7 +197,7 @@ final class HarnessContext {
         store().state(thread, prepared.put("memorySelection", metrics));
         // Only once the update is confirmed in the thread are its buffered events counted as delivered.
         ProactiveEvents.surfacedShared(thread,value.optJSONObject("proactiveEvents"),request.optString("id"));
-        AgentViews.prepareReply(thread,contract,primary);
+        AgentViews.prepareReply(thread,contract,primary,metrics.optJSONArray("provided"));
     }
     private static void append(CodexAppServer server,String thread,String kind,JSONObject value) throws Exception {
         JSONObject state=session(thread);

@@ -226,12 +226,13 @@ internal class AgentViews {
         }
 
         @JvmStatic
-        fun prepareReply(id: String, contract: JSONObject?, enabled: Boolean) {
+        @JvmOverloads
+        fun prepareReply(id: String, contract: JSONObject?, enabled: Boolean, provided: JSONArray? = null) {
             synchronized(AgentViews::class.java) {
                 if (contract != null) {
                     val session = replies.getOrPut(id) { MainReplySession(id, contract) }
                     session.install(contract)
-                    session.prepare(enabled)
+                    session.prepare(enabled, provided)
                     val raw = rawThreads[id]
                     if (raw != null) {
                         val previous = threads[id]
