@@ -33,6 +33,9 @@ shell before native source lookup or input preparation. The worker uses verified
 After preflight succeeds, start source lookup once the branch and dishes are confirmed
 and prepare dish details in parallel.
 
+To turn a generated 3D model into its own viewer app, or to read, change or export an installed
+figurine's settings, read [figurine.md](references/figurine.md).
+
 For other native Android components and platform APIs, read [native.md](references/native.md).
 Its first-use installer provisions the compiler. The system installer signs with the device key and presents an approval card.
 Doric and HapJS are historical alternatives. Use them only when their host is installed
