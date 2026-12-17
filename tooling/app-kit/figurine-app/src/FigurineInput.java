@@ -3,6 +3,7 @@ package org.agentos.generated.figurine;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
@@ -27,6 +28,8 @@ public final class FigurineInput {
     private static final long REFERENCE_LIMIT = 24L * 1024 * 1024;
     private static final long REFERENCE_PIXELS = 40_000_000;
     private static final int REFERENCE_EDGE = 1600;
+    // A 4096×4096 texture already decodes to 64 MiB of RGBA; a figurine needs none larger.
+    private static final int TEXTURE_EDGE = 4096;
     private static final int TITLE_LIMIT = 40;
 
     public static void main(String[] args) {
@@ -93,7 +96,8 @@ public final class FigurineInput {
             for (int i = 0; images != null && i < images.length(); i++) {
                 JSONObject image = images.getJSONObject(i);
                 require(!image.has("uri") && image.has("bufferView"), "The model needs embedded textures");
-                bufferView(scene, image.getInt("bufferView"));
+                JSONObject view = bufferView(scene, image.getInt("bufferView"));
+                checkTexture(f, size + 28L + view.optLong("byteOffset", 0), view.getLong("byteLength"));
             }
             checkGeometry(scene);
         } catch (JSONException invalid) {
@@ -227,6 +231,45 @@ public final class FigurineInput {
                 && (!view.has("byteStride") || stride >= 4 && stride <= 252 && stride % 4 == 0),
                 "A buffer view reaches past the model's buffer");
         return view;
+    }
+
+    /** Reads only the texture's header, never its pixels, to bound what the viewer decodes. */
+    private static void checkTexture(RandomAccessFile file, long start, long length) throws IOException {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeStream(new ViewInput(file, start, length), null, bounds);
+        require(bounds.outWidth > 0 && bounds.outHeight > 0, "A texture could not be read");
+        require(bounds.outWidth <= TEXTURE_EDGE && bounds.outHeight <= TEXTURE_EDGE,
+                "A texture is larger than 4096×4096");
+    }
+
+    /** One buffer view's bytes, read in place from the model file. */
+    private static final class ViewInput extends InputStream {
+        private final RandomAccessFile file;
+        private long position, remaining;
+
+        ViewInput(RandomAccessFile file, long start, long length) {
+            this.file = file;
+            this.position = start;
+            this.remaining = length;
+        }
+
+        @Override public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 1 ? -1 : one[0] & 0xff;
+        }
+
+        @Override public int read(byte[] target, int offset, int count) throws IOException {
+            if (count == 0) return 0;
+            if (remaining == 0) return -1;
+            file.seek(position);
+            int read = file.read(target, offset, (int) Math.min(count, remaining));
+            if (read > 0) {
+                position += read;
+                remaining -= read;
+            }
+            return read;
+        }
     }
 
     private static Bitmap decode(Path file) throws IOException {

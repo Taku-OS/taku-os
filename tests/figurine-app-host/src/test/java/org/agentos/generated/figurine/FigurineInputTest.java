@@ -212,6 +212,35 @@ public class FigurineInputTest {
         assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
     }
 
+    // Only each texture's header is read: one wider or taller than 4096 pixels is refused, as is one unreadable.
+    @Test public void boundsTheTexturesTheViewerDecodes() throws Exception {
+        Files.write(model, textured(png(4096, 1)));
+        FigurineInput.checkModel(model);
+        for (byte[] invalid : new byte[][] {png(4097, 1), png(1, 4097), "not an image".getBytes(StandardCharsets.UTF_8)}) {
+            Files.write(model, textured(invalid));
+            assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+        }
+    }
+
+    // The triangle with one embedded texture after its 80 bytes of geometry.
+    private static byte[] textured(byte[] image) throws Exception {
+        JSONObject scene = scene();
+        at(scene, "buffers", 0).put("byteLength", 80 + image.length);
+        scene.getJSONArray("bufferViews").put(new JSONObject().put("buffer", 0).put("byteOffset", 80).put("byteLength", image.length));
+        scene.put("images", new JSONArray().put(new JSONObject().put("bufferView", 2).put("mimeType", "image/png")));
+        int binary = (80 + image.length + 3) / 4 * 4;
+        byte[] bytes = glb(scene, binary), geometry = triangle();
+        System.arraycopy(geometry, geometry.length - 80, bytes, bytes.length - binary, 80);
+        System.arraycopy(image, 0, bytes, bytes.length - binary + 80, image.length);
+        return bytes;
+    }
+
+    private static byte[] png(int width, int height) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertTrue(Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out));
+        return out.toByteArray();
+    }
+
     @Test public void titlesNeedOneToFortyVisibleCharacters() {
         assertEquals("Nailong", FigurineInput.title(" Nailong\n"));
         assertEquals("龙".repeat(40), FigurineInput.title("龙".repeat(40)));

@@ -27,7 +27,8 @@ arguments. Execution requires Android API 36+.
   mesh drawn by several nodes would multiply what it draws. Every accessor the scenes use needs
   bytes of its own in the buffer (no sparse or view-less accessors), aligned and inside its buffer
   view; together they may decode to at most 56 MiB, so views that alias the same bytes cannot make
-  the viewer hold more than the file.
+  the viewer hold more than the file. Each texture must be an image Android can read of at most
+  4096×4096 pixels; only its header is read to check.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
   megapixels. The builder re-encodes it for the compare card in the viewer.
 
