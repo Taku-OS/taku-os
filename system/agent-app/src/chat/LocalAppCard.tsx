@@ -17,7 +17,8 @@ const OPENING_POLL_MS = 1500;
 
 /**
  * The card's app: 'missing' once it is gone for good, 'unreadable' while it cannot be read right
- * now (the gateway busy or reconnecting), which the next View or a remount reads again.
+ * now (the gateway reconnecting, a figurine APK that does not parse yet, a menu app whose
+ * certificate cannot be read yet), which the next View or a remount reads again.
  */
 type CardApp = LocalAppInfo | 'missing' | 'unreadable';
 const readCardApp = (receipt: LocalAppReceipt): Promise<CardApp> =>
