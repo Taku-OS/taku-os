@@ -42,3 +42,15 @@ export function serviceConfirm(question: PendingQuestion): ServiceConfirm | null
     confirmLabel: string(args.confirmLabel),
   };
 }
+
+/**
+ * Confirm spends credits, so it takes a touch only if the touch began once the card had held its
+ * place and size on screen this long. A touch that begins while the card moves (its Details, the
+ * keyboard, a scroll, a streaming reply) was aimed at whatever was there before, so it does nothing.
+ */
+export const CONFIRM_STILL_MS = 500;
+
+/** [touchAt]: when the touch began; [movedAt]: when the card last moved on screen. */
+export function confirmTouchAccepted(touchAt: number, movedAt: number): boolean {
+  return touchAt - movedAt >= CONFIRM_STILL_MS;
+}

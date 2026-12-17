@@ -46,8 +46,10 @@ export type ChatScrollEvent =
   | {type: 'scrolled'; distance: number; byUser: boolean; spacerActive: boolean}
   | {type: 'contentResized'; withinPinSettle: boolean; distance?: number; spacerActive?: boolean}
   | {type: 'tappedToBottom'}
-  /** A card the user just touched changed its height in place; [distance] is how far the list now is from its end. */
-  | {type: 'cardResized'; distance: number};
+  /** The user works on a card in place (its Details): the list stops following and stays where it is. */
+  | {type: 'browse'}
+  /** A card was answered: the reply it lets through is followed again. */
+  | {type: 'answered'};
 
 export function createChatScrollState(browsing = false): ChatScrollState {
   return {
@@ -73,22 +75,22 @@ export function distanceFromBottom(contentHeight: number, viewportHeight: number
   return Math.max(0, contentHeight - viewportHeight - offsetY);
 }
 
-export interface PinnedRoomInput {
+export interface PinnedSpacerInput {
   viewportHeight: number;
   userHeight: number;
   assistantHeight: number;
+  footerHeight: number;
   itemGap: number;
 }
 
 /**
- * The room a pinned turn leaves under its rows, so the newly sent user bubble can sit at the top of
- * the reading viewport; it shrinks naturally to 0 as the reply fills the screen. The list's footer
- * is at least this tall, so the footer's cards grow and shrink into it within the same layout.
+ * Dynamic bottom spacer that lets the newly sent user bubble sit at the top of
+ * the reading viewport and shrinks naturally to 0 as the reply fills the screen.
  */
-export function pinnedRoomHeight(input: PinnedRoomInput): number {
-  const {viewportHeight, userHeight, assistantHeight, itemGap} = input;
+export function pinnedSpacerHeight(input: PinnedSpacerInput): number {
+  const {viewportHeight, userHeight, assistantHeight, footerHeight, itemGap} = input;
   if (viewportHeight <= 0 || userHeight <= 0) return 0;
-  const turnHeight = userHeight + (assistantHeight > 0 ? itemGap + assistantHeight : 0);
+  const turnHeight = userHeight + (assistantHeight > 0 ? itemGap + assistantHeight : 0) + Math.max(0, footerHeight);
   return Math.max(0, Math.round(viewportHeight - turnHeight - itemGap));
 }
 
@@ -219,16 +221,16 @@ export function reduceChatScroll(
         effect: 'toBottomAnimated',
       };
 
-    case 'cardResized': {
-      // The list never moves for it, so the row under the user's finger (Details) stays put and what
-      // the card pushed down is read by scrolling on. Whatever the mode, a pinned turn included, the
-      // list then follows only from its end.
-      const dist = Math.max(0, event.distance);
-      if (dist <= SCROLL_REJOIN_DISTANCE) {
-        return {state: {...state, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
-      }
-      return {state: {...state, mode: 'browsing', pendingSend: false, showToBottom: dist > SCROLL_LEAVE_DISTANCE}, effect: 'none'};
-    }
+    case 'browse':
+      // No scroll, no re-pin, and a send still waiting for its row is no longer pinned when it lands;
+      // the card's own resize then reaches the list as browsing and only updates the to-bottom button.
+      return {state: {...state, mode: 'browsing', pendingSend: false}, effect: 'none'};
+
+    case 'answered':
+      // Only browsing is handed back; a pinned turn keeps its pin, as with any answer before.
+      return state.mode === 'browsing'
+        ? {state: {...state, mode: 'following', showToBottom: false}, effect: 'none'}
+        : {state, effect: 'none'};
   }
 }
 

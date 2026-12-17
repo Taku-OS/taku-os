@@ -3,17 +3,15 @@ import assert from 'node:assert/strict';
 import {
   createChatScrollState,
   createScrollIntent,
-  distanceFromBottom,
   nextScrollIntent,
   findPinnedTurn,
   findSentUser,
   knownUsers,
-  pinnedRoomHeight,
+  pinnedSpacerHeight,
   reduceChatScroll,
   SCROLL_LEAVE_DISTANCE,
   SCROLL_REJOIN_DISTANCE,
 } from './chatScroll.ts';
-import {FOLDED, reduceDetailsFold} from './detailsFold.ts';
 
 test('non-user scroll never breaks following mode, while user drag past leave threshold enters browsing', () => {
   let state = createChatScrollState();
@@ -87,14 +85,14 @@ test('user drag during pinned mode yields immediately to browsing, and tapping t
   assert.equal(step.effect, 'toBottomAnimated');
 });
 
-test('pinnedRoomHeight reserves remaining viewport below pinned turn and shrinks to 0 as reply grows', () => {
-  const initial = pinnedRoomHeight({viewportHeight: 600, userHeight: 48, assistantHeight: 26, itemGap: 20});
+test('pinnedSpacerHeight reserves remaining viewport below pinned turn and shrinks to 0 as reply grows', () => {
+  const initial = pinnedSpacerHeight({viewportHeight: 600, userHeight: 48, assistantHeight: 26, footerHeight: 0, itemGap: 20});
   assert.equal(initial, 486);
 
-  const mid = pinnedRoomHeight({viewportHeight: 600, userHeight: 48, assistantHeight: 300, itemGap: 20});
+  const mid = pinnedSpacerHeight({viewportHeight: 600, userHeight: 48, assistantHeight: 300, footerHeight: 0, itemGap: 20});
   assert.equal(mid, 212);
 
-  const overflow = pinnedRoomHeight({viewportHeight: 600, userHeight: 48, assistantHeight: 700, itemGap: 20});
+  const overflow = pinnedSpacerHeight({viewportHeight: 600, userHeight: 48, assistantHeight: 700, footerHeight: 0, itemGap: 20});
   assert.equal(overflow, 0);
 });
 
@@ -124,133 +122,42 @@ test('pinned: while the spacer is open late layout re-pins and never shows the t
   assert.equal(state.showToBottom, true);
 });
 
-/**
- * The chat list around a taku_service card, as AgentChatScreen drives it. Content runs [head], then
- * the footer (at least [room] tall under a pinned turn), then [tail] (the room over the composer).
- * The details open under the Details row, so Confirm and what follows move by them and nothing
- * above does. The offset changes only by a scroll effect, or by the ScrollView clamping to its end.
- */
-const DETAILS_ROW = 32, CONFIRM = 48;
-const contentHeight = list => list.head + Math.max(list.room, list.footer + list.details) + list.tail;
-const band = (list, at, height) => [list.head + at - list.offset, list.head + at + height - list.offset];
-const detailsBand = list => band(list, list.detailsAt, DETAILS_ROW);
-const confirmBand = list => band(list, list.confirmAt + list.details, CONFIRM);
-const inside = (y, [top, bottom]) => y >= top && y <= bottom;
-
-function cardList({mode = 'following', offset, viewport = 860, head = 1500, footer = 308, room = 0, tail = 165,
-  detailsAt = 144, confirmAt = 244, grows = 260}) {
-  const list = {viewport, head, footer, room, tail, detailsAt, confirmAt, grows, details: 0, offset: 0};
-  list.offset = offset ?? Math.max(0, contentHeight(list) - viewport);
-  const scroll = mode === 'pinned'
-    ? reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state
-    : createChatScrollState(mode === 'browsing');
-  return {list, scroll, fold: FOLDED};
-}
-
-/** One fold event as useDetailsFold and the screen handle it. */
-function foldEvent(chat, event) {
-  const fold = reduceDetailsFold(chat.fold, event);
-  if (fold.laidOut === chat.fold.laidOut) return {...chat, fold};
-  const before = contentHeight(chat.list);
-  let list = {...chat.list, details: fold.laidOut ? chat.list.grows : 0};
-  const height = contentHeight(list);
-  // The card's layout effect reads the committed layout, before the ScrollView clamps or the list hears of it.
-  const resized = reduceChatScroll(chat.scroll, {type: 'cardResized', distance: distanceFromBottom(height, list.viewport, list.offset)});
-  assert.equal(resized.effect, 'none');
-  let scroll = resized.state;
-  list = {...list, offset: Math.min(list.offset, Math.max(0, height - list.viewport))};
-  if (height !== before) {
-    const step = reduceChatScroll(scroll, {type: 'contentResized', withinPinSettle: false,
-      distance: distanceFromBottom(height, list.viewport, list.offset), spacerActive: list.room > list.footer + list.details});
-    assert.notEqual(step.effect, 'toPinAnimated');
-    if (step.effect !== 'none') list = {...list, offset: Math.max(0, height - list.viewport)};
-    scroll = step.state;
-  }
-  return {list, scroll, fold};
-}
-
-/** A tap on Details, and with motion on, the fade-out it may start. */
-function tapDetails(chat, still) {
-  const tapped = foldEvent(chat, {type: 'toggle', still});
-  return tapped.fold.open || !tapped.fold.laidOut ? tapped : foldEvent(tapped, {type: 'fadedOut'});
-}
-
-const modeOf = chat => [chat.scroll.mode, chat.scroll.showToBottom];
-
-/** Taps Details and checks the row stayed where the finger is; returns the chat and the mode it took. */
-function tapInPlace(chat, still) {
-  const details = detailsBand(chat.list);
-  const tapped = tapDetails(chat, still);
-  assert.deepEqual(detailsBand(tapped.list), details);
-  return tapped;
-}
-
-test('double-tapping Details with the card under the composer: the second tap lands on Details again, never on Confirm', () => {
-  for (const still of [false, true]) {
-    // Browsing 113 dp above the end: Details at 644-676, Confirm at 744-792 under the composer (top 715).
-    let chat = cardList({mode: 'browsing', offset: 1000});
-    assert.deepEqual([detailsBand(chat.list), confirmBand(chat.list)], [[644, 676], [744, 792]]);
-    chat = tapDetails(chat, still);
-    // Details stay under the finger; Confirm moved down by the details, out of reach.
-    assert.deepEqual([detailsBand(chat.list), confirmBand(chat.list)], [[644, 676], [1004, 1052]]);
-    assert.deepEqual(modeOf(chat), ['browsing', true]);
-    assert.ok(inside(660, detailsBand(chat.list)) && !inside(660, confirmBand(chat.list)));
-    chat = tapDetails(chat, still);
-    assert.equal(chat.fold.open, false);
-    assert.deepEqual([detailsBand(chat.list), confirmBand(chat.list)], [[644, 676], [744, 792]]);
-    assert.deepEqual(modeOf(chat), ['browsing', true]);
-  }
-});
-
-test('following at the end: unfolding keeps Details still, and the mode comes from the layout with the latest bottom room', () => {
-  for (const still of [false, true]) {
-    // No pinned turn: the details push Confirm past the end, so the list browses and offers the button.
-    let chat = tapInPlace(cardList({}), still);
-    assert.deepEqual(modeOf(chat), ['browsing', true]);
-    // Folding them again with the list untouched brings it back to its end: following.
-    chat = tapInPlace(chat, still);
-    assert.deepEqual(modeOf(chat), ['following', false]);
-    // A pinned turn's room under the footer takes the details in the same layout: still at the end.
-    assert.deepEqual(modeOf(tapInPlace(cardList({room: 700}), still)), ['following', false]);
-    // The room takes only part of them: the rest is below the end.
-    assert.deepEqual(modeOf(tapInPlace(cardList({room: 400}), still)), ['browsing', true]);
-  }
-});
-
-test('pinned: unfolding never re-pins, Details stay still and the list follows only from its end', () => {
-  for (const still of [false, true]) {
-    let chat = tapInPlace(cardList({mode: 'pinned', room: 700}), still);
-    assert.deepEqual(modeOf(chat), ['following', false]);
-    assert.deepEqual(modeOf(tapInPlace(chat, still)), ['following', false]);
-    chat = tapInPlace(cardList({mode: 'pinned', room: 400}), still);
-    assert.deepEqual(modeOf(chat), ['browsing', true]);
-    // The turn stays bound: the room under it stays until the reply fills the screen.
-    assert.equal(chat.scroll.anchor.userId, 'u1');
-  }
-});
-
-test('Details right under the title row: unfolding keeps them on screen instead of jumping to the end', () => {
-  for (const still of [false, true]) {
-    // Following at the end of a tall card whose Details row sits at 100, just under the title row.
-    const chat = cardList({footer: 739, confirmAt: 600, grows: 369});
-    assert.deepEqual(detailsBand(chat.list), [100, 132]);
-    assert.deepEqual(modeOf(tapInPlace(chat, still)), ['browsing', true]);
-  }
-});
-
-test('a card that leaves (answered, cancelled, switched away) is a plain resize: the list keeps its mode and holds nothing for the card', () => {
-  // The list's state has no field a card could leave behind.
-  assert.deepEqual(Object.keys(createChatScrollState()).sort(), ['anchor', 'mode', 'pendingSend', 'showToBottom']);
-  // Following: the list keeps its end as the card goes.
-  let step = reduceChatScroll(createChatScrollState(), {type: 'contentResized', withinPinSettle: false, distance: 0});
-  assert.deepEqual([step.state.mode, step.effect], ['following', 'toBottomInstant']);
-  // Browsing: the list stays where the user is.
-  step = reduceChatScroll(createChatScrollState(true), {type: 'contentResized', withinPinSettle: false, distance: 140});
-  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['browsing', true, 'none']);
-  // Pinned: once the turn fits again its room opens and the turn re-pins.
+test('touching a card in place: following or pinned, the list browses and nothing the card does moves it', () => {
   const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
-  step = reduceChatScroll(pinned, {type: 'contentResized', withinPinSettle: false, distance: 0, spacerActive: true});
-  assert.deepEqual([step.state.mode, step.effect], ['pinned', 'toPinAnimated']);
+  for (const [start, spacerActive] of [[createChatScrollState(), false], [pinned, true]]) {
+    let step = reduceChatScroll(start, {type: 'browse'});
+    assert.deepEqual([step.state.mode, step.effect], ['browsing', 'none']);
+    // A pinned turn stays bound, so its spacer stays until the reply fills the screen.
+    assert.equal(step.state.anchor, start.anchor);
+    // The details opening, folding, the spacer catching up, the keyboard: no scroll, so the Details
+    // row stays where it is; only the to-bottom button follows the distance.
+    let state = step.state;
+    for (const [distance, showToBottom] of [[260, true], [SCROLL_LEAVE_DISTANCE, false], [0, false]]) {
+      step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: true, distance, spacerActive});
+      assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['browsing', showToBottom, 'none']);
+      state = step.state;
+    }
+  }
+  // A send still waiting for its row is not pinned when the row lands.
+  const sent = reduceChatScroll(createChatScrollState(), {type: 'sent'}).state;
+  assert.equal(reduceChatScroll(sent, {type: 'browse'}).state.pendingSend, false);
+});
+
+test('answering a card hands a browsing list back to following, so the reply after it is followed', () => {
+  let state = reduceChatScroll(createChatScrollState(), {type: 'browse'}).state;
+  state = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260}).state;
+  assert.equal(state.showToBottom, true);
+  let step = reduceChatScroll(state, {type: 'answered'});
+  // The answer itself moves nothing.
+  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['following', false, 'none']);
+  // The card leaving and the reply streaming in are followed from the end.
+  step = reduceChatScroll(step.state, {type: 'contentResized', withinPinSettle: false, distance: 180});
+  assert.deepEqual([step.state.mode, step.effect], ['following', 'toBottomInstant']);
+  // Following and a pinned turn stay as they were, as answers always left them.
+  const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
+  for (const start of [createChatScrollState(), pinned]) {
+    assert.deepEqual(reduceChatScroll(start, {type: 'answered'}), {state: start, effect: 'none'});
+  }
 });
 
 test('scroll intent: Android momentum from a programmatic smooth scroll is not the user', () => {
