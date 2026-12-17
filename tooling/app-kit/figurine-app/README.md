@@ -72,8 +72,9 @@ otherwise the staged APK goes to the system local app installer for exactly the 
 the user confirms its approval card, and the app opens once installed. As with a menu app, the
 installer's approval card, signing and integrity checks are the trust boundary for what the
 Agent built. The staged APK is removed once the app is installed. After a declined or failed
-install it stays for another View, and a package nobody installed within a day is removed by the
-next build.
+install it stays for another View. The next build removes a staged APK over a day old, with its
+owner record, unless `pm list packages` lists its package; while the installed packages cannot be
+read it removes none.
 
 ## Viewer
 
