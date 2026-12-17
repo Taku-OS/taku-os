@@ -33,7 +33,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
    - For text-to-3D, pass `"files_json": ""`. For multi-view photos of one object, add `"condition_mode":"concat"` in `fields_json` (or `"fuse"` to blend subjects).
    - Always pass `"tier":"Gen-2.5-High"` unless the user explicitly asks for another tier supported by `read_docs`.
    - Use `"mesh_mode":"Quad"` if the user explicitly wants clean quad topology for 3D editing; otherwise `"Raw"` preserves finer detail.
-   - Taku OS stages attached files inside the broker and displays a native confirmation card showing Hyper3D, the tier, the upload count, whether it saves to the phone and the estimated cost (unavailable for other tiers or add-ons), with all executed arguments and attached file paths/digests in full. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
+   - Taku OS stages attached files inside the broker and displays a native confirmation card showing the estimated cost and every executed argument and attached file path/digest in full, each on rows of its own. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
    - Save `data.uuid` and `data.jobs.subscription_key` from the returned envelope (`{"status":201,"requestId":"...","data":{"uuid":"...","jobs":{"subscription_key":"..."}}}`).
 4. **Poll until finished (`POST /status` — free, 0 credits; confirmation card in `ask` mode, refused in `readOnly` mode)**:
    - Call `taku_service.call` with `json_body` as a JSON string containing ONLY `subscription_key`:
