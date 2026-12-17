@@ -397,11 +397,12 @@ export function projectSession(value: unknown): SessionView {
           const reply = parseMainReply(replies[replyId], id, turnId);
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
-            const menu = menuAppReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
-            const menuReceipt = menu.text !== reply.readableText || !!menu.menuAppPackage;
+            // The reply as shown. Its card renders all of readableText, so it is shown only while
+            // nothing (a receipt, or one still being written) is hidden from that text.
+            const menu = menuAppReply(reply.readableText, replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
             parts.push({id: `${turnId}/reply/${reply.id}`, ...menu,
               active: replyActive, ...(!menu.menuAppPackage ? {replyState: reply.lifecycle} : {}),
-              ...(!menuReceipt && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
+              ...(menu.text === reply.readableText && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
           }
           else {
             const readableText = string(record(replies[replyId]).readableText);
