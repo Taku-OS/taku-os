@@ -46,7 +46,8 @@ type AgentNativeModule = {
 
 /** Where a desktop Continue came from. Only navigation context: the send still asks the gateway. */
 export interface PanelTarget {panelId: string; sourceVersion: number; originThreadId: string; launchId: string}
-export interface LocalAppInfo {title: string; coverUri?: string}
+/** [opening]: a View of the app is still in progress (a figurine waiting for install approval). */
+export interface LocalAppInfo {title: string; coverUri?: string; opening?: boolean}
 
 const nativeModule = requireOptionalNativeModule<AgentNativeModule>('TakuAgent');
 
@@ -195,12 +196,15 @@ const localApps: Record<LocalAppKind, {read(packageName: string): Promise<LocalA
   },
   // A figurine app waits for View: the Assistant installs it through the device's approval card, then opens it.
   figurine: {
-    read: packageName => callAgent<LocalAppInfo>('figurine/read', {package: packageName}),
+    read: packageName => callAgent<LocalAppInfo>('figurine/read', {package: packageName}).catch(error => {
+      if (error instanceof AgentGatewayError && error.code === 'FIGURINE_APP_MISSING') return null;
+      throw error;
+    }),
     open: packageName => callAgent('figurine/view', {package: packageName}).then(() => true),
   },
 };
 
-/** The card's title and picture for an app receipt; null or a rejection once the app is gone. */
+/** The card's title and picture for an app receipt; null once the app is gone, a rejection while it cannot be read. */
 export const readLocalApp = ({kind, packageName}: LocalAppReceipt) => localApps[kind].read(packageName);
 /** Opens the app a receipt names; false or a rejection when it cannot. */
 export const openLocalApp = ({kind, packageName}: LocalAppReceipt) => localApps[kind].open(packageName);

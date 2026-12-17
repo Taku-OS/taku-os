@@ -115,7 +115,44 @@ test('View opens the app the receipt names and is busy until the open returns', 
   tree = await card.settle();
   assert.equal(find(tree, 'open-figurine-app').props.disabled, false);
   assert.deepEqual(text(tree), ['3D Figurine', 'Nailong', 'View']);
-  assert.deepEqual(runtime.calls, [['read', figurine], ['open', figurine]], 'one open for a double tap');
+  assert.deepEqual(runtime.calls, [['read', figurine], ['open', figurine], ['read', figurine]],
+    'one open for a double tap, then the card reads where the View left the app');
+});
+
+test('the card stays busy while the View is in progress, wherever it was started', async () => {
+  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+  const polls = [];
+  globalThis.setTimeout = run => polls.push(run);
+  globalThis.clearTimeout = () => {};
+  try {
+    let opening = true;
+    runtime.read = async () => ({title: 'Nailong', opening});
+    const card = mount({app: figurine, language: 'en'});
+    let tree = await card.settle();
+    assert.equal(find(tree, 'open-figurine-app').props.disabled, true, 'busy on a View the island started');
+    assert.equal(polls.length, 1, 'and asks again later');
+    polls.shift()();
+    tree = await card.settle();
+    assert.equal(find(tree, 'open-figurine-app').props.disabled, true);
+    assert.equal(polls.length, 1, 'until the View is over');
+    opening = false;
+    polls.shift()();
+    tree = await card.settle();
+    assert.equal(find(tree, 'open-figurine-app').props.disabled, false);
+    assert.equal(polls.length, 0, 'then it stops asking');
+    assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine], ['read', figurine]]);
+
+    runtime.calls = [];
+    opening = true;
+    runtime.open = async () => true;
+    find(tree, 'open-figurine-app').props.onPress();
+    tree = await card.settle();
+    assert.equal(find(tree, 'open-figurine-app').props.disabled, true, 'a View that waits for approval keeps the card busy');
+    assert.deepEqual(runtime.calls, [['open', figurine], ['read', figurine]]);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
 });
 
 test('a failed View says so while the app is still there', async () => {
@@ -127,8 +164,28 @@ test('a failed View says so while the app is still there', async () => {
   assert.deepEqual(text(tree), ['3D Figurine', 'Nailong', 'View', 'Could not open the figurine. Try again.']);
 });
 
+test('a read that fails for now keeps the card and its button, and View reads again', async () => {
+  for (const [receipt, label, button] of [[figurine, '3D Figurine', 'View'], [menu, 'Menu App', 'Open menu app']]) {
+    runtime.calls = [];
+    let reachable = false;
+    runtime.read = async () => { if (!reachable) throw new Error('BUSY'); return {title: 'Nailong'}; };
+    runtime.open = async () => { throw new Error('GATEWAY_UNAVAILABLE'); };
+    const card = mount({app: receipt, language: 'en'});
+    let tree = await card.settle();
+    assert.equal(find(tree, 'local-app-unavailable'), null, `${receipt.kind}: never unavailable for a failed read`);
+    assert.ok(find(tree, `${receipt.kind}-app-card`));
+    assert.equal(text(tree)[0], label);
+    assert.ok(text(tree).includes(button));
+    reachable = true;
+    find(tree, `open-${receipt.kind}-app`).props.onPress();
+    tree = await card.settle();
+    assert.ok(text(tree).includes('Nailong'), `${receipt.kind}: the retry reads the app again`);
+    assert.deepEqual(runtime.calls, [['read', receipt], ['open', receipt], ['read', receipt]]);
+  }
+});
+
 test('an app that is gone shows the card as unavailable', async () => {
-  runtime.read = async () => { throw new Error('FIGURINE_APP_MISSING'); };
+  runtime.read = async () => null;
   let tree = await mount({app: figurine, language: 'zh'}).settle();
   assert.ok(find(tree, 'local-app-unavailable'));
   assert.deepEqual(text(tree), ['3D 手办', '不可用']);
