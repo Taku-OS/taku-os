@@ -74,8 +74,8 @@ public final class InstallProvider extends ContentProvider {
             String owner = extras == null ? "legacy" : extras.getString("owner", "legacy");
             ApkPolicy.require(owner != null && owner.matches("[a-zA-Z0-9_.:/-]{1,256}"), "Invalid install owner");
             // A caller that names the package it means gets that package or nothing.
-            String requested = extras == null ? null : extras.getString("package");
-            if (requested != null) ApkPolicy.checkName(requested);
+            boolean named = extras != null && extras.containsKey("package");
+            String requested = ApkPolicy.requestedPackage(named, named ? extras.getString("package") : null);
             Job job = new Job(uid, requested);
             try {
                 Files.createDirectories(staging().toPath(), PosixFilePermissions.asFileAttribute(
