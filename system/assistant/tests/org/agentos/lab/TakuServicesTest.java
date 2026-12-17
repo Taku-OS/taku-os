@@ -45,8 +45,10 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.agentos.assistant.AgentOpenAccessPolicy;
 import org.agentos.assistant.ClawJobs;
+import org.agentos.assistant.PendingCardProjection;
 import org.agentos.assistant.TakuServiceRequest;
 import org.agentos.assistant.UiConfirmationVouchers;
+import org.agentos.surfaces.SurfaceSpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -3510,7 +3512,7 @@ public final class TakuServicesTest {
             check(Files.exists(stagingDir.resolve(stagedPrep.stageId)), "broker staging folder created");
 
             // Card shows full source path, contentType, full 64-char hash, explicit requestId, and escapes bidi override (#7, R3 #5, R4 #10)
-            JSONObject card = PhoneConfirmation.validate(TakuServiceTools.card(stagedPrep));
+            JSONObject card = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(stagedPrep));
             check(card.toString().contains(samplePng.toString()), "card shows real canonical source path");
             check(card.toString().contains("sha256:" + stagedPrep.files.get(0).sha256)
                     && stagedPrep.files.get(0).sha256.length() == 64, "card shows full 64-char SHA-256 digest");
@@ -3518,6 +3520,116 @@ public final class TakuServicesTest {
             check(card.toString().contains("Request ID") && card.toString().contains("req-rodin-staged"),
                     "card displays explicit requestId");
             check(!card.toString().contains("\u202E"), "card escapes bidi override");
+
+            // The Hyper3D case's seven details (five fields, the image, the save folder) each keep a row of their own.
+            Path tempuraDir = Files.createDirectories(allowedDir.resolve("3d/tempura"));
+            TakuServices.PreparedCall casePrep = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("tier", "Gen-2.5-High").put("geometry_file_format", "glb")
+                            .put("material", "PBR").put("mesh_mode", "Raw").put("prompt", "A tempura-shaped plush character"))
+                    .put("files", new JSONArray().put(new JSONObject().put("field", "images").put("path", samplePng.toString())))
+                    .put("saveDir", tempuraDir.toString()), true, () -> false);
+            JSONArray caseRows = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(casePrep)).getJSONArray("fields");
+            List<String> caseLabels = new ArrayList<>();
+            for (int i = 0; i < caseRows.length(); i++) caseLabels.add(caseRows.getJSONObject(i).getString("label"));
+            check(caseLabels.size() == 10 && caseLabels.subList(0, 3).equals(List.of("Estimated cost", "Endpoint", "Account"))
+                    && caseRows.getJSONObject(2).getString("value").equals("jacky@taku.ai")
+                    && caseLabels.containsAll(List.of("Field.tier", "Field.geometry_file_format", "Field.material",
+                            "Field.mesh_mode", "Field.prompt", "Files", "Save to"))
+                    && !caseLabels.contains("Other details"),
+                    "the paying account and seven request details each have their own card row: " + caseLabels);
+            // The collapsed card's glance and estimate come from the same prepared call.
+            JSONObject caseGlance = TakuServiceTools.glance(casePrep);
+            check(caseGlance.getString("service").equals("Hyper3D") && caseGlance.getString("tier").equals("Gen-2.5-High")
+                    && caseGlance.getString("effects").equals("Uploads 1 image · Saves to this phone"),
+                    "glance names the service, tier, upload count and local save: " + caseGlance);
+            JSONObject caseEstimate = caseGlance.getJSONObject("estimate");
+            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 credits")
+                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 credits (~$0.30)");
+            check(caseRows.getJSONObject(0).getString("value").equals("108 credits (~$0.30)")
+                    && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
+            services.releaseStage(casePrep.stageId);
+
+            // The paying account keeps a full row of its own beside the longest endpoint, through the bottom surface.
+            String longEmail = "billing." + "a".repeat(280) + "@taku.ai";
+            String longEndpoint = "/rodin-" + "x".repeat(193);
+            currentToken.set(fakeJwt("user-sub-1", longEmail));
+            TakuServices.PreparedCall longAccountPrep = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", longEndpoint)
+                    .put("fields", new JSONObject().put("prompt", "lamp")));
+            JSONObject longAccountCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(longAccountPrep));
+            check(longEndpoint.length() == 200 && !longAccountCard.getString("summary").contains(longEmail),
+                    "the capped summary no longer carries the account");
+            PendingCardProjection projection = PendingCardProjection.of("phone/confirmAction", new JSONObject()
+                    .put("threadId", "thread-long-account").put("takuService", new JSONObject().put("confirmedByBroker", true))
+                    .put("arguments", longAccountCard), Locale.ENGLISH);
+            SurfaceSpec longAccountSurface = projection.surface("ask-long-account", 1);
+            check(longAccountSurface.blocks().stream().anyMatch(block -> block.label().equals("Account") && block.text().equals(longEmail))
+                    && longAccountSurface.blocks().stream().anyMatch(block -> block.text().equals("POST /service/hyper3d" + longEndpoint)),
+                    "the bottom surface shows the full paying account and the full endpoint");
+            check(longAccountSurface.actions().get(0).id().equals("answer-0")
+                    && projection.response("answer-0", 1, 1).getString("decision").equals("confirm"),
+                    "a card showing the whole account can be confirmed");
+
+            // An account too long for the rows the request leaves is refused before any card, as an oversized request is.
+            String prompt21Rows = "a".repeat(10_400); // quoted, 10,402 characters: 21 rows of 500
+            JSONObject fullRequest = new JSONObject().put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", prompt21Rows));
+            currentToken.set(jwt1);
+            check(PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(services.prepareCall(fullRequest)))
+                    .getJSONArray("fields").length() == 24, "a one-row account and a 21-row prompt fill the 24-row card");
+            currentToken.set(fakeJwt("user-sub-1", "b".repeat(600) + "@taku.ai"));
+            TakuServices.PreparedCall twoRowAccount = services.prepareCall(fullRequest);
+            expectFailure(() -> TakuServiceTools.card(twoRowAccount), "TOO_LARGE_TO_CONFIRM",
+                    "an account needing a second row counts against the same budget");
+            currentToken.set(jwt1);
+
+            // The glance names uploads by their staged bytes: an image name or a declared image type is not an image.
+            JSONObject realPng = new JSONObject().put("field", "images").put("path", samplePng.toString());
+            JSONObject namedPng = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("photo.png"), "not a picture".getBytes(StandardCharsets.UTF_8)).toString());
+            JSONObject declaredJpeg = new JSONObject().put("field", "images").put("contentType", "image/jpeg")
+                    .put("path", Files.write(allowedDir.resolve("notes.txt"), "plain text".getBytes(StandardCharsets.UTF_8)).toString());
+            JSONObject unnamedJpeg = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("scan.bin"), new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xe0, 0, 16}).toString());
+            JSONObject unnamedWebp = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("frame.dat"), new byte[]{'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}).toString());
+            Object[][] uploads = {
+                    {new JSONArray().put(namedPng), "Uploads 1 file"},
+                    {new JSONArray().put(declaredJpeg), "Uploads 1 file"},
+                    {new JSONArray().put(realPng).put(namedPng), "Uploads 2 files"},
+                    {new JSONArray().put(unnamedJpeg).put(unnamedWebp), "Uploads 2 images"}};
+            for (Object[] upload : uploads) {
+                TakuServices.PreparedCall uploadPrep = services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("fields", new JSONObject().put("prompt", "lamp")).put("files", upload[0]), true, () -> false);
+                String effects = TakuServiceTools.glance(uploadPrep).getString("effects");
+                services.releaseStage(uploadPrep.stageId);
+                check(effects.equals(upload[1]), "upload noun follows the staged bytes: " + effects + " for " + upload[0]);
+            }
+
+            TakuServices.PreparedCall textOnly = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "A tempura plush")));
+            JSONObject textGlance = TakuServiceTools.glance(textOnly);
+            check(textGlance.getString("tier").isEmpty() && textGlance.getString("effects").isEmpty()
+                    && textGlance.getJSONObject("estimate").getString("credits").equals("Billed in Taku credits")
+                    && textGlance.getJSONObject("estimate").getString("usd").isEmpty(),
+                    "Rodin without the standard tier has no tier, no effects and no number in its estimate");
+            for (JSONObject nonstandard : new JSONObject[]{
+                    new JSONObject().put("tier", "Gen-2").put("prompt", "lamp"),
+                    new JSONObject().put("tier", "Gen-2.5-High").put("addons", "HighPack").put("prompt", "lamp")}) {
+                TakuServices.PreparedCall prep = services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("fields", nonstandard));
+                check(prep.estimate().credits().equals("Billed in Taku credits") && prep.estimate().usd().isEmpty(),
+                        "other tiers and add-ons are billed without a number: " + nonstandard);
+            }
+            TakuServices.PreparedCall freeStatus = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", new JSONObject().put("subscription_key", "sk-1")));
+            check(freeStatus.estimate().credits().equals("Free (0 credits)") && freeStatus.estimate().usd().isEmpty()
+                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("Free (0 credits)"),
+                    "free endpoints are Free (0 credits)");
 
             // Mutating/injecting requestId after confirmation MUST fail with STALE_CONFIRMATION (R4 #10)
             expectFailure(() -> services.control(new JSONObject(rodinStagedInput.toString())
@@ -4936,8 +5048,10 @@ public final class TakuServicesTest {
                     .put("path", "/autocomplete")
                     .put("query", new JSONObject().put("q", "tokyo"));
             TakuServices.PreparedCall getPrep = services.prepareCall(paidGet);
-            JSONObject getCard = PhoneConfirmation.validate(TakuServiceTools.card(getPrep));
+            JSONObject getCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(getPrep));
             check(getCard.toString().contains("tokyo"), "paid GET card shows full query parameters (#7)");
+            check(getCard.getJSONArray("fields").getJSONObject(0).getString("value").equals("Billed in Taku credits"),
+                    "a billable call without a known price keeps the card's billing notice");
 
             gateway.dropGetPaid = true;
             int reqsBeforeGetDrop = gateway.requests.size();
@@ -4985,7 +5099,7 @@ public final class TakuServicesTest {
                             .put("literal_empty", "(empty)")
                             .put("space_param", "   ")
                             .put(longKey, "longVal")));
-            JSONObject collideCard = PhoneConfirmation.validate(TakuServiceTools.card(collidePrep));
+            JSONObject collideCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(collidePrep));
             String cardText = collideCard.toString();
             check(cardText.contains("Query.query") && cardText.contains("qval")
                     && cardText.contains("Field.query") && cardText.contains("fval")
@@ -4995,6 +5109,7 @@ public final class TakuServicesTest {
                     && cardText.contains("Field.space_param") && cardText.contains("\\\\u0020")
                     && cardText.contains("Field." + longKey) && cardText.contains("longVal"),
                     "confirmation card preserves all colliding raw keys, sources, escaped empty/whitespace values, and long keys");
+            check(!cardText.contains("Other details"), "nine colliding parameters each keep a row of their own");
 
             // Distinct whitespace / empty / bidi values MUST render distinctly on confirmation cards (R3 #5)
             TakuServices.PreparedCall singleSpace = services.prepareCall(new JSONObject()
@@ -5019,16 +5134,16 @@ public final class TakuServicesTest {
             check(tagEscaped.equals("\"hi\\udb40\\udc61!\""),
                     "supplementary-plane FORMAT code point U+E0061 is escaped cleanly: " + tagEscaped);
 
-            // Escaped expansion counts toward card limit (600 spaces -> 3,602 escaped chars > 3,000 budget)
+            // Escaped expansion counts toward card limit (2,000 spaces -> 12,002 escaped chars > 22 rows of 500)
             TakuServices.PreparedCall escapedOverflow = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
-                    .put("fields", new JSONObject().put("prompt", " ".repeat(600))));
+                    .put("fields", new JSONObject().put("prompt", " ".repeat(2000))));
             expectFailure(() -> TakuServiceTools.card(escapedOverflow), "TOO_LARGE_TO_CONFIRM",
                     "card enforces display limit after escaping");
 
             // Oversized prompt triggers TOO_LARGE_TO_CONFIRM (#7)
             StringBuilder hugePrompt = new StringBuilder();
-            for (int i = 0; i < 3200; i++) hugePrompt.append('a');
+            for (int i = 0; i < 12_000; i++) hugePrompt.append('a');
             TakuServices.PreparedCall hugePrep = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
                     .put("fields", new JSONObject().put("tier", "Gen-2.5-High").put("prompt", hugePrompt.toString())));

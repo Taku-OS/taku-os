@@ -18,6 +18,7 @@ if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
 PY
 compile_jvm "$task_out/classes" "$task_json" \
  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
+ system/surfaces/wire/org/agentos/surfaces/SurfaceCodec.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \

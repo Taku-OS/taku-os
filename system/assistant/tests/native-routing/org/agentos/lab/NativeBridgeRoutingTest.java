@@ -960,6 +960,9 @@ public final class NativeBridgeRoutingTest {
         String payload = java.util.Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("{\"sub\":\"sub-u1\",\"email\":\"u@taku.ai\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String jwt = header + "." + payload + ".sig";
+        String noEmailJwt = header + "." + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"sub\":\"sub-u1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".sig";
+        java.util.concurrent.atomic.AtomicReference<String> token = new java.util.concurrent.atomic.AtomicReference<>(jwt);
 
         java.util.concurrent.atomic.AtomicInteger upstreamHits = new java.util.concurrent.atomic.AtomicInteger();
         java.net.ServerSocket mockHttp = new java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"));
@@ -1004,7 +1007,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.UiVoucherVerifier prevVerifier = NativeBridge.uiVoucherVerifier;
         TakuServices svc = new TakuServices(
                 "http://127.0.0.1:" + mockHttp.getLocalPort(),
-                force -> { tokenFetches.incrementAndGet(); return TakuProxyRelay.TokenResult.ok(jwt); },
+                force -> { tokenFetches.incrementAndGet(); return TakuProxyRelay.TokenResult.ok(token.get()); },
                 java.util.Collections.singletonList(work.toFile()),
                 stage.toFile(),
                 true,
@@ -1134,6 +1137,26 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 710);
             check(!server.replies.get(710).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
                     "cancelling ask-mode /status sends no request");
+            // A free call charges no one: without an account email it is still carded, just without an Account row.
+            token.set(noEmailJwt);
+            NativeBridge.request(server, new JSONObject().put("id", 719).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", statusArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject noAccountStatusReq = null;
+            while (System.nanoTime() < deadline && noAccountStatusReq == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) noAccountStatusReq = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            token.set(jwt);
+            check(noAccountStatusReq != null && noAccountStatusReq.toString().contains("sub-secret-ro")
+                    && !noAccountStatusReq.getJSONObject("params").getJSONObject("arguments").toString().contains("\"Account\""),
+                    "ask mode still cards a free /status whose token has no email, without an Account row");
+            NativeBridge.respond(noAccountStatusReq.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 719);
+            check(!server.replies.get(719).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
+                    "cancelling the account-less ask-mode /status sends no request");
 
             // ask mode requires confirmation card for disk-writing /download; cancel declines cleanly
             NativeBridge.setPhonePermission(th, "ask");
@@ -1263,6 +1286,10 @@ public final class NativeBridgeRoutingTest {
             JSONObject deepSvcMarker = deepPending.getJSONObject("params").getJSONObject("takuService");
             check(!deepSvcMarker.has("call") && !deepSvcMarker.has("pin") && !deepSvcMarker.has("stageId"),
                     "pending takuService snapshot keeps execution call, pin, and stageId broker-private");
+            JSONObject deepGlance = deepSvcMarker.getJSONObject("glance");
+            check(deepGlance.getString("service").equals("Images")
+                    && deepGlance.getJSONObject("estimate").getString("credits").equals("Billed in Taku credits"),
+                    "pending takuService card carries the broker's glance of the prepared call");
             check(maxJsonDepth(deepPending) <= 10,
                     "pending confirmation snapshot stays well under 40-level gateway depth limit (depth=" + maxJsonDepth(deepPending) + ")");
             expectedDecision.set("confirm");
@@ -1325,6 +1352,58 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 711);
             check(server.replies.get(711).getBoolean("success") && upstreamHits.get() == 3,
                     "off-lock confirmed taku_service.call executed once");
+
+            // The broker's own card shows more than the model's 8 facts, and answering it follows the same rule.
+            String tuWide = "turn-svc-wide";
+            start(th, tuWide);
+            JSONObject wideFields = new JSONObject().put("tier", "Gen-2.5-High").put("prompt", "lamp");
+            for (int i = 1; i <= 6; i++) wideFields.put("option_" + i, "v" + i);
+            NativeBridge.request(server, new JSONObject().put("id", 12713).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuWide)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", new JSONObject()
+                                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("json_body", "")
+                                    .put("fields_json", wideFields.toString()).put("files_json", "")
+                                    .put("query_json", "").put("save_dir", "").put("request_id", ""))));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject widePending = null;
+            while (System.nanoTime() < deadline && widePending == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) widePending = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            JSONArray wideFacts = widePending == null ? new JSONArray() : widePending.getJSONObject("params").getJSONObject("arguments").getJSONArray("fields");
+            check(wideFacts.length() == 11 && wideFacts.getJSONObject(2).getString("label").equals("Account")
+                    && wideFacts.getJSONObject(2).getString("value").equals("u@taku.ai"),
+                    "a taku_service card holds all eleven of its facts, the paying account third");
+            NativeBridge.respond(widePending.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 12713);
+            check(!server.replies.get(12713).getBoolean("success") && upstreamHits.get() == 3 && NativeBridge.state(th).getJSONArray("requests").length() == 0,
+                    "an eleven-fact taku_service card is answered and its cancel spends nothing");
+
+            // A paid call that cannot be shown in full, or whose paying account cannot be named, gets no card and sends nothing.
+            String tuLarge = "turn-svc-too-large";
+            start(th, tuLarge);
+            NativeBridge.request(server, new JSONObject().put("id", 715).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuLarge)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", new JSONObject()
+                                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("json_body", "")
+                                    .put("fields_json", new JSONObject().put("prompt", "a".repeat(12_000)).toString()).put("files_json", "")
+                                    .put("query_json", "").put("save_dir", "").put("request_id", ""))));
+            awaitReply(server, 715);
+            check(!server.replies.get(715).getBoolean("success") && server.replies.get(715).getString("text").startsWith("TOO_LARGE_TO_CONFIRM")
+                    && NativeBridge.state(th).getJSONArray("requests").length() == 0 && upstreamHits.get() == 3,
+                    "an oversized paid call is refused with TOO_LARGE_TO_CONFIRM, without a card or an upstream request");
+            token.set(noEmailJwt);
+            String tuNoAccount = "turn-svc-no-account";
+            start(th, tuNoAccount);
+            NativeBridge.request(server, new JSONObject().put("id", 717).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuNoAccount)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", offLockArgs)));
+            awaitReply(server, 717);
+            token.set(jwt);
+            check(!server.replies.get(717).getBoolean("success") && server.replies.get(717).getString("text").startsWith("ACCOUNT_UNIDENTIFIED")
+                    && NativeBridge.state(th).getJSONArray("requests").length() == 0 && upstreamHits.get() == 3,
+                    "a paid call whose account has no email is refused with ACCOUNT_UNIDENTIFIED, without a card or an upstream request");
 
             // An entire six-image batch has only one card, no socket/self-approval, and no repeat.
             String batchTurn = "turn-svc-rodin-batch";
@@ -1696,6 +1775,10 @@ public final class NativeBridgeRoutingTest {
             check(PhoneNativeTools.executions.get()==0,"Confirmation itself never performs the action");
             JSONObject bad=args().put("title",42);NativeBridge.request(server,call(6,THREAD,TURN,"confirm_action",bad));
             check(!server.replies.get(6).getBoolean("success") && NativeBridge.requests.isEmpty(),"Malformed confirmation rejected");
+            JSONObject nine=args();for(int i=0;i<8;i++)nine.getJSONArray("fields").put(new JSONObject().put("label","Detail "+i).put("value","v").put("style","fact"));
+            NativeBridge.request(server,call(7,THREAD,TURN,"confirm_action",nine));
+            check(!server.replies.get(7).getBoolean("success") && server.replies.get(7).toString().contains("1 to 8 facts")
+                && NativeBridge.requests.isEmpty(),"The model's confirm_action keeps its 8 facts: "+server.replies.get(7));
 
             // A synchronous send callback may immediately dispatch the next tool for this turn.
             NativeBridge.request(server,call(40,THREAD,TURN,"confirm_action",args()));String racing=key(THREAD);
