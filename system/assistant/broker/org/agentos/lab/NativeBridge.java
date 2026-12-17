@@ -38,7 +38,13 @@ final class NativeBridge {
    * as the user's (TakuChatMemory).
    */
   boolean userWords;
+  /** The pictures of a user's steer, captured before the steer is sent. */
+  List<GeneratedFiles.Submitted> pictures=List.of();
   Call(String m,JSONObject p){method=m;params=p;}
+  void fromUser(){
+   userWords=true;
+   if(method.equals("turn/steer")&&params!=null)pictures=pictures(params.optJSONArray("input"));
+  }
  }
  static final ScheduledExecutorService streamExpiry=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"session-stream-expiry");t.setDaemon(true);return t;});
  // A burst of history reads keeps only the newest pending refreshes.
@@ -108,12 +114,16 @@ final class NativeBridge {
  static final Map<String,JSONObject> requests=new LinkedHashMap<>();
  static final Map<String,JSONObject> state=new LinkedHashMap<>();
  private static final Map<String,TurnMedia> turnMedia=new ConcurrentHashMap<>();
+ /** Captures the identity of each picture in a turn's input, before any request carrying it is built. */
+ static List<GeneratedFiles.Submitted> pictures(JSONArray input){
+  return TurnMedia.capture(GeneratedFiles.DEVICE,input);
+ }
  /**
-  * The one place a turn's pictures are recorded: the input a turn started with, bound before the
-  * runtime can dispatch a deferred tool, and the input of a steer it accepted.
+  * The one place a turn's pictures are recorded, once the runtime accepted them: those a turn
+  * started with, bound before the runtime can dispatch a deferred tool, and a steer's.
   */
- static void imagesSubmitted(String thread,String turn,JSONArray input){
-  turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia(GeneratedFiles.DEVICE)).submitted(input);
+ static void imagesSubmitted(String thread,String turn,List<GeneratedFiles.Submitted> pictures){
+  turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia()).submitted(pictures);
  }
  static TurnMedia media(JSONObject params)throws IOException {
   TurnMedia media=turnMedia.get(params.optString("threadId")+"\n"+params.optString("turnId"));
@@ -332,7 +342,8 @@ final class NativeBridge {
      if(params==null)params=new JSONObject();
      if(params.isNull("marketplaceKinds"))params.put("marketplaceKinds",new JSONArray().put("local"));
     }
-    Call call=new Call(method,params);call.userWords=input.optBoolean("userWords")&&userWords(uid,peerDomain(s),input);
+    Call call=new Call(method,params);
+    if(input.optBoolean("userWords")&&userWords(uid,peerDomain(s),input))call.fromUser();
     if(!enqueue(call))throw new IOException("Runtime is busy. Please retry later");
     answer=call.result.get(40,TimeUnit.SECONDS);
     break;
@@ -468,7 +479,7 @@ final class NativeBridge {
    if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);
    observe(c.method,c.params,result);
    if(c.userWords && "turn/steer".equals(c.method))
-    imagesSubmitted(c.params.optString("threadId"),c.params.optString("expectedTurnId"),c.params.optJSONArray("input"));
+    imagesSubmitted(c.params.optString("threadId"),c.params.optString("expectedTurnId"),c.pictures);
   }
   c.result.complete(result);return true;
  }
@@ -561,7 +572,7 @@ final class NativeBridge {
     enqueue(new Call("turn/interrupt", new JSONObject().put("threadId", thread).put("turnId", turn)));
     tellParentIfClosed(thread);
    } else {
-    turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia(GeneratedFiles.DEVICE));
+    turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia());
     PhoneNativeTools.bookingTurnStarted(thread, turn);
     if (start == WorkspaceAdmissions.TurnStart.HANDBACK) s.put("workspaceCloseSuppressedTurn", turn);
     DedicatedScreensOnDevice.shared().nativeTurnStarted(thread, turn, start == WorkspaceAdmissions.TurnStart.HANDBACK);
