@@ -28,6 +28,8 @@ def adb(*command):
 assert a.serial.startswith('emulator-') and adb('emu', 'avd', 'name').splitlines()[0].startswith('Taku_Audio_ROM_')
 assert adb('shell', 'id', '-u') == '0'
 assert adb('shell', 'su', '2000', 'id', '-u') == '2000'
+# Lineage's runtime starts taku_broker as system. Legacy development images use root.
+broker_uid = '1000' if adb('shell', 'test -x /system_ext/bin/taku-runtime-start && echo yes || echo no') == 'yes' else '0'
 base = '/data/local/agentos/ai/credentials/'
 for name in ['fal.json', 'fal-model.json', 'gemini-live.json', 'moss.json']:
     assert adb('shell', f'test ! -e {base + name} && echo absent') == 'absent', 'Refuse to overwrite existing voice configuration'
@@ -45,6 +47,7 @@ def write(name, text):
     path.write_text(text)
     adb('push', str(path), base + name)
     adb('shell', 'chmod', '600', base + name)
+    adb('shell', 'chown', broker_uid, base + name)
 
 
 # AudioConfigBridge stores this beside SystemAi.FILE, under SystemAi.ROOT.
@@ -59,6 +62,8 @@ def push_settings(data):
     path = a.output / 'audio-settings-raw.json'
     path.write_bytes(data)
     adb('push', str(path), SETTINGS_PATH)
+    adb('shell', 'chmod', '600', SETTINGS_PATH)
+    adb('shell', 'chown', broker_uid, SETTINGS_PATH)
 
 
 def probe(name, **params):
@@ -186,7 +191,7 @@ def public_roundtrip():
     saved = public({'action': 'saveFalKey', 'key': synthetic_key})
     assert saved['fal']['configured'] and saved['fal']['masked'] and saved['fal']['error'] is None
     assert saved['audioRevision'] == before['audioRevision'] + 1
-    assert adb('shell', 'stat', '-c', '%u:%a', base + 'fal.json') == '0:600'
+    assert adb('shell', 'stat', '-c', '%u:%a', base + 'fal.json') == broker_uid + ':600'
     probe('shared-fal-key-saved', configured=True, credentialKey=synthetic_key)
     selected = public({'action': 'selectFalModel', 'model': 'grok'})
     assert selected['fal']['configured'] and selected['fal']['model'] == 'grok'
@@ -307,7 +312,7 @@ def live_roundtrip():
     tap(control('gemini-key-save', 'android:id/button1'))
     replaced = wait_state(lambda state: (state['live']['gemini']['masked'] or '').endswith('-gui'))
     assert replaced['live']['profileId'] == 'gemini-live' and replaced['live']['configured'] and replaced['fal'] == grok['fal']
-    assert adb('shell', 'stat', '-c', '%u:%a', base + 'gemini-live.json') == '0:600'
+    assert adb('shell', 'stat', '-c', '%u:%a', base + 'gemini-live.json') == broker_uid + ':600'
     probe('gemini-key-replaced', geminiCredentialKey=gui_key)
     home()
     tap(control('gemini-key-remove', 'org.agentos.audio:id/audio_remove_gemini_key'))
