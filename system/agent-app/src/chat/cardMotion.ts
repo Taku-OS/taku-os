@@ -1,6 +1,6 @@
 /**
  * How the taku_service card's Details open and fold, free of React and Reanimated: the timings,
- * where the chat list goes in the same frames, and when Confirm takes a tap. The functions marked
+ * where the chat list goes in the same frames, and when Confirm takes a press. The functions marked
  * as worklets also run on the UI thread, where the card measures itself and scrolls the list.
  */
 import {chatMotion} from './chatTheme';
@@ -95,7 +95,13 @@ export function reduceFold(state: FoldState, event: FoldEvent): FoldState {
   }
 }
 
-/** Confirm spends credits, so it takes no tap while the card moves under the finger; it looks the same. */
-export function confirmTakesTap(state: FoldState): boolean {
-  return state.motion === null;
+/**
+ * Confirm's Pressable props as the card is now. Confirm spends credits, so while the card moves it
+ * takes no touch and looks the same. Disabled refuses a gesture as it starts, and a Pressable is
+ * offered a gesture only then: one that starts mid-motion never becomes its press, even if it lifts
+ * once the card rests. A press that started at rest and lifts mid-motion does nothing.
+ */
+export function confirmPress(state: FoldState, busy: boolean, confirm: () => void): {disabled: boolean; onPress: () => void} {
+  const rests = state.motion === null;
+  return {disabled: busy || !rests, onPress: () => { if (rests) confirm(); }};
 }

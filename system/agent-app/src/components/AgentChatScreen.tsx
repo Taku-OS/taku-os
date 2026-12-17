@@ -421,7 +421,7 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
 function ServiceConfirmCard({question, card, language, busy, follow, onAnswer}: {question: PendingQuestion; card: ServiceConfirm; language: Language; busy: boolean;
   follow: ChatListFollow; onAnswer: AgentChatScreenProps['onAnswer']}) {
   const t = textFor(language);
-  const {open, confirmTakesTap, toggle, card: cardRef, trigger: triggerRef, clip, details, chevron, onDetailsLayout} = useDetailsFold(follow);
+  const {open, confirmProps, toggle, card: cardRef, trigger: triggerRef, clip, details, chevron, onDetailsLayout} = useDetailsFold(follow);
   const answer = (decision: 'confirm' | 'modify' | 'cancel') => onAnswer(question.key, {decision});
   return <View ref={cardRef} collapsable={false} style={styles.question}>
     <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><Label role="caption" style={styles.secondary}>{t('needsYou')}</Label></View>
@@ -449,7 +449,7 @@ function ServiceConfirmCard({question, card, language, busy, follow, onAnswer}: 
       <Label role="caption" style={styles.secondary}>{card.estimate.label}</Label>
       <Label role="label" style={styles.tabular}>{card.estimate.credits}{!!card.estimate.usd && <Label role="meta" style={[styles.muted, styles.tabular]}>{`  ${card.estimate.usd}`}</Label>}</Label>
       <View style={styles.serviceActions}>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => { if (confirmTakesTap) answer('confirm'); }}
+        <Pressable accessibilityRole="button" {...confirmProps(busy, () => answer('confirm'))}
           style={({pressed}) => [styles.answerButton, styles.primaryButton, styles.serviceAction, busy && {opacity: 0.4}, pressed && {opacity: 0.7}]}>
           <Label role="meta" style={{color: colors.white}}>{card.confirmLabel || t('confirm')}</Label>
         </Pressable>

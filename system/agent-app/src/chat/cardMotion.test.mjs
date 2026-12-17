@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {confirmTakesTap, FOLD, FOLDED, foldDuration, foldPath, openPath, reduceFold, restingDistance} from './cardMotion.ts';
+import {confirmPress, FOLD, FOLDED, foldDuration, foldPath, openPath, reduceFold, restingDistance} from './cardMotion.ts';
 
 const band = {visibleTop: 96, visibleBottom: 700};
 
@@ -46,17 +46,46 @@ test('the list rests as far from its end as the card left it', () => {
   assert.equal(restingDistance({open: 120, folded: -140}, false, 0), 0);
 });
 
-test('Confirm takes no tap while the Details move, and a reversed motion does not end the reversal', () => {
-  assert.equal(confirmTakesTap(FOLDED), true);
+test('a reversed motion does not end the reversal', () => {
   const opening = reduceFold(FOLDED, {type: 'toggle'});
   assert.deepEqual(opening, {open: true, motion: 1, runs: 1});
-  assert.equal(confirmTakesTap(opening), false);
   // Tapped again mid-motion: the first motion's end arrives late and changes nothing.
   const folding = reduceFold(opening, {type: 'toggle'});
   assert.deepEqual(folding, {open: false, motion: 2, runs: 2});
   assert.equal(reduceFold(folding, {type: 'settled', motion: 1}), folding);
-  assert.equal(confirmTakesTap(folding), false);
-  const rested = reduceFold(folding, {type: 'settled', motion: 2});
-  assert.deepEqual(rested, {open: false, motion: null, runs: 2});
-  assert.equal(confirmTakesTap(rested), true);
+  assert.deepEqual(reduceFold(folding, {type: 'settled', motion: 2}), {open: false, motion: null, runs: 2});
+});
+
+/**
+ * A finger on Confirm as RN's Pressability takes it: the Pressable is offered the gesture only as it
+ * starts (onStartShouldSetResponder, refused while disabled; there is no offer on move), and the
+ * release calls the onPress the Pressable has by then. An accessibility click is refused while disabled.
+ */
+function touch(atStart) {
+  const taken = !atStart.disabled;
+  return {release: atRelease => { if (taken) atRelease.onPress(); }};
+}
+const click = props => { if (!props.disabled) props.onPress(); };
+
+test('Confirm takes no touch that starts or lifts while the Details move', () => {
+  let confirmed = 0;
+  const confirm = () => { confirmed += 1; };
+  const moving = reduceFold(FOLDED, {type: 'toggle'});
+  const rested = reduceFold(moving, {type: 'settled', motion: moving.motion});
+
+  // Down while the card opens, up once it rests: the press never was Confirm's.
+  touch(confirmPress(moving, false, confirm)).release(confirmPress(rested, false, confirm));
+  assert.equal(confirmed, 0);
+  // Down at rest, up while the card folds again.
+  touch(confirmPress(rested, false, confirm)).release(confirmPress(reduceFold(rested, {type: 'toggle'}), false, confirm));
+  assert.equal(confirmed, 0);
+  click(confirmPress(moving, false, confirm));
+  assert.equal(confirmed, 0);
+
+  // At rest, a press and a click confirm; busy, nothing does.
+  touch(confirmPress(rested, false, confirm)).release(confirmPress(rested, false, confirm));
+  click(confirmPress(rested, false, confirm));
+  assert.equal(confirmed, 2);
+  touch(confirmPress(rested, true, confirm)).release(confirmPress(rested, true, confirm));
+  assert.equal(confirmed, 2);
 });

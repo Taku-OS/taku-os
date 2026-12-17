@@ -6,12 +6,12 @@
  */
 import {useEffect, useLayoutEffect, useReducer, useRef} from 'react';
 import type {FlatList, LayoutChangeEvent, View} from 'react-native';
-import {Easing, measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useSharedValue, withDelay, withTiming,
+import {Easing, measure, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useSharedValue, withDelay, withTiming,
   type AnimatedRef, type SharedValue} from 'react-native-reanimated';
 import {scheduleOnRN, scheduleOnUI} from 'react-native-worklets';
 import type {ChatMessageBlock} from '../model/chatPresentation';
 import {useReducedMotion} from '../steward/Motion';
-import {confirmTakesTap, FOLD, FOLDED, foldDuration, foldPath, openPath, reduceFold, restingDistance, type ListPath, type RestingReach} from './cardMotion';
+import {confirmPress, FOLD, FOLDED, foldDuration, foldPath, openPath, reduceFold, restingDistance, type ListPath, type RestingReach} from './cardMotion';
 
 /** The chat list, as a card that changes its height moves it (AgentChatScreen). */
 export interface ChatListFollow {
@@ -32,6 +32,11 @@ export interface ChatListFollow {
 }
 
 const CURVE = Easing.bezier(...FOLD.ease);
+/**
+ * useReducedMotion picks the motion (the fold, or landing at once behind a 150 ms fade). Reanimated
+ * reads Remove animations only at startup and would otherwise finish these timings at once itself.
+ */
+const AS_PLANNED = ReduceMotion.Never;
 /** The settle comes from the animation; this is the watchdog if a paused UI thread never reports it. */
 const SETTLE_GRACE_MS = 180;
 
@@ -92,28 +97,29 @@ export function useDetailsFold(follow: ChatListFollow) {
             : foldPath(offset.value, fresh);
         }
       }
-      const done = (finished?: boolean) => {
+      // The motion rests in this one UI callback: the card at its height and the list at its end of
+      // the path land in the same frame, and only then is the list the user's again. Mappers, the
+      // reaction above among them, run only after this callback has turned following off.
+      const rest = (finished?: boolean) => {
         'worklet';
         if (!finished) return;
-        const rest = following.value ? path.value.base + path.value.span * target : offset.value;
+        progress.value = target;
+        const at = following.value ? path.value.base + path.value.span * target : offset.value;
+        if (following.value) scrollTo(list, 0, at, false);
         following.value = false;
-        scheduleOnRN(settle, restingDistance(reach.value, target === 1, rest));
+        scheduleOnRN(settle, restingDistance(reach.value, target === 1, at));
       };
       if (still) {
-        // The card and the list land at once: after the details fade out, before they fade in.
+        // The card and the list land at once: before the details fade in, after they fade out (in rest).
         if (target === 1) progress.value = 1;
-        fade.value = withTiming(target, {duration: FOLD.reducedFadeMs}, finished => {
-          'worklet';
-          if (finished && target === 0) progress.value = 0;
-          done(finished);
-        });
+        fade.value = withTiming(target, {duration: FOLD.reducedFadeMs, reduceMotion: AS_PLANNED}, rest);
         return;
       }
       const duration = foldDuration(progress.value, target);
-      progress.value = withTiming(target, {duration, easing: CURVE}, done);
+      progress.value = withTiming(target, {duration, easing: CURVE, reduceMotion: AS_PLANNED}, rest);
       fade.value = target === 1
-        ? withDelay(duration * FOLD.fadeInFrom, withTiming(1, {duration: duration * (1 - FOLD.fadeInFrom)}))
-        : withTiming(0, {duration: duration * FOLD.fadeOutBy});
+        ? withDelay(duration * FOLD.fadeInFrom, withTiming(1, {duration: duration * (1 - FOLD.fadeInFrom), reduceMotion: AS_PLANNED}), AS_PLANNED)
+        : withTiming(0, {duration: duration * FOLD.fadeOutBy, reduceMotion: AS_PLANNED});
     });
   }, [state.motion, card, trigger, list, offset, following, path, reach, progress, fade, height]);
 
@@ -132,5 +138,6 @@ export function useDetailsFold(follow: ChatListFollow) {
     measured.current = event.nativeEvent.layout.height;
     height.set(measured.current);
   };
-  return {open: state.open, confirmTakesTap: confirmTakesTap(state), toggle, card, trigger, clip, details, chevron, onDetailsLayout};
+  const confirmProps = (busy: boolean, confirm: () => void) => confirmPress(state, busy, confirm);
+  return {open: state.open, confirmProps, toggle, card, trigger, clip, details, chevron, onDetailsLayout};
 }
