@@ -16,6 +16,7 @@ import android.util.Log
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import org.agentos.agent.home.R
 import org.json.JSONObject
 
 /**
@@ -53,6 +54,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   private var capturedAt = 0L
   private var characterInvocation: String? = null
   private var menuVoiceHold = false
+  /** This long press already ended or started a Taku Live session; it opens nothing. */
+  private var usedByTakuLive = false
   /** The assistant UI is already open for this invocation; the capture follows it to the gateway. */
   private var uiStarted = false
   /** A handoff for an already open assistant is running; a hide must not abort it. */
@@ -82,7 +85,20 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val route = SystemAssistantEntry.routeFor(args?.getString(SystemAssistantEntry.TRIGGER))
     menuVoiceHold = route == SystemAssistantEntry.Route.NavHold &&
       AssistantSession.get(ctx).hasMenuForHold(args?.getString(SystemAssistantEntry.GESTURE_ID))
-    if (request?.let(::isSuggestion) != true) {
+    val suggestion = request?.let(::isSuggestion) == true
+    usedByTakuLive = if (longPressEndsTakuLive(route, suggestion, SystemTakuLive.active.value)) {
+      SystemTakuLive.stop()
+      org.agentos.live.service.SessionNotice.show(ctx, ctx.getString(R.string.assistant_taku_live_ended))
+      true
+    } else !suggestion && route == SystemAssistantEntry.Route.Hardware &&
+      SystemTakuLive.longPress(ctx, TakuLiveLongPress.physical(args?.getString(SystemAssistantEntry.TRIGGER),
+        args?.getInt(SystemAssistantEntry.INVOCATION_TYPE, -1) ?: -1))
+    if (usedByTakuLive) {
+      // Without a request, the screenshot and page Android still delivers are dropped here.
+      request = null
+      return
+    }
+    if (!suggestion) {
       val trigger = args?.getString(SystemAssistantEntry.TRIGGER)
       val gesture = args?.getString(SystemAssistantEntry.GESTURE_ID)
       val canCaptureCharacter = foreground == null ||
@@ -122,6 +138,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   override fun onShow(args: Bundle?, flags: Int) {
     super.onShow(args, flags)
     shown = true
+    if (usedByTakuLive) { hide(); return }
     val locked = ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked
     if (menuVoiceHold) {
       val gestureId = request?.getString(SystemAssistantEntry.GESTURE_ID)
@@ -314,7 +331,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     }
     if (!uiStarted) characterInvocation?.let { AssistantSession.get(ctx).discardCharacterReference(it) }
     characterInvocation = null
-    generation++; shown = false; uiStarted = false; menuVoiceHold = false; request = null; capture = null; screenshotReceived = false; invocationToken = null
+    generation++; shown = false; uiStarted = false; menuVoiceHold = false; usedByTakuLive = false; request = null; capture = null; screenshotReceived = false; invocationToken = null
     super.onHide()
   }
   override fun onDestroy() { main.removeCallbacksAndMessages(null); generation++; super.onDestroy() }
@@ -331,5 +348,12 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     private const val CAPTURE_TIMEOUT_MS = 5_000L
   }
 }
+
+/**
+ * While Taku Live shares the screen, the long press that opened it also ends it. Navigation-handle
+ * gestures and the Agent's own captures ([SystemAssistantService.requestCapture]) leave it running.
+ */
+internal fun longPressEndsTakuLive(route: SystemAssistantEntry.Route, suggestion: Boolean, active: Boolean): Boolean =
+  active && !suggestion && route == SystemAssistantEntry.Route.Hardware
 
 internal fun menuHoldCanOpen(held: Boolean, locked: Boolean): Boolean = held && !locked
