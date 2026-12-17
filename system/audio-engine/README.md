@@ -20,7 +20,7 @@ ROM source integration and local acceptance are documented in [ROM.md](ROM.md). 
 
 The existing `org.agentos.audio` package has the **Taku Audio** launcher entry. Its home page contains fal key management, the translation default model, voice enablement, and links to desktop voice input, video translation, call translation, local reading, and audio status. Adding the app entry uses Android launcher discovery. Existing Home placement and audio preferences remain in place.
 
-The icon uses Memory's original Taku brand vector. The hub, reading, translation, and status pages follow `MemoryUi` and Memory's settings layout through the app-local `AudioUi`: the same colors, typography, cards, actions, and system-bar treatment. Labels use English defaults and Chinese resources selected by Android's app locale.
+The icon uses Memory's original Taku brand vector. The hub, reading, translation, status and developer-host pages and the translation overlays use the shared design system (`system/design-system`, linked by `build.sh`) through `AudioUi`: a `TakuHeader` with the Taku mark, `TakuListGroup` sections of `TakuListRow` toggle, select, navigation and action rows, `TakuButton`s, `TakuDialog` key and removal prompts (confirm keeps `android:id/button1`) and `TakuBottomSheet` pickers, in light and dark. The app keeps platform `Spinner`s and `CheckBox`es (the library has no dropdown or check box) and a masked key field without a reveal button, all drawn with the library's tokens. Labels use English defaults and Chinese resources selected by Android's app locale.
 
 The GUI and the standard Agent endpoint use the same settings commands and root configuration owner:
 

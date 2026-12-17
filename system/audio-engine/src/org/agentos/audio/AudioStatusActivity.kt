@@ -9,6 +9,13 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.*
 import org.json.JSONObject
+import org.agentos.design.TakuListGroup
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuStatusIndicator
+import org.agentos.design.TakuStatusTone
+import org.agentos.design.TakuText
+import org.agentos.design.TakuToast
+import org.agentos.design.TakuToastTone
 
 /** Read-only capability inspection. Opening this page never opens an audio session. */
 class AudioStatusActivity : Activity() {
@@ -20,43 +27,35 @@ class AudioStatusActivity : Activity() {
     private lateinit var purpose: Spinner
     private lateinit var language: Spinner
     private lateinit var status: TextView
-    private lateinit var results: LinearLayout
+    private lateinit var results: TakuListGroup
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         ui=AudioUi(this)
         val root=ui.page(ui.s("status_title"),ui.s("status_subtitle"),"audio_status_page",back=true)
-        ui.section(root,ui.s("status_section_query"))
-        val query=ui.card(root)
-        ui.add(query,ui.text(ui.s("status_query_purpose"),13),bottom=6)
-        purpose=Spinner(this).apply{
+        val query=ui.block(ui.section(root,ui.s("status_section_query")))
+        ui.add(query,ui.caption(ui.s("status_query_purpose")),bottom=TakuSpace.COMPACT)
+        purpose=ui.spinner().apply{
             contentDescription=ui.s("status_query_purpose")
             adapter=ui.adapter(listOf("status_purpose_dictation","status_purpose_speak","status_purpose_media","status_purpose_call").map{ui.s(it)})
-            ui.styleSpinner(this)
-            ui.add(query,this,bottom=16)
+            ui.add(query,this,bottom=TakuSpace.STANDARD)
         }
-        ui.add(query,ui.text(ui.s("status_query_language"),13),bottom=6)
-        language=Spinner(this).apply{
+        ui.add(query,ui.caption(ui.s("status_query_language")),bottom=TakuSpace.COMPACT)
+        language=ui.spinner().apply{
             contentDescription=ui.s("status_query_language")
             adapter=ui.adapter(listOf("status_language_zh","status_language_en","status_language_ja","status_language_ko").map{ui.s(it)})
-            ui.styleSpinner(this)
             ui.add(query,this)
         }
-        ui.add(query,ui.text(ui.s("status_language_help"),12),top=10)
-        ui.section(root,ui.s("status_section_current"))
-        val current=ui.card(root)
-        status=ui.text(ui.s("status_loading"),14,AudioUi.INK)
-        ui.add(current,status,bottom=16)
-        ui.action(current,ui.s("status_refresh"),primary=true){refresh()}
-        ui.section(root,ui.s("status_section_availability"))
-        results=ui.col()
-        ui.add(root,results)
-        ui.section(root,ui.s("status_section_system"))
-        val system=ui.card(root)
-        ui.navigation(system,ui.s("status_sound_settings"),ui.s("status_sound_settings_summary")){
-            try{startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))}catch(_: android.content.ActivityNotFoundException){Toast.makeText(this,ui.s("status_volume_keys"),Toast.LENGTH_SHORT).show()}
+        ui.add(query,ui.caption(ui.s("status_language_help")),top=TakuSpace.INTERMEDIATE)
+        val current=ui.section(root,ui.s("status_section_current"))
+        status=ui.text(ui.s("status_loading"),color=ui.colors.labelsPrimary)
+        ui.add(ui.block(current),status)
+        ui.action(current,ui.s("status_refresh")){refresh()}
+        results=ui.section(root,ui.s("status_section_availability"))
+        val system=ui.section(root,ui.s("status_section_system"))
+        ui.navigation(system,ui.s("status_sound_settings"),ui.s("status_sound_settings_summary"),external=true){
+            try{startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))}catch(_: android.content.ActivityNotFoundException){TakuToast.show(system,TakuToastTone.INFO,ui.s("status_volume_keys"),TOAST_SHORT_MS)}
         }
-        ui.rule(system)
-        ui.navigation(system,ui.s("status_app_permissions"),ui.s("status_app_permissions_summary")){
+        ui.navigation(system,ui.s("status_app_permissions"),ui.s("status_app_permissions_summary"),external=true){
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName")))
         }
         val choices=object: AdapterView.OnItemSelectedListener {
@@ -94,9 +93,9 @@ class AudioStatusActivity : Activity() {
         status.text=ui.s(if(snapshot.optBoolean("enabled"))"status_enabled" else "status_paused")+"\n"+
             (if(resource.optBoolean("busy"))ui.s("status_resource_busy",purposeNames[resourcePurpose] ?: resourcePurpose.ifEmpty{ui.s("status_purpose_session")},phaseNames[resourcePhase] ?: resourcePhase.ifEmpty{ui.s("status_phase_processing")})else ui.s("status_resource_idle"))+
             "\n"+ui.s("status_media_volume",current,maximum)
-        results.removeAllViews()
-        if(!snapshot.optBoolean("configured"))ui.add(ui.card(results),ui.text(ui.s("status_config_unavailable"),13,AudioUi.ORANGE))
-        if(resource.has("previousRestoreConfirmed") && !resource.isNull("previousRestoreConfirmed") && !resource.optBoolean("previousRestoreConfirmed"))ui.add(ui.card(results),ui.text(ui.s("status_restore_unconfirmed"),13,AudioUi.ORANGE))
+        results.removeAllRows()
+        if(!snapshot.optBoolean("configured"))ui.add(ui.block(results),ui.text(ui.s("status_config_unavailable"),color=ui.colors.labelsDestructive))
+        if(resource.has("previousRestoreConfirmed") && !resource.isNull("previousRestoreConfirmed") && !resource.optBoolean("previousRestoreConfirmed"))ui.add(ui.block(results),ui.text(ui.s("status_restore_unconfirmed"),color=ui.colors.labelsDestructive))
         val entries=snapshot.getJSONArray("availability")
         val names=mapOf("zipformer" to ui.s("status_model_recognition"),"kokoro" to ui.s("status_model_reading"),"fal-kotoba" to ui.s("status_model_kotoba"),"fal-grok" to ui.s("status_model_grok"),"local-hybrid" to ui.s("status_model_local"),"fal-whisper" to ui.s("status_model_whisper"))
         val reasons=mapOf("CONFIG_UNAVAILABLE" to ui.s("status_reason_config"),"POLICY_DISABLED" to ui.s("status_paused"),"CONSUMER_NOT_AUTHORIZED" to ui.s("status_reason_authorization"),"HOST_REQUIRED" to ui.s("status_reason_host"),
@@ -108,14 +107,15 @@ class AudioStatusActivity : Activity() {
             val issues=entry.getJSONArray("unavailableReasons")
             val available=entry.optBoolean("available")
             val description=if(available)ui.s("status_ready")else(0 until issues.length()).joinToString(ui.s("status_reason_separator")){reasons[issues.getString(it)] ?: issues.getString(it)}
-            val card=ui.card(results)
-            ui.add(card,ui.text("${names[entry.getString("profileId")] ?: entry.getString("profileId")}$output",15,AudioUi.INK,true),bottom=8)
-            ui.add(card,ui.text(description,13,if(available)AudioUi.GREEN else AudioUi.ORANGE))
+            val card=ui.block(results)
+            ui.add(card,ui.text("${names[entry.getString("profileId")] ?: entry.getString("profileId")}$output",TakuText.BODY_16_24,ui.colors.labelsPrimary),bottom=TakuSpace.TIGHT)
+            ui.add(card,TakuStatusIndicator(this).apply{tone=if(available)TakuStatusTone.ACTIVE else TakuStatusTone.ERROR;setText(description)})
         }
-        val notes=ui.card(results)
-        ui.add(notes,ui.text(ui.s("status_start_checks"),12),bottom=12)
+        val notes=ui.block(results)
+        ui.add(notes,ui.caption(ui.s("status_start_checks")),bottom=TakuSpace.REGULAR)
         val interruption=snapshot.optJSONObject("speechInterruption")
-        ui.add(notes,ui.text(ui.s(if(interruption?.optBoolean("echoCancelerAvailable")==true)"status_interruptible_available" else "status_interruptible_unavailable"),12))
+        ui.add(notes,ui.caption(ui.s(if(interruption?.optBoolean("echoCancelerAvailable")==true)"status_interruptible_available" else "status_interruptible_unavailable")))
     }
     override fun onStop(){generation++;client?.close();client=null;super.onStop()}
+    private companion object { const val TOAST_SHORT_MS=2000L }
 }

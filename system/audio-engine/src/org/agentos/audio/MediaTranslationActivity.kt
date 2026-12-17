@@ -11,6 +11,8 @@ import android.provider.Settings
 import android.view.View
 import android.widget.*
 import org.json.JSONObject
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuSpace
 
 /**
  * Configuration surface for media/call translation. The session itself lives in
@@ -63,9 +65,8 @@ class MediaTranslationActivity : Activity(), MediaTranslationController.StateLis
         )
         val apps=packageManager.getInstalledApplications(0).filter{it.uid!=applicationInfo.uid && (packageManager.getLaunchIntentForPackage(it.packageName)!=null || it.flags and ApplicationInfo.FLAG_SYSTEM==0)}.sortedBy{packageManager.getApplicationLabel(it).toString()}
         packages.addAll(apps.map{it.packageName})
-        ui.section(root,ui.s("media_section_source"))
-        val sourceCard=ui.card(root)
-        if(call)ui.add(sourceCard,ui.text(ui.s("media_call_instructions"),13),bottom=12)
+        val sourceCard=ui.block(ui.section(root,ui.s("media_section_source")))
+        if(call)ui.add(sourceCard,ui.text(ui.s("media_call_instructions")),bottom=TakuSpace.REGULAR)
         target=spinner(sourceCard,ui.s("media_target_app"),apps.map{"${packageManager.getApplicationLabel(it)} · ${it.packageName}"})
         packages.indexOf(prefs.getString("target","")).takeIf{it>=0}?.let{target.setSelection(it)}
         val languageLabels=listOf("media_language_en","media_language_zh","media_language_ja","media_language_ko").map{ui.s(it)}
@@ -73,28 +74,23 @@ class MediaTranslationActivity : Activity(), MediaTranslationController.StateLis
         targetLanguage=spinner(sourceCard,ui.s(if(call)"media_my_language" else "media_target_language"),languageLabels)
         sourceLanguage.setSelection(prefs.getInt("sourceLanguage",0));targetLanguage.setSelection(prefs.getInt("targetLanguage",1))
 
-        ui.section(root,ui.s(if(call)"media_section_incoming" else "media_section_model"))
-        val modelCard=ui.card(root)
+        val modelCard=ui.block(ui.section(root,ui.s(if(call)"media_section_incoming" else "media_section_model")))
         val models=listOf(ui.s("media_model_kotoba"),ui.s("media_model_grok"),ui.s("media_model_local"))
         profile=spinner(modelCard,ui.s(if(call)"media_incoming_model" else "media_model"),if(call)models else models+ui.s("media_model_whisper"))
         voice=spinner(modelCard,ui.s("media_voice"),listOf(ui.s("media_voice_default")))
-        val outgoing=ui.col().apply{visibility=if(call)View.VISIBLE else View.GONE}
-        ui.add(root,outgoing)
-        ui.section(outgoing,ui.s("media_section_outgoing"))
-        val outgoingCard=ui.card(outgoing)
+        val outgoing=ui.section(root,ui.s("media_section_outgoing")).apply{visibility=if(call)View.VISIBLE else View.GONE}
+        val outgoingCard=ui.block(outgoing)
         outgoingProfile=spinner(outgoingCard,ui.s("media_outgoing_model"),models)
         outgoingVoice=spinner(outgoingCard,ui.s("media_outgoing_voice"),listOf(ui.s("media_voice_default")))
 
-        ui.section(root,ui.s("media_section_output"))
-        val outputCard=ui.card(root)
+        val outputCard=ui.block(ui.section(root,ui.s("media_section_output")))
         speech=CheckBox(this).apply{text=ui.s("media_play_speech");ui.tint(this);ui.add(outputCard,this)}
         replace=CheckBox(this).apply{text=ui.s("media_replace_audio");isEnabled=false;ui.tint(this);ui.add(outputCard,this)}
         speech.setOnCheckedChangeListener{_,checked->replace.isEnabled=!MediaTranslationController.isActive() && checked;if(!checked)replace.isChecked=false}
-        ui.add(outputCard,ui.text(ui.s("media_voice_help"),12),top=8)
+        ui.add(outputCard,ui.caption(ui.s("media_voice_help")),top=TakuSpace.SMALL)
 
-        ui.section(root,ui.s("media_section_privacy"))
-        disclosure=ui.text("",13)
-        ui.add(ui.card(root),disclosure)
+        disclosure=ui.text("")
+        ui.add(ui.block(ui.section(root,ui.s("media_section_privacy"))),disclosure)
         val choices=object: AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,itemId: Long){updateVoices()}
             override fun onNothingSelected(parent: AdapterView<*>?){}
@@ -104,13 +100,12 @@ class MediaTranslationActivity : Activity(), MediaTranslationController.StateLis
         if(call){speech.isChecked=true;replace.isChecked=true;speech.isEnabled=false;replace.isEnabled=false}
         else if(!MediaTranslationController.isActive())restoreOutput(intent.getBooleanExtra("quickStart",false))
 
-        ui.section(root,ui.s("media_section_session"))
-        val sessionCard=ui.card(root)
-        status=ui.text("",14,AudioUi.INK)
-        ui.add(sessionCard,status,bottom=14)
-        start=ui.action(sessionCard,startLabel(),primary=true){begin()}
-        ui.action(sessionCard,ui.s("media_stop")){MediaTranslationController.stop()}
-        overlayToggle=ui.action(sessionCard,""){toggleOverlay()}
+        val sessionCard=ui.block(ui.section(root,ui.s("media_section_session")))
+        status=ui.text("",color=ui.colors.labelsPrimary)
+        ui.add(sessionCard,status,bottom=TakuSpace.STANDARD)
+        start=ui.button(sessionCard,startLabel(),TakuButtonHierarchy.PRIMARY){begin()}
+        ui.button(sessionCard,ui.s("media_stop"),TakuButtonHierarchy.SECONDARY){MediaTranslationController.stop()}
+        overlayToggle=ui.button(sessionCard,"",TakuButtonHierarchy.SECONDARY){toggleOverlay()}
         updateOverlayToggle()
         MediaTranslationController.activeRequest()?.let{applyRequest(it);appliedRequest=it}
         Thread({
@@ -262,12 +257,11 @@ class MediaTranslationActivity : Activity(), MediaTranslationController.StateLis
     }
 
     private fun spinner(parent: LinearLayout,label: String,items: List<String>): Spinner {
-        ui.add(parent,ui.text(label,13),top=8,bottom=6)
-        return Spinner(this).apply{
+        ui.add(parent,ui.caption(label),top=TakuSpace.SMALL,bottom=TakuSpace.COMPACT)
+        return ui.spinner().apply{
             contentDescription=label
             adapter=ui.adapter(items)
-            ui.styleSpinner(this)
-            ui.add(parent,this,bottom=8)
+            ui.add(parent,this,bottom=TakuSpace.SMALL)
         }
     }
 

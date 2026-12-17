@@ -2,12 +2,13 @@
 package org.agentos.audio
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.os.Bundle
 import android.view.View
-import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuListRow
+import org.agentos.design.TakuSpace
 
 class AudioSettingsActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
@@ -18,11 +19,11 @@ class AudioSettingsActivity : Activity() {
     private var notice = ""
     private lateinit var status: TextView
     private lateinit var policy: TextView
-    private lateinit var refresh: TextView
-    private lateinit var voice: TextView
-    private lateinit var speed: TextView
+    private lateinit var refresh: TakuListRow
+    private lateinit var voice: TakuListRow
+    private lateinit var speed: TakuListRow
     private lateinit var reset: TextView
-    private val languageChips = linkedMapOf<String, TextView>()
+    private val languageChips = linkedMapOf<String, TakuListRow>()
     private lateinit var ui: AudioUi
 
     override fun onCreate(state: Bundle?) {
@@ -32,33 +33,28 @@ class AudioSettingsActivity : Activity() {
         val subtitle = ui.s(if (ModelResources.ttsReady(ModelResources.root(this))) "audio_reading_ready" else "audio_reading_not_ready")
         val root = ui.page(ui.s("audio_reading_title"), subtitle, "audio_reading_page", back = true)
 
-        ui.section(root, ui.s("audio_reading_settings_section"))
-        val settings = ui.card(root)
-        status = ui.text("", 13).apply {
+        val settings = ui.section(root, ui.s("audio_reading_settings_section"))
+        val notes = ui.block(settings)
+        status = ui.text("").apply {
             id = ui.id("audio_settings_state")
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        ui.add(settings, status, bottom = 12)
-        policy = ui.text("", 12)
-        ui.add(settings, policy, bottom = 12)
+        ui.add(notes, status)
+        policy = ui.caption("")
+        ui.add(notes, policy, top = TakuSpace.SMALL)
         refresh = ui.action(settings, ui.s("audio_reading_refresh"), "audio_refresh") { request(AudioSettingsCommand.Read) }
 
-        ui.section(root, ui.s("audio_reading_preferences_section"))
-        val preferences = ui.card(root)
-        ui.add(preferences, ui.text(ui.s("audio_reading_language"), 13), bottom = 10)
-        val languages = ui.row()
+        val preferences = ui.section(root, ui.s("audio_reading_preferences_section"))
+        ui.label(preferences, ui.s("audio_reading_language"))
         for ((id, label) in listOf("zh-CN" to ui.s("audio_reading_chinese"), "en-US" to ui.s("audio_reading_english"))) {
-            val chip = ui.chip(label, if (id == "zh-CN") "reading_language_zh" else "reading_language_en").apply {
-                setOnClickListener { language = id; render() }
+            languageChips[id] = ui.choice(preferences, label, if (id == "zh-CN") "reading_language_zh" else "reading_language_en") {
+                language = id; render()
             }
-            languageChips[id] = chip
-            languages.addView(chip, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        ui.add(preferences, languages, bottom = 16)
-        voice = ui.action(preferences, ui.s("audio_reading_voice"), "reading_voice") { selectVoice() }
-        speed = ui.action(preferences, ui.s("audio_reading_speed"), "reading_speed") { selectSpeed() }
-        ui.add(preferences, ui.text(ui.s("audio_reading_next_notice"), 12), 4)
-        reset = ui.action(root, ui.s("audio_reading_reset"), "reading_reset") { request(AudioSettingsCommand.ResetReading(language)) }
+        voice = ui.navigation(preferences, ui.s("audio_reading_voice"), "", "reading_voice") { selectVoice() }
+        speed = ui.navigation(preferences, ui.s("audio_reading_speed"), "", "reading_speed") { selectSpeed() }
+        ui.add(ui.block(preferences), ui.caption(ui.s("audio_reading_next_notice")))
+        reset = ui.button(root, ui.s("audio_reading_reset"), TakuButtonHierarchy.SECONDARY, "reading_reset") { request(AudioSettingsCommand.ResetReading(language)) }
         render()
     }
 
@@ -71,7 +67,7 @@ class AudioSettingsActivity : Activity() {
         val current = snapshot
         val editable = current != null && !busy && failure == null
         status.text = failure?.let { "${it.message}\n$notice" } ?: notice
-        status.setTextColor(if (failure != null) AudioUi.ORANGE else AudioUi.MUTED)
+        status.setTextColor(if (failure != null) ui.colors.labelsDestructive else ui.colors.labelsSecondary)
         refresh.isEnabled = !busy
         policy.text = when {
             current == null -> ui.s("audio_reading_policy_pending")
@@ -81,7 +77,7 @@ class AudioSettingsActivity : Activity() {
         }
         policy.visibility = if (policy.text.isEmpty()) View.GONE else View.VISIBLE
         for ((id, chip) in languageChips) {
-            ui.selectChip(chip, language == id)
+            ui.select(chip, language == id)
             chip.isEnabled = !busy && language != id
         }
         val settings = current?.reading?.get(language)
@@ -113,11 +109,9 @@ class AudioSettingsActivity : Activity() {
         val settings = current.reading[language]
         val selected = runCatching { VoiceCatalog.select(language, settings?.voiceId ?: "") }.getOrNull()
         val choices = VoiceCatalog.voices.filter { it.language == language }
-        AlertDialog.Builder(this).setTitle(ui.s("audio_reading_choose_voice"))
-            .setSingleChoiceItems(choices.map { voiceLabel(it) }.toTypedArray(), choices.indexOfFirst { it.id == selected?.id }) { dialog, index ->
-                dialog.dismiss()
-                request(AudioSettingsCommand.ConfigureReading(language, choices[index].id, settings?.speed ?: 1.0))
-            }.setNegativeButton(ui.s("audio_reading_cancel"), null).show()
+        ui.choose(ui.s("audio_reading_choose_voice"), choices.map { voiceLabel(it) }, choices.indexOfFirst { it.id == selected?.id }, ui.s("audio_reading_cancel")) { index ->
+            request(AudioSettingsCommand.ConfigureReading(language, choices[index].id, settings?.speed ?: 1.0))
+        }
     }
 
     private fun selectSpeed() {
@@ -126,11 +120,9 @@ class AudioSettingsActivity : Activity() {
         val settings = current.reading[language]
         val voiceId = settings?.voiceId?.takeIf { it.isNotEmpty() } ?: VoiceCatalog.select(language, "").id
         val speeds = listOf(.75, 1.0, 1.25, 1.5)
-        AlertDialog.Builder(this).setTitle(ui.s("audio_reading_choose_speed"))
-            .setSingleChoiceItems(speeds.map { ui.s("audio_reading_speed_option", it) }.toTypedArray(), speeds.indexOf(settings?.speed ?: 1.0)) { dialog, index ->
-                dialog.dismiss()
-                request(AudioSettingsCommand.ConfigureReading(language, voiceId, speeds[index]))
-            }.setNegativeButton(ui.s("audio_reading_cancel"), null).show()
+        ui.choose(ui.s("audio_reading_choose_speed"), speeds.map { ui.s("audio_reading_speed_option", it) }, speeds.indexOf(settings?.speed ?: 1.0), ui.s("audio_reading_cancel")) { index ->
+            request(AudioSettingsCommand.ConfigureReading(language, voiceId, speeds[index]))
+        }
     }
 
     private fun request(command: AudioSettingsCommand) {

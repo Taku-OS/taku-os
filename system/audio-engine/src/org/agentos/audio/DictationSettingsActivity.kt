@@ -2,13 +2,14 @@
 package org.agentos.audio
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.os.Bundle
 import android.view.View
-import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.TextView
 import java.util.concurrent.Executors
+import org.agentos.design.TakuListGroup
+import org.agentos.design.TakuListRow
+import org.agentos.design.TakuSpace
 
 /** Desktop AssistantEntry dictation preferences. Reads and writes the same root settings as Agent commands. */
 class DictationSettingsActivity : Activity() {
@@ -18,83 +19,79 @@ class DictationSettingsActivity : Activity() {
     private var failure: AudioSettingsFailure? = null
     private var notice = ""
     private var rendering = false
-    private var keyDialog: AlertDialog? = null
+    private var keyDialog: Dialog? = null
     private lateinit var ui: AudioUi
     private lateinit var status: TextView
-    private lateinit var refresh: TextView
-    private lateinit var voice: Switch
+    private lateinit var refresh: TakuListRow
+    private lateinit var voice: TakuListRow
     private lateinit var globalState: TextView
     private lateinit var savedState: TextView
     private lateinit var disclosure: TextView
     private lateinit var availability: TextView
     private lateinit var falState: TextView
-    private lateinit var saveKey: TextView
-    private lateinit var removeKey: TextView
-    private lateinit var reset: TextView
-    private val primaryChips = linkedMapOf<String, TextView>()
-    private val languageChips = linkedMapOf<String, TextView>()
-    private val fallbackChips = linkedMapOf<String, TextView>()
+    private lateinit var saveKey: TakuListRow
+    private lateinit var removeKey: TakuListRow
+    private lateinit var reset: TakuListRow
+    private val primaryChips = linkedMapOf<String, TakuListRow>()
+    private val languageChips = linkedMapOf<String, TakuListRow>()
+    private val fallbackChips = linkedMapOf<String, TakuListRow>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         ui = AudioUi(this)
         val root = ui.page(ui.s("audio_dictation_title"), ui.s("audio_dictation_subtitle"), "audio_dictation_page", back = true)
 
-        ui.section(root, ui.s("audio_dictation_settings_section"))
-        val settings = ui.card(root)
-        status = ui.text("", 13).apply {
+        val settings = ui.section(root, ui.s("audio_dictation_settings_section"))
+        status = ui.text("").apply {
             id = ui.id("audio_settings_state")
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        ui.add(settings, status, bottom = 12)
+        ui.add(ui.block(settings), status)
         refresh = ui.action(settings, ui.s("audio_dictation_refresh"), "audio_refresh") { request(AudioSettingsCommand.Read) }
 
-        ui.section(root, ui.s("audio_dictation_voice_section"))
-        val voiceCard = ui.card(root)
-        voice = ui.toggle(voiceCard, ui.s("audio_dictation_enable_voice"), ui.s("audio_dictation_enable_summary"), "audio_enabled") { enabled ->
+        val voiceGroup = ui.section(root, ui.s("audio_dictation_voice_section"))
+        voice = ui.toggle(voiceGroup, ui.s("audio_dictation_enable_voice"), ui.s("audio_dictation_enable_summary"), "audio_enabled") { enabled ->
             if (!rendering) request(AudioSettingsCommand.SetAudioEnabled(enabled))
         }
-        ui.rule(voiceCard)
-        globalState = ui.text("", 12)
-        ui.add(voiceCard, globalState, 14)
+        globalState = ui.text("")
+        ui.add(ui.block(voiceGroup), globalState)
 
-        ui.section(root, ui.s("audio_dictation_preferences_section"))
-        val preferences = ui.card(root)
-        ui.add(preferences, ui.text(ui.s("audio_dictation_primary"), 13), bottom = 10)
+        val preferences = ui.section(root, ui.s("audio_dictation_preferences_section"))
+        ui.label(preferences, ui.s("audio_dictation_primary"))
         chipRow(preferences, primaryChips, listOf(
             "zipformer" to "audio_dictation_zipformer" to "dictation_primary_zipformer",
             "fal-whisper" to "audio_dictation_whisper" to "dictation_primary_whisper"
         )) { selectPrimary(it) }
-        ui.add(preferences, ui.text(ui.s("audio_dictation_language"), 13), 4, 10)
+        ui.label(preferences, ui.s("audio_dictation_language"))
         chipRow(preferences, languageChips, listOf(
             "system" to "audio_dictation_language_system" to "dictation_language_system",
             "zh-CN" to "audio_dictation_language_zh" to "dictation_language_zh",
             "en-US" to "audio_dictation_language_en" to "dictation_language_en"
         )) { selectLanguage(it) }
-        ui.add(preferences, ui.text(ui.s("audio_dictation_fallback"), 13), 4, 10)
+        ui.label(preferences, ui.s("audio_dictation_fallback"))
         chipRow(preferences, fallbackChips, listOf(
             "none" to "audio_dictation_fallback_none" to "dictation_fallback_none",
             "zipformer" to "audio_dictation_zipformer" to "dictation_fallback_zipformer",
             "fal-whisper" to "audio_dictation_whisper" to "dictation_fallback_whisper"
         )) { selectFallback(if (it == "none") null else it) }
-        savedState = ui.text("", 12)
-        ui.add(preferences, savedState, 0, 8)
-        disclosure = ui.text("", 12)
-        ui.add(preferences, disclosure, 0, 8)
-        availability = ui.text("", 12)
-        ui.add(preferences, availability, 0, 10)
-        ui.add(preferences, ui.text(ui.s("audio_dictation_next_notice"), 12), 0, 8)
+        val notes = ui.block(preferences)
+        savedState = ui.caption("")
+        ui.add(notes, savedState, bottom = TakuSpace.SMALL)
+        disclosure = ui.caption("")
+        ui.add(notes, disclosure, bottom = TakuSpace.SMALL)
+        availability = ui.caption("")
+        ui.add(notes, availability, bottom = TakuSpace.SMALL)
+        ui.add(notes, ui.caption(ui.s("audio_dictation_next_notice")))
         reset = ui.action(preferences, ui.s("audio_dictation_reset"), "dictation_reset") {
             request(AudioSettingsCommand.ResetDictation(DICTATION_SCOPE))
         }
 
-        ui.section(root, ui.s("audio_dictation_key_section"))
-        val fal = ui.card(root)
-        falState = ui.text("", 13, AudioUi.INK).apply { id = ui.id("dictation_fal_state") }
-        ui.add(fal, falState, bottom = 16)
-        saveKey = ui.action(fal, ui.s("audio_dictation_add_key"), "audio_save_fal_key", primary = true) { editKey() }
-        removeKey = ui.action(fal, ui.s("audio_dictation_remove_key"), "audio_remove_fal_key") { confirmRemoveKey() }
-        ui.add(fal, ui.text(ui.s("audio_dictation_key_summary"), 12), 4)
+        val fal = ui.section(root, ui.s("audio_dictation_key_section"))
+        falState = ui.text("", color = ui.colors.labelsPrimary).apply { id = ui.id("dictation_fal_state") }
+        ui.add(ui.block(fal), falState)
+        saveKey = ui.action(fal, ui.s("audio_dictation_add_key"), "audio_save_fal_key") { editKey() }
+        removeKey = ui.action(fal, ui.s("audio_dictation_remove_key"), "audio_remove_fal_key", destructive = true) { confirmRemoveKey() }
+        ui.add(ui.block(fal), ui.caption(ui.s("audio_dictation_key_summary")))
         render()
     }
 
@@ -104,18 +101,14 @@ class DictationSettingsActivity : Activity() {
     }
 
     private fun chipRow(
-        parent: LinearLayout,
-        target: MutableMap<String, TextView>,
+        parent: TakuListGroup,
+        target: MutableMap<String, TakuListRow>,
         entries: List<Pair<Pair<String, String>, String>>,
         onSelect: (String) -> Unit
     ) {
-        val row = ui.row()
         for ((labels, id) in entries) {
-            val chip = ui.chip(ui.s(labels.second), id).apply { setOnClickListener { onSelect(labels.first) } }
-            target[labels.first] = chip
-            row.addView(chip, LinearLayout.LayoutParams(0, -2, 1f))
+            target[labels.first] = ui.choice(parent, ui.s(labels.second), id) { onSelect(labels.first) }
         }
-        ui.add(parent, row, 0, 8)
     }
 
     private fun request(command: AudioSettingsCommand) {
@@ -152,9 +145,9 @@ class DictationSettingsActivity : Activity() {
         val editable = current != null && !busy && failure == null
         rendering = true
         status.text = failure?.let { "${it.message}\n$notice" } ?: notice
-        status.setTextColor(if (failure != null) AudioUi.ORANGE else AudioUi.MUTED)
+        status.setTextColor(if (failure != null) ui.colors.labelsDestructive else ui.colors.labelsSecondary)
         refresh.isEnabled = !busy
-        voice.isChecked = current?.audioEnabled == true
+        voice.checked = current?.audioEnabled == true
         voice.isEnabled = editable
         globalState.text = when {
             current == null -> ui.s("audio_dictation_global_pending")
@@ -166,15 +159,15 @@ class DictationSettingsActivity : Activity() {
         val fallback = view?.fallbackProfileId
         val language = view?.language
         for ((id, chip) in primaryChips) {
-            ui.selectChip(chip, id == primary)
+            ui.select(chip, id == primary)
             chip.isEnabled = editable
         }
         for ((id, chip) in languageChips) {
-            ui.selectChip(chip, id == language)
+            ui.select(chip, id == language)
             chip.isEnabled = editable
         }
         for ((id, chip) in fallbackChips) {
-            ui.selectChip(chip, primary != null && language != null && id == (fallback ?: "none"))
+            ui.select(chip, primary != null && language != null && id == (fallback ?: "none"))
             chip.isEnabled = editable && (id == "none" || id != primary)
         }
         savedState.text = when {
@@ -192,12 +185,12 @@ class DictationSettingsActivity : Activity() {
             view.error?.let { append('\n').append(errorLabel(it)) }
         }
         }
-        savedState.setTextColor(if (view?.error != null) AudioUi.ORANGE else AudioUi.MUTED)
+        savedState.setTextColor(if (view?.error != null) ui.colors.labelsDestructive else ui.colors.labelsSecondary)
         val cloud = primary == "fal-whisper" || fallback == "fal-whisper"
         disclosure.text = if (primary == null || language == null) "" else {
             ui.s(if (cloud) "audio_dictation_disclosure_cloud" else "audio_dictation_disclosure_local")
         }
-        disclosure.setTextColor(if (cloud) AudioUi.ORANGE else AudioUi.MUTED)
+        disclosure.setTextColor(if (cloud) ui.colors.accentsBrand else ui.colors.labelsSecondary)
         availability.text = view?.backends?.joinToString("\n") { backendLine(it) } ?: ""
         reset.isEnabled = editable
         falState.text = current?.fal?.let { fal ->
@@ -286,11 +279,8 @@ class DictationSettingsActivity : Activity() {
 
     private fun confirmRemoveKey() {
         if (busy || snapshot == null) return
-        AlertDialog.Builder(this).setTitle(ui.s("audio_dictation_remove_key_title"))
-            .setMessage(ui.s("audio_dictation_remove_key_summary"))
-            .setNegativeButton(ui.s("audio_dictation_cancel"), null)
-            .setPositiveButton(ui.s("audio_dictation_remove")) { _, _ -> request(AudioSettingsCommand.RemoveFalKey) }
-            .show()
+        ui.confirm(ui.s("audio_dictation_remove_key_title"), ui.s("audio_dictation_remove_key_summary"),
+            ui.s("audio_dictation_cancel"), ui.s("audio_dictation_remove")) { request(AudioSettingsCommand.RemoveFalKey) }
     }
 
     override fun onDestroy() {
