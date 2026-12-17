@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -45,6 +46,27 @@ final class FeedAgent implements Connectors.Reminders {
          * outlive the Assistant (Codex keeps it in memory only). Throws when it cannot tell right now.
          */
         boolean usable(String thread) throws Exception;
+    }
+
+    interface CodexProbe {
+        void check(boolean resume) throws Exception;
+    }
+
+    /** An unloaded conversation may still have a durable rollout. Only replace it on a definite miss. */
+    static boolean codexUsable(String thread, CodexProbe probe) throws Exception {
+        boolean resume = false;
+        while (true) {
+            try {
+                probe.check(resume);
+                return true;
+            } catch (ExecutionException failed) {
+                if (!(failed.getCause() instanceof IOException error)) throw failed;
+                String message = String.valueOf(error.getMessage());
+                if (message.startsWith("no rollout found for thread id ")) return false;
+                if (resume || !message.equals("thread not loaded: " + thread)) throw failed;
+                resume = true;
+            }
+        }
     }
 
     static final int DAILY_TURNS = 100;

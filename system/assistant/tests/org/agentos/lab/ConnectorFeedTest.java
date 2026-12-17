@@ -3,6 +3,7 @@ package org.agentos.lab;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -302,8 +304,37 @@ public final class ConnectorFeedTest {
                 .put("uiState", new JSONObject()).put("actions", new JSONObject().put("done", new JSONObject().put("label", "Done").put("intent", new JSONObject().put("type", "dismiss"))));
     }
 
+    private static ExecutionException codexFailure(String message) {
+        return new ExecutionException(new IOException(message));
+    }
+
+    static void restart() throws Exception {
+        String id = UUID.randomUUID().toString();
+        ExecutionException unloaded = codexFailure("thread not loaded: " + id);
+        ExecutionException missing = codexFailure("no rollout found for thread id " + id);
+        List<Boolean> calls = new ArrayList<>();
+        check(FeedAgent.codexUsable(id, calls::add) && calls.equals(List.of(false)), "loaded thread needs no resume");
+        check(!FeedAgent.codexUsable(id, resume -> { throw missing; }), "a missing rollout on read is definitive");
+        check(FeedAgent.codexUsable(id, resume -> {
+            if (!resume) throw unloaded;
+        }), "a durable conversation can resume after restart");
+        for (ExecutionException error : List.of(unloaded, codexFailure("Agent is busy"))) {
+            calls.clear();
+            try {
+                FeedAgent.codexUsable(id, resume -> {
+                    calls.add(resume);
+                    throw resume ? error : unloaded;
+                });
+                throw new AssertionError("indeterminate resume must not replace the conversation");
+            } catch (ExecutionException expected) {
+                check(expected == error && calls.equals(List.of(false, true)), "probe resumes at most once and preserves failures");
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         safety();
+        restart();
         File root = Files.createTempDirectory("connector-feed-test").toFile();
         try {
             reminders(new File(root, "reminders"));
@@ -534,7 +565,10 @@ public final class ConnectorFeedTest {
             @Override public boolean usable(String id) throws Exception {
                 looked.add(id);
                 if (unsure[0]) throw new java.io.IOException("Agent is busy");
-                return !gone.contains(id);
+                return FeedAgent.codexUsable(id, resume -> {
+                    if (gone.contains(id)) throw codexFailure(resume
+                            ? "no rollout found for thread id " + id : "thread not loaded: " + id);
+                });
             }
         }, () -> bus, () -> user[0], () -> "en", clock::get, () -> ZONE);
         FeedAgent.install(agent);

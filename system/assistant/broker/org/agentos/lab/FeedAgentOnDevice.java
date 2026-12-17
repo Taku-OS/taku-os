@@ -51,17 +51,14 @@ final class FeedAgentOnDevice {
                         throw gone;
                     }
                 }
-                NativeBridge.Call read = new NativeBridge.Call("thread/read", new JSONObject().put("threadId", thread).put("includeTurns", false));
-                if (!NativeBridge.enqueue(read)) throw new IOException("Agent is busy");
-                try {
-                    read.result.get(35, TimeUnit.SECONDS);
-                    return true;
-                } catch (java.util.concurrent.ExecutionException failed) {
-                    String message = failed.getCause() == null ? "" : String.valueOf(failed.getCause().getMessage());
-                    // The app server's answer for a conversation it never wrote down.
-                    if (message.startsWith("no rollout found for thread id")) return false;
-                    throw failed;
-                }
+                return FeedAgent.codexUsable(thread, resume -> {
+                    NativeBridge.Call call = resume
+                            ? new NativeBridge.Call("thread/resume", CodexAppServer.options(HarnessContext.background(thread))
+                                    .put("threadId", thread).put("excludeTurns", true))
+                            : new NativeBridge.Call("thread/read", new JSONObject().put("threadId", thread).put("includeTurns", false));
+                    if (!NativeBridge.enqueue(call)) throw new IOException("Agent is busy");
+                    call.result.get(35, TimeUnit.SECONDS);
+                });
             }
         }, () -> {
             try {
