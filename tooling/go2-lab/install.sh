@@ -49,7 +49,5 @@ if $ai; then
   target shell "chmod 755 $remote/go2; chmod 644 $remote/client.jar $skill/SKILL.md; restorecon -R $remote $skill"
 fi
 target install -r "$artifacts/TakuGo2.apk"
-target reverse tcp:18845 tcp:18845
-target reverse tcp:18846 tcp:18846
 target shell am start -n org.taku.go2lab/.Go2Activity
-echo 'Installed Taku Go2. Start the Mac service before using the app. No robot commands sent.'
+echo 'Installed Taku Go2. Use Connection Settings to launch the phone runtime. No robot commands sent.'

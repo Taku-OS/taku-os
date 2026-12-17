@@ -33,21 +33,22 @@ export JAVA_HOME=/absolute/path/to/jdk
 bash tooling/go2-lab/build.sh
 ```
 
-The development APK is written to `out/go2-lab/TakuGo2.apk`. It uses the repository's public AOSP test signing material, not a production signing identity. The APK alone does not install the Python service: follow the [Pixel installation steps](phone/README.md#重建与安装). Runtime configuration, robot keys, map keys, account state and recordings are device-local and are not source assets.
+The development APK is written to `out/go2-lab/TakuGo2.apk`. The first build creates a local development identity under `out/go2-lab/signing/`. Keep it private for subsequent updates. Android rejects in-place updates from the historical platform-signed APK. Preserve user data and review migration before replacing an older build. The APK alone does not install the Python service: follow the [Pixel installation steps](phone/README.md#重建与安装). Runtime configuration, robot keys, map keys, account state and recordings are device-local and are not source assets.
 
 ## Offline verification
 
 Install the pinned Python dependencies with `bash tooling/go2-lab/setup.sh`, then run:
 
 ```sh
-PYTHON="$HOME/Library/Caches/taku-go2/venv/bin/python"
-for test_file in tests/go2-*.test.py; do "$PYTHON" "$test_file" || exit; done
+python3 scripts/run-checks.py check:go2-basic
+source "$HOME/Library/Caches/taku-go2/venv/bin/activate"
+python3 scripts/run-checks.py --jobs 2 check:go2
 node --test tests/go2-*.test.mjs
 python3 scripts/check_structure.py
 git diff --check
 ```
 
-The four `tests/go2-*.test.cjs` browser suites require Playwright and a compatible Chromium. They use synthetic responses and must not be pointed at a real robot. See [PUBLICATION.md](PUBLICATION.md) for the tested environment.
+The Go2 workflow runs on changes to the lab or its tests. The four `tests/go2-*.test.cjs` browser suites require Playwright 1.56.1 on NODE_PATH and a compatible Chromium set with PLAYWRIGHT_EXECUTABLE_PATH. They use synthetic responses and must not be pointed at a real robot. See [PUBLICATION.md](PUBLICATION.md) for the tested environment.
 
 ## Architecture and development status
 
@@ -55,4 +56,4 @@ The four `tests/go2-*.test.cjs` browser suites require Playwright and a compatib
 
 This is an experimental app source handoff. The loopback service is not a production security boundary against other installed Android apps. Full parity with the current Taku App Permission Center and isolated-emulator verification remain integration work. The existing native AI access still goes through the system AI broker. Do not treat the scenario UI or historical simulation results as new physical robot acceptance.
 
-The original Mac bridge/emulator instructions and historical experiment notes are retained in [LEGACY-MAC.md](LEGACY-MAC.md). For Pixel installations, use `phone/install-runtime.py`; the older `install.sh` is for an explicitly selected development emulator and creates ADB reverse mappings.
+The original Mac bridge/emulator instructions and historical experiment notes are retained in [LEGACY-MAC.md](LEGACY-MAC.md). For Pixel installations, use `phone/install-runtime.py`; `install.sh` installs the APK and optional CLI without creating ADB reverse mappings.

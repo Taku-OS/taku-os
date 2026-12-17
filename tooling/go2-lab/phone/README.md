@@ -47,12 +47,12 @@ Termux 为本机服务提供前台通知与运行环境，请勿在使用中结�
 
 ## 实现与数据
 
-- `127.0.0.1:18845`：原有 Go2 HTTP 接口和 Web UI。
+- `127.0.0.1:18845`：通过会话 TLS 提供 Go2 接口和 Web UI。两个端口均检查启动凭据，原始 curl 请求不可用。
 - `127.0.0.1:18846`：独立地图服务。高德查询需要互联网，不决定机器人是否可在局域网直连。
 - `GET /api/phone`：实际本机运行模式、架构与进程信息。
 - `GET /api/phone/network`：仅探测所配置 IP 的 9991/8081 TCP 端口，端口可达不等于设备身份或会话验证成功。
-- `POST /api/phone/key`：断开状态下保存设备 Key，沿用 Host/Origin 检查；只接收严格的 `{"key":"<32 hex>"}`，不在状态接口中返回 Key。保存于 rootfs 内 `/opt/taku-go2/out/go2-lab/device-keys/<IP>.key`，目录 700、文件 600，不进 Git/APK/Intent 参数。
-- `POST /api/phone/shutdown`：沿用原 Host/Origin 检查，停止控制与服务。仅接受空 JSON。
+- `POST /api/phone/key`：断开状态下保存设备 Key，通过 TLS 会话验证及 Host/Origin 检查；只接收严格的 `{"key":"<32 hex>"}`，不在状态接口中返回 Key。保存于 rootfs 内 `/opt/taku-go2/out/go2-lab/device-keys/<IP>.key`，目录 700、文件 600，不进 Git/APK/Intent 参数。
+- `POST /api/phone/shutdown`：通过 TLS 会话验证及 Host/Origin 检查，停止控制与服务。仅接受空 JSON。
 - 运行环境和日志：Termux 私有 `~/taku-go2/`。根目录 `rootfs/`，日志 `runtime.log`。
 - 录音与录制：rootfs 内 `/opt/taku-go2/out/go2-lab/`。
 - 私人地图 Key：rootfs 内 `/root/Library/Application Support/TakuGo2/amap-web-service.key`，权限 600。不在 APK、Git 或导出的基础运行环境里。
@@ -60,7 +60,7 @@ Termux 为本机服务提供前台通知与运行环境，请勿在使用中结�
 
 ## 重建与安装
 
-仅开发时需要 Mac/Linux、ARM64 Docker、Android SDK 与 JDK 17+。不要使用原 `install.sh` 给 Pixel 安装：它面向 Mac 桥接，会创建 ADB reverse。
+仅开发时需要 Mac/Linux、ARM64 Docker、Android SDK 与 JDK 17+。`install.sh` 只安装开发 APK 和可选 CLI。手机还需下列 Termux 环境，使用支持 RUN_COMMAND_STDIN 的 Termux 0.109 或更新版本。
 
 1. 从 [Termux 官方发布页](https://github.com/termux/termux-app/releases/tag/v0.118.3) 安装 `v0.118.3` 的 GitHub ARM64 开发 APK，启动一次完成 bootstrap。测试设备是 4 KB 页大小的 Pixel 9；16 KB 设备需要另行验证。
 2. 在 Termux 运行 `pkg install proot`。官方 GitHub 构建支持 `run-as com.termux`，安装脚本依赖这一开发能力。
@@ -94,7 +94,7 @@ adb -s DEVICE_SERIAL shell dumpsys deviceidle whitelist +com.termux
 
 ## 验证
 
-从 App 启动新的离线模拟服务，尚未连接时运行：
+先按第 5 步安装匹配版本的 CLI。验证脚本通过同一客户端检查服务身份。从 App 启动新的离线模拟服务，尚未连接时运行：
 
 ```sh
 python3 tooling/go2-lab/phone/verify-phone.py \

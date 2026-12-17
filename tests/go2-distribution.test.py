@@ -60,7 +60,7 @@ else:print('OK')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn(['install','-r','artifacts/TakuGo2.apk'],calls)
         self.assertFalse(any(p[0]=='root' for p in calls))
-        self.assertIn(['reverse','tcp:18846','tcp:18846'],calls)
+        self.assertFalse(any(p[0]=='reverse' for p in calls))
 
     def test_ai_explicit_and_new_build_preferred(self):
         output=self.root/'out/go2-lab';output.mkdir(parents=True)

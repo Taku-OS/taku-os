@@ -7,29 +7,112 @@ import org.json.JSONObject;
 /** Fixed loopback tool. Navigation actuation is restricted to simulation by the bridge. */
 public final class Client {
   private static byte[] request(String path, String body, int limit) throws Exception {
-    HttpURLConnection c=(HttpURLConnection)new URL((path.startsWith("map/")?"http://127.0.0.1:18846/"+path.substring(4):"http://127.0.0.1:18845/api/"+path)).openConnection(Proxy.NO_PROXY);
+    return send(path,body==null?null:body.getBytes(StandardCharsets.UTF_8),limit,false);
+  }
+  private static byte[] send(String path, byte[] data, int limit, boolean binary) throws Exception {
+    return exchange(path,data,limit,binary,false,false);
+  }
+  private static byte[] exchange(String path,byte[] data,int limit,boolean binary,
+                                 boolean probe,boolean foreign) throws Exception {
+    HttpURLConnection c=path.startsWith("map/")?Session.open(18846,"/"+path.substring(4)):
+        Session.open(18845,path.isEmpty()?"/":"/api/"+path);
+    if(foreign)c.setRequestProperty("Origin","https://example.com");
     c.setConnectTimeout(3000);c.setReadTimeout(path.startsWith("map/")?35000:15000);c.setInstanceFollowRedirects(false);
     try {
-      if(body!=null){
-        byte[] data=body.getBytes(StandardCharsets.UTF_8);
-        if(data.length>(path.equals("navigation/geo-prepare")?262144:1024))throw new IOException("Request too large");
-        c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(data.length);
+      if(data!=null){
+        if(data.length>(binary?10485760:path.equals("navigation/geo-prepare")?262144:4096))throw new IOException("Request too large");
+        c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type",binary?"application/octet-stream":"application/json");c.setFixedLengthStreamingMode(data.length);
         try(OutputStream out=c.getOutputStream()){out.write(data);}
       }
       int status=c.getResponseCode();
       try(InputStream in=status==200?c.getInputStream():c.getErrorStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
         byte[] buffer=new byte[8192];int n;
         while((n=in.read(buffer))!=-1){out.write(buffer,0,n);if(out.size()>limit)throw new IOException("Response too large");}
-        byte[] data=out.toByteArray();
-        if(status!=200)throw new IOException(new String(data,StandardCharsets.UTF_8));
-        return data;
+        byte[] reply=out.toByteArray();
+        if(probe) {
+          out.write(("\n"+status).getBytes(StandardCharsets.US_ASCII));
+          return out.toByteArray();
+        }
+        if(status!=200)throw new IOException(new String(reply,StandardCharsets.UTF_8));
+        return reply;
       }
     }finally{c.disconnect();}
   }
-  public static void main(String[] args) throws Exception {
-    if(args.length<1||args.length>2)throw new IllegalArgumentException("go2 inspect|connect|disconnect|nav-state|nav-prepare|nav-observe|nav-stop|nav-place JSON|nav-goal JSON|nav-visual JSON|nav-scan left/right");
+  private static String provider(String path) throws Exception {
+    // Read the app-private session via a Binder-checked pipe only. Never print it.
+    Process proc=new ProcessBuilder("/system/bin/content","read","--uri","content://org.taku.go2lab.agent/"+path).start();
+    try(InputStream in=proc.getInputStream()) {
+      String value=new String(in.readNBytes(4097),StandardCharsets.UTF_8).trim();
+      if(value.length()>4096 || proc.waitFor()!=0 || value.isEmpty()) throw new IOException("PHONE_SESSION_REQUIRED");
+      return value;
+    } finally { proc.destroy(); }
+  }
+
+  public static void main(String[] args) {
+    try { run(args); }
+    catch (Exception failure) {
+      String message=failure.getMessage();
+      System.err.println(message==null ? "REQUEST_FAILED":message);
+      System.exit(1);
+    }
+  }
+  private static void run(String[] args) throws Exception {
+    if(args.length<1||args.length>2)throw new IllegalArgumentException("go2 ACTION [VALUE]");
     String action=args[0],path,body=null;
+    String value=args.length==2?args[1]:"";
+    if(java.util.Set.of("settings","language","start","stop").contains(action)) {
+      path=action;
+      if(action.equals("start")) path+=value.equals("simulation")?"?value=simulation":"?value=real&ip="+android.net.Uri.encode(value);
+      if(action.equals("language") && !value.isEmpty())path+="?value="+android.net.Uri.encode(value);
+      JSONObject response=new JSONObject(provider(path));
+      if(response.has("error")) throw new IOException(response.getString("error"));
+      System.out.println(response);
+      return;
+    }
+    Session.use(provider("session"));
     switch(action){
+      // On-device verification uses the same pinned client. Binary and JSON bodies
+      // arrive on stdin, and the final line carries the HTTP status for negative tests.
+      case "probe-get": case "probe-post": case "probe-foreign": case "probe-import": {
+        if(!value.equals("/") && !value.equals("map/status") && !value.startsWith("api/"))
+          throw new IOException("INVALID_ROUTE");
+        path=value.equals("/")?"":value.startsWith("api/")?value.substring(4):value;
+        boolean upload=action.equals("probe-import");
+        if(upload && !path.startsWith("audio/import?"))throw new IOException("INVALID_ROUTE");
+        byte[] payload=action.equals("probe-get")?null:System.in.readNBytes(upload?10485761:4097);
+        System.out.write(exchange(path,payload,5000000,upload,true,action.equals("probe-foreign")));
+        System.out.flush();
+        return;
+      }
+      case "phone": case "audio": path=action;break;
+      case "device-key":
+        if(args.length!=1) throw new IOException("STDIN_ONLY");
+        String key=new String(System.in.readNBytes(35),StandardCharsets.US_ASCII).trim();
+        if(!key.matches("[a-fA-F0-9]{32}")) throw new IOException("INVALID_DEVICE_KEY");
+        path="phone/key";body=new JSONObject().put("key",key).toString();break;
+      case "audio-import":
+        byte[] imported=System.in.readNBytes(10485761);
+        byte[] reply=send("audio/import?name="+android.net.Uri.encode(value),imported,65536,true);
+        System.out.println(new String(reply,StandardCharsets.UTF_8));return;
+      case "audio-library":path="audio/library";break;
+      case "audio-select":path="audio/select";body=new JSONObject().put("id",value).toString();break;
+      case "audio-volume":path="audio/volume";body=new JSONObject().put("volume",Integer.parseInt(value)).toString();break;
+      case "audio-play":case "audio-stop":case "audio-prepare":case "audio-refresh":
+      case "camera-start":case "camera-stop":case "follow-stop":
+        path=action.replace('-','/');body="{}";break;
+      case "camera-frame":System.out.write(request("camera/frame",null,5000000));System.out.flush();return;
+      case "follow-start":path="follow/start";body=new JSONObject().put("requestId",value).toString();break;
+      case "assistant-start":case "assistant-observe":case "assistant-cancel":
+        path=action.replace('-','/');body="{}";break;
+      case "assistant-plan":case "assistant-confirm":case "assistant-heartbeat":
+        path=action.replace('-','/');body=new JSONObject(value).toString();break;
+      case "follow-state":case "assistant-state":case "navigator-state":path=action.replace('-','/');break;
+      case "mode":path="assistant/mode";body=new JSONObject().put("mode",value).toString();break;
+      case "navigator-prepare":case "navigator-sensors":case "navigator-clear":case "assistant-stop":
+        path=action.replace('-','/');body="{}";break;
+      case "navigator-map":case "navigator-calibrate":case "navigator-observe":case "navigator-phone-anchor":
+      case "follow-observe":
+        path=action.replaceFirst("-","/");body=new JSONObject(value).toString();break;
       case "inspect":path="state";break;
       case "connect":case "disconnect":path=action;body="{}";break;
       case "nav-state":case "geo-state":path="navigation";break;

@@ -13,10 +13,12 @@ import signal
 import subprocess
 import sys
 import threading
-from http.server import ThreadingHTTPServer
+import tempfile
 
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE))
+import phone_session
+import map_tools
 from bridge import Bridge, PORT, handler_class
 from connection import DeviceKey, diagnose
 from assistant import Assistant
@@ -32,7 +34,7 @@ def robot_address(value):
     return str(address)
 
 
-async def serve(mode, robot_ip, *, external_motion_control=None):
+async def serve(mode, robot_ip, *, directory, secret, external_motion_control=None):
     key_store = DeviceKey(SOURCE.parents[1] / 'out/go2-lab/device-keys', robot_ip) if mode == 'real' else None
     if mode == 'simulation':
         from simulator import SimBridge
@@ -286,7 +288,7 @@ async def serve(mode, robot_ip, *, external_motion_control=None):
             self.reply(200, {'stopping': True})
             loop.call_soon_threadsafe(stopped.set)
 
-    server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
+    server = phone_session.server(PORT, Handler, directory, secret)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     bridge.monitor_task = asyncio.create_task(bridge.monitor())
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -323,23 +325,34 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('PHONE_RUNTIME_ALREADY_RUNNING')
-        maps = subprocess.Popen([sys.executable, '-u', str(SOURCE / 'amap_service.py')])
+        secret = phone_session.read_secret()
+        with tempfile.TemporaryDirectory() as directory:
+            phone_session.issue(directory, secret)
+            map_tools.configure(directory, secret)
+            run_session(args, directory, secret)
+
+
+def run_session(args, directory, secret):
+    maps = subprocess.Popen([sys.executable, '-u', str(SOURCE / 'amap_service.py'), '--phone', directory],
+                            stdin=subprocess.PIPE, text=True)
+    try:
+        with maps.stdin:
+            maps.stdin.write(secret + '\n')
+        if args.mode == 'simulation':
+            def deny_outbound(event, _args):
+                if event in {'socket.connect', 'socket.sendto', 'socket.getaddrinfo'}:
+                    raise RuntimeError('SIMULATOR_OUTBOUND_NETWORK_FORBIDDEN')
+            sys.addaudithook(deny_outbound)
+        logging.basicConfig(level=logging.CRITICAL)
+        logging.getLogger('aiortc.rtcrtpsender').setLevel(logging.WARNING)
+        asyncio.run(serve(args.mode, args.robot_ip, directory=directory, secret=secret))
+    finally:
+        maps.terminate()
         try:
-            if args.mode == 'simulation':
-                def deny_outbound(event, _args):
-                    if event in {'socket.connect', 'socket.sendto', 'socket.getaddrinfo'}:
-                        raise RuntimeError('SIMULATOR_OUTBOUND_NETWORK_FORBIDDEN')
-                sys.addaudithook(deny_outbound)
-            logging.basicConfig(level=logging.CRITICAL)
-            logging.getLogger('aiortc.rtcrtpsender').setLevel(logging.WARNING)
-            asyncio.run(serve(args.mode, args.robot_ip))
-        finally:
-            maps.terminate()
-            try:
-                maps.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                maps.kill()
-                maps.wait()
+            maps.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            maps.kill()
+            maps.wait()
 
 
 if __name__ == '__main__':

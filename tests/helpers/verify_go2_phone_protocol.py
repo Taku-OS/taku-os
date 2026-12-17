@@ -26,6 +26,18 @@ def shell(command):
 
 
 def request(path, body=None, port=18845, binary=False, headers=(), expect=200):
+    if port == 18845:
+        if headers and list(headers) != ['Origin: https://example.com']:
+            raise ValueError('Unexpected test header')
+        verb = 'probe-foreign' if headers else 'probe-get' if body is None else 'probe-post'
+        command = ['sh', '/data/local/agentos/go2-lab/go2', verb, path]
+        data = json.dumps(body).encode() if body is not None else b''
+        result = subprocess.run(adb + ['shell', '-T', shlex.join(command)], input=data,
+                                capture_output=True, check=True, timeout=45)
+        payload, status = result.stdout.rsplit(b'\n', 1)
+        if int(status) != expect: raise AssertionError(f'{path}: HTTP {status.decode()} (expected {expect})')
+        return payload if binary else json.loads(payload)
+    if port != 18847: raise ValueError('Unexpected test port')
     command = ['curl', '--noproxy', '*', '-sS', '--max-time', '15', '-w', '\n%{http_code}']
     data = None
     for header in headers: command += ['-H', header]

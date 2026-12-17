@@ -10,7 +10,7 @@ final class AppApi {
   static JSONObject get(String path) throws Exception { return call(path, null); }
   static JSONObject post(String path, JSONObject value) throws Exception { return call(path, value); }
   private static JSONObject call(String path, JSONObject value) throws Exception {
-    HttpURLConnection c = (HttpURLConnection)new URL("http://127.0.0.1:18845/api/" + path).openConnection(Proxy.NO_PROXY);
+    HttpURLConnection c = Session.open(18845, "/api/" + path);
     c.setConnectTimeout(1500); c.setReadTimeout(18000); c.setInstanceFollowRedirects(false);
     try {
       if (value != null) {

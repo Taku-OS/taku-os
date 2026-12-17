@@ -3,6 +3,16 @@ import asyncio
 import http.client
 import json
 import re
+import ssl
+from pathlib import Path
+
+_session = None
+
+
+def configure(directory, secret):
+    global _session
+    context = ssl.create_default_context(cafile=str(Path(directory) / 'cert.pem'))
+    _session = context, 'Bearer ' + secret
 
 
 def valid_map(action):
@@ -18,10 +28,13 @@ def request(path, value=None):
     # Only this process talks to its separate read-only map service.
     if path not in {'/mcp/search', '/mcp/route', '/mcp/latest', '/status', '/convert'}:
         raise ValueError('INVALID_MAP_REQUEST')
-    connection = http.client.HTTPConnection('127.0.0.1', 18846, timeout=75)
+    if _session is None:
+        raise ValueError('MAP_SERVICE_UNAVAILABLE')
+    context, authorization = _session
+    connection = http.client.HTTPSConnection('127.0.0.1', 18846, timeout=75, context=context)
     try:
         connection.request('GET' if value is None else 'POST', path,
-                           None if value is None else json.dumps(value), {'Content-Type': 'application/json'})
+                           None if value is None else json.dumps(value), {'Content-Type': 'application/json', 'Authorization': authorization})
         response = connection.getresponse()
         raw = response.read(4_000_001)
         if len(raw) > 4_000_000: raise ValueError('MAP_RESPONSE_LIMIT')

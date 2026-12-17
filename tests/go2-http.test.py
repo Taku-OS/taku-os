@@ -179,4 +179,44 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST','/api/avoidance/jump','{}',**{'Content-Type':'application/json'})[0],404)
         self.assertEqual(len(self.bridge.actions),5)
 
+class SessionBoundary(unittest.TestCase):
+    def test_missing_and_wrong_credentials_fail_before_dispatch(self):
+        import phone_session
+        import secrets
+        import ssl
+        import tempfile
+        from amap_service import handler_class as map_handler
+        with tempfile.TemporaryDirectory() as directory:
+            secret = secrets.token_hex(32)
+            phone_session.issue(directory, secret)
+            context = ssl.create_default_context(cafile=directory+'/cert.pem')
+            cases = [
+                (handler_class(None, None), ['/api/navigator/state', '/api/camera/frame',
+                  '/api/phone/key', '/api/phone/shutdown', '/api/assistant/start']),
+                (map_handler(None), ['/route']),
+            ]
+            for handler, paths in cases:
+                with phone_session.server(0, handler, directory, secret) as server:
+                    worker = threading.Thread(target=server.serve_forever, daemon=True)
+                    worker.start()
+                    try:
+                        for path in paths:
+                            for headers in [{}, {'Authorization': 'Bearer wrong'}]:
+                                c = http.client.HTTPSConnection(*server.server_address, context=context, timeout=3)
+                                try:
+                                    method = 'GET' if path.endswith(('state','frame')) else 'POST'
+                                    c.request(method, path, headers=headers)
+                                    self.assertEqual(c.getresponse().status, 401)
+                                finally:
+                                    c.close()
+                    finally:
+                        server.shutdown()
+                        worker.join()
+
+    def test_lab_identity(self):
+        lab = Path(__file__).resolve().parents[1] / 'tooling/go2-lab'
+        self.assertNotIn('platform.pk8', (lab/'build.sh').read_text())
+        self.assertNotIn('android:debuggable="true"', (lab/'AndroidManifest.xml').read_text())
+
+
 if __name__ == '__main__': unittest.main()

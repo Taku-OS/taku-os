@@ -1,18 +1,15 @@
 """Companion controller retains locomotion; tests never contact a real robot."""
 import asyncio
-import json
+import tempfile
 from pathlib import Path
-import socket
-import subprocess
 import sys
-import time
 import unittest
+from go2_phone_case import PhoneCase
 from unittest.mock import AsyncMock, Mock
-from urllib.request import Request, build_opener, ProxyHandler
-from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tooling/go2-lab'), str(ROOT / 'tooling/go2-lab/phone')]
+from audio_control import AudioControl
 from bridge import Bridge
 from assistant import Assistant
 from simulator import SimBridge
@@ -50,6 +47,9 @@ class TransportTests(unittest.TestCase):
 class AssistantTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.bridge = SimBridge()
+        audio = tempfile.TemporaryDirectory()
+        self.addCleanup(audio.cleanup)
+        self.bridge.audio = AudioControl(self.bridge, audio.name)
         self.bridge.external_motion_control = True
         self.ai = Assistant(self.bridge)
         await self.bridge.command('connect')
@@ -96,34 +96,9 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.normal_mode.assert_not_called()
 
 
-class HttpTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0)); cls.port = sock.getsockname()[1]
-        program = ("import sys,asyncio;sys.path[:0]=['tooling/go2-lab/phone','tooling/go2-lab'];"
-                   f"import runtime,bridge;runtime.PORT=bridge.PORT={cls.port};"
-                   "asyncio.run(runtime.serve('simulation',None,external_motion_control=True))")
-        cls.process = subprocess.Popen([sys.executable, '-c', program], cwd=ROOT,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(100):
-            try: cls.call('/api/state'); return
-            except OSError: time.sleep(.05)
-        cls.process.terminate(); cls.process.wait(timeout=10)
-        raise RuntimeError('Offline runtime failed to start')
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.process.terminate(); cls.process.wait(timeout=10)
-
-    @classmethod
-    def call(cls, path, body=None):
-        req = Request(f'http://127.0.0.1:{cls.port}'+path,
-                      data=None if body is None else json.dumps(body).encode(),
-                      headers={'Content-Type': 'application/json'})
-        try:
-            with build_opener(ProxyHandler({})).open(req, timeout=3) as r: return r.status, json.load(r)
-        except HTTPError as r: return r.code, json.load(r)
+class HttpTests(PhoneCase):
+    observation_only = True
+    call = classmethod(PhoneCase.req.__func__)
 
     def test_motion_routes_denied_and_ui_lifecycle_is_local(self):
         self.assertTrue(self.call('/api/state')[1]['externalMotionControl'])

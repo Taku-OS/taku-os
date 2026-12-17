@@ -1,5 +1,18 @@
 # Go2 → Taku Phone 接入记录
 
+## 2026-12-16 PR review on Go2Review1217
+
+The isolated Taku AVD used Android shell, enforcing SELinux, a non-platform APK and a temporary CLI jar. The test-only launcher accepted simulation mode exclusively and relayed its one-time stdin to a host Python process over ADB reverse. That fixture and the reverse mappings are outside the source distribution. This validates the app, WebView, Binder and transport paths. It does not certify Termux/PRoot or hardware.
+
+- Agent changed English to Chinese and the home panel displayed Chinese. The panel selected English and the CLI read `en`. The GUI connected the simulator and the CLI returned `source=simulation` and `connected=true`.
+- Agent set volume to 3 and the panel displayed 30%. The panel changed to 40% and the CLI read 4. Agent selected the confirm preset and the GUI updated. Import, play and stop used the CC0 interface sound in simulation.
+- CLI exercised simulation start and stop, manual/AI state, synthetic camera start/frame/stop, invalid key rejection, expired follow request rejection and follow stop. The follow view accepts only real frames and did not present the synthetic frame as live. AMap returned KEY_REQUIRED without a personal credential. System AI was ungranted and returned PERMISSION_DENIED.
+- The mobile client rejected an unrelated ephemeral certificate before sending HTTP. A foreign origin received 403. Automated tests cover missing or incorrect credentials on both service route families.
+- Offline Python, browser and JavaScript suites ran locally. No production credentials, real GPS, physical camera, robot movement or real device-key writes were used. Real follow, a live AI session, physical device commands and actual Termux lifecycle remain unverified.
+
+## Historical device record
+
+
 日期：2026-10-24。设备为用户自己的 Go2 PRO；Android 为既有 TakuBase_API36_ARM64 / emulator-5554，API 36。网络为用户手机热点。
 
 ## 实测通过

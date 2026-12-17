@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[2]
-SOURCE_PATHS=['tooling/go2-lab','tests/go2-*','scripts/android-env.sh','scripts/aosp-test-keys.py',
+SOURCE_PATHS=['tooling/go2-lab','tests/go2-*','tests/go2_phone_case.py','scripts/android-env.sh','scripts/aosp-test-keys.py',
               'system/ai/client/org/agentos/ai/AiClient.java','tests/helpers/go2*',
               'tests/helpers/verify-go2*','tests/helpers/verify_go2*','LICENSE','NOTICE','LICENSES']
 

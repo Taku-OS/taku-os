@@ -92,7 +92,7 @@ public final class Go2Activity extends Activity {
     });
   }
   private boolean allowed(android.net.Uri uri) {
-    return "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost()) && uri.getPort() == 18845;
+    return "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost()) && uri.getPort() == 18845 && uri.getUserInfo()==null;
   }
   private void load() {
     clearError();
@@ -126,13 +126,15 @@ public final class Go2Activity extends Activity {
     layout.addView(toolbar);updateChrome("home");
     frame = new FrameLayout(this); layout.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
     layout.addView(ai.view.root);
+    WebTransport transport = new WebTransport();
     web = new WebView(this);
+    web.addJavascriptInterface(transport, "Go2Transport");
     frame.addView(web);
     web.setBackgroundColor(getColor(R.color.go2_paper));
-    WebView.setWebContentsDebuggingEnabled(true);
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setDomStorageEnabled(true);
+    settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
     web.addJavascriptInterface(new Object(){
       @JavascriptInterface public String getLanguage(){return AppLocale.language(Go2Activity.this);}
       @JavascriptInterface public void setLanguage(String value){
@@ -191,14 +193,18 @@ public final class Go2Activity extends Activity {
         android.net.Uri uri = r.getUrl();
         if(allowed(uri)) {
           String path=uri.getPath();
-          if(java.util.Arrays.asList("/panel","/panel.js","/panel.css","/robot.png","/wallpaper.png").contains(path)) {
+          if(java.util.Arrays.asList("/panel","/phone-transport.js","/panel.js","/panel.css","/robot.png","/wallpaper.png").contains(path)) {
             String name="/panel".equals(path)?"panel.html":path.substring(1);
             String mime=name.endsWith(".html")?"text/html":name.endsWith(".js")?"text/javascript":name.endsWith(".css")?"text/css":"image/png";
-            try{return new WebResourceResponse(mime,name.endsWith(".png")?null:"UTF-8",getAssets().open(name));}catch(java.io.IOException ignored){}
+            try(java.io.InputStream input=getAssets().open(name)) {
+              byte[] data=input.readAllBytes();
+              if("text/html".equals(mime)) data=WebTransport.inject(data);
+              return new WebResourceResponse(mime,name.endsWith(".png")?null:"UTF-8",new ByteArrayInputStream(data));
+            } catch(java.io.IOException unavailable) { return WebTransport.error(); }
           }
         }
         boolean maps = !r.isForMainFrame() && "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost()) && uri.getPort() == 18846;
-        return (allowed(uri) || maps) ? null : new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+        return (allowed(uri) || maps) ? transport.load(r) : WebTransport.error();
       }
       @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
         if (!r.isForMainFrame()) return;

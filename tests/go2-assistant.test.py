@@ -81,7 +81,7 @@ class AssistantExecutionTests(unittest.IsolatedAsyncioTestCase):
         session = self.ai.begin()
         self.ai.prepare({**session, 'plan': {'actions': ['inspect', 'camera_on', 'show_camera'], 'message': ''}})
         await self.ai.task
-        self.assertEqual(self.ai.job['status'], 'completed')
+        self.assertEqual(self.ai.job['status'], 'completed', self.ai.job.get('error'))
         self.assertTrue(self.ai.job['results'][1]['result']['fresh'])
         self.assertEqual(self.ai.job['results'][2]['result']['page'], 'camera')
         self.assertFalse(self.bridge.motion.snapshot()['armed'])
@@ -117,7 +117,7 @@ class AssistantExecutionTests(unittest.IsolatedAsyncioTestCase):
         session = self.ai.begin()
         self.ai.prepare({**session, 'plan': {'actions': ['show_audio', {'action': 'set_volume', 'volume': 2}, 'audio_play', 'audio_stop'], 'message': ''}})
         await self.ai.task
-        self.assertEqual(self.ai.job['status'], 'completed')
+        self.assertEqual(self.ai.job['status'], 'completed', self.ai.job.get('error'))
         self.assertEqual(self.bridge.audio.snapshot()['volume'], 2)
         self.assertEqual(self.bridge.audio.snapshot()['state'], 'idle')
         self.assertTrue(self.ai.observation_only)
@@ -131,7 +131,7 @@ class AssistantExecutionTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.1)
         self.assertEqual(self.bridge.position, before)
         self.ai.confirm(session); await self.ai.task
-        self.assertEqual(self.ai.job['status'], 'completed')
+        self.assertEqual(self.ai.job['status'], 'completed', self.ai.job.get('error'))
         self.assertEqual(self.ai.job['results'][0]['result']['result'], 'stop_acknowledged')
         self.assertFalse(self.bridge.motion.snapshot()['armed'])
 

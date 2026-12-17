@@ -6,9 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.text.InputType;
 import android.widget.*;
-import java.net.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
 /** User-initiated Termux task; the bridge and all transports run on this phone. */
@@ -32,29 +30,14 @@ final class PhoneRuntime {
     return request(path, post ? "{}" : null);
   }
   private static JSONObject request(String path, String body) throws Exception {
-    HttpURLConnection c = (HttpURLConnection)new URL("http://127.0.0.1:18845/api/" + path).openConnection(Proxy.NO_PROXY);
-    c.setConnectTimeout(1200); c.setReadTimeout(4500); c.setInstanceFollowRedirects(false);
-    try {
-      if (body != null) {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        c.setRequestMethod("POST"); c.setDoOutput(true);
-        c.setRequestProperty("Content-Type", "application/json"); c.setFixedLengthStreamingMode(bytes.length);
-        try (OutputStream out = c.getOutputStream()) { out.write(bytes); }
-      }
-      if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
-      try (InputStream in = c.getInputStream()) {
-        byte[] data = in.readNBytes(8193);
-        if (data.length > 8192) throw new IOException("Response too large");
-        return new JSONObject(new String(data, StandardCharsets.UTF_8));
-      }
-    } finally { c.disconnect(); }
+    return body == null ? AppApi.get(path) : AppApi.post(path,new JSONObject(body));
   }
 
   void stopMotion() {
     new Thread(() -> { try { request("motion/stop", true); } catch (Exception ignored) { } }, "Go2Pause").start();
   }
 
-  private static boolean lanIp(String ip) {
+  static boolean lanIp(String ip) {
     String[] parts = ip.split("\\.", -1);
     if (parts.length != 4) return false;
     int[] octets = new int[4];
@@ -90,7 +73,7 @@ final class PhoneRuntime {
     key.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
     styleField(key);key.setVisibility(android.view.View.GONE);
     Button advanced=new Button(activity);advanced.setAllCaps(false);advanced.setText(text(R.string.phone_advanced));advanced.setTextSize(12);advanced.setTextColor(0xff48647a);advanced.setBackgroundColor(android.graphics.Color.TRANSPARENT);advanced.setOnClickListener(v->key.setVisibility(key.getVisibility()==android.view.View.GONE?android.view.View.VISIBLE:android.view.View.GONE));panel.addView(advanced);panel.addView(key);
-    android.content.SharedPreferences prefs = activity.getPreferences(Activity.MODE_PRIVATE);
+    android.content.SharedPreferences prefs = settings(activity);
     ip.setText(prefs.getString("robotIp", ""));
     modes.check(prefs.getBoolean("real", false) ? 2 : 1); ip.setEnabled(modes.getCheckedRadioButtonId() == 2);
     key.setEnabled(modes.getCheckedRadioButtonId() == 2);
@@ -112,7 +95,6 @@ final class PhoneRuntime {
         activity.requestPermissions(new String[]{PERMISSION}, 62);
         Toast.makeText(activity, text(R.string.phone_permission), Toast.LENGTH_LONG).show(); return;
       }
-      prefs.edit().putBoolean("real", isReal).putString("robotIp", address).apply();
       key.setText(""); dialog.dismiss(); change(isReal ? "real" : "simulation", address, isReal ? deviceKey : "");
     }));
     dialog.show();
@@ -138,73 +120,13 @@ final class PhoneRuntime {
     busy = true; button.setEnabled(false); button.setText(text(R.string.phone_starting));
     new Thread(() -> {
       String error = null;
-      boolean runtimeReady = false;
+      boolean[] runtimeReady = {false};
       try {
-        JSONObject previous = null;
-        try { previous = request("phone", false); } catch (Exception ignored) { }
-        if (previous != null) {
-          if (!"pixel-local".equals(previous.optString("runtime"))) throw new IOException("UNKNOWN_RUNTIME");
-          request("phone/shutdown", true);
-          boolean stopped = false;
-          for (int i = 0; i < 30; i++) {
-            Thread.sleep(500);
-            try { request("phone", false); } catch (Exception unavailable) { stopped = true; break; }
-          }
-          if (!stopped) throw new IOException("STOP_TIMEOUT");
-        }
-        if (mode != null) {
-          Intent intent = new Intent("com.termux.RUN_COMMAND");
-          intent.setClassName("com.termux", "com.termux.app.RunCommandService");
-          intent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-          String script = "/data/data/com.termux/files/home/taku-go2/run.sh";
-          intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", "real".equals(mode)
-            ? new String[]{script, mode, "--robot-ip", ip} : new String[]{script, mode});
-          intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-          intent.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", text(R.string.phone_service));
-          if (activity.startService(intent) == null) throw new IOException("TERMUX_NOT_INSTALLED");
-          boolean ready = false;
-          for (int i = 0; i < 60; i++) {
-            Thread.sleep(500);
-            try {
-              JSONObject state = request("phone", false);
-              ready = "pixel-local".equals(state.optString("runtime")) && mode.equals(state.optString("mode"))
-                && (!"real".equals(mode) || ip.equals(state.optString("robotIp")));
-              if (ready) break;
-            } catch (Exception unavailable) { }
-          }
-          if (!ready) throw new IOException("START_TIMEOUT");
-          runtimeReady = true;
-          if ("real".equals(mode)) {
-            if (!deviceKey.isEmpty()) request("phone/key", new JSONObject().put("key", deviceKey).toString());
-            activity.runOnUiThread(() -> { if (!activity.isDestroyed()) { button.setText(text(R.string.phone_connecting)); reload.run(); } });
-            if (!request("phone/network", false).optBoolean("reachable"))
-              throw new IOException(text(R.string.phone_unreachable));
-            request("connect", true);
-            boolean connected = false;
-            long deadline = android.os.SystemClock.elapsedRealtime() + 60000;
-            while (android.os.SystemClock.elapsedRealtime() < deadline) {
-              Thread.sleep(500);
-              JSONObject state;
-              // Signaling uses bounded synchronous HTTP in the upstream driver.
-              // A delayed status response during that handshake is not a failure.
-              try { state = request("state", false); }
-              catch (IOException unavailable) { continue; }
-              if ("error".equals(state.optString("phase"))) throw new IOException(connectionError(state.optString("error")));
-              JSONObject samples = state.optJSONObject("telemetry");
-              JSONObject battery = samples == null ? null : samples.optJSONObject("rt/lf/lowstate");
-              JSONObject pose = samples == null ? null : samples.optJSONObject("rt/lf/sportmodestate");
-              connected = state.optBoolean("connected") && battery != null && battery.optBoolean("fresh")
-                && pose != null && pose.optBoolean("fresh");
-              if (connected) break;
-            }
-            if (!connected) {
-              request("disconnect", true);
-              throw new IOException(text(R.string.phone_no_telemetry));
-            }
-          }
-        }
+        transact(activity, mode, ip, deviceKey, () -> runtimeReady[0]=true,
+            () -> activity.runOnUiThread(() -> { if (!activity.isDestroyed()) { button.setText(text(R.string.phone_connecting)); reload.run(); } }),
+            this::connectionError);
       } catch (Exception e) {
-        error = (runtimeReady ? "" : text(R.string.phone_failure_help) + "\n") + e.getMessage();
+        error = (runtimeReady[0] ? "" : text(R.string.phone_failure_help) + "\n") + e.getMessage();
       }
       String result = error;
       activity.runOnUiThread(() -> {
@@ -216,5 +138,86 @@ final class PhoneRuntime {
         else reload.run();
       });
     }, "Go2Runtime").start();
+  }
+
+  static android.content.SharedPreferences settings(android.content.Context context) {
+    return context.getSharedPreferences("Go2Activity", 0);
+  }
+
+  static synchronized void transact(android.content.Context context, String mode, String ip,
+      String deviceKey, Runnable readyCallback, Runnable connecting,
+      java.util.function.Function<String,String> describe) throws Exception {
+    if (mode!=null) {
+      boolean real="real".equals(mode);
+      if ((!real && !"simulation".equals(mode)) || (real && !lanIp(ip)))
+        throw new IOException("INVALID_MODE_OR_IP");
+      if (context.checkSelfPermission(PERMISSION)!=PackageManager.PERMISSION_GRANTED)
+        throw new IOException("TERMUX_PERMISSION_REQUIRED");
+      settings(context).edit().putBoolean("real",real).putString("robotIp",ip).apply();
+    }
+    JSONObject previous = null;
+    try { previous = request("phone", false); } catch (Exception ignored) { }
+    if (previous != null) {
+      if (!"pixel-local".equals(previous.optString("runtime"))) throw new IOException("UNKNOWN_RUNTIME");
+      request("phone/shutdown", true);
+      boolean stopped = false;
+      for (int i = 0; i < 30; i++) {
+        Thread.sleep(500);
+        try { request("phone", false); } catch (Exception unavailable) { stopped = true; break; }
+      }
+      if (!stopped) throw new IOException("STOP_TIMEOUT");
+    }
+    if (mode != null) {
+      Intent intent = new Intent("com.termux.RUN_COMMAND");
+      intent.setClassName("com.termux", "com.termux.app.RunCommandService");
+      intent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+      String script = "/data/data/com.termux/files/home/taku-go2/run.sh";
+      intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", "real".equals(mode)
+        ? new String[]{script, mode, "--robot-ip", ip} : new String[]{script, mode});
+      intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+      intent.putExtra("com.termux.RUN_COMMAND_STDIN", Session.rotate(context) + "\n");
+      intent.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", context.getString(R.string.phone_service));
+      if (context.startForegroundService(intent) == null) throw new IOException("TERMUX_NOT_INSTALLED");
+      boolean ready = false;
+      for (int i = 0; i < 60; i++) {
+        Thread.sleep(500);
+        try {
+          JSONObject state = request("phone", false);
+          ready = "pixel-local".equals(state.optString("runtime")) && mode.equals(state.optString("mode"))
+            && (!"real".equals(mode) || ip.equals(state.optString("robotIp")));
+          if (ready) break;
+        } catch (Exception unavailable) { }
+      }
+      if (!ready) throw new IOException("START_TIMEOUT");
+      readyCallback.run();
+      if ("real".equals(mode)) {
+        if (!deviceKey.isEmpty()) request("phone/key", new JSONObject().put("key", deviceKey).toString());
+        connecting.run();
+        if (!request("phone/network", false).optBoolean("reachable"))
+          throw new IOException(context.getString(R.string.phone_unreachable));
+        request("connect", true);
+        boolean connected = false;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 60000;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+          Thread.sleep(500);
+          JSONObject state;
+          // Signaling uses bounded synchronous HTTP in the upstream driver.
+          // A delayed status response during that handshake is not a failure.
+          try { state = request("state", false); }
+          catch (IOException unavailable) { continue; }
+          if ("error".equals(state.optString("phase"))) throw new IOException(describe.apply(state.optString("error")));
+          JSONObject samples = state.optJSONObject("telemetry");
+          JSONObject battery = samples == null ? null : samples.optJSONObject("rt/lf/lowstate");
+          JSONObject pose = samples == null ? null : samples.optJSONObject("rt/lf/sportmodestate");
+          connected = state.optBoolean("connected") && battery != null && battery.optBoolean("fresh")
+            && pose != null && pose.optBoolean("fresh");
+          if (connected) break;
+        }
+        if (!connected) {
+          request("disconnect", true);
+          throw new IOException(context.getString(R.string.phone_no_telemetry));
+        }
+      }
+    }
   }
 }

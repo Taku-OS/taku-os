@@ -257,3 +257,21 @@ rejection can include `rtc.providerApiCode` alongside `providerStep` and
 `providerHttpStatus`. Code `46017` means insufficient balance.
 
 See the [Observer setup and device checks](../../../../../shopping-observer/README.md).
+
+## Go2 development panel
+
+The panel and CLI are optional. Check `pm path org.taku.go2lab` and `test -r /data/local/agentos/go2-lab/go2` first. If either is missing, report that the development kit is unavailable. Do not install it or grant permissions automatically. Run commands on the target phone as the system agent, root or ADB shell. In this section `go2` means `sh /data/local/agentos/go2-lab/go2`.
+
+Read preferences with `go2 settings` or `content read --uri content://org.taku.go2lab.agent/settings`. The provider checks the Binder UID. Platform-signed callers are trusted. Ordinary callers require an App Permission Center decision for `taku.control`. Development signing cannot act as a trusted permission host, so a missing decision denies access. The session pipe is restricted to trusted callers. Never print or log its contents.
+
+| Task | Commands and validation |
+| --- | --- |
+| Language | `go2 language` reads the choice. `go2 language en` and `go2 language zh` persist the same preference as the panel. Reopen the panel to refresh all labels. |
+| Runtime | `go2 start simulation` starts offline. Only with explicit user consent, `go2 start PRIVATE_IPV4` selects a real device on the same LAN and attempts to connect. This replaces the previous session. Termux needs the RUN_COMMAND permission and may require the app in the foreground. `go2 phone` reads actual mode, IP and keyConfigured. `go2 stop` stops the runtime. |
+| Connection | `go2 inspect`, `go2 connect`, `go2 disconnect`. Check source, connected and fresh telemetry. Never describe simulation as a real reading. `go2 device-key` accepts exactly 32 hexadecimal characters on stdin only while disconnected in real mode. Use the private settings UI for user entry. Never include a key in chat, logs or arguments. |
+| Audio | `go2 audio`, `go2 audio-library`, `go2 audio-select ID`, `go2 audio-import clip.wav < clip.wav` (up to 10 MiB), `go2 audio-volume N` (integer 0–10), `go2 audio-refresh`, `go2 audio-prepare`, `go2 audio-play`, `go2 audio-stop`. Read back clip, state, volume and any requestError. |
+| Camera | `go2 camera-start`, `go2 camera-frame`, `go2 camera-stop`. The binary packet starts with a 4-byte little-endian JSON length, then metadata and an optional JPEG. Check source, freshness and frame age. |
+| Ownership and following | `go2 mode ai` or `go2 mode manual`, `go2 assistant-state`, `go2 assistant-stop`, `go2 follow-state`, `go2 follow-stop`. Only use `go2 follow-start REQUEST_ID` with a current single-use requestId issued by a user-requested follow plan. `go2 follow-observe JSON` takes token, frameKey and target from that same session. The real controller keeps locomotion disabled. Never retry a rejected or expired request automatically. |
+| Observation | `go2 navigator-state`, `go2 navigator-sensors`, `go2 navigator-prepare`, `go2 navigator-clear`. The phone accuracy and freshness are separate from robot localization. `go2 map-state` reports provider configuration without the key. Use the installed taku-go2 skill for route and navigation arguments. |
+
+A command error returns a nonzero exit code. `PHONE_SESSION_REQUIRED` means the service must be started from the matching app. For `PERMISSION_DENIED`, `TERMUX_PERMISSION_REQUIRED` or `FOREGROUND_REQUIRED`, tell the user which permission or foreground action is missing. `INVALID_MODE_OR_IP`, `INVALID_LANGUAGE` and `INVALID_DEVICE_KEY` leave the rejected value unapplied. `DISCONNECT_BEFORE_CONFIGURING_KEY`, `CONTROL_BUSY`, `FOLLOW_REQUEST_EXPIRED` and `OBSERVATION_ONLY` are runtime restrictions. Never infer successful actuation from a submitted command or bypass a requested confirmation.

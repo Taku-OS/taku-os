@@ -152,7 +152,7 @@ class NavigationPreview:
     def view(self):
         now = time.monotonic()
         robot = self.robot()
-        result = {'mode': 'observation', 'realActuationAllowed': False, 'phone': self.phone_view(), 'robot': robot,
+        result = {'mode': 'observation', 'realActuationAllowed': False, 'phone': {k: v for k, v in self.phone_view().items() if k != 'position'}, 'robot': robot,
                   'route': self.route_info, 'proposal': {'forwardMps': 0., 'yawRadps': 0.}, 'reasons': [],
                   'limits': {'forwardMps': .2, 'yawRadps': .25}, 'fieldValidationRequired': True,
                   'cameraScope': 'person-veto-only', 'groundModel': 'declared-flat-floor'}

@@ -24,19 +24,20 @@ checks = []
 
 
 def request(path, body=None, binary=False, mime='application/json', port=18845, headers=()):
-    command = ['curl', '--noproxy', '*', '-sS', '--fail-with-body', '--max-time', '35']
-    for header in headers:
-        command += ['-H', header]
-    data = None
-    if body is not None:
-        data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        command += ['-X', 'POST', '-H', 'Content-Type: ' + mime, '--data-binary', '@-']
-    command += [f'http://127.0.0.1:{port}/' + path]
-    result = subprocess.run(adb + ['shell', shlex.join(command)], input=data, capture_output=True)
-    if result.returncode:
-        # Retain the server's reason (including rejected navigation targets).
-        raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout, stderr=result.stderr)
-    return result.stdout if binary else json.loads(result.stdout)
+    route = 'map/status' if port == 18846 and path == 'status' else path or '/'
+    command = 'probe-get' if body is None else 'probe-post'
+    if headers:
+        if list(headers) != ['Origin: https://example.com']: raise ValueError('Unexpected test header')
+        command = 'probe-foreign'
+    if mime == 'application/octet-stream': command = 'probe-import'
+    data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else b''
+    args = ['sh', '/data/local/agentos/go2-lab/go2', command, route]
+    result = subprocess.run(adb + ['shell', '-T', shlex.join(args)], input=data, capture_output=True,
+                            check=True, timeout=45)
+    payload, status = result.stdout.rsplit(b'\n', 1)
+    if status != b'200':
+        raise subprocess.CalledProcessError(1, args, output=payload, stderr=result.stderr)
+    return payload if binary else json.loads(payload)
 
 
 def check(name, condition):

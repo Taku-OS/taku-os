@@ -263,6 +263,10 @@ if __name__ == '__main__':
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w') as f: f.write(value)
         print('Personal key saved outside the repository. No restart needed.')
+    elif len(sys.argv) == 3 and sys.argv[1] == '--phone':
+        import phone_session
+        with phone_session.server(PORT, handler_class(AMap()), sys.argv[2], phone_session.read_secret()) as server:
+            server.serve_forever()
     elif len(sys.argv) == 1:
         print(f'AMap read-only service http://127.0.0.1:{PORT}', flush=True)
         ThreadingHTTPServer(('127.0.0.1', PORT), handler_class(AMap())).serve_forever()
