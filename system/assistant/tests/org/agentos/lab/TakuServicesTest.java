@@ -2540,6 +2540,12 @@ public final class TakuServicesTest {
                 if (i == 3) body.put("jobs", new JSONObject().put("subscription_key", "")).put("success", true);
                 gateway.nextRodinBodies.add(body.toString());
             }
+            // Main accepts polling keys through 4096 characters. A key beyond the former
+            // 256-character limit must stay usable even beside five UUID-only recoveries.
+            String usableKey = "p".repeat(4096);
+            JSONObject keyed = rodinSubmitted(id1.substring(0, 35) + 5, id2);
+            keyed.getJSONObject("jobs").put("subscription_key", usableKey);
+            gateway.nextRodinBodies.add(keyed.toString());
             int beforeSix = gateway.countPath(endpoint);
             TakuServiceTools.RodinBatch six = TakuServiceTools.RodinBatch.prepare(svc, input, () -> false);
             JSONObject mixed = six.submitOnce(() -> false);
@@ -2560,6 +2566,9 @@ public final class TakuServicesTest {
             check(!normal.has("download_only") && !normal.has("poll_key_shape")
                     && normal.getJSONObject("data").getJSONObject("jobs").has("subscription_key"),
                     "normal polling response stays intact");
+            check(usableKey.equals(normal.getJSONObject("data").getJSONObject("jobs").getString("subscription_key"))
+                    && !Files.readString(root.resolve("service-receipts.json")).contains(usableKey),
+                    "a 4096-character polling key stays usable without persisting it");
             expectFailure(() -> six.submitOnce(() -> false), "STALE_CONFIRMATION", "mixed batch cannot be replayed");
             check(gateway.countPath(endpoint) == beforeSix + 6, "no new request on replay");
 
