@@ -14,9 +14,24 @@ public final class TaskNotificationPolicy {
                        boolean autoCancel, String groupKey) implements Decision {}
     public record Cancel(String tag, int id) implements Decision {}
 
+    /** Only our per-task slot; never a media, shortcut, workspace or group-summary notice. */
+    public static String taskId(String tag, int id) {
+        return id == 1 && tag != null && tag.matches("task-[0-9]{1,20}") ? tag.substring(5) : null;
+    }
+
+    public static boolean matchesThread(String tag, int id, String notificationThread, String removedThread) {
+        return taskId(tag, id) != null && removedThread != null && !removedThread.isEmpty()
+                && removedThread.equals(notificationThread);
+    }
+
+    public static boolean missingTask(String tag, int id, boolean directoryExists) {
+        return taskId(tag, id) != null && !directoryExists;
+    }
+
     public static Decision decide(String taskId, JSONObject state, long nowMs) {
         if (taskId == null || !taskId.matches("[0-9]{1,20}")) throw new IllegalArgumentException("INVALID_TASK_ID");
         String tag = "task-" + taskId;
+        if (state.optBoolean("threadRemoved")) return new Cancel(tag, 1);
         String status = state.optString("state");
         // The installed broker writes declined proposals as cancelled, with this exact message.
         if (state.optBoolean("eventProposal") && status.equals("cancelled")

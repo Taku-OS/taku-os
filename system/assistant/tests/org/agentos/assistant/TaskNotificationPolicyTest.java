@@ -23,6 +23,25 @@ public final class TaskNotificationPolicyTest {
         check(decision.groupKey().equals("taku_tasks"));
     }
     public static void main(String[] args) throws Exception {
+        check(TaskNotificationPolicy.taskId("task-123", 1).equals("123"));
+        check(TaskNotificationPolicy.matchesThread("task-123", 1, "thread-a", "thread-a"));
+        check(!TaskNotificationPolicy.matchesThread("task-123", 1, "thread-b", "thread-a"));
+        check(!TaskNotificationPolicy.matchesThread("task-123", 1, null, "thread-a"));
+        check(!TaskNotificationPolicy.matchesThread("task-123", 1, "", ""));
+        check(!TaskNotificationPolicy.matchesThread("task-123", 1, null, null));
+        check(TaskNotificationPolicy.missingTask("task-123", 1, false));
+        check(!TaskNotificationPolicy.missingTask("task-123", 1, true));
+        for (String tag : new String[]{null, "", "media-delivery-123", "workspace-revocation-123", "task-", "task-../123", "task-123456789012345678901"}) {
+            check(TaskNotificationPolicy.taskId(tag, 1) == null);
+            check(!TaskNotificationPolicy.matchesThread(tag, 1, "thread-a", "thread-a"));
+            check(!TaskNotificationPolicy.missingTask(tag, 1, false));
+        }
+        for (int id : new int[]{0, 42, 2}) {
+            check(!TaskNotificationPolicy.matchesThread("task-123", id, "thread-a", "thread-a"));
+            check(!TaskNotificationPolicy.missingTask("task-123", id, false));
+        }
+        for (String status : new String[]{"running", "completed", "failed", "needs_user", "cancelled"})
+            cancel(state(status).put("threadRemoved", true));
         var first = TaskNotificationPolicy.decide("123", state("running"), 1000);
         var second = TaskNotificationPolicy.decide("124", state("running"), 1000);
         check(!first.tag().equals(second.tag())); check(first.id() == second.id());

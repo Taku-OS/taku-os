@@ -83,6 +83,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             try {
                 JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
                 LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                long identity = Binder.clearCallingIdentity();
+                try { TaskNotifications.cancelForThread(ctx, input.getString("threadId")); }
+                finally { Binder.restoreCallingIdentity(identity); }
                 out.putString("result", "{\"ok\":true}");
             } catch (Exception failed) {
                 out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
@@ -300,7 +303,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
             else if (method.equals("sessions/removals")) {
-                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+                result = TaskNotifications.removals(context, input);
             }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
