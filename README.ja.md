@@ -78,6 +78,25 @@ https://github.com/Taku-OS/taku-os/blob/main/docs/agent-setup.md を読んで、
 
 次は [最初の SDK 変更](docs/first-change.md)（英語）、[Skill / MCP プラグインチュートリアル](https://docs.taku.ai/os/extensions/first-plugin/)（英語）、[システム God Mode プラグイン](docs/plugins/README.md)（英語）、または [ビルドガイド](docs/getting-started.md)（英語）へ進めます。
 
+### Nightly ビルド
+
+Nightly ビルドは `main` から作られるため、修正や新機能が安定版より先に入ります。公開前にスマートフォンやエミュレーターで起動確認をしていないので、不具合が起きることがあります。未リリースの変更を試したい場合以外は、安定版を使ってください。
+
+前回の Nightly 以降に `main` が更新されていれば、毎日 UTC 18:00（日本時間 03:00）にビルドが始まり、Pixel 9（`tokay`）と ARM64 エミュレーター向けのファイルが作られます。x86_64 エミュレーターと汎用システムイメージ（GSI）は、メンテナーが手動でビルドを実行したときだけ作られます。ビルド ID の末尾はビルド元の `main` コミットです（例：`20261216180700-36a10c9`）。手動ビルドは 1 つのターゲットだけを更新することがあるため、ターゲットごとにファイルのビルドが異なる場合があります。修正が含まれているかは、そのファイルのダウンロードリンクにあるビルド ID か、`latest.json` にあるそのターゲットの `sourceCommit` で確認してください。
+
+[Nightly プレリリース](https://github.com/Taku-OS/taku-os/releases/tag/nightly) · [Nightly メタデータ（`latest.json`）](https://nightly.taku.ai/latest.json)
+
+`latest.json` はビルドの公開と同時に更新されます。GitHub のプレリリースページは UTC 20:00 と 21:30 にそこから同期されるため、反映が遅れることがあります。フル OTA と Recovery パッケージは同じビルドのものを使ってください。
+
+Nightly をインストールする前に：
+
+- Pixel 9 の Nightly は `userdebug` ビルドで、Nightly 専用の鍵で署名されています。安定版は公開 AOSP テストキーで署名されているため、両者の間ではそのままアップデートできません。どちらの方向に切り替える場合も、初回インストールと同じく、そのビルドの Recovery パッケージを書き込んでデータを初期化してください。ブートローダーは再ロックしないでください。
+- 端末の「システム アップデート」には Nightly は配信されないので、新しいビルドは毎回手動でインストールします。古い Nightly の上に新しい Nightly を sideload したときにデータが残るかは未検証です。先にバックアップしてください。
+- 手順は[モバイル導入ガイド](https://docs.taku.ai/quickstart/mobile/)（英語）または[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）と同じで、ファイルを Nightly のものに置き換えます。ダウンロードしたファイルの SHA-256 は、`latest.json` と、GitHub 上に別に保存されているプレリリースのノートの両方と照合してください。一致しない場合はインストールしないでください。ノートにまだそのビルドが載っていなければ、次の同期を待ってから確認してください。Nightly のエミュレーターイメージには Google アプリが含まれていません。
+- `nightly.taku.ai` には最新 7 ビルドだけが残り、それより古いビルドのリンクは使えなくなります。
+
+ビルドの仕組みは [`.github/workflows/taku-nightly.yml`](.github/workflows/taku-nightly.yml) と [`scripts/nightly_pipeline.py`](scripts/nightly_pipeline.py) で定義されています。
+
 ---
 
 ## 生成 UI とオンデバイスアプリ作成
