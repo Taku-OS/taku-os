@@ -175,6 +175,7 @@ data class TurnView(
 )
 
 object ThreadProjection {
+  private val webReceipt = Regex("taku-web-app:[a-z][a-z0-9-]{0,47}@[a-f0-9]{64}")
   private val toolTypes = setOf("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "collabToolCall")
   private val terminal = setOf("completed", "failed", "errored", "cancelled", "canceled", "interrupted")
 
@@ -289,10 +290,12 @@ object ThreadProjection {
   fun plainText(markdown: String): String {
     val out = StringBuilder()
     var fenced = false
-    for (raw in markdown.lines()) {
+    val lines = markdown.trimEnd().lines()
+    for ((index, raw) in lines.withIndex()) {
       if (raw.trimStart().startsWith("```")) { fenced = !fenced; continue }
       var line = raw
       if (!fenced) {
+        if (index == lines.lastIndex && webReceipt.matches(raw)) continue
         // Tables (issue #32 G1): a separator row goes, a cell row reads "a · b".
         val row = line.trim()
         if (row.startsWith("|") && row.endsWith("|") && row.length > 1) {

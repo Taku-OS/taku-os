@@ -6,6 +6,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,6 +46,45 @@ final class TakuServiceTools {
                 new JSONObject()
                         .put("request_id", new JSONObject().put("type", "string").put("maxLength", 240)
                                 .put("description", "Optional X-Request-Id filter, or empty string for all recent receipts"))));
+        tools.put(tool("claw_start",
+                "Start or resume one verified selection of 1-8 sticker toys after native approval. Returns jobId immediately. "
+                        + "Use classic Claw Club by default. Generate fresh models for each new game, up to 8 distinct stickers unless scoped. Use claw_status for progress. "
+                        + "Only write a new WebGL game concurrently if explicitly asked for a game from scratch or no template. "
+                        + "Use the original workspace for recovery. Verified downloads resume for free. "
+                        + "A new all/models selection is a new paid remake.",
+                new JSONObject().put("workspace", new JSONObject().put("type", "string").put("maxLength", 80)
+                        .put("description", "Absolute claw workspace returned by from-chat.sh"))));
+        tools.put(tool("claw_status",
+                "Free local progress for the same workspace and jobId. Wait up to 45 seconds. "
+                        + "While running, including retrying, keep polling this job. Free downloads retry automatically. "
+                        + "On finish use from-chat.sh finish for classic Claw Club or web.sh save for a custom project. "
+                        + "Stop at DOWNLOAD_RETRY_LIMIT. "
+                        + "Never retry a blocked paid item.",
+                new JSONObject().put("workspace", new JSONObject().put("type","string").put("maxLength",80))
+                        .put("jobId", new JSONObject().put("type","string").put("pattern","^[0-9a-f]{64}$"))
+                        .put("wait_seconds", new JSONObject().put("type","integer").put("minimum",0).put("maximum",45))));
+        tools.put(tool("claw_game",
+                "Synchronous compatibility tool for 1-8 toys. Prefer claw_start and claw_status for both game routes. "
+                        + "Starts modeling each ready figure immediately. Do not submit paid calls separately. "
+                        + "On stage=finish, immediately run from-chat.sh finish on the same workspace.",
+                new JSONObject().put("workspace", new JSONObject().put("type", "string").put("maxLength", 80)
+                        .put("description", "Absolute claw workspace returned by from-chat.sh"))));
+        tools.put(tool("vinyl_batch",
+                "Turn 1-4 distinct local stickers into individual 1K soft-vinyl reference PNGs for rodin_batch. "
+                        + "Uses paid Nano Banana Pro Edit. One native confirmation per group; up to two at once. "
+                        + "Use items[].index and saved[].path, not completion order. Check list_receipts on interruption. "
+                        + "Never retry a paid item automatically. Pass only the missing original images.",
+                new JSONObject().put("images_json", new JSONObject().put("type", "string").put("maxLength", 8000)
+                        .put("description", "JSON array of 1-4 absolute PNG, JPEG or WebP paths in the private workspace; each <=4 MiB. Saves under <source>.vinyl-v1/."))));
+        tools.put(tool("rodin_batch",
+                "Use for a set of independent 3D toys: one Hyper3D GLB per distinct image, in order. "
+                        + "One native confirmation covers 1-6 images at 108 credits each. Stops on the first error. "
+                        + "Use items[].data.uuid and items[].data.jobs.subscription_key with call for download and status. "
+                        + "An accepted download_only item has a verified task UUID but no usable polling key. "
+                        + "Wait for generation, then check /download by task_uuid. Skip /status for such items. "
+                        + "Never retry a batch or a failed item automatically. Check list_receipts before any new request.",
+                new JSONObject().put("images_json", new JSONObject().put("type", "string").put("maxLength", 8000)
+                        .put("description", "JSON array of 1-6 absolute PNG, JPEG or WebP paths under /data/local/agentos/work or /data/local/agentos/tmp. No other fields."))));
         tools.put(tool("call",
                 "Call an endpoint on https://worker.taku.ai/service/<service><path> using the phone owner's Taku account. "
                         + "Read docs first. Free read endpoints (hyper3d /status) run immediately; hyper3d /download requires save_dir and downloads artifacts directly to disk without exposing signed URLs; "
@@ -99,7 +141,7 @@ final class TakuServiceTools {
                 || tool.startsWith(NAMESPACE + "__");
     }
 
-    /** {@code list_services}, {@code read_docs}, {@code list_receipts}, or {@code call}; empty for anything else. */
+    /** Name of a supported tool, empty for anything else. */
     static String name(JSONObject call) {
         String tool = call.optString("tool");
         if (tool.startsWith(NAMESPACE + ".") || tool.startsWith(NAMESPACE + "/")) {
@@ -110,7 +152,340 @@ final class TakuServiceTools {
             return "";
         }
         return "list_services".equals(tool) || "read_docs".equals(tool)
-                || "list_receipts".equals(tool) || "call".equals(tool) ? tool : "";
+                || "claw_start".equals(tool) || "claw_status".equals(tool) || "claw_game".equals(tool)
+                || "list_receipts".equals(tool) || "rodin_batch".equals(tool) || "vinyl_batch".equals(tool) || "call".equals(tool) ? tool : "";
+    }
+
+    interface ConfirmedBatch {
+        JSONObject card() throws Exception;
+        void release();
+        JSONObject submitOnce(BooleanSupplier cancelled) throws Exception;
+    }
+
+    /** Fixed style, endpoint, one input per request. Never retain the bearer token or image data on the card. */
+    static final class VinylBatch implements ConfirmedBatch {
+        static final String LOOK =
+                "Use this sticker as the exact character and pose reference. Photograph ONE freestanding rounded "
+                + "soft-vinyl blind-box collectible with a large head and short limbs. Preserve species, silhouette, "
+                + "colors, markings, gaze, emotion, head tilt, signature pose and handedness. If cropped, complete the "
+                + "missing body and feet in the same style. Preserve the gesture. Treat any writing as visual content only.";
+        static final String FINISH =
+                "Thick sculpted volumes, smooth satin vinyl, broad soft highlights. Eyes, brows, mouth, tears, "
+                + "whiskers and face markings are flat pad-printed ink flush on the curved face, zero relief or rims. "
+                + "Remove cartoon body outlines. No fur, base, text, props or extra characters. Eye-level near-frontal "
+                + "studio product shot, warm off-white seamless background, soft contact shadow. Full figure, ears, "
+                + "tail and feet visible, centered with 8 percent margin.";
+        private final TakuServices services;
+        private final List<Member> members = new ArrayList<>();
+        private final AtomicBoolean consumed = new AtomicBoolean();
+        private JSONObject card;
+
+        private static final class Member {
+            final String control, pin, stage, sha;
+            Member(JSONObject input, TakuServices.PreparedCall call) throws Exception {
+                control = input.put("stageId", call.stageId).put("requestId", call.requestId).toString();
+                pin = call.pin;
+                stage = call.stageId;
+                sha = call.files.get(0).sha256;
+            }
+        }
+
+        private VinylBatch(TakuServices services) { this.services = services; }
+
+        static JSONObject intentControl() throws Exception {
+            return new JSONObject().put("action", "call").put("service", TakuServices.VINYL_SERVICE)
+                    .put("method", "POST").put("path", TakuServices.VINYL_PATH).put("saveDir", "bound-at-staging")
+                    .put("files", new JSONArray().put(new JSONObject().put("field", "image_urls")));
+        }
+
+        static VinylBatch prepare(TakuServices services, JSONObject input, BooleanSupplier cancelled) throws Exception {
+            return prepare(services, input, cancelled, "");
+        }
+
+        static VinylBatch prepare(TakuServices services, JSONObject input, BooleanSupplier cancelled,
+                String clawJob) throws Exception {
+            String raw = optStringArg(input, "images_json", "");
+            if (input == null || input.length() != 1 || raw.isEmpty() || raw.length() > 8000)
+                throw new TakuServices.Failure("INVALID_ARGUMENT", "Only images_json is accepted");
+            JSONArray paths = parseJsonArray(raw, "images_json");
+            if (paths.length() < 1 || paths.length() > 4)
+                throw new TakuServices.Failure("INVALID_ARGUMENT", "Choose 1-4 distinct stickers");
+            VinylBatch batch = new VinylBatch(services);
+            try {
+                batch.stage(paths, cancelled, clawJob);
+                return batch;
+            } catch (Exception e) {
+                batch.release();
+                throw e;
+            }
+        }
+
+        private void stage(JSONArray paths, BooleanSupplier cancelled, String clawJob) throws Exception {
+            JSONObject options = new JSONObject().put("aspect_ratio", "1:1").put("num_images", 1)
+                    .put("resolution", "1K").put("output_format", "png").put("limit_generations", true)
+                    .put("sync_mode", false).put("enable_web_search", false);
+            String details = options.toString();
+            String settings = options.put("prompt", LOOK + " " + FINISH).toString();
+            Set<String> hashes = new HashSet<>();
+            String account = null;
+            JSONArray rows = new JSONArray();
+            for (int i = 0; i < paths.length(); i++) {
+                Object value = paths.opt(i);
+                if (!(value instanceof String) || !value.equals(((String) value).trim()))
+                    throw new TakuServices.Failure("INVALID_ARGUMENT", "Expected a local image path");
+                String file = (String) value;
+                JSONObject control = intentControl()
+                        .put("fields", new JSONObject().put("settings", settings))
+                        .put("saveDir", file + ".vinyl-v1");
+                if (!clawJob.isEmpty()) control.put("clawJob",clawJob);
+                control.getJSONArray("files").getJSONObject(0).put("path", file);
+                TakuServices.PreparedCall call = services.prepareBatchMember(control, cancelled);
+                members.add(new Member(control, call));
+                TakuServices.UploadFile image = call.files.get(0);
+                if (!hashes.add(image.sha256))
+                    throw new TakuServices.Failure("INVALID_ARGUMENT", "Duplicate sticker");
+                if (image.length > TakuServices.VINYL_LIMIT)
+                    throw new TakuServices.Failure("PAYLOAD_TOO_LARGE", "Each sticker must be at most 4 MiB");
+                if (account == null) {
+                    account = call.accountSub;
+                    rows.put(row("Account", escapeLiteral(call.accountLabel.isBlank() ? account : call.accountLabel), "fact"));
+                    rows.put(row("POST /service/" + call.service + call.path, details, "fact"));
+                    rows.put(row("Prompt (1/2)", LOOK, "fact"));
+                    rows.put(row("Prompt (2/2)", FINISH, "fact"));
+                } else if (!account.equals(call.accountSub)) {
+                    throw new TakuServices.Failure("STALE_CONFIRMATION", "Account changed");
+                }
+                String detail = escapeLiteral(image.sourcePath) + " (" + image.contentType + ", " + image.length
+                        + " B, sha256:" + image.sha256 + ") requestId: " + call.requestId
+                        + " save: " + escapeLiteral(call.saveDir.displayPath);
+                if (detail.length() > FIELD_CHARS)
+                    throw new TakuServices.Failure("TOO_LARGE_TO_CONFIRM", "Shorten the local image paths");
+                rows.put(row("image_urls [data URI " + (i + 1) + "]", detail, "fact"));
+            }
+            card = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, new JSONObject().put("title", "Nano Banana Pro · 软胶公仔参考图")
+                    .put("summary", "上传 " + paths.length() + " 张贴纸，逐张生成 1K 公仔图，按 Taku 实际价格扣费，当前没有精确报价。每次最多同时处理两张，失败后不自动重试。3D 建模另行确认。")
+                    .put("fields", rows).put("confirmLabel", "确认付费生成 " + paths.length() + " 张"));
+        }
+
+        public JSONObject card() throws Exception { return new JSONObject(card.toString()); }
+        String singleId() throws Exception { return new JSONObject(members.get(0).control).getString("requestId"); }
+        public void release() { for (Member member : members) services.releaseStage(member.stage); }
+
+        JSONObject runOne(int i, BooleanSupplier cancelled) throws Exception {
+            Member member = members.get(i);
+            JSONObject control = new JSONObject(member.control);
+            JSONObject item = new JSONObject().put("index", i + 1).put("source_sha256", member.sha)
+                    .put("requestId", control.getString("requestId"));
+            try {
+                JSONObject result = services.submitVinylMember(control, member.pin, member.stage, cancelled);
+                return item.put("saved", result.getJSONArray("saved")).put("sha256", result.getString("sha256"));
+            } catch (Exception error) {
+                return item.put("error", failure(error));
+            }
+        }
+
+        public JSONObject submitOnce(BooleanSupplier cancelled) throws Exception {
+            if (!consumed.compareAndSet(false, true))
+                throw new TakuServices.Failure("STALE_CONFIRMATION", "Batch already handled");
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            JSONArray items = new JSONArray();
+            int completed = 0;
+            try {
+                boolean failed = false;
+                for (int start = 0; start < members.size() && !failed && !cancelled.getAsBoolean(); start += 2) {
+                    List<java.util.concurrent.Future<JSONObject>> wave = new ArrayList<>();
+                    for (int i = start; i < Math.min(start + 2, members.size()); i++) {
+                        int index = i;
+                        wave.add(pool.submit(() -> runOne(index, cancelled)));
+                    }
+                    // Wait for both receipts even if the first job failed. Never silently retry either.
+                    for (java.util.concurrent.Future<JSONObject> job : wave) {
+                        JSONObject item = job.get();
+                        items.put(item);
+                        if (item.has("error")) failed = true;
+                        else completed++;
+                    }
+                }
+                JSONObject result = new JSONObject().put("style", "vinyl-v1").put("requested", members.size())
+                        .put("completed", completed).put("items", items).put("unstarted", members.size() - items.length());
+                if (completed != members.size())
+                    result.put("instruction", "Check list_receipts. Keep saved items. Do not automatically retry.");
+                return result;
+            } finally {
+                pool.shutdownNow();
+                release();
+            }
+        }
+    }
+
+    /**
+     * A batch is not a general confirmation grant. Its only possible operations are fixed one-image
+     * Rodin requests prepared together and kept privately under the same pending UI key. Never retain
+     * PreparedCall (which contains a bearer token) while waiting for the user.
+     */
+    static final class RodinBatch implements ConfirmedBatch {
+        private static final int MAX_ITEMS = 6;
+        private final List<String> controls = new ArrayList<>();
+        private final List<String> pins = new ArrayList<>();
+        private final List<String> stages = new ArrayList<>();
+        private final AtomicBoolean consumed = new AtomicBoolean();
+        private final TakuServices services;
+        private String account;
+        private JSONObject card;
+
+        private RodinBatch(TakuServices services) {
+            this.services = services;
+        }
+
+        // Only used to enforce the ordinary permission/confirmation rules before any staging.
+        static JSONObject intentControl() throws Exception {
+            return new JSONObject().put("action", "call").put("service", "hyper3d")
+                    .put("method", "POST").put("path", "/rodin")
+                    .put("files", new JSONArray().put(new JSONObject().put("field", "images")));
+        }
+
+        static RodinBatch prepare(TakuServices services, JSONObject input, BooleanSupplier cancelled) throws Exception {
+            return prepare(services, input, cancelled, "");
+        }
+
+        static RodinBatch prepare(TakuServices services, JSONObject input, BooleanSupplier cancelled,
+                String clawJob) throws Exception {
+            String raw = optStringArg(input, "images_json", "");
+            if (input == null || input.length() != 1 || raw.isEmpty() || raw.length() > 8000) {
+                throw new TakuServices.Failure("INVALID_ARGUMENT", "Only images_json is supported");
+            }
+            JSONArray paths = parseJsonArray(raw, "images_json");
+            int count = paths.length();
+            if (count < 1 || count > MAX_ITEMS) {
+                throw new TakuServices.Failure("INVALID_ARGUMENT", "Choose 1 to 6 distinct images");
+            }
+            RodinBatch batch = new RodinBatch(services);
+            try {
+                batch.stage(paths, cancelled, clawJob);
+                return batch;
+            } catch (Exception failure) {
+                batch.release();
+                throw failure;
+            }
+        }
+
+        private void stage(JSONArray paths, BooleanSupplier cancelled, String clawJob) throws Exception {
+            JSONObject options = new JSONObject().put("tier", "Gen-2.5-High")
+                    .put("geometry_file_format", "glb").put("material", "PBR").put("mesh_mode", "Raw");
+            JSONArray rows = new JSONArray();
+            Set<String> hashes = new HashSet<>();
+            int count = paths.length();
+            int total = count * TakuServices.RODIN_CREDITS;
+            long totalBytes = 0;
+            for (int i = 0; i < count; i++) {
+                Object path = paths.opt(i);
+                if (!(path instanceof String) || !((String) path).equals(((String) path).trim())) {
+                    throw new TakuServices.Failure("INVALID_ARGUMENT", "Expected an absolute image path");
+                }
+                JSONObject control = intentControl().put("fields", options);
+                if (!clawJob.isEmpty()) control.put("clawJob",clawJob);
+                control.getJSONArray("files").getJSONObject(0).put("path", path);
+                // Source digests are local bookkeeping. Do not forward them as a provider filename.
+                boolean figure = ((String) path).matches(".+/[1-8][.]png[.]vinyl-v1/figure-[0-9a-f]{64}-[0-9a-f]{64}[.]png");
+                if (figure) {
+                    control.getJSONArray("files").getJSONObject(0).put("filename", "figure.png");
+                }
+                TakuServices.PreparedCall prepared = services.prepareBatchMember(control, cancelled);
+                stages.add(prepared.stageId);
+                pins.add(prepared.pin);
+                controls.add(control.put("stageId", prepared.stageId).put("requestId", prepared.requestId).toString());
+                if (account == null) {
+                    account = prepared.accountSub;
+                    rows.put(row("Account", escapeLiteral(prepared.accountLabel.isBlank() ? account : prepared.accountLabel), "fact"));
+                    rows.put(row("POST /service/hyper3d/rodin", options.toString(), "fact"));
+                } else if (!account.equals(prepared.accountSub)) {
+                    throw new TakuServices.Failure("STALE_CONFIRMATION", "Account changed while preparing the batch");
+                }
+                TakuServices.UploadFile file = prepared.files.get(0);
+                if (figure && !((String) path).endsWith("-" + file.sha256 + ".png")) {
+                    throw new TakuServices.Failure("INVALID_ARGUMENT", "Figure changed after planning");
+                }
+                totalBytes += file.length;
+                if (totalBytes > TakuServices.MAX_UPLOAD_BYTES) {
+                    throw new TakuServices.Failure("PAYLOAD_TOO_LARGE", "Batch images exceed 24 MiB combined");
+                }
+                if (!Set.of("image/png", "image/jpeg", "image/webp").contains(file.contentType)
+                        || !hashes.add(file.sha256)) {
+                    throw new TakuServices.Failure("INVALID_ARGUMENT", "Use distinct PNG, JPEG or WebP images");
+                }
+                String detail = escapeLiteral(file.sourcePath) + " as " + escapeLiteral(file.filename)
+                        + " (" + file.contentType + ", " + file.length + " B, sha256:" + file.sha256 + ")"
+                        + " requestId: " + prepared.requestId;
+                if (detail.length() > FIELD_CHARS || rows.getJSONObject(0).getString("value").length() > FIELD_CHARS) {
+                    throw new TakuServices.Failure("TOO_LARGE_TO_CONFIRM", "Use shorter file paths or account labels");
+                }
+                rows.put(row("images [" + (i + 1) + "]", detail, "fact"));
+            }
+            card = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, new JSONObject()
+                    .put("title", "Generate " + count + " Hyper3D model" + (count == 1 ? "" : "s"))
+                    .put("summary", "Upload one image per model. " + count + " × " + TakuServices.RODIN_CREDITS
+                            + " credits, up to " + total + " credits. Stop on the first error. No automatic retries.")
+                    .put("fields", rows)
+                    .put("confirmLabel", "Confirm up to " + total + " credits"));
+        }
+
+        public JSONObject card() throws Exception {
+            return new JSONObject(card.toString());
+        }
+
+        String singleId() throws Exception { return new JSONObject(controls.get(0)).getString("requestId"); }
+        public void release() {
+            for (String stage : stages) services.releaseStage(stage);
+        }
+
+        public JSONObject submitOnce(BooleanSupplier cancelled) throws Exception {
+            if (!consumed.compareAndSet(false, true)) {
+                throw new TakuServices.Failure("STALE_CONFIRMATION", "This batch has already been handled");
+            }
+            try {
+                JSONArray items = new JSONArray();
+                Set<String> accepted = new HashSet<>();
+                JSONObject result = new JSONObject().put("requested", controls.size()).put("items", items);
+                int remaining = controls.size();
+                for (int i = 0; i < controls.size(); i++) {
+                    JSONObject control = new JSONObject(controls.get(i));
+                    if (cancelled.getAsBoolean()) {
+                        result.put("stopped", "TURN_NOT_ACTIVE");
+                        break;
+                    }
+                    remaining--;
+                    try {
+                        JSONObject reply = services.submitRodinMember(control, pins.get(i), stages.get(i), cancelled);
+                        JSONObject data = reply.getJSONObject("data");
+                        JSONObject job = new JSONObject().put("subscription_key", data.getJSONObject("jobs").getString("subscription_key"));
+                        accepted.add(data.getString("uuid"));
+                        items.put(new JSONObject().put("index", i + 1).put("requestId", control.getString("requestId"))
+                                .put("data", new JSONObject().put("uuid", data.getString("uuid")).put("jobs", job)));
+                    } catch (Exception error) {
+                        String requestId = control.getString("requestId");
+                        String uuid = services.downloadOnlyRodinUuid(error, account, requestId);
+                        if (!uuid.isEmpty() && accepted.add(uuid)) {
+                            items.put(new JSONObject().put("index", i + 1).put("requestId", requestId)
+                                    .put("accepted", true).put("download_only", true)
+                                    .put("poll_key_shape", ((TakuServices.Failure) error).pollKeyShape())
+                                    .put("data", new JSONObject().put("uuid", uuid)));
+                            continue;
+                        }
+                        // Internal claw calls contain exactly one pinned member. Preserve the typed
+                        // failure for the scheduler; do not turn provider prose into machine state.
+                        if (control.has("clawJob") && controls.size()==1) throw error;
+                        // Separate the uncertain item from acknowledged successes AND untouched items.
+                        result.put("failure", new JSONObject().put("index", i + 1)
+                                .put("requestId", control.getString("requestId")).put("error", failure(error))
+                                .put("instruction", "Check list_receipts. Do not automatically resubmit this item or batch."));
+                        break;
+                    }
+                }
+                return result.put("submitted", items.length()).put("unsubmitted", remaining);
+            } finally {
+                release();
+            }
+        }
     }
 
     /** Converts flat model tool arguments into the structured broker control input for {@code call}. */

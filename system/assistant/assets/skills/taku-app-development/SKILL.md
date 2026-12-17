@@ -1,9 +1,20 @@
 ---
 name: taku-app-development
-description: Develop or modify applications on Taku Android, including an ordering app from a scanned or attached menu photo. Choose a route from the actual device tools and the requested app experience.
+description: Create, play-test, fix or update local web apps, interactive tools, games and 3D experiences from a request in Taku Chat. Also handles native Android apps and ordering apps from a scanned or attached menu photo.
 ---
 
 Use the current Taku conversation and existing execution tools. Inspect the Harness environment and actual paths before choosing a route. Do not start another model process.
+
+For WhatsApp sticker claw machines and follow-ups, follow the installed `taku-sticker-claw` skill.
+Default to the built-in classic Claw Club. Generate fresh figures and models for each new machine.
+Honor specific sticker requests. Without a specific selection or count, use up to eight distinct frequent stickers.
+Resume interrupted work in its original job. Reopening or sharing a game does not trigger generation.
+Use from-chat.sh finish for classic delivery. Skip generic Web development and preview.
+
+Only author a new game if the user explicitly requests a game from scratch or no template.
+For that route and edits of existing custom games, use the skill's web.sh and
+[local Web preview](references/web.md#sticker-projects). Preserve the original project for
+reopen, edits or sharing. Do not switch routes on failure or use ordinary taku-web save.
 
 Before starting app development, mark the current active turn as an app-build workflow using
 `content://org.agentos.agent.home-assistant`. Read `assistant/get` for `threadId` and
@@ -16,7 +27,15 @@ interruption, approval waiting and changing turns also suppress the capsule auto
 The marker affects presentation only; it never starts a build or changes task execution.
 If the current UI session is unavailable, continue the actual work without inventing a status.
 
-Prefer an available lightweight Web or Mini-App shell for menus, forms and other small utilities.
+For other interactive experiences or edits to ordinary local Web projects, first run
+`/system_ext/bin/taku-web check`. When available, follow [local web development](references/web.md).
+Write the actual HTML, CSS and JavaScript in this turn. Use the isolated preview, inspect its
+screenshots, exercise the requested interactions, fix failures, repeat and return the exact
+tested version's Chat receipt. This route needs no Node, React, network, compiler or APK install.
+Use the original project on follow-ups. Never substitute a fixed template for generated logic.
+For a menu attachment or an explicitly native request, follow the respective workflow below.
+
+When the local Web route is unavailable, consider an installed lightweight Web or Mini-App shell.
 A content update can appear in seconds without recompiling Java. For the React app-kit host,
 check that the host, esbuild and API service are installed, then use the generation contract
 and seed interfaces. Keep UI and Agent calls on the same business API.

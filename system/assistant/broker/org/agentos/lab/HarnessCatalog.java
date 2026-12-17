@@ -54,6 +54,8 @@ final class HarnessCatalog {
     static String asset(ZipFile apk,String path) throws Exception {
         int limit = path.equals("assets/native/reply-contract.json") || path.startsWith("assets/skills/")
                 ? 256 * 1024 : 128 * 1024;
+        // The offline cabinet includes its own Three.js runtime. Keep other skill files bounded.
+        if (path.equals("assets/skills/taku-sticker-claw/scripts/game/shell.html")) limit = 768 * 1024;
         ZipEntry entry=apk.getEntry(path);
         if(entry==null)throw new IOException("Harness asset missing: "+path);
         try(InputStream input=apk.getInputStream(entry)) {

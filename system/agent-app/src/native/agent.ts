@@ -27,6 +27,8 @@ type AgentNativeModule = {
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
   collapseToIsland(threadId: string): Promise<void>;
   showKeyboard(): Promise<void>;
+  checkWebApp(project: string, revision: string): Promise<boolean>;
+  openWebApp(project: string, revision: string): Promise<boolean>;
   readMenuApp(packageName: string): Promise<LocalAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
@@ -187,6 +189,14 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
   });
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
+
+export async function checkWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().checkWebApp(project, revision);
+}
+
+export async function openWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().openWebApp(project, revision);
+}
 
 const localApps: Record<LocalAppKind, {read(packageName: string): Promise<LocalAppInfo | null>; open(packageName: string): Promise<boolean>}> = {
   // Its build installed the menu app; the chat verifies its origin and opens it itself.

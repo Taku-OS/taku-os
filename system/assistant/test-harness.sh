@@ -19,6 +19,7 @@ rm -rf "$result/store/classes" "$result/store/dex"
 mkdir -p "$result/store/classes" "$result/store/dex" "$result/panel/classes" "$result/panel/dex"
 compile_jvm "$result/store/classes" "$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
   system/ai/client/org/agentos/ai/NotebookSocialSource.java \
   tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
   system/assistant/tests/org/agentos/lab/HarnessStoreTest.java

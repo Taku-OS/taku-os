@@ -2,7 +2,8 @@
 import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
 import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {parseMainReply} from './genuiCompose.ts';
-import {localAppReply, type LocalAppReceipt} from './localAppReply.ts';
+import type {LocalAppReceipt} from './localAppReply.ts';
+import {appReply, type WebAppReceipt} from './appReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
@@ -24,6 +25,7 @@ export interface MessagePart {
   active: boolean;
   card?: CardPresentation;
   localApp?: LocalAppReceipt;
+  webApp?: WebAppReceipt;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
 }
@@ -397,19 +399,20 @@ export function projectSession(value: unknown): SessionView {
           const reply = parseMainReply(replies[replyId], id, turnId);
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
-            const app = localAppReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
-            const appReceipt = app.text !== reply.readableText || !!app.localApp;
+            const app = appReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted',
+              reply.lifecycle.phase === 'completed');
+            const appReceipt = app.text !== reply.readableText || !!app.localApp || !!app.webApp;
             parts.push({id: `${turnId}/reply/${reply.id}`, ...app,
-              active: replyActive, ...(!app.localApp ? {replyState: reply.lifecycle} : {}),
+              active: replyActive, ...(!app.localApp && !app.webApp ? {replyState: reply.lifecycle} : {}),
               ...(!appReceipt && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
           }
           else {
             const readableText = string(record(replies[replyId]).readableText);
             const carrier = segment.find(source => source.replyId === replyId && source.text === readableText);
             const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
-            const app = localAppReply(safeText, active, status !== 'completed');
+            const app = appReply(safeText, active, status !== 'completed', false);
             parts.push({id: `${turnId}/reply/${replyId}`, ...app, active: false,
-              ...(!app.localApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
+              ...(!app.localApp && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
           }
           return;
         }
@@ -429,9 +432,10 @@ export function projectSession(value: unknown): SessionView {
             && !['completed', 'failed', 'stopped'].includes(statusOfItem);
           const rawText = trimPartialSurrogate(string(item.text), itemActive);
           const reply = type === 'agentMessage'
-            ? localAppReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'))
+            ? appReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'),
+              !active && status === 'completed' && (statusOfItem === 'completed' || item.status == null && item._streamCompleted !== false))
             : {text: rawText};
-          if (reply.text || reply.localApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
+          if (reply.text || reply.localApp || reply.webApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
         }
       });
       // A finished reply never ends up empty: without an answer, its last progress message is the reply.
