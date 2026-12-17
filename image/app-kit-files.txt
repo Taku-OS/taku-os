@@ -26,7 +26,10 @@ figurine-app/res/drawable-nodpi/figurine_icon_plinth.png
 figurine-app/res/drawable-nodpi/figurine_icon_subject.png
 figurine-app/res/mipmap-anydpi-v26/ic_launcher.xml
 figurine-app/res/values/figurine_theme.xml
+figurine-app/src/AgentExports.java
+figurine-app/src/AgentProvider.java
 figurine-app/src/FigurineInput.java
+figurine-app/src/FigurineSettings.java
 figurine-app/src/MainActivity.java
 figurine-app/src/StlExports.java
 figurine-app/src/StlSaver.java

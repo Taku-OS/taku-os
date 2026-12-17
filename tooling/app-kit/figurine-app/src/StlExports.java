@@ -16,11 +16,12 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * The STL exports of one viewer Activity. Each export belongs to the page that streams it, and one
- * worker thread runs everything that touches an export: registering it, creating and writing its
- * file, finishing it and cancelling it. A page that goes away has its unfinished exports closed,
- * which removes their pending rows; whatever reaches the worker for it afterwards is ignored. Every
- * export is settled exactly once, on the worker, and the result names the page that started it.
+ * The STL exports of one viewer Activity, one at a time, whether the export button or the Agent
+ * asked. Each export belongs to the page that streams it and is cut from a snapshot of the settings
+ * taken when it starts. One worker thread runs everything that touches an export: registering it,
+ * creating and writing its file, finishing it and cancelling it. A page that goes away has its
+ * unfinished exports closed, which removes their pending rows; whatever reaches the worker for it
+ * afterwards is ignored. Every export is settled exactly once, on the worker: its result is final.
  */
 final class StlExports {
     /** One loaded viewer page. Its state is read and written only on the worker. */
@@ -28,19 +29,35 @@ final class StlExports {
         private boolean closed;
     }
 
-    /** Where settled exports go; called on the worker. */
+    /**
+     * Where settled exports go, called on the worker: the page that started the export, the Agent
+     * request it serves or null, and the result with the settings and file name it was cut from.
+     */
     interface Report {
-        void settled(Page page, JSONObject result);
+        void settled(Page page, String request, JSONObject result);
+    }
+
+    /** Why an export could not start: another is running, or its page is closed. */
+    static final class Refused extends Exception {
+        final String code;
+
+        Refused(String code) {
+            super(code);
+            this.code = code;
+        }
     }
 
     private static final class Export {
         final Page page;
-        final String name;
+        final String request, name;
+        final JSONObject settings;
         StlSaver saver;
 
-        Export(Page page, String name) {
+        Export(Page page, String request, JSONObject settings) {
             this.page = page;
-            this.name = name;
+            this.request = request;
+            this.settings = settings;
+            this.name = fileName(settings);
         }
     }
 
@@ -58,14 +75,25 @@ final class StlExports {
         return new Page();
     }
 
-    /** Registers an export of [page] saved as [name]; its token, or null once the page or the exports are closed. */
-    String start(Page page, String name) {
-        return call(() -> {
-            if (page.closed) return null;
-            String token = UUID.randomUUID().toString();
-            open.put(token, new Export(page, name));
-            return token;
-        }, null);
+    /**
+     * Registers an export of [page] cut from [settings], a snapshot of height and dish, for Agent
+     * [request] or the export button (null); the request to send the page.
+     */
+    JSONObject start(Page page, JSONObject settings, String request) throws Refused {
+        String token = UUID.randomUUID().toString();
+        String refusal = call(() -> {
+            if (page.closed) return "closed";
+            if (!open.isEmpty()) return "busy";
+            open.put(token, new Export(page, request, settings));
+            return null;
+        }, "closed");
+        if (refusal != null) throw new Refused(refusal);
+        return json("token", token, "triangleLimit", StlSaver.MAX_TRIANGLES,
+                "height", settings.optInt("height"), "dish", settings.optBoolean("dish"));
+    }
+
+    static String fileName(JSONObject settings) {
+        return "TakuFigurine-" + settings.optInt("height") + "mm" + (settings.optBoolean("dish") ? "-dish" : "") + ".stl";
     }
 
     /** Appends one chunk; false tells the page to stop streaming. */
@@ -95,7 +123,7 @@ final class StlExports {
             }
             try {
                 export.saver.finish(length);
-                settle(token, result(true, "name", export.name));
+                settle(token, result(true, "uri", export.saver.uri().toString()));
             } catch (IOException e) {
                 settle(token, failure(e));
             }
@@ -141,20 +169,35 @@ final class StlExports {
     private void settle(String token, JSONObject result) {
         Export export = open.remove(token);
         if (export.saver != null) export.saver.close();
-        report.settled(export.page, result);
+        report(export, result);
     }
 
     private void cancel(Export export) {
         if (export.saver != null) export.saver.close();
-        report.settled(export.page, result(false, "error", "closed"));
+        report(export, result(false, "error", "closed"));
+    }
+
+    private void report(Export export, JSONObject result) {
+        try {
+            result.put("name", export.name).put("settings", export.settings);
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+        report.settled(export.page, export.request, result);
     }
 
     // The page words results in its language; the host only reports what happened.
     private static JSONObject result(boolean ok, Object... fields) {
+        Object[] all = new Object[fields.length + 2];
+        all[0] = "ok";
+        all[1] = ok;
+        System.arraycopy(fields, 0, all, 2, fields.length);
+        return json(all);
+    }
+
+    private static JSONObject json(Object... fields) {
         try {
-            JSONObject result = new JSONObject().put("ok", ok);
-            for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
-            return result;
+            JSONObject object = new JSONObject();
+            for (int i = 0; i < fields.length; i += 2) object.put((String) fields[i], fields[i + 1]);
+            return object;
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 

@@ -62,6 +62,9 @@ failures exit nonzero with diagnostics on stderr and leave no package behind.
 The app is a WebView over an offline Three.js page served from its own assets: 360° orbit,
 quarter turns to set the front, a ceramic base that can be removed, height from 60 to 150 mm,
 three finishes, print estimates, a simulated print and binary STL export to `Download/Taku3D`.
+The settings live in the app, not the page, and the Agent reads and changes the same copy and
+exports through the same pipeline at `content://<package>.agent`; see the
+[preinstalled guide](../../../system/assistant/assets/skills/taku-app-development/references/figurine.md).
 Three.js r180 modules are vendored under `template/vendor/three` and ship with
 [their license](../licenses/three.txt). The font is the menu template's Hanken Grotesk.
 

@@ -607,14 +607,14 @@ export function createStage(host) {
       const gltf = await loader.parseAsync(await response.arrayBuffer(), '');
       return mount(gltf, facing);
     },
-    // A quarter turn about the vertical axis; returns the new facing to remember.
-    turn() {
-      if (!model) return 0;
-      model.facing = (model.facing + 1) % 4;
-      state.yawTo += Math.PI / 2;
+    // Turns the figure to `facing` quarter turns about the vertical axis, the short way round.
+    setFacing(facing) {
+      if (!model || facing === model.facing) return;
+      const quarters = ((facing - model.facing) % 4 + 4) % 4;
+      state.yawTo += (quarters === 3 ? -1 : quarters) * Math.PI / 2;
+      model.facing = facing;
       idleSince = performance.now();
       dirty = true;
-      return model.facing;
     },
     reveal() {
       if (!model || reduceMotion.matches) return;
@@ -678,10 +678,9 @@ export function createStage(host) {
     // Binary STL in millimetres, Z up, resting on the bed and centred on the origin. It is cut
     // from the rest pose of the chosen dish state (not a frame of the spring), with the same
     // lifts the stage shows, and refuses meshes beyond triangleLimit before allocating anything.
-    exportStl(mm, triangleLimit) {
+    exportStl({ height: mm, dish: withDish }, triangleLimit) {
       if (!model) throw new Error(t.modelNotLoaded);
       model.holder.updateMatrixWorld(true);
-      const withDish = state.dish;
       const lift = new Matrix4().makeTranslation(0, withDish ? model.lift.with : model.lift.without, 0);
       const parts = [];
       let triangles = 0;
