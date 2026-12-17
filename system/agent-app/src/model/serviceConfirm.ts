@@ -50,7 +50,29 @@ export function serviceConfirm(question: PendingQuestion): ServiceConfirm | null
  */
 export const CONFIRM_STILL_MS = 500;
 
-/** [touchAt]: when the touch began; [movedAt]: when the card last moved on screen. */
+/**
+ * The clock the card's moves are stamped on: the one a touch's nativeEvent.timestamp is on. On
+ * Android that timestamp is MotionEvent.getEventTime(), SystemClock.uptimeMillis(), and React
+ * Native's performance.now() is the same monotonic clock since boot (NativePerformance::now).
+ * Date.now() is wall time, a different base, and is read only when the JS thread gets round to it.
+ */
+export const touchClock = (): number => performance.now();
+
+/** [touchAt]: when the touch began; [movedAt]: when the card last moved on screen, both on touchClock. */
 export function confirmTouchAccepted(touchAt: number, movedAt: number): boolean {
   return touchAt - movedAt >= CONFIRM_STILL_MS;
 }
+
+/**
+ * The finger on Confirm, judged once: true or false from its first press-in, null between touches.
+ * Sliding off and back presses in again and keeps that verdict, so a touch that began while the
+ * card moved stays refused however it ends.
+ */
+export type ConfirmTouch = boolean | null;
+
+/** [touchAt]: the press-in event's own timestamp, never the time the handler runs. */
+export const confirmPressedIn = (touch: ConfirmTouch, touchAt: number, movedAt: number): ConfirmTouch =>
+  touch ?? confirmTouchAccepted(touchAt, movedAt);
+
+/** A TalkBack activation is no touch: with no finger down it finds null and goes through. */
+export const confirmPressGoesThrough = (touch: ConfirmTouch): boolean => touch ?? true;

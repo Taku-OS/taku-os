@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createChatScrollState, reduceChatScroll} from '../chat/chatScroll.ts';
 import {DETAILS_FADE, FOLDED, reduceDetailsFold} from '../chat/detailsFold.ts';
-import {CONFIRM_STILL_MS, confirmTouchAccepted, serviceConfirm} from './serviceConfirm.ts';
+import {CONFIRM_STILL_MS, confirmPressedIn, confirmPressGoesThrough, confirmTouchAccepted, serviceConfirm} from './serviceConfirm.ts';
 
 const SHA = 'fc189be2f38abbd6da37186f21fa6f9a94ca74c12cbb9417fc2a0f14981f6e23';
 const FILES = `"images": "/data/local/agentos/work/3d/input/tempura_input.png" as "tempura_input.png" ("image/png", 488856 B, sha256:${SHA})`;
@@ -113,4 +113,55 @@ test('the review sequence: Details folded, the keyboard opens, a second tap wher
     // Once nothing has moved for 500 ms the same touch goes through.
     assert.equal(confirmTouchAccepted(5180 + CONFIRM_STILL_MS, card.movedAt), true);
   }
+});
+
+/**
+ * Confirm as AgentChatScreen wires it to Pressable, on touchClock in ms: [movedAt] is the card's
+ * last move; pressIn gets the event's own timestamp; press answers if the touch goes through;
+ * touchEnded is its onTouchEnd or onTouchCancel. [answered] counts the confirms sent.
+ */
+function confirmButton(movedAt) {
+  let touch = null;
+  const button = {
+    answered: 0,
+    pressIn: timestamp => { touch = confirmPressedIn(touch, timestamp, movedAt); },
+    press: () => { if (confirmPressGoesThrough(touch)) button.answered++; },
+    touchEnded: () => { touch = null; },
+  };
+  return button;
+}
+
+test('a touch is judged by when it began, not by when the busy JS thread runs its press-in', () => {
+  const button = confirmButton(0);
+  // The finger lands at 420; the handler only runs at 530, which alone would pass the 500 ms hold.
+  assert.equal(confirmTouchAccepted(530, 0), true);
+  button.pressIn(420);
+  button.press();
+  button.touchEnded();
+  assert.equal(button.answered, 0);
+});
+
+test('one finger is judged once: sliding off and back onto Confirm keeps the refusal', () => {
+  const button = confirmButton(0);
+  button.pressIn(400);
+  // Off the button (onPressOut, which touches no verdict), back on at 510: Pressable presses in again.
+  button.pressIn(510);
+  button.press();
+  button.touchEnded();
+  assert.equal(button.answered, 0);
+  // The next finger is judged afresh.
+  button.pressIn(900);
+  button.press();
+  button.touchEnded();
+  assert.equal(button.answered, 1);
+});
+
+test('a cancelled touch leaves no verdict: the next TalkBack activation goes through at once', () => {
+  const button = confirmButton(0);
+  button.pressIn(100);
+  // The list takes the gesture: onTouchCancel, and no onPress.
+  button.touchEnded();
+  // TalkBack activates by click: no touch, no press-in.
+  button.press();
+  assert.equal(button.answered, 1);
 });

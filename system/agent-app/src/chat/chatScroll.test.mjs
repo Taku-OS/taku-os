@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  answerAndFollow,
   createChatScrollState,
   createScrollIntent,
   nextScrollIntent,
@@ -157,6 +158,16 @@ test('answering a card hands a browsing list back to following, so the reply aft
   const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
   for (const start of [createChatScrollState(), pinned]) {
     assert.deepEqual(reduceChatScroll(start, {type: 'answered'}), {state: start, effect: 'none'});
+  }
+});
+
+test('a failed answer leaves a browsing list where it was, its error shown in place', async () => {
+  for (const [taken, mode, effect] of [[false, 'browsing', 'none'], [true, 'following', 'toBottomInstant']]) {
+    let state = reduceChatScroll(createChatScrollState(), {type: 'browse'}).state;
+    await answerAndFollow(async () => taken, event => { state = reduceChatScroll(state, event).state; });
+    // The error row (or, once taken, the card leaving) resizes the content.
+    const step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260});
+    assert.deepEqual([step.state.mode, step.effect], [mode, effect]);
   }
 });
 

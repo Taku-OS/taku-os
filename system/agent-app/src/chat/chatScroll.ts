@@ -235,6 +235,14 @@ export function reduceChatScroll(
 }
 
 /**
+ * Answers a card. The list follows again only once the runtime took the answer: a refused or
+ * failed one leaves it where the user was, its error shown in place.
+ */
+export async function answerAndFollow(answer: () => Promise<boolean>, dispatch: (event: ChatScrollEvent) => void): Promise<void> {
+  if (await answer()) dispatch({type: 'answered'});
+}
+
+/**
  * Who is moving the list. Android's ScrollView reports a programmatic smooth scroll
  * (`scrollToEnd({animated: true})`) as momentum too (ReactScrollViewHelper.smoothScrollTo ->
  * startFlingAnimator -> onMomentumScrollBegin), so momentum is the user's only when it is the fling
