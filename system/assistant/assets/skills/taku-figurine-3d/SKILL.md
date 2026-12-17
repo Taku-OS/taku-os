@@ -14,7 +14,7 @@ pricing, native confirmation and recovery rules. Use the signed-in Taku service 
 this thread lacks the required phone or service tools, ask for a new conversation before
 charging.
 
-## Check the app builder and the ready card before charging
+## Check the app builder before charging
 
 Check `capabilities.nativeCompilerPrepared`, then run preflight in the build shell:
 
@@ -24,12 +24,8 @@ sh /system_ext/etc/taku/app-kit/figurine-app/build.sh --check-env
 
 On ARM64, exit 69 lists missing build files. For missing compiler tools, run
 `sh /system_ext/etc/taku/app-kit/install-toolchain.sh --install` once and repeat preflight.
-`APP_KIT_STATUS=delivery_unavailable` means the island cannot show the ready card, which is the
-only way to open the app: `FIGURINE_DELIVERY_OFF=notifications` asks the user to turn on Taku
-notifications, `FIGURINE_DELIVERY_OFF=island` to turn on the Dynamic Island. Say only which switch
-to turn on and repeat preflight once they have. Continue only on exit 0 (`APP_KIT_STATUS=ready`).
-Otherwise tell the user the figurine app cannot be built on this phone yet and do not submit a paid
-generation.
+Continue only on exit 0 (`APP_KIT_STATUS=ready`). Otherwise tell the user the figurine app
+cannot be built on this phone yet and do not submit a paid generation.
 
 ## Prepare one clean reference
 
@@ -83,12 +79,9 @@ generation.
 
 ## Build the figurine app
 
-1. Inspect the saved `preview.webp` with `view_image`. Call
-   `taku_phone.register_generated_preview` with its exact `path` from this turn's download. Use
-   the returned `taku-media://cache/<sha256>` verbatim as the `image` of a chat media block.
-   Omit missing or unreadable previews, including PREVIEW_NOT_DOWNLOADED. Report visible defects
-   in the reply, especially a flat standee or unfinished back, without claiming the figurine is
-   complete. Never claim print readiness from a preview.
+1. Inspect the saved `preview.webp` with `view_image` when the download has one. Report visible
+   defects in the reply, especially a flat standee or unfinished back, without claiming the
+   figurine is complete. Never claim print readiness from a preview.
 2. Build the app in the same build shell used for preflight. `--title` is a short name for this
    character in the user's language (1 to 40 characters); it becomes the app's name. Pass the
    saved `base_basic_pbr.glb` as `--model` and the verified crop as `--reference`. Leave out
@@ -100,25 +93,19 @@ generation.
      --reference /data/local/agentos/work/3d/input/<crop>.jpg
    ```
 
-   The model must be a self-contained GLB of at most 56 MiB. The build packages a new app, does
-   not install or open it, and shows a ready card on the island so the user is not interrupted
-   in whatever app they are using. Only stdout ending with `taku-figurine-app:<package>` means
-   the island shows the card.
-3. The user taps **View** (查看) on the island to install the app through the system install
-   approval and open it, or **Dismiss** (关闭) to discard it. Never tap for them, never install or
-   open the app yourself and never claim it is installed. If the user asks for the figurine
-   again after dismissing or ignoring the card, rebuild from the saved files without a new
-   generation.
-4. If stdout instead ends with `taku-figurine-app-held:<package>`, the app is built and kept but
-   the island did not show it. Never say it is ready or point to View. Tell the user the figurine
-   is saved and, when stderr has `FIGURINE_DELIVERY_OFF`, which switch to turn on as in preflight.
-   Once they have, offer it again without rebuilding:
-   `sh /system_ext/etc/taku/app-kit/figurine-app/build.sh --offer <package>`. It prints
-   `taku-figurine-app:<package>` when the card is on the island. The package is kept for a day;
-   after `FIGURINE_APP_MISSING`, rebuild from the saved files.
-5. On a build failure, report the actual error and keep the downloaded files. Do not start a new
-   paid generation to recover.
-6. Keep the reply brief, e.g. “Your figurine is ready. Tap View on the island to open it.” Keep
-   the receipt line, package names, paths and job IDs out of the reply. Use `taku-media://`
-   handles only inside media blocks. Give file details on request and report any actual charge
+   The model must be a self-contained GLB of at most 56 MiB. The build packages a new app and
+   does not install or open it, so the user is not interrupted in whatever app they are using.
+   On success the last line of stdout is the receipt `taku-figurine-app:<package>`.
+3. Under your reply the chat shows the figurine card with the character's name, its picture and
+   **View** (查看). View installs the app through the system install approval and opens it; once
+   installed, View just opens it. The island may also remind the user with the same View. Never
+   tap for them, never install or open the app yourself and never claim it is installed. If the
+   user asks for the figurine again and its card says it is unavailable, rebuild from the saved
+   files without a new generation.
+4. On a build failure, report the actual error, omit the receipt and keep the downloaded files.
+   Do not start a new paid generation to recover.
+5. Keep the reply brief, e.g. “Your figurine is ready. Tap View below to open it.” Put the
+   receipt line exactly as stdout printed it on its own last line of the final plain-text reply.
+   Keep it out of commentary, code blocks and Markdown links. Keep package names, paths and job
+   IDs out of the rest of the reply. Give file details on request and report any actual charge
    concisely. For printing, point to STL export in the app. Do not initiate printing.
