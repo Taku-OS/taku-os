@@ -109,6 +109,15 @@ public final class BackgroundQuestionTest {
                 && approvalSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
                 && cutApproval.response("answer-0",1,1)==null
                 && cutApproval.response("answer-1",1,1).getString("decision").equals("decline"),"A cut approval can only be declined");
+        // A reason longer than a title is cut, and a cut title withholds approval like cut details.
+        String shortcut="Allow running Shortcut daily-note (revision 3)? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
+        BackgroundQuestion cutTitle=BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject().put("reason",shortcut),Locale.ENGLISH);
+        SurfaceSpec cutTitleSurface=cutTitle.surface("shortcut",1);
+        check(shortcut.length()>160 && cutTitleSurface.title().length()==160 && cutTitleSurface.title().endsWith("… (truncated)")
+                && cutTitleSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
+                && cutTitle.response("answer-0",1,1)==null,"A cut approval title can only be declined");
+        check(BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject().put("reason","Allow?"),Locale.ENGLISH)
+                .surface("short",1).actions().size()==2,"An approval shown whole can be allowed");
         // A vault fill injects a credential: cut, it can neither be approved nor always allowed.
         JSONObject longVault=new JSONObject().put("label","\u0001".repeat(1990)).put("destination","\u0001".repeat(2000))
             .put("canAlwaysAllow",true).put("fields",new JSONArray().put("\u0001".repeat(1990)));
