@@ -105,8 +105,6 @@ and terms; see tooling/go2-lab/THIRD-PARTY.md and audio-presets/catalog.json.
 CC BY-SA 3.0, CC BY 2.0 FR and CC0 audio are not relicensed as project code.
 No robot firmware, device credentials or production signing identity is included.
 
-Taku Live real-time control (system/taku-live) includes Android sources
-copyright (c) 2026 Ivan Malison, used under the MIT License; see
-system/taku-live/src/main/assets/THIRD-PARTY-LICENSE.txt.
+Taku Live real-time control (system/taku-live) bundles
 WebRTC SDK for Android 150.7871.10 (https://github.com/webrtc-sdk/android)
 retains its SDK license and upstream notices in the module's assets.
