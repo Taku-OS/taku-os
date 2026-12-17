@@ -106,6 +106,8 @@ public final class FigurineInput {
      * drawn once, every primitive a triangle surface with a float VEC3 POSITION, and accessors that
      * lie inside the one buffer. The loader keeps one attribute per accessor, so the accessors'
      * decoded bytes must also fit the model budget: aliasing views cannot multiply what the file holds.
+     * Stricter than glTF on purpose: the viewer shows only triangle surfaces, and a mesh drawn by
+     * several nodes would multiply what it draws.
      */
     private static void checkGeometry(JSONObject gltf) throws JSONException {
         JSONArray scenes = gltf.getJSONArray("scenes"), nodes = gltf.getJSONArray("nodes");
