@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// The shared design system for platform modules (SystemUI, Launcher, system apps built by Soong).
+// Add "taku-design-system" to a module's static_libs; its resources merge into that module, so the
+// bundled fonts and the generated colors (values, values-night), dimensions and text appearances
+// resolve under the module's own package. Kotlin and Java call org.agentos.design directly.
+android_library {
+    name: "taku-design-system",
+    manifest: "AndroidManifest.xml",
+    srcs: [
+        "android/src/**/*.kt",
+        // The liquid glass renderer, shared with the React Native app (modules/taku-agent).
+        "android/glass/**/*.kt",
+        "generated/android/src/**/*.kt",
+    ],
+    resource_dirs: [
+        "res",
+        "generated/android/res",
+    ],
+    sdk_version: "current",
+    min_sdk_version: "33",
+}

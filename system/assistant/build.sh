@@ -34,9 +34,16 @@ CLEAN
 SIGNING=../../out/development-signing
 python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 "$TOOLS/aapt2" compile --dir res -o out/resources.zip
-"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip
+# The shared design system (system/design-system): its fonts, generated colors, dimensions, text
+# appearances and icons. Overlays, so its fonts may repeat the identical copies in res/font.
+"$TOOLS/aapt2" compile --dir ../design-system/res -o out/design-system-res.zip
+"$TOOLS/aapt2" compile --dir ../design-system/generated/android/res -o out/design-system-generated.zip
+"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip \
+ --auto-add-overlay -R out/design-system-res.zip -R out/design-system-generated.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
+ ../design-system/android/src/org/agentos/design/*.kt ../design-system/android/glass/org/agentos/design/glass/*.kt \
+ ../design-system/generated/android/src/org/agentos/design/*.kt \
  broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/MailArgumentPrivacy.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \
  broker/org/agentos/lab/{AppBudgetStore,ContentWellbeingPolicy,ContentSignals,AppUsageWindow,AppUsageProbe}.java \
  broker/org/agentos/lab/LiveTaskProgress.java \

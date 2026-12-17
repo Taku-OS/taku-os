@@ -247,11 +247,12 @@ Screenshot input must remain an original image; this frontend does not convert i
 to text or discard it during a handoff.
 
 The source of truth for the appearance is the imported
-[mobile design system](../assistant/design-system/README.md) and
+[shared design system](../design-system/README.md) and
 [interaction contract](../assistant/design-system/interaction-contract.md).
-The current handoff defines light appearance. Interface copy follows the Android
-locale (English and Chinese). Font and icon licenses are retained under
-[`src/theme`](src/theme/README.md).
+The design system defines light and dark appearances; the app's screens still use
+the light roles through [`src/theme`](src/theme/README.md). Interface copy follows the
+Android locale (English and Chinese). Font and icon licenses are retained under
+[`system/design-system/licenses`](../design-system/licenses).
 
 ## Local component gallery
 

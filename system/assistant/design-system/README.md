@@ -6,9 +6,11 @@ at commit `355e8c2d4edc436b6664e30c3edb396f732ad76c`
 (mobile DS v0.8, 2026-10-27). The upstream `SOURCE.json` calls this package
 `ready-for-developer-review`.
 
-The handoff version is **0.8**, while its unchanged `tokens.json` identifies its
-token set as **0.7.0**, dated 2026-10-26. These are the values in the supplied
-package; this import does not silently rewrite either version.
+The handoff version is **0.8**; its `tokens.json` identified its token set as
+**0.7.0**, dated 2026-10-26. That file is superseded: the shared design system in
+[`system/design-system`](../../design-system/README.md) (Taku Mobile Design System
+2026, light and dark) is now the one token source for every app and system surface.
+The resources below remain as imported until each screen moves to the shared library.
 
 ## Imported files
 
@@ -20,7 +22,7 @@ package; this import does not silently rewrite either version.
 - `ChatDesign.java` maps explicit Chat text roles to the upstream appearances
   and caches the bundled Latin/Chinese fallback font families. It preserves the
   caller's text color and does not change layout or select a theme.
-- `tokens.json`, `upstream-SOURCE.json`, the icon provenance manifest and the
+- `upstream-SOURCE.json`, the icon provenance manifest and the
   third-party notices retain the original handoff information. Font licenses
   and the Material Symbols license are in `licenses/`. The imported notice
   links resolve to the pinned upstream handoff because their original relative

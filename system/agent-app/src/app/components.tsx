@@ -8,6 +8,7 @@ import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {DesignSystemShot} from '../gallery/DesignSystemGallery';
 import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
 import {createFixtureConnectorGateway, type FixtureConnectorVariant} from '../connectors/fixtureGateway';
 import {AgentGatewayError} from '../native/agent';
@@ -16,18 +17,24 @@ import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
 export default function ComponentsPage() {
-  const nativeParams = useLocalSearchParams<{presets?: string; only?: string; panel?: string}>();
+  const nativeParams = useLocalSearchParams<{presets?: string; only?: string; panel?: string; design?: string}>();
   const [fonts, fontError] = useTakuFonts();
   const [assetBase] = useState(() => Platform.OS === 'web' ? window.location.origin : '');
   useEffect(() => {
     if (Platform.OS === 'web') document.title = 'Taku · Component catalog';
   }, []);
-  if (Platform.OS !== 'web' && nativeParams.presets === undefined && nativeParams.panel === undefined) return <Redirect href="/"/>;
+  // On a device only the preset, panel and design-system shots open; anything else goes back to the chat.
+  if (Platform.OS !== 'web' && nativeParams.presets === undefined && nativeParams.panel === undefined && nativeParams.design === undefined) {
+    return <Redirect href="/"/>;
+  }
   if (fontError) return <View style={styles.loading}><Text style={typography('body', true)}>Component fonts failed to load: {fontError.message}</Text></View>;
   if (!fonts || (Platform.OS === 'web' && !assetBase)) return <View style={styles.loading}><ActivityIndicator color={colors.ink}/><Text style={typography('body', true)}>Loading component catalog…</Text></View>;
   const params = Platform.OS === 'web' ? new URLSearchParams(window.location.search) : new URLSearchParams(
     Object.entries(nativeParams).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
   );
+  // `?design=light|dark`: the shared design system's components in one appearance.
+  const design = params.get('design');
+  if (design !== null) return <DesignSystemShot appearance={design === 'dark' ? 'dark' : 'light'}/>;
   const feedShot = params.get('feed');
   if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
   // `?presets=dark|light` (`&only=<preset>`): every preset card in one theme.
