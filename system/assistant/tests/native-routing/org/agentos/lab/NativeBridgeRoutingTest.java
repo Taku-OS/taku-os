@@ -182,7 +182,18 @@ public final class NativeBridgeRoutingTest {
         steerPicture(thread, turn, 6012, "attached", true, true);
         check(pictures(params).equals(List.of("attached")), "An accepted steer from the user replaces the pictures");
 
+        // A crop waiting for approval keeps the picture it named; a later steer cannot swap it.
         int id = 6020;
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        steerPicture(thread, turn, 6013, "replacement", true, true);
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("[attached]"),
+                "The approved crop reads the picture bound when it was requested: " + server.replies.get(id));
+        awaitCleanup();
+
         NativeBridge.setPhonePermission(thread,"readOnly");
         NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
         check(!server.replies.get(id).getBoolean("success"), "crop_subject_image blocked in read-only mode");

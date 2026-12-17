@@ -295,6 +295,16 @@ final class PhoneNativeTools {
   if(PhoneActionObservation.attempted(ACTION_RECEIPTS,call))return new PhoneActionObservation(call,false,ACTION_RECEIPTS).replay();
   return failure(message);
  }
+ /**
+  * Binds a crop_subject_image call to the picture it names now, when the call arrives: a picture
+  * submitted later in the turn cannot take its place while the user decides on the call.
+  */
+ static Dispatch subjectCrop(JSONObject call)throws Exception {
+  JSONObject args=call.getJSONObject("arguments");
+  GeneratedFiles.FileRef source=GeneratedFiles.DEVICE.source(args.getString("path"),NativeBridge.media(call).pictures());
+  JSONArray box=args.optJSONArray("box")==null?null:new JSONArray(args.getJSONArray("box").toString());
+  return () -> text(CardMedia.cropSubject(GeneratedFiles.DEVICE,source,box).toString());
+ }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   return bindForDispatch(call,approved,null);
  }
@@ -382,8 +392,6 @@ final class PhoneNativeTools {
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
-  if(name.equals("crop_subject_image"))
-   return text(CardMedia.cropSubject(GeneratedFiles.DEVICE,GeneratedFiles.DEVICE.source(args.getString("path"),NativeBridge.media(p).pictures()),args.optJSONArray("box")).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("payment_split"))return text(PhoneVenmo.execute(p).toString());
   if(name.equals("vault_list")){
