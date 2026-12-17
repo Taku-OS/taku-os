@@ -17,6 +17,7 @@ import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} 
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 
 const SELECTED = 'taku.agent.selected.v1';
+type Action = 'busy' | 'creatingTask';
 
 /** The assistant's record of TAKU's conversation: an ID, '' for none yet, null when unset, undefined when unreadable. */
 async function readMainThread(): Promise<string | null | undefined> {
@@ -62,7 +63,8 @@ async function settledSourceVersion(panelId: string): Promise<number> {
 
 export function useAgentController() {
   const [session, setSession] = useState<SessionView | null>(null);
-  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  // The conversation can be ready before its history index. Only a successful listing can be empty.
+  const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [selected, setSelected] = useState('');
   const [primaryThreadId, setPrimaryThreadId] = useState('');
@@ -74,7 +76,8 @@ export function useAgentController() {
   const [loading, setLoading] = useState(true);
   const [restoring, setRestoring] = useState(true);
   const [pendingSubmission, setPendingSubmission] = useState<ComposerSubmission | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<Action | null>(null);
+  const [taskCreationFailed, setTaskCreationFailed] = useState(false);
   const [error, setError] = useState('');
   const [draftError, setDraftError] = useState('');
   const [readError, setReadError] = useState('');
@@ -88,7 +91,7 @@ export function useAgentController() {
   const [externalOpens, setExternalOpens] = useState(0);
   const locale = useLocales()[0]?.languageCode;
   const zh = locale === 'zh';
-  const mounted = useRef(true), generation = useRef(0), actionRunning = useRef(false);
+  const mounted = useRef(true), generation = useRef(0), navigationRevision = useRef(0), actionRunning = useRef<Action | null>(null);
   const selectedRef = useRef(''), primaryThreadRef = useRef(''), draftRef = useRef(''), sessionRef = useRef<SessionView | null>(null), taskRef = useRef<Json>({});
   const streamRef = useRef({state: emptySessionStream(''), healthy: false, failed: false});
   const sidebandRef = useRef<Json>({});
@@ -99,6 +102,8 @@ export function useAgentController() {
   /** A conversation to open once the running action ends: a thread id, '' for a new one, null for none. */
   const pendingOpen = useRef<string | null>(null);
   const pendingTaskCreation = useRef<(() => void) | null>(null);
+  const isNavigationCurrent = useCallback((revision: number) =>
+    mounted.current && navigationRevision.current === revision && pendingOpen.current === null, []);
   const launchFailure = useRef<unknown>(null);
   /** Navigation context only: the panel whose original conversation this send continues. */
   const panelTarget = useRef<PanelTarget | null>(null);
@@ -249,6 +254,7 @@ export function useAgentController() {
     if (!mounted.current) return;
     if (panelTarget.current && panelTarget.current.originThreadId !== id) assignPanelTarget(null);
     const ticket = ++generation.current;
+    setTaskCreationFailed(false);
     const slot = composer(id);
     draftReady.current = false; draftFailed.current = false; setDraftAvailable(false); setRestoring(true); setPendingSubmission(null);
     selectedRef.current = id;
@@ -275,7 +281,9 @@ export function useAgentController() {
           if (isCurrent()) await AsyncStorage.setItem(SELECTED, id);
         });
         await selectionWrites.current;
+        if (!isCurrent()) return;
         const [restored, stored] = await Promise.all([slot.restore(), id ? AsyncStorage.getItem(pendingKey(id)) : Promise.resolve(null)]);
+        if (!isCurrent()) return;
         const pendingValue = stored ?? (slot.snapshot?.pending ? JSON.stringify(slot.snapshot.pending) : null);
         if (!pendingValue) return [restored, null] as const;
         try {
@@ -301,7 +309,9 @@ export function useAgentController() {
         } catch { /* Preserve the pending content until its receipt can be read. */ }
         return [restored, pendingValue] as const;
       },
-      accept: ([restoredDraft, pendingValue]) => {
+      accept: result => {
+        if (!result) return;
+        const [restoredDraft, pendingValue] = result;
         if (pendingValue) {
           try {
             const pending = JSON.parse(pendingValue) as ComposerSubmission;
@@ -389,7 +399,7 @@ export function useAgentController() {
     const key = `${readThread}/${readTurn}`;
     if (readMark.current === key) return;
     readMark.current = key;
-    setThreads(rows => rows.some(row => row.id === readThread && row.unread)
+    setThreads(rows => rows?.some(row => row.id === readThread && row.unread)
       ? rows.map(row => row.id === readThread ? {...row, unread: false} : row) : rows);
     void callAgent('markThreadRead', {threadId: readThread}).catch(() => { if (readMark.current === key) readMark.current = ''; });
   }, [visible, readThread, readTurn]);
@@ -424,15 +434,18 @@ export function useAgentController() {
     const listener = AppState.addEventListener('change', state => { appActive = state === 'active'; updateVisibility(); });
     const visibility = watchConversationVisible(started => { conversationStarted = started; updateVisibility(); });
     const openListener = onOpenThread((id, target, problem) => {
+      ++navigationRevision.current;
       setExternalOpens(count => count + 1);
       if (problem) {
+        pendingTaskCreation.current = null;
         launchFailure.current = problem;
         setError(messageRef.current(problem));
         return;
       }
       launchFailure.current = null;
       assignPanelTarget(target);
-      if (actionRunning.current) pendingOpen.current = id;
+      // An outside route can replace a new task immediately, invalidating its in-flight draft read.
+      if (actionRunning.current === 'busy') pendingOpen.current = id;
       else void select(id).catch(e => { if (mounted.current && selectedRef.current === id) setError(messageRef.current(e)); });
     });
     const initialGeneration = generation.current;
@@ -633,15 +646,25 @@ export function useAgentController() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [selected, visible, refreshRevision]);
 
-  const run = useCallback(async (operation: () => Promise<void>) => {
+  const run = useCallback(async (operation: () => Promise<void>, action: Action = 'busy') => {
     if (actionRunning.current) return;
-    actionRunning.current = true; setBusy(true); setError('');
+    const nav = navigationRevision.current;
+    actionRunning.current = action; setActivity(action);
+    if (action !== 'creatingTask') setError('');
     try { await operation(); }
-    catch (e) { if (mounted.current) { setError(message(e)); if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1); } }
+    catch (e) {
+      if (!mounted.current) return;
+      if (action === 'creatingTask') {
+        if (isNavigationCurrent(nav)) setTaskCreationFailed(true);
+        return;
+      }
+      setError(message(e));
+      if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1);
+    }
     finally {
-      actionRunning.current = false;
+      actionRunning.current = null;
       if (mounted.current) {
-        setBusy(false);
+        setActivity(null);
         const id = pendingOpen.current; pendingOpen.current = null;
         const createTask = pendingTaskCreation.current; pendingTaskCreation.current = null;
         if (id === '') selectConversation(null);
@@ -649,7 +672,7 @@ export function useAgentController() {
         else createTask?.();
       }
     }
-  }, [message, select]);
+  }, [isNavigationCurrent, message, select]);
 
   /**
    * Draft actions need the restored draft. Without it they stop before run(), which clears the
@@ -726,21 +749,27 @@ export function useAgentController() {
   const clearQuote = useCallback(() => changePlugins(async ({threadId, revision, quote}) => quote
     ? parseComposerSnapshot(await callAgent('composer/quote/clear', {threadId, expectedRevision: revision}), threadId) : null), [changePlugins]);
 
-  const create = useCallback(async (move?: {revision: string; requestId: string}, asIndependentTask = false) => {
+  const create = useCallback(async (
+    nav: number,
+    move?: {revision: string; requestId: string},
+  ) => {
     const result = await callAgent('createThread');
     const id = string(record(result.thread).id);
     if (!id) throw new AgentGatewayError('Missing session ID');
+    // Only a first send carries a draft. Its delivery must survive a change of destination.
+    const asIndependentTask = !move;
     if (shouldClaimPrimaryThread(primaryThreadRef.current, asIndependentTask)) {
       persistPrimaryThread(id);
     }
     const draft = move ? await composer('').move(move.revision, id) : null;
     if (move) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
-    await select(id, Boolean(move));
-    // Native follows the created conversation (intent, launch route, island reclaim), as for any selection.
-    if (selectedRef.current === id) selectConversation(id);
-    void loadThreads().catch(() => {});
-    return {id, draft};
-  }, [composer, loadThreads, persistPrimaryThread, select, updateOptimistic]);
+    if (isNavigationCurrent(nav)) await select(id, Boolean(move));
+    // Draft hydration can outlive this navigation, even when a panel reopens the very same thread.
+    const superseded = !isNavigationCurrent(nav) || selectedRef.current !== id;
+    if (!superseded) selectConversation(id);
+    if (mounted.current) refreshThreads();
+    return {id, draft, superseded};
+  }, [composer, isNavigationCurrent, persistPrimaryThread, refreshThreads, select, updateOptimistic]);
 
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
@@ -855,10 +884,11 @@ export function useAgentController() {
         : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), current), ...(sendingQuote ? {quote: sendingQuote} : {})}];
     });
     let deliveryAttempted = false;
+    const nav = navigationRevision.current;
     try {
       let sentDraft: ComposerSnapshot | null = await composer(id).flush();
       setDraftError('');
-      if (!id) ({id, draft: sentDraft} = await create({revision: sentDraft.revision, requestId}));
+      if (!id) ({id, draft: sentDraft} = await create(nav, {revision: sentDraft.revision, requestId}));
       pending = {...pending, threadId: id};
       if (!existingPending) {
         if (!sentDraft || sentDraft.text.trim() !== text) throw new AgentGatewayError('Draft changed before submission', 'DRAFT_REVISION_CONFLICT');
@@ -981,20 +1011,30 @@ export function useAgentController() {
     await select(selectedRef.current);
   }), [assignPanelTarget, loadThreads, run, select]);
 
-  const createTaskThread = useCallback(() => {
+  const createTaskThread = useCallback((onCreated?: () => void) => {
+    // A tap during a send waits for it. Further taps belong to that same request, even before React renders.
+    if (actionRunning.current === 'creatingTask' || pendingTaskCreation.current) return;
+    setTaskCreationFailed(false);
+    const queuedAt = navigationRevision.current;
     const openTask = () => {
+      if (!isNavigationCurrent(queuedAt)) return;
+      const nav = ++navigationRevision.current;
       void run(async () => {
-        assignPanelTarget(null);
+        const created = await create(nav);
+        if (created.superseded || !isNavigationCurrent(nav)) return;
         launchFailure.current = null;
-        await create(undefined, true);
-      });
+        onCreated?.();
+      }, 'creatingTask');
     };
-    if (actionRunning.current) pendingTaskCreation.current = openTask;
-    else openTask();
-  }, [assignPanelTarget, create, run]);
+    if (actionRunning.current) {
+      pendingTaskCreation.current = openTask;
+      setActivity('creatingTask');
+    } else openTask();
+  }, [create, isNavigationCurrent, run]);
 
   const selectMainChat = useCallback(() => {
     if (actionRunning.current) return;
+    ++navigationRevision.current;
     // TAKU's own thread, or the empty conversation while it has none. A Task is never promoted.
     const target = primaryThreadRef.current;
     selectConversation(target || null);
@@ -1036,7 +1076,9 @@ export function useAgentController() {
   }, [assignPanelTarget, composer, persistPrimaryThread, run, saveDraft, select]);
 
   return {
-    session, threads, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
+    session, threads, workspaces, loading: loading || restoring, busy: activity !== null,
+    creatingTask: activity === 'creatingTask', taskCreationFailed,
+    draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens,
@@ -1071,6 +1113,7 @@ export function useAgentController() {
     onSend: () => { void send(); }, onStop: () => { void stop(); },
     onSelectThread: (id: string) => {
       if (actionRunning.current) return;
+      ++navigationRevision.current;
       selectConversation(id);
       assignPanelTarget(null);
       launchFailure.current = null;
@@ -1079,7 +1122,6 @@ export function useAgentController() {
     onSelectMainChat: selectMainChat,
     onStartMainAfresh: startMainAfresh,
     onCreateTaskThread: createTaskThread,
-    onCreateThread: createTaskThread,
     onRefresh: () => { void refresh(); },
     onOpenHistory: refreshThreads,
     onAnswer: (key: string, response: Json) => { void run(async () => { await callAgent('answer', {threadId: selectedRef.current, key, response}); setRefreshRevision(v => v + 1); }); },

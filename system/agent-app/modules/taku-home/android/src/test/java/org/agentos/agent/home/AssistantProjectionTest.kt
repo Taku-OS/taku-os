@@ -72,6 +72,14 @@ class AssistantProjectionTest {
     assertNull("a sequence gap needs a fresh snapshot", st.cursor())
   }
 
+  @Test fun replayOfAConsumedReplyCannotExposeAnOlderTurn() {
+    val st = SessionStreamState(thread)
+    st.apply(snapshot("""[{"id":"first","status":"completed"},{"id":"last","status":"completed"}]"""))
+    assertNull(ThreadProjection.latest(st, setOf("last")))
+    st.apply(event("turn/started", JSONObject("""{"turnId":"new"}""")))
+    assertEquals("new", ThreadProjection.latest(st, setOf("last"))?.turnId)
+  }
+
   @Test fun holdZonesFollowTheFigmaArcs() {
     val d = 2.625f
     val arcs = VoiceArcs(412 * d, 917 * d, d)

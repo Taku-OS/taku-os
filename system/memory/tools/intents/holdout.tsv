@@ -1,0 +1,96 @@
+REPLY	1	0	你上次给我安利的那部纪录片叫什么
+REPLY	1	1	你之前建议买多大内存的笔记本
+REPLY	1	0	你替我拟的那段道歉短信还在不在
+REPLY	1	0	翻出你前两天贴过的教程
+REPLY	1	0	之前咱俩聊装修都说了啥
+REPLY	1	0	你上周帮我选的礼物再给我看看
+REPLY	1	0	你当时说跑步需要买啥来着
+REPLY	1	1	你上次回答我的时候用了哪个例子
+REPLY	1	1	What's the name of that recipe you suggested last time?
+REPLY	1	0	Pull up the itinerary you drafted back in March
+REPLY	1	1	What did you say about the return window again
+REPLY	1	1	Which headphones did you recommend to me before?
+REPLY	1	0	Can I get another copy of your earlier summary
+REPLY	1	0	Find our old conversation on houseplants
+REPLY	1	0	Did you ever mention a shortcut to the harbor?
+REPLY	1	0	what exactly was your last tip on slides
+REPLY	0	0	你能不能给我推荐一双雨鞋
+REPLY	0	0	她上回给我推荐的电影是哪部
+REPLY	0	1	我是不是跟你讲过我的新地址
+REPLY	0	0	你还记得我上次说想学什么吗
+REPLY	0	0	我发给你的那些论文找一下
+REPLY	0	1	上周我们讨论的产品需求谁负责
+REPLY	0	0	帮我想几个好听的名字
+REPLY	0	0	我的提案在哪个文件夹
+REPLY	0	0	Which headphones should I buy for travel?
+REPLY	0	0	Can you recall the name of my first pet?
+REPLY	0	0	Where did I say I wanted to move?
+REPLY	0	0	What did my coach tell me about running
+REPLY	0	0	When was my last eye test?
+REPLY	0	0	Give me some tips on writing a novel
+REPLY	0	0	Which article did I share with you on Monday
+REPLY	0	0	Show me the draft I sent Kate
+REQUEST	1	1	帮我预约个理发师吧
+REQUEST	1	0	晚上来我家坐会儿
+REQUEST	1	1	明天早上有时间接小孩吗
+REQUEST	1	1	能不能把取件码转我
+REQUEST	1	0	礼拜天打羽毛球去不去
+REQUEST	1	0	想听下你对新图标的意见
+REQUEST	1	1	晚点记得回我一下
+REQUEST	1	1	几点下班呀
+REQUEST	1	1	Are you up for a movie later?
+REQUEST	1	1	Would you send the notes by Tuesday
+REQUEST	1	1	Any plans for Saturday afternoon?
+REQUEST	1	0	Mind bringing a sweater for me
+REQUEST	1	1	Invite Mark to the meeting please
+REQUEST	1	1	Let's get the bikes out this weekend
+REQUEST	1	1	Can you check your inbox
+REQUEST	1	0	Meet me at the west gate at five
+REQUEST	0	1	我还记得这家面馆
+REQUEST	0	1	咱们一起做的海报入选了
+REQUEST	0	1	有空我再给你打过去
+REQUEST	0	0	今晚的聚餐已经取消
+REQUEST	0	0	你申请的退款已到账
+REQUEST	0	0	他说他不知道该怎么办
+REQUEST	0	1	不用特意帮我寄了
+REQUEST	0	0	下周五学校放假
+REQUEST	0	0	I called the store earlier
+REQUEST	0	0	We already had lunch together
+REQUEST	0	0	You can pick up your parcel after five
+REQUEST	0	0	Your room is ready
+REQUEST	0	0	No action is required from you today
+REQUEST	0	0	I was wondering where they went
+REQUEST	0	0	You don't have to send the report
+REQUEST	0	0	Your ticket request is pending
+SHORT	1	0	改周六
+SHORT	1	0	已取
+SHORT	1	0	没买到
+SHORT	1	0	换明早
+SHORT	1	0	已退货
+SHORT	1	0	不回了
+SHORT	1	0	别寄了
+SHORT	1	0	我请客
+SHORT	1	0	no soy
+SHORT	1	0	no fish
+SHORT	1	0	paid up
+SHORT	1	0	I went
+SHORT	1	0	fired
+SHORT	1	0	at six
+SHORT	1	0	I’m in
+SHORT	1	0	no rice
+SHORT	0	0	知道咯
+SHORT	0	0	没事哒
+SHORT	0	0	辛苦啦
+SHORT	0	0	好哇
+SHORT	0	0	懂啦
+SHORT	0	0	谢咯
+SHORT	0	0	了解啦
+SHORT	0	0	早呀
+SHORT	0	0	thx pal
+SHORT	0	0	cool ok
+SHORT	0	0	see you
+SHORT	0	0	ok sure
+SHORT	0	0	heh
+SHORT	0	0	nice ok
+SHORT	0	0	howdy
+SHORT	0	0	yay

@@ -8,10 +8,19 @@ import java.util.*;
 /** Exercises the actual production SQLite store in an isolated test package and UID. */
 public final class StoreTests extends Instrumentation {
  int checks;
+ boolean matches(MemoryStore store, MemoryIntents.Task intent, String text) throws Exception {
+  return store.intents.classify(intent, text);
+ }
  void check(boolean b,String name){checks++;if(!b)throw new AssertionError(name);}
  interface Failure{void run()throws Exception;}
  void fails(Failure f,String name)throws Exception{boolean failed=false;try{f.run();}catch(Exception expected){failed=true;}check(failed,name);}
- @Override public void onCreate(Bundle b){super.onCreate(b);start();}
+ private boolean intentsOnly, hybridOnly;
+ @Override public void onCreate(Bundle b){
+  super.onCreate(b);
+  hybridOnly = b != null && "hybrid".equals(b.getString("suite"));
+  intentsOnly = b != null && "intents".equals(b.getString("suite"));
+  start();
+ }
  /** 0.5: board and user card follow deletes and corrections, user edits stick, privacy and instruction guards, debug-only hooks, organize timing. */
  void derived(MemoryStore s,String source)throws Exception{
   long gen=s.config().getLong("generation");
@@ -170,6 +179,37 @@ public final class StoreTests extends Instrumentation {
   check(!String.join("\n",Recall.changes(s,now-5400000L,now,5)).contains("读书会"),"a weekly meeting rolling on after it took place is not reported as a reschedule");
   check(Proactive.eveningInput(s,now).contains("Things that changed today"),"the bedtime brief sees what changed");
  }
+ /** The two positive examples require semantic features with the committed weights. */
+ void hybrid(MemoryStore s) throws Exception {
+  check(Recall.embedder(s.context) != null, "hybrid suite requires TAKU_TEST_VECTORS=1");
+  String change = "换明早", request = "Invite Mark to the meeting please";
+  check(!s.intents.matches(MemoryIntents.Task.SHORT, change, null), "short control without vectors");
+  check(!s.intents.matches(MemoryIntents.Task.REQUEST, request, null), "request control without vectors");
+  s.configure(new JSONObject().put("takuChats", true));
+  JSONObject turn = new JSONObject().put("thread", "hybrid").put("turn", "move")
+          .put("speaker", "user").put("text", change);
+  check(s.chat(turn).getBoolean("stored"), "semantic short message stored");
+  check(!s.chat(turn.put("turn", "ack").put("text", "好的")).getBoolean("stored"), "acknowledgement excluded");
+
+  long now = s.now();
+  JSONObject contact = new JSONObject().put("name", "Sheila").put("relation", "colleague")
+          .put("closeness", "常联系").put("notes", new JSONArray().put("Organizes the weekly design meeting"));
+  s.saveProfile(now - 1, new JSONObject().put("people", new JSONArray().put(contact)).put("me", new JSONArray()));
+  for (String body : List.of(request, "The package was delivered")) {
+   boolean expected = body.equals(request);
+   String text = "Sheila\n" + body;
+   JSONObject trigger = Proactive.message(s, "Sheila", text, now, false);
+   check(trigger.getBoolean("request") == expected, "request flag: " + trigger);
+   check(trigger.getBoolean("wake") == expected, "only the request wakes on the contact alone");
+   FeedCards.MessageKind kind = FeedCards.MessageKind.of(trigger.optBoolean("conflict"), trigger.getBoolean("request"));
+   JSONObject card = FeedCards.message(s.context, "memory.nudge.preview", "Sheila", text,
+           "Team meeting", kind, "", now);
+   String label = card.getJSONObject("actions").getJSONObject("go").getString("label");
+   check(label.equals(s.context.getString(expected ? R.string.feed_reply : R.string.feed_ask)),
+           "primary notification action: " + label);
+  }
+ }
+
  /** Speaking up: the local check wakes the model only when a new message touches something remembered. */
  void proactive(MemoryStore s)throws Exception{
   long now=System.currentTimeMillis();
@@ -209,12 +249,13 @@ public final class StoreTests extends Instrumentation {
  /** 0.17: languages. Privacy decides which languages are supported; text in others fails closed; English gets the local rules Chinese has. */
  void languages(MemoryStore s,String source)throws Exception{
   check(Lang.SUPPORTED.equals(Set.of("zh","en"))&&s.config().getJSONArray("languages").toString().equals("[\"en\",\"zh\"]")&&s.config().getString("vectorModel").equals(Embedder.MODEL_ID),"supported languages are those with privacy rules, and status lists them");
-  check(Proactive.DAYWORDS.keySet().equals(Lang.SUPPORTED)&&Proactive.REQUESTS.keySet().equals(Lang.SUPPORTED)&&Proactive.CLOCKS.keySet().equals(Lang.SUPPORTED)&&Recall.PRIORITY.keySet().equals(Lang.SUPPORTED),"every local rule table covers exactly the supported languages");
+  check(Proactive.DAYWORDS.keySet().equals(Lang.SUPPORTED)&&Proactive.CLOCKS.keySet().equals(Lang.SUPPORTED)&&Recall.PRIORITY.keySet().equals(Lang.SUPPORTED),"every local rule table covers exactly the supported languages");
   check(Lang.of("明晚七点吃饭").equals(Set.of("zh"))&&Lang.of("Dinner at 7 tomorrow?").equals(Set.of("en"))&&Lang.of("婷婷 dinner 7pm").equals(Set.of("zh","en"))&&Lang.of("3305 6-1 ¥46.5").isEmpty(),"Chinese, English, mixed and letterless text are recognised");
   check(Lang.of("明日の会議は10時からです").contains("ja")&&Lang.of("내일 회의 있어요").contains("ko")&&Lang.of("Завтра встреча").contains("cyrillic"),"other scripts are recognised as other languages");
   check(Lang.of("¿Nos vemos mañana en la cena?").contains("es")&&Lang.of("Morgen ist der Termin beim Arzt und ich bin nicht da").contains("de")&&Lang.of("Hôm nay trời đẹp quá").contains("latin"),"Latin-script languages other than English are recognised");
   check(Lang.of("Zoë booked Café Rouge for Friday, a naïve plan").equals(Set.of("en"))&&Lang.of("José said the piñata is at the party").equals(Set.of("en")),"English with borrowed accents stays English");
   check(Privacy.thirdPartySensitive("Mi madre tiene cáncer y está en el hospital")&&Privacy.selfSensitive("Mein Gehalt kommt am 10.")&&Privacy.thirdPartySensitive("엄마가 병원에 입원했어요"),"text the privacy rules cannot read is treated as sensitive");
+  check(Privacy.selfSensitive("Remember у меня ВИЧ, appointment tomorrow at the clinic downtown")&&!Privacy.selfSensitive("Call Владимир tomorrow about the contract"),"a short phrase in another script fails closed; a name written in it does not");
   check(!Privacy.thirdPartySensitive("Jay wants the Aurora K75 keyboard for his birthday")&&!Privacy.thirdPartySensitive("阿杰想要极光K75键盘")&&!Privacy.selfSensitive("坐飞机一定订过道"),"supported-language text is judged by its rules as before");
   JSONObject card=Privacy.cleanProfile(new JSONObject().put("me",new JSONArray().put(new JSONObject().put("item","Siempre pido asiento de pasillo").put("applies","vuelos")).put(new JSONObject().put("item","I always book an aisle seat").put("applies","flights")))
    .put("people",new JSONArray().put(new JSONObject().put("name","Ana").put("relation","friend").put("notes",new JSONArray().put("Ana está embarazada").put("Ana's birthday is Dec 5")).put("dates",new JSONArray()))),java.time.LocalDate.now(),null);
@@ -224,16 +265,19 @@ public final class StoreTests extends Instrumentation {
   check(Proactive.mentionedDays("party on the 22nd",d).contains(java.time.LocalDate.of(2026,11,22))&&Proactive.mentionedDays("Dec 5 at noon",d).equals(Set.of(java.time.LocalDate.of(2026,12,5)))&&Proactive.mentionedDays("March 3rd",d).equals(Set.of(java.time.LocalDate.of(2027,3,3))),"English dates are resolved without double counting");
   check(Proactive.slot("dinner at 7:30pm")[0]==19*60+30-90&&Proactive.slot("call at 7am")[0]==7*60-90&&Proactive.slot("lunch at noon")[0]==12*60-90&&Proactive.slot("drinks at 7 tonight")[0]==19*60-90&&Proactive.slot("table for 4 at 8:15")[0]==8*60+15-90,"English times are read from a message");
   check(Proactive.slot("dinner tomorrow?")[0]==17*60+30&&Proactive.slot("lunch?")[0]==11*60+30&&Proactive.slot("room for 3 people")==null&&Proactive.slot("下午3点开会")[0]==15*60-90,"English time words give a slot; Chinese is read as before");
-  check(Proactive.asks("Are you free tomorrow")&&Proactive.asks("let's grab lunch")&&Proactive.asks("明晚一起去看电影吗")&&!Proactive.asks("The package was delivered"),"requests are recognised in both languages");
+  check(matches(s, MemoryIntents.Task.REQUEST, "Are you free tomorrow")&&matches(s, MemoryIntents.Task.REQUEST, "let's grab lunch")&&matches(s, MemoryIntents.Task.REQUEST, "明晚一起去看电影吗")&&!matches(s, MemoryIntents.Task.REQUEST, "The package was delivered"),"requests are recognised in both languages");
+  check(!Proactive.request(s.intents, "Are you free tomorrow", "Are you free tomorrow\nThe package was delivered"),
+        "sender label is not part of request inference");
+  check(Proactive.request(s.intents, "Sheila", "Sheila\nAre you free tomorrow"), "requests in prefixed bodies survive");
   Set<String> g=Proactive.grams("Can you review my PR for the payment retry fix","Alex");
   check(g.contains("review")&&g.contains("payment")&&g.contains("retry")&&!g.contains("can")&&!g.contains("you")&&Proactive.overlap(g,"Review the Payment Retry PR by Thursday")==3,"English words count toward topic overlap, case-insensitively");
   check(Recall.dayOffsets("Ana's birthday is Dec 5",d).contains(17L)&&Recall.dayOffsets("5 December dentist",d).contains(17L)&&Recall.soon("Report due Nov 20",d,3),"English dates in card notes are understood");
   check(Recall.says(Recall.PENALTY_K,"Pay by Friday or a late fee applies")&&Recall.says(Recall.OCCASION_K,"Mom's birthday dinner")&&Recall.says(Recall.ROUTINE_K,"daily standup")&&Recall.says(Recall.PENALTY_K,"逾期作废"),"priority words are read in both languages");
-  check(Recall.sentenceWords("Hangzhou Four")==null&&Recall.sentenceWords("婷婷 日料")==null&&Recall.sentenceWords("%' OR 1=1 --")==null,"keyword queries stay keyword queries");
-  List<String> zw=Recall.sentenceWords("期中论文明天要带什么材料"),ew=Recall.sentenceWords("When is my dental cleaning");
+  check(SearchTerms.sentenceWords("Hangzhou Four")==null&&SearchTerms.sentenceWords("婷婷 日料")==null&&SearchTerms.sentenceWords("%' OR 1=1 --")==null,"keyword queries stay keyword queries");
+  List<String> zw=SearchTerms.sentenceWords("期中论文明天要带什么材料"),ew=SearchTerms.sentenceWords("When is my dental cleaning");
   check(zw!=null&&zw.contains("论文")&&zw.contains("材料")&&!zw.contains("什么")&&!zw.contains("明天")&&ew!=null&&ew.contains("dental")&&ew.contains("cleaning")&&!ew.contains("when"),"questions are reduced to their content words");
-  check(Recall.sentenceWords("明天要交什么材料")==null,"a question with one content word keeps the old behaviour: one word narrows nothing");
-  List<String> nw=Recall.sentenceWords("婷婷明晚在哪吃饭");check(nw!=null&&nw.contains("婷婷")&&nw.contains("吃饭"),"names the dictionary does not know survive segmentation");
+  check(SearchTerms.sentenceWords("明天要交什么材料")==null,"a question with one content word keeps the old behaviour: one word narrows nothing");
+  List<String> nw=SearchTerms.sentenceWords("婷婷明晚在哪吃饭");check(nw!=null&&nw.contains("婷婷")&&nw.contains("吃饭"),"names the dictionary does not know survive segmentation");
   long gen=s.config().getLong("generation");
   JSONObject dentist=s.ingest(source,"cal","Calendar","Dental cleaning with Dr. Patel on Tuesday Dec 9 at 2:30 PM",gen),material=s.ingest(source,"chat","李老师","期中论文周五交，记得带打印好的材料",gen);
   check(s.search("When is my dental cleaning",10).toString().contains("Dr. Patel"),"an English question finds the record holding its content words");
@@ -243,9 +287,10 @@ public final class StoreTests extends Instrumentation {
  }
  /** 0.18: Taku conversations. What the user tells Taku is evidence; Taku's replies are kept for questions about them only. */
  void chats(MemoryStore s)throws Exception{
-  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED),"the Taku-reply rule covers exactly the supported languages");
-  check(Recall.asksTaku("What was the name of the deli you recommended near the Vatican?")&&Recall.asksTaku("Can you remind me of our previous conversation about the chess opening?")&&Recall.asksTaku("你上次推荐的那家火锅店叫什么")&&Recall.asksTaku("我们之前聊过的那个方案是什么")
-   &&!Recall.asksTaku("When is my dental cleaning")&&!Recall.asksTaku("婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
+  check(SearchTerms.TAKU_ASK_WORDS.keySet().equals(Lang.SUPPORTED),"reply keyword filters cover the supported languages");
+  check(SearchTerms.askWord("recommended")&&SearchTerms.askWord("name")&&SearchTerms.askWord("推荐")&&!SearchTerms.askWord("deli")&&!SearchTerms.askWord("Vatican")&&!SearchTerms.askWord("火锅店"),"the words that ask about Taku's answer are told apart from its subject");
+  check(matches(s, MemoryIntents.Task.REPLY, "What was the name of the deli you recommended near the Vatican?")&&matches(s, MemoryIntents.Task.REPLY, "Can you remind me of our previous conversation about the chess opening?")&&matches(s, MemoryIntents.Task.REPLY, "你上次推荐的那家火锅店叫什么")&&matches(s, MemoryIntents.Task.REPLY, "我们之前聊过的那个方案是什么")
+   &&!matches(s, MemoryIntents.Task.REPLY, "When is my dental cleaning")&&!matches(s, MemoryIntents.Task.REPLY, "婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
   java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread","5f0c2e7a-0000-4000-8000-000000000018").put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
   s.configure(new JSONObject().put("enabled",true).put("takuChats",false));
   check(!turn.apply(new String[]{"u0","user","My locker combination at the gym is 31-07-22"}).getBoolean("stored"),"nothing is kept while the switch is off");
@@ -257,12 +302,26 @@ public final class StoreTests extends Instrumentation {
   check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
   JSONObject steered=turn.apply(new String[]{"u1","user","Also the brake pads were $40 at the same shop"});
   check(steered.getBoolean("stored")&&s.search("brake pads shop",10).toString().contains("$40"),"a message sent while Taku was still replying is kept in the same turn");
+  check(turn.apply(new String[]{"s1","user","我对花生过敏"}).getBoolean("stored")&&s.search("花生过敏",10).toString().contains("我对花生过敏"),"a short Chinese statement is kept: Chinese characters weigh more than Latin letters");
+  check(turn.apply(new String[]{"s2","user","好的"}).getString("reason").equals("short"),"an acknowledgement too short to say anything is not kept");
+  for (String change : List.of("取消了", "改周五", "已付款", "不去了", "No dairy")) {
+   JSONObject update = turn.apply(new String[]{"change-" + change, "user", change});
+   check(update.getBoolean("stored") && s.search(change, 10).toString().contains(change), "short update searchable: " + change);
+   s.forget(update.getString("id"));
+  }
+  check(!turn.apply(new String[]{"short-code","user","349201"}).getBoolean("stored"),"bare numbers are not promoted");
+  check(!turn.apply(new String[]{"short-reply","assistant","取消了"}).getBoolean("stored"),"short replies are not promoted");
+  check(matches(s, MemoryIntents.Task.REPLY, "上回你给我挑的那家店叫啥")
+    && matches(s, MemoryIntents.Task.REPLY, "你上次帮我选的是哪家店")
+    && !matches(s, MemoryIntents.Task.REPLY, "你帮我推荐一家店"), "past advice versus a fresh request");
+  check(turn.apply(new String[]{"s3","user","Where can I get lunch near the Vatican tomorrow"}).getBoolean("stored")&&turn.apply(new String[]{"s3","assistant","Pizzarium near the Vatican is a small deli selling pizza by the slice"}).getBoolean("stored"),"a question and Taku's answer are kept");
+  check(s.search("What was the name of the deli you recommended near the Vatican?",10).toString().contains("Pizzarium"),"a question about what Taku said finds a reply that does not repeat the question's own words (name, recommended)");
   check(s.search("bike tune-up chain",10).toString().contains("$25"),"what the user said is found like other memories");
   check(s.search("bike tune-up chain",10).getJSONObject(0).optString("speaker").equals("user"),"search says who said it");
   JSONObject first=s.search("bike tune-up chain",10).getJSONObject(0);check(!first.has("cut")&&first.has("seenAt"),"a whole short message is not marked cut, and carries its local time");
   StringBuilder longer=new StringBuilder("Planning notes for the Lisbon trip:");while(longer.length()<1000)longer.append(" tram 28 to Alfama, pastel de nata at Manteigaria, sunset at the miradouro;");
   JSONObject plan=turn.apply(new String[]{"u4","user",longer.toString()});JSONObject planItem=s.search("Lisbon trip planning notes",10).getJSONObject(0);
-  check(plan.getBoolean("stored")&&planItem.getBoolean("cut")&&planItem.getString("body").length()==800-MemoryStore.CHAT_TITLE.length()-1,"a long message is cut at 800 characters and marked cut");
+  check(plan.getBoolean("stored")&&planItem.getBoolean("cut")&&planItem.getString("body").length()==800-ChatTurn.TITLE.length()-1,"a long message is cut at 800 characters and marked cut");
   check(!s.search("Sugar Factory milkshakes",10).toString().contains("Icon Park"),"Taku's reply is left out of ordinary searches");
   check(s.search("Sugar Factory milkshakes you recommended",10).toString().contains("Icon Park"),"a question about what Taku said reads its replies");
   check(s.query("search",new JSONObject().put("query","Sugar Factory milkshakes").put("takuReplies",true),false,true).getJSONArray("items").toString().contains("Icon Park"),"callers can ask for Taku's replies");
@@ -274,6 +333,11 @@ public final class StoreTests extends Instrumentation {
   try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analysis_queue WHERE id IN (?,?)",new String[]{said.getString("id"),reply.getString("id")})){c.moveToFirst();check(c.getInt(0)==0,"conversation turns skip the analysis queue");}
   String handed=s.context.getString(R.string.feed_ask_prompt,"Mom","Dinner at 7?","You also have a dentist visit at 6");
   check(!turn.apply(new String[]{"u2","user",handed}).getBoolean("stored")&&!turn.apply(new String[]{"u2","assistant","Dinner at 7 works if you leave the dentist by 6:40"}).getBoolean("stored"),"a reminder memory handed to Taku is not kept, nor its reply");
+  s.nudgeLines();
+  s.saveNudge("message","Dentist","Leave by 5:40 for the 6pm dentist visit","","",System.currentTimeMillis());
+  check(turn.apply(new String[]{"s5","user","From Taku Memory: Leave by 5:40 for the 6pm dentist visit"}).getString("reason").equals("handoff"),"a reminder saved after the reminder lines were read is still recognised when handed to Taku");
+  JSONObject asked=turn.apply(new String[]{"s6","user","Is there a good deli near the Vatican for lunch?"}),answered=turn.apply(new String[]{"s6","assistant","Try Pizzarium on Via della Meloria, pizza by the slice"});
+  check(asked.getBoolean("stored")&&answered.getBoolean("stored")&&Recall.takuReplies(s.getReadableDatabase(),java.util.List.of("deli","vatican"),0,Long.MAX_VALUE,10).contains("e:"+answered.getString("id")),"Taku's reply is found through the question it answered, though it repeats none of its words");
   check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
   check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
   String today=java.time.LocalDate.now().toString();
@@ -287,8 +351,12 @@ public final class StoreTests extends Instrumentation {
  void feedCards()throws Exception{
   android.content.Context c=getTargetContext();long now=System.currentTimeMillis();
   JSONObject brief=FeedCards.evening(c,"memory.brief.7","今晚确认体验课",List.of("11月5日晚上前确认私教体验课，逾期位置让给别人。","11月6日 18:00 前提交打车报销 236 元。",""),now);
-  JSONObject chat=FeedCards.message(c,"memory.nudge.8","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",true,"com.tencent.mm",now);
-  JSONObject parcel=FeedCards.message(c,"memory.nudge.9","驿站","您的包裹已到小区驿站，取件码 6-1-3305","明晚 21:00 前取表哥寄的请柬。",false,"",now);
+  JSONObject chat=FeedCards.message(c,"memory.nudge.8","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
+  JSONObject invite=FeedCards.message(c,"memory.nudge.english","Jo","Can we meet after lunch?",
+   "Your train arrives at noon.",FeedCards.MessageKind.REQUEST,"",now);
+  check(invite.getJSONObject("actions").getJSONObject("go").getString("label").equals(c.getString(R.string.feed_reply)),
+        "requests offer a reply even without a scheduling conflict");
+  JSONObject parcel=FeedCards.message(c,"memory.nudge.9","驿站","您的包裹已到小区驿站，取件码 6-1-3305","明晚 21:00 前取表哥寄的请柬。",FeedCards.MessageKind.NOTICE,"",now);
   for(JSONObject card:List.of(brief,chat,parcel))feedCardValid(card);
   JSONObject be=brief.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements");
   check(be.has("item0")&&be.has("item1")&&!be.has("item2")&&!be.has("pager")&&brief.getJSONObject("actions").getJSONObject("plan").getJSONObject("intent").getString("prompt").contains("打车报销"),"the bedtime card lists the brief's items and hands them to Taku as a draft");
@@ -305,10 +373,10 @@ public final class StoreTests extends Instrumentation {
   // 首页按 UTF-16 数长度（emoji 占两个），超了会拒收整张卡
   check(FeedCards.cut("ab😀cd",4).equals("ab…")&&FeedCards.cut("abc😀d",4).equals("abc…")&&FeedCards.cut("😀😀😀",4).equals("😀…")&&FeedCards.cut("😀😀",4).equals("😀😀"),"a cut counts UTF-16 units and never splits an emoji");
   String flowers="🌸小雨🌸的小号🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸";
-  JSONObject emoji=FeedCards.message(c,"memory.nudge.10",flowers,"明晚一起吃个饭吧？🍣","明晚 19:00 已答应婷婷在西村日料吃饭🍣，还要带伞☂️还她；可以问小雨改天吗？😊",true,"com.tencent.mm",now);
+  JSONObject emoji=FeedCards.message(c,"memory.nudge.10",flowers,"明晚一起吃个饭吧？🍣","明晚 19:00 已答应婷婷在西村日料吃饭🍣，还要带伞☂️还她；可以问小雨改天吗？😊",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
   feedCardValid(emoji);JSONObject epin=emoji.getJSONObject("pin");String elabel=epin.getString("label"),edetail=epin.getString("detail");
   check(elabel.length()<=24&&edetail.length()<=32&&(elabel+edetail).codePoints().noneMatch(cp->cp>=0xD800&&cp<=0xDFFF),"a sender name and a reminder full of emoji still fit the home feed's pin limits: "+elabel+" / "+edetail);
-  JSONObject later=FeedCards.message(c,"memory.nudge.11","驿站","您的包裹已到小区驿站","明晚 21:00 前取件。",false,"",now+3600000L);
+  JSONObject later=FeedCards.message(c,"memory.nudge.11","驿站","您的包裹已到小区驿站","明晚 21:00 前取件。",FeedCards.MessageKind.NOTICE,"",now+3600000L);
   JSONObject briefMonthLater=FeedCards.evening(c,"memory.brief.12","",List.of("下周一前交报告。"),now+30L*86400000L);
   check(later.getDouble("rank")>parcel.getDouble("rank")&&later.getDouble("rank")<chat.getDouble("rank")&&briefMonthLater.getDouble("rank")<parcel.getDouble("rank"),"a newer reminder of the same kind ranks above an older one, and kinds keep their order");
   fails(()->FeedCards.evening(c,"memory.brief.x","",List.of(""," "),now),"an empty brief makes no card");
@@ -374,19 +442,19 @@ public final class StoreTests extends Instrumentation {
   check(brief.prompt.contains(c.getString(R.string.feed_describe_tree_brief))&&brief.prompt.contains(FeedCards.briefSummary(c,"今晚确认体验课",brief.texts))&&FeedCards.briefSummary(c,"今晚确认体验课",brief.texts).equals(fixedSummary(c,items,now)),"the brief description gives the element tree and the summary to use, the fixed card's summary");
   check(FeedCheck.keys(brief.actions).equals(FeedCheck.keys(FeedCards.evening(c,"memory.brief.1","今晚确认体验课",items,now).getJSONObject("actions"))),"described and fixed brief cards have the same buttons");
   check(brief.expires==FeedCards.expiresTomorrow(now)&&brief.expires>now,"a described brief is cleared after tomorrow");
-  FeedCards.Ask chat=FeedCards.describeMessage(c,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",true,"com.tencent.mm",now);
+  FeedCards.Ask chat=FeedCards.describeMessage(c,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
   check(chat.prompt.contains("明晚一起吃个饭吧？")&&chat.prompt.contains("已答应婷婷")&&chat.prompt.contains(c.getString(R.string.feed_conflict))&&chat.prompt.contains(c.getString(R.string.feed_from,"小雨")),"the message description quotes the message, what memory said and the clash tag");
   check(chat.actions.keys().next().equals("open")&&chat.actions.getJSONObject("go").getJSONObject("intent").getString("prompt").equals(c.getString(R.string.feed_reply_prompt,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"secondary button first; the hand-off still says never send");
   check(chat.expires==now+24L*3600000L,"a described message card is cleared after a day");
   check(chat.prompt.contains(c.getString(R.string.feed_describe_tree_message))&&(chat.prompt.contains("：明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")||chat.prompt.contains(": 明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"the message description gives the element tree and uses what Taku says as the summary");
-  FeedCards.Ask quiet=FeedCards.describeMessage(c,"驿站","您的包裹已到小区驿站","明晚 21:00 前取表哥寄的请柬。",false,"",now);
+  FeedCards.Ask quiet=FeedCards.describeMessage(c,"驿站","您的包裹已到小区驿站","明晚 21:00 前取表哥寄的请柬。",FeedCards.MessageKind.NOTICE,"",now);
   check(!quiet.prompt.contains(c.getString(R.string.feed_conflict))&&quiet.actions.has("hide")&&!quiet.actions.has("open"),"no clash, no tag; without an app the card can be hidden");
   FeedCards.Ask slash=FeedCards.describeEvening(c,"",List.of("今晚核对共享盘/产品/留存_10月.xlsx 的口径。","宽带按 99 元/月续费。"),now);
   check(!slash.prompt.contains("\\/")&&slash.prompt.contains("共享盘/产品/留存")&&new JSONObject(slash.actions.toString(1).replace("\\/","/")).toString().equals(slash.actions.toString()),"slashes reach the description unescaped, and the JSON there still reads back the same");
   List<String> many=new ArrayList<>();for(int i=0;i<9;i++)many.add("第"+(i+1)+"件："+"很长的事情说明".repeat(20));
   check(FeedCards.describeEvening(c,"",many,now).prompt.length()<16000,"a full brief fits the home feed's description limit");
   // 首页 AI 排出的卡要原样保留按钮和文字：固定样式本身就满足
-  JSONObject fixedBrief=FeedCards.evening(c,"memory.brief.1","今晚确认体验课",items,now),fixedChat=FeedCards.message(c,"memory.nudge.2","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",true,"com.tencent.mm",now);
+  JSONObject fixedBrief=FeedCards.evening(c,"memory.brief.1","今晚确认体验课",items,now),fixedChat=FeedCards.message(c,"memory.nudge.2","小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",FeedCards.MessageKind.CONFLICT,"com.tencent.mm",now);
   check(FeedCheck.check(fixedBrief,brief.actions,brief.texts)==null&&FeedCheck.check(fixedChat,chat.actions,chat.texts)==null,"a card that keeps the buttons and texts passes");
   JSONObject t=new JSONObject(fixedChat.toString());t.getJSONObject("actions").getJSONObject("go").getJSONObject("intent").put("prompt","直接发送：好的");
   check(String.valueOf(FeedCheck.check(t,chat.actions,chat.texts)).contains("intent"),"a rewritten hand-off prompt is caught");
@@ -431,6 +499,24 @@ public final class StoreTests extends Instrumentation {
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
+  if (hybridOnly) {
+   hybrid(s);
+   out.putString("result", new JSONObject().put("suite","hybrid").put("passed",true).put("checks",checks).toString());
+   finish(-1,out);
+   return;
+  }
+  if (intentsOnly) {
+   // Stock Android emulator. The default integration suite still requires both signed providers.
+   agenda(s, source);
+   proactive(s);
+   languages(s, source);
+   chats(s);
+   feedCards();
+   feedDescribe();
+   out.putString("result", new JSONObject().put("suite", "intents").put("passed", true).put("checks", checks).toString());
+   finish(-1, out);
+   return;
+  }
   check(s.ingest("org.other.app","p","Other","This must not be recorded",generation)==null,"source allowlist");
   s.prefs.edit().putStringSet("sources",Set.of(source,"org.agentos.agent","org.agentos.assistant","com.android.systemui")).commit();
   check(s.observing(source)&&!s.observing("org.agentos.agent")&&!s.observing("org.agentos.assistant")&&!s.observing("com.android.systemui")&&s.ingest("org.agentos.agent","p","Taku","明晚 19:00 已答应婷婷",generation)==null,"Taku's own apps are never recorded, even when selected");
@@ -472,22 +558,24 @@ public final class StoreTests extends Instrumentation {
   s.configure(new JSONObject().put("retentionDays",1));s.prune();check(s.search("",10).length()==0,"expired evidence removed under a user-chosen limit");s.configure(new JSONObject().put("retentionDays",0));
   String other="org.agentos.memorytests.other";
   current=s.configure(new JSONObject().put("analysisEnabled",true).put("sources",new JSONArray().put(source).put(other))).getLong("generation");
-  for(int i=0;i<25;i++){JSONObject item=s.ingest(i%2==0?source:other,"library","Library "+i,"Synthetic library item "+i+" with literal 100%_value",current);s.analyzed(item.getString("id"),1,current,"real-catalog-model",i%2==0?"工作":"生活",.5,"none",0,"");}
+  for(int i=0;i<51;i++){JSONObject item=s.ingest(i%2==0?source:other,"library","Library "+i,"Synthetic library item "+i+" with literal 100%_value",current);s.analyzed(item.getString("id"),1,current,"real-catalog-model",i%2==0?"工作":"生活",.5,"none",0,"");}
   s.getWritableDatabase().execSQL("UPDATE memories SET last_seen=?",new Object[]{System.currentTimeMillis()});
-  JSONObject page=s.browse("Synthetic","","",20,0),next=s.browse("Synthetic","","",20,20);
-  check(page.getInt("total")==25&&page.getJSONArray("items").length()==20&&next.getJSONArray("items").length()==5,"library reaches records beyond first twenty");
-  Set<String> ids=new HashSet<>();for(JSONObject part:new JSONObject[]{page,next}){JSONArray a=part.getJSONArray("items");for(int i=0;i<a.length();i++)check(ids.add(a.getJSONObject(i).getString("id")),"stable pagination has no duplicate");}
-  check(s.search("",1000).length()==20,"Agent search remains capped at twenty");
+  JSONObject page=s.browse("Synthetic","","",20,0),next=s.browse("Synthetic","","",20,20),last=s.browse("Synthetic","","",20,40);
+  check(page.getInt("total")==51&&page.getJSONArray("items").length()==20&&next.getJSONArray("items").length()==20&&last.getJSONArray("items").length()==11,"library reaches records beyond first twenty");
+  Set<String> ids=new HashSet<>();for(JSONObject part:new JSONObject[]{page,next,last}){JSONArray a=part.getJSONArray("items");for(int i=0;i<a.length();i++)check(ids.add(a.getJSONObject(i).getString("id")),"stable pagination has no duplicate");}
+  check(s.query("search", new JSONObject().put("limit", 1000), true, false).getJSONArray("items").length()==50,
+        "Agent search caps a larger request at fifty records");
   long[] times=new long[10];s.search("Hangzhou",5,times);check(times[7]>0&&times[0]>0&&times[7]>=times[0],"a search can report its stage times");
-  s.lastPrune=System.currentTimeMillis();s.configure(new JSONObject());check(s.lastPrune==0,"changing settings makes the next search prune first");
-  check(s.browse("100%_value","工作",source,20,0).getInt("total")==13,"literal wildcard text and exact category/source combine");
+  s.lastPrune=System.currentTimeMillis();current=s.configure(new JSONObject()).getLong("generation");check(s.lastPrune==0,"changing settings makes the next search prune first");
+  check(s.browse("100%_value","工作",source,20,0).getInt("total")==26,"literal wildcard text and exact category/source combine");
   check(s.browse("Synthetic","工作",other,20,0).getInt("total")==0,"filters intersect rather than union");
   check(s.browse("' OR 1=1 --","","",20,0).getInt("total")==0,"library query does not interpolate SQL");
   check(s.browse("","","",20,1000).getJSONArray("items").length()==0,"past final page is empty");
   check(s.recordedSources().equals(List.of(source,other)),"source filter comes from retained records");
   check(s.suggestionRecords().length()==0,"ordinary memories do not appear as suggestions");
   JSONObject older=s.browse("","","",100,0).getJSONArray("items").getJSONObject(24);String olderId=older.getString("id");
-  s.analyzed(olderId,1,current,"real-catalog-model","工作",.9,"organize",.9,"");s.reserve(olderId,1,"1792586193503");
+  check(s.analyzed(olderId,1,current,"real-catalog-model","工作",.9,"organize",.9,""),"fresh suggestion accepted under current settings");
+  s.reserve(olderId,1,"1792586193503");
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);

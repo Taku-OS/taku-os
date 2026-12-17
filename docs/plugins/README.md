@@ -55,10 +55,10 @@ The CLI outputs one line of JSON and exits `0` on success and `1` on failure. `e
 
 ## Writing and testing plugins
 
-Manifest v1 is in `manifest-v1.schema.json`. Seven examples live in `examples/godmode/`:
+Manifest v1 is in `manifest-v1.schema.json`. Eight examples live in `examples/godmode/`:
 
 - **3 JVM / Android DEX host examples** (built by `system/plugins/build-host.sh` for JVM and `system/plugins/build-android.sh` for Android DEX): `status-bar`, `settings-page` and `launcher-grid`.
-- **4 `tool-provider` (MCP + Skill) examples:** `hello-world`, `tool-provider`, `rea-provider` and `wechat-monitor`.
+- **5 `tool-provider` (MCP + Skill) examples:** `hello-world`, `tool-provider`, `rea-provider`, `wechat-monitor` and `focus-mode`.
 
 `capabilities` is metadata for discovery and orchestration, not a permission list that refuses undeclared capabilities. `minHostVersion` is compared with `1.0.0` in this JVM manager. For Java/DEX plugins, the entry class implements `TakuPlugin`: `onLoad` receives the context, `onStart` registers and `onStop` unregisters. The `status-bar` example only registers a capability, and `settings-page` and `launcher-grid` only register entries—none of them change real system UI.
 

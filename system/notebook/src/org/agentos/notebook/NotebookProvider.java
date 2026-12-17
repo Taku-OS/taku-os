@@ -29,7 +29,7 @@ public final class NotebookProvider extends ContentProvider {
     private static final String[] COLUMNS = {
             "id", "title", "category", "sourcePackage", "sourceLabel", "sourceUrl", "capturedAt",
             "imageUri", "sha256", "mimeType", "sizeBytes", "listId", "description", "summary", "savedAt",
-            "sourceResolution", "filingPending", "sourceHandle"
+            "sourceResolution", "filingPending", "sourceHandle", "kind", "hasImage"
     };
 
     private NotebookStore store;
@@ -149,6 +149,7 @@ public final class NotebookProvider extends ContentProvider {
                     requireKeys(input, "id");
                     NotebookStore.Entry entry = store.get(requireString(input, "id"));
                     if (entry == null) return error("ENTRY_NOT_FOUND");
+                    if (!entry.hasImage()) return error("IMAGE_UNAVAILABLE");
                     String viewer = "org.agentos.agent";
                     if (getContext().getPackageManager().checkSignatures(viewer, getContext().getPackageName())
                             != PackageManager.SIGNATURE_MATCH) return error("REFERENCE_VIEWER_UNAVAILABLE");
@@ -194,6 +195,10 @@ public final class NotebookProvider extends ContentProvider {
                            ) return error("INVALID_ARGUMENT");
                     NotebookAppearance.set(getContext(), input.getString("theme"));
                     data = NotebookAppearance.read(getContext());
+                    break;
+                }
+                case "saveNote": {
+                    data = store.saveNote(input).toJson();
                     break;
                 }
                 case "save": {
@@ -368,7 +373,7 @@ public final class NotebookProvider extends ContentProvider {
 
     @Override
     public Uri insert(Uri uri, ContentValues values) {
-        throw new UnsupportedOperationException("Use save with the pending screenshot");
+        throw new UnsupportedOperationException("Use saveNote for text or save with the pending screenshot");
     }
 
     @Override

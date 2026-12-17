@@ -22,11 +22,22 @@ final class MemoryStore extends SQLiteOpenHelper {
  static final Uri URI=Uri.parse("content://org.agentos.memory");
  static MemoryStore instance;
  static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
+ final MemoryIntents intents;
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
  ContentObserver systemSettingsObserver;
  MemoryStore(Context c){this(c,()->c.getContentResolver().notifyChange(URI,null));}
- MemoryStore(Context c,Runnable notification){super(c,"memories.db",null,3);context=c;this.notification=notification;prefs=c.getSharedPreferences("memory",0);setWriteAheadLoggingEnabled(true);}
+ MemoryStore(Context c, Runnable notification) {
+    super(c, "memories.db", null, 3);
+    context = c;
+    this.notification = notification;
+    intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents), text -> {
+        Embedder encoder = Recall.embedder(context);
+        return encoder == null ? null : encoder.encode(text);
+    });
+    prefs = c.getSharedPreferences("memory", 0);
+    setWriteAheadLoggingEnabled(true);
+ }
  void startSystemSettings(){observeSystemSettings();systemChanged();}
  void observeSystemSettings(){
   if(systemSettingsObserver!=null)return;
@@ -124,7 +135,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   }
  }
  synchronized JSONObject configure(JSONObject input)throws Exception{
-  SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn();lastPrune=0;   // Retention may have changed: prune before the next search.
+  SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:new String[]{"enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe"})if(input.has(key))e.putBoolean(key,input.getBoolean(key));
   if(input.has("model")){String m=input.getString("model");if(m.length()>512)throw new IllegalArgumentException(context.getString(R.string.error_model_id_too_long));e.putString("model",m);if(!input.has("followSystem"))e.putBoolean("followSystem",m.isEmpty());}
   if(input.has("followSystem"))e.putBoolean("followSystem",input.getBoolean("followSystem"));
@@ -141,6 +152,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
+  if(chatsWere!=chatsOn())tellBroker();
   return config();
  }
  /** Reminders go to the home feed: speaking up first and the feed cards are both on. */
@@ -224,42 +236,93 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(note)Proactive.captured(context,this,source,title,body,now());
   return read(id,false);
  }
- /** The source and title of a Taku conversation turn. Screen capture of the Taku app itself stays off (NEVER_OBSERVED). */
- static final String CHAT_SOURCE="org.agentos.agent",CHAT_TITLE="Taku";
- /** Turns that hold a password or a one-time code are not kept, like such notifications. */
- static final java.util.regex.Pattern CHAT_SECRET=java.util.regex.Pattern.compile("(?i)\\b(password|passcode|passphrase|pin code)\\b|密码|口令");
+ /** Check hand-offs and classify short messages outside the SQLite monitor. */
+ JSONObject chat(JSONObject input) throws Exception {
+    ChatTurn turn = ChatTurn.read(input, context);
+    String excluded = turn.exclusion(this);
+    boolean keep = excluded == null && turn.worthKeeping(intents);
+    return recordChat(turn, excluded, keep);
+ }
+ /** Conversation memory is on: "Remember Taku conversations" and capture. The Broker is told when this changes (tellBroker). */
+ boolean chatsOn(){return prefs.getBoolean("enabled",false)&&prefs.getBoolean("takuChats",false);}
  /**
-  * One turn of a conversation with Taku (Broker only, while "Remember Taku conversations" and capture are on). The user's
-  * message is evidence like a captured page: searched, organized into the graph, quoted on the user card. Taku's reply is
-  * stored too, with speaker "assistant", but only for questions about what Taku said: search leaves it out unless the query
-  * asks about Taku's earlier answers or the caller asks for replies, and the organizer and the card never read it, so memory
-  * does not feed on its own output. Messages memory itself wrote (a reminder handed to Taku from the home feed) are dropped
-  * with their replies. Neither turn enters the analysis queue. A message the user sends while Taku is still replying shares
-  * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
+  * Tells the Broker whether conversation memory is on, so it neither sends turns while it is off nor misses the first ones
+  * after it is turned on. On every change and from the maintenance job, in case the Broker restarted or missed one.
+  * One sender thread sends in order and reads the switch when it sends, not when asked, so quick toggles end with the
+  * current value; notices asked for while one waits are merged. A failed send (the Broker restarting) is retried after
+  * 2, 10 and 60 seconds before the maintenance job's next repeat.
   */
- synchronized JSONObject chat(JSONObject p)throws Exception{
-  String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
-  if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
-  JSONObject no=new JSONObject().put("stored",false);
-  String key=digest(thread+"\n"+turn).substring(0,24),text=bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);
-  // A reply is dropped with its message when that message was dropped as a hand-off, for a secret, or while the switch
-  // was off: the reply may repeat what was not to be kept ("noted, the garage code is 4821").
-  if(speaker.equals("assistant")){JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","withMessage");}
-  String why=!prefs.getBoolean("enabled",false)||!prefs.getBoolean("takuChats",false)?"off":speaker.equals("user")&&handoff(text)?"handoff"
-   :Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find()?"secret":null;
-  if(why!=null){if(speaker.equals("user"))skipChatTurn(key);return no.put("reason",why);}
-  if(text.length()<8)return no.put("reason","short");
-  text=Privacy.mask(text,Privacy.CARD_NUMBER);
-  prune();SQLiteDatabase d=getWritableDatabase();String page="taku-chat:"+key+":"+speaker,hash=digest(CHAT_SOURCE+"\n"+page+"\n"+text);
-  try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL SELECT 1 FROM memories WHERE digest=?",new String[]{hash,hash})){if(c.moveToFirst())return no.put("reason","known");}
-  String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();StringBuilder keys=new StringBuilder();
-  d.beginTransaction();try{
-   for(String l:text.split("\n",-1)){if(keys.length()>0)keys.append(',');keys.append(Delta.key(l));d.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{Delta.key(l),l});}
-   ContentValues v=new ContentValues();v.put("id",id);v.put("source",CHAT_SOURCE);v.put("page",page);v.put("title",CHAT_TITLE);v.put("body",text);v.put("head","");v.put("fresh",text);v.put("lines",keys.toString());v.put("digest",hash);v.put("first_seen",now);v.put("last_seen",now);v.put("speaker",speaker);v.put("analysis","none");
-   d.insertOrThrow("memories",null,v);d.setTransactionSuccessful();
-  }finally{d.endTransaction();}
-  embedLater(id,Recall.evidenceText(CHAT_TITLE,"",text),now);changed();
-  return new JSONObject().put("stored",true).put("id",id);
+ void tellBroker(){if(switchQueued.compareAndSet(false,true))switchSender.execute(()->sendSwitch(0));}
+ private final java.util.concurrent.atomic.AtomicBoolean switchQueued=new java.util.concurrent.atomic.AtomicBoolean();
+ private final java.util.concurrent.ScheduledExecutorService switchSender=java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"memory-chats-switch");t.setDaemon(true);return t;});
+ static final long[] SWITCH_RETRY_S={2,10,60};
+ // configure() commits the flags and generation under this monitor. Release it before calling the Broker.
+ synchronized JSONObject chatSwitchSnapshot()throws Exception{
+  return new JSONObject().put("on",chatsOn()).put("generation",prefs.getLong("generation",0));
+ }
+ private void sendSwitch(int attempt){
+  switchQueued.set(false);   // A change from here on queues another send, which reads the newer value.
+  try{BrokerClient.call("chatsSwitch",chatSwitchSnapshot());}
+  catch(Exception brokerUnavailable){
+   if(attempt<SWITCH_RETRY_S.length)switchSender.schedule(()->{if(!switchQueued.get())sendSwitch(attempt+1);},SWITCH_RETRY_S[attempt],java.util.concurrent.TimeUnit.SECONDS);
+   else android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);
+  }
+ }
+ private synchronized JSONObject recordChat(ChatTurn turn, String excluded, boolean keep) throws Exception {
+    JSONObject no = new JSONObject().put("stored", false);
+    if (!turn.user()) {
+        JSONArray skipped = new JSONArray(kvGet("chatSkipped", "[]"));
+        for (int i = 0; i < skipped.length(); i++) {
+            if (skipped.optString(i).equals(turn.key())) return no.put("reason", "withMessage");
+        }
+    }
+    if (!chatsOn()) excluded = "off";
+    if (excluded != null) {
+        if (turn.user()) skipChatTurn(turn.key());
+        return no.put("reason", excluded);
+    }
+    if (!keep) return no.put("reason", "short");
+
+    String text = Privacy.mask(turn.text(), Privacy.CARD_NUMBER);
+    String hash = digest(ChatTurn.SOURCE + "\n" + turn.page() + "\n" + text);
+    prune();
+    SQLiteDatabase db = getWritableDatabase();
+    try (Cursor known = db.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL "
+            + "SELECT 1 FROM memories WHERE digest=?", new String[]{hash, hash})) {
+        if (known.moveToFirst()) return no.put("reason", "known");
+    }
+    String id = UUID.randomUUID().toString();
+    long now = System.currentTimeMillis();
+    db.beginTransaction();
+    try {
+        StringJoiner keys = new StringJoiner(",");
+        for (String line : text.split("\n", -1)) {
+            String key = Delta.key(line);
+            keys.add(key);
+            db.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)", new Object[]{key, line});
+        }
+        ContentValues values = new ContentValues();
+        values.put("id", id);
+        values.put("source", ChatTurn.SOURCE);
+        values.put("page", turn.page());
+        values.put("title", ChatTurn.TITLE);
+        values.put("body", text);
+        values.put("head", "");
+        values.put("fresh", text);
+        values.put("lines", keys.toString());
+        values.put("digest", hash);
+        values.put("first_seen", now);
+        values.put("last_seen", now);
+        values.put("speaker", turn.speaker());
+        values.put("analysis", "none");
+        db.insertOrThrow("memories", null, values);
+        db.setTransactionSuccessful();
+    } finally {
+        db.endTransaction();
+    }
+    embedLater(id, Recall.evidenceText(ChatTurn.TITLE, "", text), now);
+    changed();
+    return new JSONObject().put("stored", true).put("id", id);
  }
  /** Remembers the last 64 turns whose message was dropped, so their replies are dropped too. */
  void skipChatTurn(String key)throws Exception{
@@ -268,23 +331,72 @@ final class MemoryStore extends SQLiteOpenHelper {
   kvSet("chatSkipped",kept.put(key).toString());
  }
  /** A message memory wrote itself and handed to Taku: a home-feed prompt (either language) or a reminder from the last week. */
- boolean handoff(String text)throws Exception{
+ boolean handoff(String text){
+  for(String part:feedPrompts())if(text.contains(part))return true;
+  long since=System.currentTimeMillis()-NUDGE_HANDOFF_MS;
+  for(Map.Entry<Long,String> line:nudgeLines())if(line.getKey()>=since&&text.contains(line.getValue()))return true;
+  return false;
+ }
+ static final long NUDGE_HANDOFF_MS=7*86400000L;
+ /**
+  * The lines of the last week's reminders long enough to recognise (weight 12), with when each was sent. Read from the
+  * database once, then kept up to date by saveNudge, so a message does not scan the reminders table.
+  * Guarded by the store's own monitor, never a second lock: getReadableDatabase() synchronizes on this helper, and
+  * saveNudge holds it while it updates the list, so a separate lock taken around the read would invert that order and
+  * could deadlock the store. Only the first read waits on the monitor; later reads take the published list.
+  */
+ static final class NudgeLines {
+  private final Object store;
+  private final java.util.function.Supplier<List<Map.Entry<Long,String>>> load;
+  private volatile List<Map.Entry<Long,String>> lines;
+  NudgeLines(Object store,java.util.function.Supplier<List<Map.Entry<Long,String>>> load){this.store=store;this.load=load;}
+  List<Map.Entry<Long,String>> get(){
+   List<Map.Entry<Long,String>> snapshot=lines;if(snapshot!=null)return snapshot;
+   synchronized(store){
+    if(lines==null)lines=Collections.unmodifiableList(load.get());
+    return lines;
+   }
+  }
+  void saved(long since,java.util.function.Consumer<List<Map.Entry<Long,String>>> append){
+   synchronized(store){
+    if(lines==null)return; // The first read will see the row in the database.
+    List<Map.Entry<Long,String>> out=new ArrayList<>();
+    for(Map.Entry<Long,String> line:lines)if(line.getKey()>=since)out.add(line);
+    append.accept(out);lines=Collections.unmodifiableList(out);
+   }
+  }
+ }
+ private final NudgeLines reminders=new NudgeLines(this,this::readNudgeLines);
+ List<Map.Entry<Long,String>> nudgeLines(){return reminders.get();}
+ private List<Map.Entry<Long,String>> readNudgeLines(){
+  List<Map.Entry<Long,String>> out=new ArrayList<>();
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT at,body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-NUDGE_HANDOFF_MS)})){while(c.moveToNext())addNudgeLines(out,c.getLong(0),c.getString(1));}
+  return out;
+ }
+ static void addNudgeLines(List<Map.Entry<Long,String>> out,long at,String body){
+  for(String line:body.split("\n")){String l=line.trim();if(ChatTurn.weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
+ }
+ /** A reminder was just saved (saveNudge, which holds the store's monitor): its lines join the cached ones, and lines older than a week leave. */
+ private void nudgeSaved(long at,String body){
+  reminders.saved(System.currentTimeMillis()-NUDGE_HANDOFF_MS,out->addNudgeLines(out,at,body));
+ }
+ private volatile List<String> feedPrompts;
+ /** The fixed text of the home-feed prompts in both languages: the longest piece of each, read once. */
+ List<String> feedPrompts(){
+  List<String> out=feedPrompts;if(out!=null)return out;out=new ArrayList<>();
   for(String tag:new String[]{"en","zh"}){
    android.content.res.Configuration conf=new android.content.res.Configuration(context.getResources().getConfiguration());conf.setLocale(Locale.forLanguageTag(tag));
    Context c=context.createConfigurationContext(conf);
    for(int res:new int[]{R.string.feed_plan_prompt,R.string.feed_reply_prompt,R.string.feed_ask_prompt}){
     String longest="";for(String part:c.getString(res).split("%\\d\\$s"))if(part.trim().length()>longest.length())longest=part.trim();
-    if(longest.length()>=8&&text.contains(longest))return true;
+    if(longest.length()>=8)out.add(longest);
    }
   }
-  try(Cursor c=getReadableDatabase().rawQuery("SELECT body FROM nudges WHERE at>=?",new String[]{""+(System.currentTimeMillis()-7*86400000L)})){
-   while(c.moveToNext())for(String line:c.getString(0).split("\n")){String l=line.trim();if(l.length()>=12&&text.contains(l))return true;}
-  }
-  return false;
+  return feedPrompts=Collections.unmodifiableList(out);
  }
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{
-  Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600),false);boolean taku;
+  Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600));boolean taku;
   synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())return;taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);}
   Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
  }
@@ -295,7 +407,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    Embedder e=Recall.embedder(context);if(e==null)return 0;List<Object[]> nodesTodo=new ArrayList<>();
    synchronized(this){getWritableDatabase().execSQL("DELETE FROM vectors");try(Cursor c=getReadableDatabase().rawQuery("SELECT nid,ver,data FROM nodes",null)){while(c.moveToNext())nodesTodo.add(new Object[]{c.getString(0),c.getInt(1),c.getString(2)});}}
    Recall.resetVectors();
-   for(Object[] x:nodesTodo){byte[] v=Embedder.pack(e.encode(Recall.ntext(new JSONObject((String)x[2])),false));synchronized(this){ContentValues cv=new ContentValues();cv.put("v",v);getWritableDatabase().update("nodes",cv,"nid=? AND ver=?",new String[]{(String)x[0],""+x[1]});}}
+   for(Object[] x:nodesTodo){byte[] v=Embedder.pack(e.encode(Recall.ntext(new JSONObject((String)x[2]))));synchronized(this){ContentValues cv=new ContentValues();cv.put("v",v);getWritableDatabase().update("nodes",cv,"nid=? AND ver=?",new String[]{(String)x[0],""+x[1]});}}
    Recall.invalidateNodes();kvSet("vectorModel",Embedder.MODEL_ID);
   }
   List<String[]> todo=new ArrayList<>();
@@ -396,7 +508,7 @@ final class MemoryStore extends SQLiteOpenHelper {
    }
   }
   Embedder e=Recall.embedder(context);Map<String,byte[]> vec=new HashMap<>();
-  for(Map.Entry<String,JSONObject> x:plan.entrySet())if(e!=null)try{vec.put(x.getKey(),Embedder.pack(e.encode(Recall.ntext(x.getValue()),false)));}catch(Exception ignored){}
+  for(Map.Entry<String,JSONObject> x:plan.entrySet())if(e!=null)try{vec.put(x.getKey(),Embedder.pack(e.encode(Recall.ntext(x.getValue()))));}catch(Exception ignored){}
   synchronized(this){
    if(gen>=0&&gen!=derivedGen())throw new IllegalStateException(context.getString(R.string.error_records_changed_while_organizing));
    SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
@@ -437,7 +549,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  // Previously spoken reminders: settings/suggestions display and duplicate-reminder prevention.
  synchronized long saveNudge(String kind,String title,String body,String anchor,long at){return saveNudge(kind,title,body,anchor,"",at);}
- synchronized long saveNudge(String kind,String title,String body,String anchor,String context,long at){ContentValues v=new ContentValues();v.put("at",at);v.put("kind",kind);v.put("title",bounded(title,120));v.put("body",bounded(body,1200));v.put("anchor",bounded(anchor,120));v.put("context",bounded(context==null?"":context,4000));long id=getWritableDatabase().insert("nudges",null,v);getWritableDatabase().execSQL("DELETE FROM nudges WHERE at<?",new Object[]{at-30L*86400000L});changed();return id;}
+ synchronized long saveNudge(String kind,String title,String body,String anchor,String context,long at){ContentValues v=new ContentValues();v.put("at",at);v.put("kind",kind);v.put("title",bounded(title,120));v.put("body",bounded(body,1200));v.put("anchor",bounded(anchor,120));v.put("context",bounded(context==null?"":context,4000));long id=getWritableDatabase().insert("nudges",null,v);getWritableDatabase().execSQL("DELETE FROM nudges WHERE at<?",new Object[]{at-30L*86400000L});if(id!=-1)nudgeSaved(at,bounded(body,1200));changed();return id;}
  /** The home-feed card a reminder was published as; `nudge` returns it with the reminder. */
  synchronized void nudgeCard(long id,String card){getWritableDatabase().execSQL("UPDATE nudges SET card=? WHERE id=?",new Object[]{card,id});}
  synchronized JSONArray nudges(long since,int limit)throws Exception{JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,at,kind,title,body,anchor,task,card,feedback FROM nudges WHERE at>=? ORDER BY at DESC LIMIT ?",new String[]{""+since,""+limit})){while(c.moveToNext()){JSONArray f=FeedFeedback.parse(c.getString(8));a.put(new JSONObject().put("id",c.getLong(0)).put("at",c.getLong(1)).put("kind",c.getString(2)).put("title",c.getString(3)).put("body",c.getString(4)).put("anchor",c.getString(5)).put("task",c.getString(6)).put("card",c.getString(7)).put("feedback",f).put("reactions",new JSONArray(FeedFeedback.reactions(f))));}}return a;}

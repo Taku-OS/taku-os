@@ -130,7 +130,11 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
                     .put("input",input).put("additionalContext",new JSONObject().put("taku-workspace-interaction",
                             new JSONObject().put("kind","application").put("value",guidance)));
             if(method.equals("turn/steer"))params.put("expectedTurnId",expectedTurn);
-            else params.put("model",model.getString("model")).put("turnTrigger","workspace_interaction");
+            else{
+                params.put("model",model.getString("model")).put("turnTrigger","workspace_interaction");
+                // The model preflight resolved from the runtime default, not a pick of the user's (issue #262).
+                if(model.optBoolean("followsDefault"))params.put(ModelRefusals.FOLLOWS_DEFAULT,true);
+            }
             // Internal guards are separate from the public/native parameters.
             JSONObject guard=new JSONObject().put("model",model).put("settings",settings);
             retain=true;

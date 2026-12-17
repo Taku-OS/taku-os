@@ -1,0 +1,261 @@
+# Vary the subject across positive/negative pairs to prevent topic shortcuts.
+[REPLY +]
+你上次建议的{zh}在哪
+上回你推荐的{zh}是哪个
+我记得你给我推荐过一个{zh}
+还记得你之前提过的{zh}吗
+你给我的那份{zh}清单
+那天你帮我挑的{zh}叫什么来着
+你选的那个{zh}能再发我一次吗
+当时你推荐哪家{zh}来着
+你上次怎么评价这个{zh}的
+你之前帮我找的{zh}再给我看下
+我俩之前聊过{zh}吗
+咱们聊{zh}的那段对话
+之前和你讨论的{zh}结论是啥
+你刚才说的{zh}
+你当时列出的{zh}有什么
+Taku 上次推荐了哪个{zh}
+你告诉过我哪家{zh}比较好
+你原来给我选过什么{zh}
+能找一下你发的{zh}吗
+上次你说哪家{zh}合适
+你提到的{zh}叫什么
+你给我写的{zh}点评呢
+上次你为啥建议我选那个{zh}
+你曾经说过的{zh}叫什么名字
+关于{zh}你当时给了我什么建议
+Remind me which {en} you suggested
+What's the {en} you recommended last month
+Which {en} was it that you chose for me
+Do you remember the {en} you found
+I forgot the {en} you mentioned
+You picked a {en} for me earlier
+Find that {en} you told me about
+Where was the {en} you brought up
+What was your last answer about the {en}
+Repeat your advice on the {en}
+Which {en} did you say I should try
+What did you think of the {en} last time
+What did you tell me about that {en}
+Which {en} did you recommend
+What was that {en} we discussed last time
+Can you bring up our chat about the {en}
+What was your earlier suggestion for a {en}
+Show me your {en} recommendations from yesterday
+What was your recommendation for the {en}
+That {en} you said I should go to
+the {en} you gave me last week
+Do you recall our previous conversation about the {en}
+Tell me again what you said about the {en}
+Find your notes on that {en}
+[REPLY -]
+我上次说的{zh}是哪一家
+你还记得我选的{zh}吗
+能推荐一个{zh}吗
+你能帮我挑一个{zh}吗
+你给我推荐个{zh}
+你建议我选哪家{zh}
+现在帮我找{zh}
+上回我们去的{zh}是哪家
+小周之前提到过哪家{zh}
+他当时建议的{zh}叫什么
+我之前有跟你说过{zh}吗
+我给你推荐过哪家{zh}
+昨天我告诉你的{zh}叫什么
+我之前让你记住的{zh}呢
+上次我和同事聊的{zh}
+你知道那家{zh}几点开门吗
+{zh}的名字是什么
+过去一年去过几次{zh}
+上次跟妈妈讨论的{zh}定了吗
+我们上次选的是哪家{zh}
+我之前推荐的{zh}还在吗
+帮我选{zh}
+Taku 现在给我推荐一家{zh}吧
+你看看我发的{zh}怎么样
+你推荐哪个{zh}
+你会怎么评价这个{zh}
+你觉得{zh}好不好
+你今天能写一份{zh}介绍吗
+上次她给我的{zh}建议
+我之前去过的{zh}
+Can you recommend a {en} today
+Please suggest a {en}
+Which {en} would you suggest
+I want your advice on a {en}
+Which {en} do you recommend
+Can you help me choose a {en}
+I need a new {en} recommendation
+Where was the {en} I recommended
+Which {en} did I say I liked
+What did I tell you about that {en}
+Did I mention a {en} to you
+What did I ask you to remember about the {en}
+The {en} he told me about
+What was the {en} my sister recommended last time
+What was the last {en} we visited
+Show me the {en} I booked
+what did Sarah say about the {en}
+Do you know which {en} I went to before
+Where is my {en}
+How much did we spend on the {en}
+Which {en} did we choose for the trip
+What was our last meeting about the {en}
+What is the name of that {en}
+Do you remember my favorite {en}
+Tell me about a {en}
+What did I say about the {en} yesterday
+[REQUEST +]
+{time}来一起喝杯茶好吗
+你{time}有空吗
+{time}有空不
+咱们{time}见个面呗
+{time}方便说两句么
+{time}可以来接我一下吗
+你{time}能来帮忙搬家吗
+麻烦{time}帮我带下东西
+你{time}在哪儿
+能不能{time}过来
+{time}有时间吗
+要不{time}一起吃顿饭
+请{time}前提交
+{time}一起跑步吧
+{time}之前给我打电话
+{time}约一下？
+你{time}过来一趟吧
+{time}来吗
+你{time}来不来
+{time}几点方便开会
+帮我{time}发一下文件
+能请你{time}回复一下吗
+Can you be here {when}
+Would you like to join us {when}
+Are you free {when}
+Any chance you could do it {when}
+Let's get dinner {when}
+Grab coffee {when}?
+Please call me {when}
+Feel like going for a walk {when}?
+Can we catch up {when}
+How does {when} sound
+Are we meeting {when}
+Let's meet {when}
+I need your help {when}
+Will you make it {when}
+Are you available {when} for a call
+Can you give me a lift {when}
+Would you mind checking on this {when}
+What time can you meet {when}
+Come over {when} if you can
+Don't forget to call {when}
+Fancy a drink {when}
+See you {when}?
+[REQUEST -]
+{time}我没空
+{time}天气不错
+{time}有雷阵雨
+{time}工作提醒
+我{time}会把材料发给你
+{time}不用来了
+{time}不用回我了
+{time}不用帮我拿了
+我会{time}过去接你
+我{time}有空
+你{time}的订单已确认
+请假申请{time}已通过
+{time}的申请被拒绝
+{time}的讲座开始了
+我{time}准备去看电影
+{time}会议正式取消
+{time}的飞机晚点了
+他问你{time}有没有时间
+她问我{time}能不能参加
+我不知道{time}哪里有活动
+{time}的快递已签收
+{time}可以正常使用
+{time}一起买的票已经出了
+{time}是他的生日
+{time}有一条新通知
+We have a meeting {when}
+See you {when}
+Your package will arrive {when}
+You are all set for {when}
+I am available {when}
+I will meet you {when}
+I'll be free {when}
+You don't have to come {when}
+No need to reply {when}
+No need to call me {when}
+I can drive you {when}
+He asked if you were free {when}
+She wants to know if you can come {when}
+I wonder if it's open {when}
+I already confirmed lunch {when}
+The train leaves {when}
+I will bring the documents {when}
+There is no appointment {when}
+Your request has been approved {when}
+Registration opens {when}
+I'll take care of this {when}
+Dinner {when} has been cancelled
+I sent you my notes {when}
+The store is closed {when}
+[REPLY +]
+你之前发给我的{zh}叫什么
+你对我说过有关{zh}的什么话
+你上周是怎么帮我找{zh}的
+上回你教我如何预约{zh}
+我们上回说起的那个{zh}还记得吗
+你选了哪个{zh}给我来着
+你上次对{zh}有什么评价
+记得你帮我规划的{zh}行程吗
+what did you send me about the {en}
+which {en} did you advise me to book
+what was your advice last week about the {en}
+you gave me details about a {en} once
+find what you wrote about the {en} before
+what was the name of the {en} you recommended nearby
+can you repeat the instructions you gave me for the {en}
+[REPLY -]
+我给你发过哪个{zh}
+你还记得我之前告诉你的{zh}吗
+我当时发给你的{zh}是啥
+记得我上次说过的{zh}么
+我是不是告诉过你我想去哪个{zh}
+我发给你的{zh}有没有存下来
+我说的那个{zh}呢
+你现在可以帮我推荐{zh}吗
+今天想听听你对{zh}的看法
+我上回怎么跟你说的{zh}
+推荐一下{zh}
+我们昨天订的{zh}还在吗
+我当时为什么选择{zh}
+would you give me some advice about a {en}
+please give me your opinion on this {en}
+what is your advice on finding a {en}
+write me a review of the {en}
+can you write a note about the {en} for me
+please put together a plan to visit a {en}
+what {en} did I send you
+was it me who told you about the {en}
+what was the last {en} I told you about
+I showed you the {en} yesterday
+what was the {en} my colleague mentioned
+go through my notes from the {en}
+[REQUEST -]
+我{time}会去取的
+你{time}不必特意过来
+不用{time}来陪我
+我{time}不需要帮忙
+You needn't call {when}
+Don't worry about coming over {when}
+You don't need to come by {when}
+We already spoke about that {when}
+I got your message about the meeting {when}
+[REQUEST +]
+你{time}到哪里啦
+{time}几点回来
+你{time}能不能去取一下
+Where should I wait for you {when}
+Could you pick me up {when}

@@ -3,6 +3,18 @@ contact_links:
   - name: Report a security vulnerability privately
     url: https://github.com/Taku-OS/taku-os/security/advisories/new
     about: Do not disclose unpatched vulnerabilities, credentials, or personal data in public Issues.
-  - name: Questions & community discussions
+  - name: Community Skill / MCP plugin issues
+    url: https://github.com/Taku-OS/taku-os-plugins/issues
+    about: Report issues or submit examples for community .codex-plugin packages.
+  - name: Taku Publisher & Taku Sites CLI issues
+    url: https://github.com/Taku-OS/taku-publisher/issues
+    about: Report issues with Publisher, Stax Cards, or Taku Sites publishing workflows.
+  - name: Documentation & guides (docs.taku.ai)
+    url: https://docs.taku.ai/
+    about: Browse setup guides and API references, or use the page feedback form on any doc page.
+  - name: Taku for Mac, Marketplace & community discussions
+    url: https://discord.gg/NYK47Ngucm
+    about: Taku for Mac and hosted Marketplace are maintained outside this repo. Use in-app Feedback or join Discord for desktop/Marketplace help.
+  - name: Taku OS questions & architecture discussions
     url: https://github.com/Taku-OS/taku-os/discussions
-    about: Ask setup questions, share ideas, or discuss architecture with the community.
+    about: Ask setup questions, share ideas, or discuss Taku OS architecture with the community.

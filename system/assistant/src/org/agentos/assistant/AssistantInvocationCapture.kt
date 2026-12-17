@@ -242,6 +242,40 @@ internal object AssistantInvocationCapture {
         screenshotFile(context, requestId).delete()
     }
 
+    /** Live Talk may attach the shared screen only under [LiveGateway.screenshotAllowed]. */
+    fun liveScreenshotAllowed(context: Context): Boolean = LiveGateway.screenshotAllowed(
+        screenshotsAllowed(context),
+        context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked,
+        context.getSystemService(android.os.PowerManager::class.java)?.isInteractive,
+        { AssistantCaptureBackend.foreground(context, includeTaku = true) },
+    ) { pkg ->
+        val blocked = WorkspaceCommands.catalog(context).getJSONObject("policy").getJSONArray("blockedPackages")
+        (0 until blocked.length()).any { blocked.getString(it) == pkg }
+    }
+
+    /**
+     * Stores Live Talk's screenshot for [requestId]; it is swept like any request screenshot. The
+     * image is written to a temporary file and renamed into place, so a reader never sees a partial PNG.
+     */
+    fun storeLive(context: Context, requestId: String, image: Bitmap) {
+        sweep(context)
+        val file = screenshotFile(context, requestId)
+        val root = file.parentFile!!
+        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("SCREENSHOT_UNAVAILABLE")
+        val temporary = File(root, "${file.name}.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(temporary).use { output ->
+                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("SCREENSHOT_UNAVAILABLE")
+                output.fd.sync()
+            }
+            java.nio.file.Files.move(temporary.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (failure: Exception) {
+            temporary.delete()
+            throw IOException("SCREENSHOT_UNAVAILABLE", failure)
+        }
+    }
+
     private fun screenshotFile(context: Context, id: String): File {
         if (!AgentGatewayProtocol.isUuid(id)) throw IOException("INVALID_REQUEST_ID")
         val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir

@@ -249,6 +249,20 @@ final class Connectors {
         }
     }
 
+    /** Only an explicit items array can establish that the gateway has no connections. */
+    private JSONObject readProjection(boolean refresh) throws Exception {
+        String path = refresh ? "/v1/projection?refresh=manual" : "/v1/projection";
+        GatewayResponse response = requestWithMetadata("GET", path, null, READ_TIMEOUT_MS, false);
+        JSONObject projection = response.body().optJSONObject("projection");
+        if (projection == null || projection.optJSONArray("items") == null) {
+            Failure failure = new Failure("GATEWAY_INVALID_RESPONSE", "The connector service answered without a connection list");
+            failure.status = response.status();
+            failure.ray = response.ray();
+            throw failure;
+        }
+        return projection;
+    }
+
     /**
      * Every catalog app with its state: {@code connected}, {@code authorizing} (the user started a
      * sign-in that has not finished, or the connection needs signing in again) or {@code available}.
@@ -265,14 +279,14 @@ final class Connectors {
         Failure failed = null;
         String account = account();
         try {
-            projection = request("GET", "/v1/projection?refresh=manual", null, READ_TIMEOUT_MS).optJSONObject("projection");
+            projection = readProjection(true);
         } catch (Failure failure) {
             if (failure.code.equals("SIGN_IN_REQUIRED") || failure.code.equals("ACCOUNT_SETUP_REQUIRED")) signInCode = failure.code;
             else {
                 failed = failure;
                 // The refresh asks Composio; the stored connections may still be readable without it.
                 if (!failure.code.equals("OFFLINE")) try {
-                    projection = request("GET", "/v1/projection", null, READ_TIMEOUT_MS).optJSONObject("projection");
+                    projection = readProjection(false);
                 } catch (Failure alsoFailed) {
                     // Nothing is known about the connections right now.
                 }
@@ -374,10 +388,10 @@ final class Connectors {
         }
         // A stale revision means another device changed the projection; read it again once.
         for (int attempt = 0; ; attempt++) {
-            JSONObject projection = request("GET", "/v1/projection?refresh=manual", null, READ_TIMEOUT_MS).getJSONObject("projection");
-            JSONArray items = projection.optJSONArray("items");
+            JSONObject projection = readProjection(true);
+            JSONArray items = projection.getJSONArray("items");
             String ref = null;
-            for (int index = 0; items != null && index < items.length(); index++) {
+            for (int index = 0; index < items.length(); index++) {
                 JSONObject item = items.optJSONObject(index);
                 if (item != null && app.toolkit.equals(item.optString("toolkitSlug").toLowerCase(Locale.ROOT))
                         && !item.optString("status").equals("deleted") && !item.optString("status").equals("disabled")
@@ -871,8 +885,8 @@ final class Connectors {
         return sha256(account + "\n" + connection);
     }
 
-    /** At most this many conversations are remembered as having used a connected app; the oldest is forgotten first. */
-    private static final int MAX_USED_THREADS = 512;
+    // Reddit search must stay blocked for every conversation that used a connector.
+    // Archive keeps the history resumable, so only a confirmed deletion retires the marker.
     /** Guarded by {@code stateLock}; null until first read from {@code threads.json}. */
     private java.util.LinkedHashSet<String> used;
 
@@ -885,11 +899,23 @@ final class Connectors {
         synchronized (stateLock) {
             java.util.LinkedHashSet<String> threads = usedLocked();
             if (!threads.add(thread)) return;
-            while (threads.size() > MAX_USED_THREADS) threads.remove(threads.iterator().next());
             try {
                 write("threads.json", new JSONArray(threads).toString());
             } catch (IOException unwritable) {
                 // Still remembered until the broker restarts.
+            }
+        }
+    }
+
+    void forgetDeletedThread(String thread) {
+        synchronized (stateLock) {
+            java.util.LinkedHashSet<String> threads = usedLocked();
+            if (!threads.remove(thread)) return;
+            try {
+                write("threads.json", new JSONArray(threads).toString());
+            } catch (IOException unwritable) {
+                // Keep the restriction if the updated record could not be committed.
+                threads.add(thread);
             }
         }
     }
@@ -1036,6 +1062,8 @@ final class Connectors {
         }
     }
 
+    private record GatewayResponse(JSONObject body, int status, String ray) {}
+
     private JSONObject request(String method, String path, JSONObject body, int readTimeout) throws IOException {
         return request(method, path, body, readTimeout, false);
     }
@@ -1046,6 +1074,10 @@ final class Connectors {
      * ({@code OUTCOME_UNKNOWN}) instead of inviting a second run.
      */
     private JSONObject request(String method, String path, JSONObject body, int readTimeout, boolean changes) throws IOException {
+        return requestWithMetadata(method, path, body, readTimeout, changes).body();
+    }
+
+    private GatewayResponse requestWithMetadata(String method, String path, JSONObject body, int readTimeout, boolean changes) throws IOException {
         TakuProxyRelay.TokenResult token = tokens.getAccessToken(false);
         for (int attempt = 0; ; attempt++) {
             if (token.accessToken == null) throw signedOut(token);
@@ -1089,7 +1121,7 @@ final class Connectors {
             } catch (Exception invalid) {
                 json = new JSONObject();
             }
-            if (status >= 200 && status < 300) return json;
+            if (status >= 200 && status < 300) return new GatewayResponse(json, status, bounded(ray == null ? "" : ray));
             // A 401 of the gateway's own is the account's token; one with a kind is the outside app's sign-in.
             if (status == 401 && json.optString("kind").isEmpty() && attempt == 0) {
                 token = tokens.getAccessToken(true);
