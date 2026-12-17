@@ -8,20 +8,19 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import org.agentos.generated.figurine.GlbScene.Mesh;
 
-/** One 108 dp frame, sampled at 16 px/dp. Only a quarter of the frame needs to be resident. */
+/** A 2×2 sample grid keeps the whole frame in 5.7 MiB so each pass visits each triangle once. */
 final class FigurineIcon {
     static final int SIZE = 432;
-    private static final int SS = 4, SIDE = SIZE*SS, BAND = SIDE/4;
+    private static final int SS = 2, SIDE = SIZE*SS, SAMPLES = SS*SS;
     private static final double SA = Math.sin(Math.toRadians(24)), CA = Math.cos(Math.toRadians(24));
     private static final double SE = Math.sin(Math.toRadians(17)), CE = Math.cos(Math.toRadians(17));
-    private static final double DISTANCE = 54 / Math.tan(Math.toRadians(12)), FOCAL = DISTANCE*16;
+    private static final double DISTANCE = 54 / Math.tan(Math.toRadians(12)), FOCAL = DISTANCE*SIDE/108;
     private static final double EYE_RADIUS = CE*DISTANCE - SE*16;
     static final double EYE_X = SA*EYE_RADIUS, EYE_Y = 1 + SE*DISTANCE + CE*16, EYE_Z = CA*EYE_RADIUS;
 
     private final IconShader shader = new IconShader();
-    private final float[] depth = new float[SIDE*BAND];
-    private final int[] colors = new int[SIDE*BAND];
-    private int top;
+    private final float[] depth = new float[SIDE*SIDE];
+    private final int[] colors = new int[SIDE*SIDE];
     private boolean probing;
 
     private static void project(float[] out, int at, double x, double y, double z) {
@@ -36,7 +35,6 @@ final class FigurineIcon {
     private static final class Projection {
         final Mesh mesh;
         final float[] screen;
-        int minY, maxY;
 
         Projection(Mesh mesh) {
             this.mesh = mesh;
@@ -44,16 +42,12 @@ final class FigurineIcon {
         }
 
         void resize(double scale, double cx, double floor, double cz) {
-            minY = SIDE;
-            maxY = -1;
             float[] p = mesh.vertices;
             for (int i = 0, j = 0; i < p.length; i += STRIDE, j += 3) {
                 p[i] = (float) ((p[i]-cx)*scale);
                 p[i+1] = (float) ((p[i+1]-floor)*scale + 1);
                 p[i+2] = (float) ((p[i+2]-cz)*scale);
                 project(screen, j, p[i], p[i+1], p[i+2]);
-                minY = Math.min(minY, (int) screen[j+1]);
-                maxY = Math.max(maxY, (int) screen[j+1]);
             }
         }
     }
@@ -87,18 +81,16 @@ final class FigurineIcon {
         Shadow shadow = new Shadow(meshes, height);
         int[] pixels = new int[SIZE*SIZE];
         boolean visible = false;
-        for (top = 0; top < SIDE; top += BAND) {
-            Arrays.fill(colors, 0);
-            Arrays.fill(depth, 0);
-            dish();
-            draw(body);
-            shadow.draw();
-            for (int y = top; y < top+BAND; y += SS) {
-                for (int x = 0; x < SIDE; x += SS) {
-                    int color = resolve((y-top)*SIDE+x);
-                    pixels[y/SS*SIZE+x/SS] = color;
-                    visible |= (color >>> 24) >= 128;
-                }
+        Arrays.fill(colors, 0);
+        Arrays.fill(depth, 0);
+        dish();
+        draw(body);
+        shadow.draw();
+        for (int y = 0; y < SIDE; y += SS) {
+            for (int x = 0; x < SIDE; x += SS) {
+                int color = resolve(y*SIDE+x);
+                pixels[y/SS*SIZE+x/SS] = color;
+                visible |= (color >>> 24) >= 128;
             }
         }
         check(visible, "No visible figurine");
@@ -107,23 +99,21 @@ final class FigurineIcon {
 
     private double measure(Projection[] body) {
         int left = SIZE, right = -1, first = SIZE, last = -1, area = 0;
-        for (top = 0; top < SIDE; top += BAND) {
-            Arrays.fill(colors, 0);
-            draw(body);
-            for (int y = top; y < top+BAND; y += SS) {
-                for (int x = 0; x < SIDE; x += SS) {
-                    int coverage = 0;
-                    for (int row = 0; row < SS; row++) {
-                        int at = (y-top+row)*SIDE+x;
-                        coverage += colors[at]+colors[at+1]+colors[at+2]+colors[at+3];
-                    }
-                    if (coverage < 8) continue;
-                    area++;
-                    left = Math.min(left, x/SS);
-                    right = Math.max(right, x/SS);
-                    first = Math.min(first, y/SS);
-                    last = Math.max(last, y/SS);
+        Arrays.fill(colors, 0);
+        draw(body);
+        for (int y = 0; y < SIDE; y += SS) {
+            for (int x = 0; x < SIDE; x += SS) {
+                int coverage = 0;
+                for (int row = 0; row < SS; row++) {
+                    int at = (y+row)*SIDE+x;
+                    for (int col = 0; col < SS; col++) coverage += colors[at+col];
                 }
+                if (coverage < SAMPLES/2) continue;
+                area++;
+                left = Math.min(left, x/SS);
+                right = Math.max(right, x/SS);
+                first = Math.min(first, y/SS);
+                last = Math.max(last, y/SS);
             }
         }
         check(area > 0, "Empty silhouette");
@@ -135,7 +125,6 @@ final class FigurineIcon {
 
     private void draw(Projection[] body) {
         for (Projection part : body) {
-            if (part.maxY < top || part.minY >= top+BAND) continue;
             int[] faces = part.mesh.indices;
             for (int i = 0; i < faces.length; i += 3) {
                 if ((i & 4095) == 0 && Thread.interrupted()) throw new CancellationException();
@@ -149,8 +138,8 @@ final class FigurineIcon {
         double ax = p[a], ay = p[a+1], bx = p[b], by = p[b+1], cx = p[c], cy = p[c+1];
         double det = (by-cy)*(ax-cx) + (cx-bx)*(ay-cy);
         if (det == 0 || det > 0 && (mesh == null || !mesh.twoSided)) return;
-        int y0 = Math.max(top, (int) Math.min(ay, Math.min(by, cy)));
-        int y1 = Math.min(top+BAND-1, (int) Math.max(ay, Math.max(by, cy)));
+        int y0 = Math.max(0, (int) Math.min(ay, Math.min(by, cy)));
+        int y1 = Math.min(SIDE-1, (int) Math.max(ay, Math.max(by, cy)));
         if (y1 < y0) return;
         int x0 = Math.max(0, (int) Math.min(ax, Math.min(bx, cx)));
         int x1 = Math.min(SIDE-1, (int) Math.max(ax, Math.max(bx, cx)));
@@ -161,7 +150,7 @@ final class FigurineIcon {
                 double i = ((by-cy)*dx+(cx-bx)*dy)/det, j = ((cy-ay)*dx+(ax-cx)*dy)/det;
                 double k = 1-i-j;
                 if (i < 0 || j < 0 || k < 0) continue;
-                int at = (y-top)*SIDE+x;
+                int at = y*SIDE+x;
                 if (probing) {
                     colors[at] = 1;
                     continue;
@@ -225,12 +214,12 @@ final class FigurineIcon {
         }
 
         void draw() {
-            for (int y = top; y < top+BAND; y++) {
+            for (int y = 0; y < SIDE; y++) {
                 double up = (SIDE/2-y-.5)/FOCAL, t = (EYE_Y-1.02)/(SE-up*CE);
                 double radial = EYE_RADIUS - t*(CE+up*SE);
                 if (Math.abs(radial-SA*cx-CA*cz) > Math.max(rx,rz)) continue;
                 for (int x = 0; x < SIDE; x++) {
-                    int at = (y-top)*SIDE+x;
+                    int at = y*SIDE+x;
                     if (colors[at] != 0 || 1/t < depth[at]) continue;
                     double right = (x+.5-SIDE/2)*t/FOCAL;
                     double dx = (radial*SA+right*CA-cx)/rx, dz = (radial*CA-right*SA-cz)/rz;
@@ -256,6 +245,6 @@ final class FigurineIcon {
             }
         }
         if (a == 0) return 0;
-        return ((a+8)/16)<<24 | ((255*r+a/2)/a)<<16 | ((255*g+a/2)/a)<<8 | (255*b+a/2)/a;
+        return ((a+SAMPLES/2)/SAMPLES)<<24 | ((255*r+a/2)/a)<<16 | ((255*g+a/2)/a)<<8 | (255*b+a/2)/a;
     }
 }
