@@ -200,8 +200,7 @@ class AgentGatewayProvider : ContentProvider() {
         when (action) {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
             "nativeMatter" -> return matters.nativeAction(input)
-            "nativeFigurineDelivery" -> return FigurineReadyIsland.delivery(context!!, input)
-            "nativeFigurineReady" -> return FigurineReadyIsland.offer(context!!, input)
+            "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
@@ -908,7 +907,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     companion object {
         /** Called by the on-device runtime (root, system or shell) with a plain JSON request. */
-        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch", "nativeFigurineDelivery", "nativeFigurineReady")
+        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch", "nativeFigurineReady")
         private const val INLINE_BYTES = 256 * 1024
         private const val APP_ICON_PX = 96
         private const val MAX_RESULT_BYTES = 8 * 1024 * 1024

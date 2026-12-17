@@ -7,7 +7,7 @@ import android.os.Bundle;
 public final class FigurineViewActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        FigurineReadyIsland.view(this, getIntent());
+        FigurineAppHost.view(this, getIntent());
         finish();
     }
 }

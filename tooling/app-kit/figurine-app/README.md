@@ -16,11 +16,6 @@ Preflight and its exit codes match the [menu builder](../menu-app/README.md): 0 
 77 denied execution, 70 a native tool failure and 75 a lock conflict. Exit 2 indicates invalid
 arguments. Execution requires Android API 36+.
 
-The island's ready card is the only way to the app, so preflight also asks the Assistant
-(`nativeFigurineDelivery`) whether the island can show it. If not, it exits 78 with
-`APP_KIT_STATUS=delivery_unavailable` and, for a switch the user can turn on,
-`FIGURINE_DELIVERY_OFF=notifications` (Assistant notifications) or `FIGURINE_DELIVERY_OFF=island`.
-
 ## Input
 
 - `--title` names the launcher icon and the viewer: 1 to 40 visible characters.
@@ -37,25 +32,24 @@ The island's ready card is the only way to the app, so preflight also asks the A
 
 Each build gets a new package, `org.agentos.localapp.figurine.f` followed by 32 lowercase
 hexadecimal digits. The builder packages the GLB, reference and viewer into an unsigned, aligned
-APK and keeps it as `/data/local/agentos/light-app-lab/figurine/<package>.apk`. It does not
-install or open anything, so the user can keep using the current app.
+APK and keeps it as `/data/local/agentos/light-app-lab/figurine/<package>.apk`, with the building
+thread (`CODEX_THREAD_ID`) beside it as `<package>.owner` for the installer. It does not install
+or open anything, so the user can keep using the current app.
 
-The builder then hands the package to the Assistant through
-`content://org.agentos.assistant.agent-gateway` method `nativeFigurineReady`. The Assistant
-shows a ready card on the island with **View** and **Dismiss**. View submits the APK to the
-system local app installer, whose approval card the user confirms, and opens the app once it is
-installed. Dismiss deletes the APK. A package left alone for a day is removed by the next build.
+On success, stdout contains one line `taku-figurine-app:<package>`. The Agent ends its reply with
+it, and the chat shows the figurine card with the app's name, icon and **View**. Validation and
+packaging failures exit nonzero with diagnostics on stderr and leave no package behind.
 
-The offer succeeds only once SystemUI holds the card as an active island activity; a plain
-notification is withdrawn. On success, stdout contains one line `taku-figurine-app:<package>`.
-Validation and packaging failures exit nonzero with diagnostics on stderr and leave no package
-behind. When the island cannot show the card, stdout has `taku-figurine-app-held:<package>`, the
-APK stays, and the exit code is 78 with `FIGURINE_DELIVERY_OFF` on stderr for a switched-off
-setting, or 1 otherwise. Offer the kept package again, without building, with:
+The builder also asks the Assistant (`content://org.agentos.assistant.agent-gateway` method
+`nativeFigurineReady`) to remind the user on the island with **View** and **Dismiss**. The
+reminder is best effort: whether or not it shows, the build succeeds and prints the receipt.
+Dismiss only closes the reminder.
 
-```sh
-sh "$kit/figurine-app/build.sh" --offer <package>
-```
+Both Views reach the same Assistant path: an installed app opens; otherwise the APK goes to the
+system local app installer, whose approval card the user confirms, and the app opens once
+installed. The staged APK is removed once the app is installed. After a declined or failed
+install it stays for another View, and a package nobody installed within a day is removed by the
+next build.
 
 ## Viewer
 
@@ -68,7 +62,7 @@ Three.js r180 modules are vendored under `template/vendor/three` and ship with
 ## Host tests
 
 From the repository root, `node --test tests/figurine-app-build.test.mjs` checks the builder's
-arguments, package naming, icon choice and offer. With Gradle 9.4.1, JDK 17+ and Android SDK 36,
+arguments, package naming, icon choice, owner record and reminder. With Gradle 9.4.1, JDK 17+ and Android SDK 36,
 the input validator and AAPT2 link run with:
 
 ```sh

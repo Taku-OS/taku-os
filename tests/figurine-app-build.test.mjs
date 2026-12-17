@@ -34,8 +34,7 @@ test('usage errors exit 2 without touching the device', t => {
   const root = fixture(t);
   for (const args of [[], ['--title', 'Nailong'], ['--model', 'model.glb'], ['--title', 'Nailong', '--model', 'missing.glb'],
     ['--check-env', '--title', 'Nailong'], ['--title', 'Nailong', '--model', 'model.glb', '--extra'],
-    ['--title', 'Nailong', '--check-env'], ['--offer'], ['--offer', ''], ['--offer', 'a"b'],
-    ['--offer', 'org.agentos.localapp.figurine.fA'], ['--offer', 'pkg', '--title', 'Nailong']]) {
+    ['--title', 'Nailong', '--check-env'], ['--offer', 'org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef']]) {
     const result = spawnSync('sh', [builder, ...args], {cwd: root, encoding: 'utf8', env: {PATH: process.env.PATH}});
     assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
     assert.match(result.stderr, /^Usage: /);
@@ -44,7 +43,7 @@ test('usage errors exit 2 without touching the device', t => {
 
 // Runs the real script with the verified toolchain, Android commands and Assistant stubbed out.
 // The Assistant stub answers ok or the given error code; every call is logged to $TMPDIR/assistant.
-function build(root, args, {offer = 'ok', delivery = 'ok', thread = 'thread-1'} = {}) {
+function build(root, args, {reminder = 'ok', thread = 'thread-1'} = {}) {
   const native = join(root, 'native');
   mkdirSync(native, {recursive: true});
   writeFileSync(join(native, 'aapt'), `#!/bin/sh
@@ -74,7 +73,7 @@ app_process() {
 }
 content() {
   printf '%s\\n' "$*" >> "$TMPDIR/assistant"
-  case "$*" in *nativeFigurineDelivery*) answer=$TEST_DELIVERY;; *) answer=$TEST_OFFER;; esac
+  answer=$TEST_REMINDER
   if [ "$answer" = ok ]; then echo 'Result: Bundle[{result={"ok":true,"result":{}}}]'
   else echo "Result: Bundle[{result={\\"ok\\":false,\\"code\\":\\"$answer\\",\\"message\\":\\"$answer\\"}}]"; fi
 }
@@ -87,7 +86,7 @@ content() {
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', '');
   return spawnSync('sh', ['-c', script, builder, ...args], {
     cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root, TEST_OFFER: offer, TEST_DELIVERY: delivery,
+    env: {PATH: process.env.PATH, TMPDIR: root, TEST_REMINDER: reminder,
       ...(thread ? {CODEX_THREAD_ID: thread} : {})},
   });
 }
@@ -95,30 +94,21 @@ content() {
 const assistantCall = (method, arg) =>
   `call --user 0 --uri content://org.agentos.assistant.agent-gateway --method ${method} --arg ${arg}\n`;
 
-test('preflight is ready only while the island can show the ready card', t => {
+test('preflight checks only the build environment, never the island', t => {
   const root = fixture(t);
   const ready = build(root, ['--check-env']);
   assert.equal(ready.status, 0, ready.stderr);
   assert.match(ready.stdout, /APP_KIT_STATUS=ready\n$/);
-  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'), assistantCall('nativeFigurineDelivery', '{}'));
-  for (const [code, setting] of [['FIGURINE_NOTIFICATIONS_OFF', 'notifications'], ['FIGURINE_ISLAND_OFF', 'island'],
-    ['FIGURINE_ISLAND_UNAVAILABLE', null]]) {
-    const result = build(root, ['--check-env'], {delivery: code});
-    assert.equal(result.status, 78, result.stderr);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /APP_KIT_STATUS=delivery_unavailable\n$/);
-    if (setting) assert.match(result.stderr, new RegExp(`^FIGURINE_DELIVERY_OFF=${setting}$`, 'm'));
-    else assert.doesNotMatch(result.stderr, /FIGURINE_DELIVERY_OFF/);
-  }
+  assert.ok(!existsSync(join(root, 'assistant')));
 });
 
-test('packages one uninstalled APK per figurine and offers it to the Assistant', t => {
+test('packages one uninstalled APK per figurine with its owner and reminds the user', t => {
   const root = fixture(t);
   const result = build(root, ['--title', 'Nailong "Pal"', '--model', 'model.glb', '--reference', 'crop.jpg']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'),
-    assistantCall('nativeFigurineReady', `{"package":"${pkg}","owner":"thread-1"}`));
+  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'), assistantCall('nativeFigurineReady', `{"package":"${pkg}"}`));
+  assert.equal(readFileSync(join(root, 'light-app-lab/figurine', pkg + '.owner'), 'utf8'), 'thread-1');
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.match(apk, new RegExp(`package="${pkg.replaceAll('.', '\\.')}"`));
   assert.match(apk, /android:targetSdkVersion="36"/);
@@ -134,45 +124,25 @@ test('packages one uninstalled APK per figurine and offers it to the Assistant',
   assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), []);
 });
 
-test('builds without a reference use the fixed icon and an invalid thread is not sent as the owner', t => {
+test('builds without a reference use the fixed icon and an invalid thread is not recorded as the owner', t => {
   const root = fixture(t);
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {thread: 'bad thread'});
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  assert.match(readFileSync(join(root, 'assistant'), 'utf8'), new RegExp(`--arg \\{"package":"${pkg.replaceAll('.', '\\.')}"\\}\\n$`));
+  assert.deepEqual(readdirSync(join(root, 'light-app-lab/figurine')), [pkg + '.apk']);
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.ok(apk.includes('\nres/drawable/figurine_icon_foreground.xml\n'));
   assert.ok(!apk.includes('drawable-nodpi'));
 });
 
-test('a card the island cannot show keeps the package for another offer', t => {
+test('a reminder the island cannot show still ends with the receipt', t => {
   const root = fixture(t);
-  const held = /^taku-figurine-app-held:(org\.agentos\.localapp\.figurine\.f[0-9a-f]{32})\n$/;
-  for (const [offer, status, setting] of [['FIGURINE_ISLAND_OFF', 78, 'island'],
-    ['FIGURINE_NOTIFICATIONS_OFF', 78, 'notifications'], ['FIGURINE_ISLAND_UNAVAILABLE', 1, null]]) {
-    const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {offer});
-    assert.equal(result.status, status, result.stderr);
-    const [, pkg] = result.stdout.match(held);
-    assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')));
-    if (setting) assert.match(result.stderr, new RegExp(`^FIGURINE_DELIVERY_OFF=${setting}$`, 'm'));
-    else assert.match(result.stderr, /The Assistant could not show the ready card: .*FIGURINE_ISLAND_UNAVAILABLE/);
-  }
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {reminder: 'RUNTIME_UNAVAILABLE'});
+  assert.equal(result.status, 0, result.stderr);
+  const [, pkg] = result.stdout.match(receipt);
+  assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')));
+  assert.match(result.stderr, /The island reminder was not shown: .*RUNTIME_UNAVAILABLE/);
   assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), []);
-});
-
-test('--offer shows a kept package again without building', t => {
-  const root = fixture(t);
-  const pkg = 'org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef';
-  const refused = build(root, ['--offer', pkg], {offer: 'FIGURINE_ISLAND_OFF'});
-  assert.equal(refused.status, 78, refused.stderr);
-  assert.equal(refused.stdout, '');
-  assert.match(refused.stderr, /^FIGURINE_DELIVERY_OFF=island$/m);
-  const offered = build(root, ['--offer', pkg]);
-  assert.equal(offered.status, 0, offered.stderr);
-  assert.equal(offered.stdout, `taku-figurine-app:${pkg}\n`);
-  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'),
-    assistantCall('nativeFigurineReady', `{"package":"${pkg}","owner":"thread-1"}`).repeat(2));
-  assert.ok(!existsSync(join(root, 'light-app-lab')), 'Nothing is built');
 });
 
 test('the viewer resolves every module offline and its CSP admits exactly the import map', () => {
