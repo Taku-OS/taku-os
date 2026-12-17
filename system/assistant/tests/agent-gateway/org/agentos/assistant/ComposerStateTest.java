@@ -188,7 +188,7 @@ public final class ComposerStateTest {
         int[] consulted = {0};
         kotlin.jvm.functions.Function2<String, JSONObject, kotlin.Unit> reserveCapture = (thread, options) -> {
             consulted[0]++;
-            shots.reserve(request[0], options, invocation, allowed, image -> true);
+            shots.reserve(request[0], options, invocation, "What is on screen?", allowed, image -> true);
             return kotlin.Unit.INSTANCE;
         };
         String first = "00000000-0000-4000-8000-000000000016", retry = "00000000-0000-4000-8000-000000000017",

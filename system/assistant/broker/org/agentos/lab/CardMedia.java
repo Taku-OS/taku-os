@@ -2,22 +2,26 @@ package org.agentos.lab;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import android.graphics.Rect;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Card images the agent supplies: a picture cropped from
- * its execution screen, or the cover image of a public entity's own page. Each is re-encoded as a
+ * its execution screen or a public page's cover. Each is re-encoded as a
  * JPEG under runtime/card-media/<kind>/<sha256>.jpg, served to the app by the system gateway, and
  * named in cards by a taku-media:// handle. The model never writes an image URL into a card.
  */
@@ -27,10 +31,43 @@ final class CardMedia {
     static final File ROOT = new File(TaskBroker.ROOT, "card-media");
     /** Crops stay thumbnail-sized; fetched covers are drawn wider (hotel and dish photos). */
     static final int CROP_PX = 512, FETCH_PX = 1024;
+    private static final int SUBJECT_PX = 2048;
     static final long FETCH_TTL_MS = 30L * 24 * 60 * 60 * 1000;
     static final int MAX_PAGE_BYTES = 2_000_000, MAX_IMAGE_BYTES = 8_000_000, MAX_ENTRIES = 2000;
     /** `settings put secure taku_card_image_fetch 0` turns fetching off; it is on by default. */
     static final String FETCH_SETTING = "taku_card_image_fetch";
+
+    static JSONObject cropSubject(GeneratedFiles files, GeneratedFiles.FileRef source, JSONArray box, BooleanSupplier holder) throws Exception {
+        if (box == null) throw new IOException("INVALID_IMAGE_BOX");
+        Bitmap piece = region(files.image(source), box, SUBJECT_PX);
+        try {
+            int[] size = CardMediaPolicy.fit(piece.getWidth(), piece.getHeight(), SUBJECT_PX);
+            return new JSONObject().put("path", files.saveInput(encode(piece, SUBJECT_PX, 95), holder).toString())
+                    .put("width", size[0]).put("height", size[1]);
+        } finally { piece.recycle(); }
+    }
+
+    // ImageDecoder applies EXIF orientation and decodes the first frame of animated WebP.
+    // Crop coordinates refer to the scaled image. Bound its scratch space even for a tiny subject.
+    private static Bitmap region(byte[] bytes, JSONArray box, int longest) throws IOException {
+        try {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)), (decoder, info, source) -> {
+                int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                try {
+                    if (w < 1 || h < 1 || w > 16384 || h > 16384 || (long) w * h > 64_000_000)
+                        throw new IOException("INVALID_IMAGE_SIZE");
+                    int[] edges = CardMediaPolicy.subjectRect(box, w, h);
+                    int side = Math.max(edges[2] - edges[0], edges[3] - edges[1]);
+                    double scale = Math.min(1, Math.min(longest / (double) side, Math.sqrt(16_777_216.0 / w / h)));
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setTargetSize(Math.max(1, (int) Math.round(w * scale)), Math.max(1, (int) Math.round(h * scale)));
+                    for (int i = 0; i < edges.length; i++) edges[i] = (int) Math.round(edges[i] * scale);
+                    if (Math.min(edges[2] - edges[0], edges[3] - edges[1]) < 16) throw new IOException("IMAGE_BOX_TOO_SMALL");
+                    decoder.setCrop(new Rect(edges[0], edges[1], edges[2], edges[3]));
+                } catch (IOException invalid) { throw new UncheckedIOException(invalid); }
+            });
+        } catch (UncheckedIOException invalid) { throw invalid.getCause(); }
+    }
 
     /** Cut [box] (model coordinates) from a PNG/JPEG frame of the execution screen. */
     static JSONObject crop(byte[] frame, JSONArray box) throws Exception {

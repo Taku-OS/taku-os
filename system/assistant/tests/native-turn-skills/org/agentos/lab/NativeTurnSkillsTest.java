@@ -16,6 +16,7 @@ public final class NativeTurnSkillsTest {
     private static final String LIBTV = "taku-libtv";
     private static final String MUSIC_WIDGETS = "taku-music-widgets";
     private static final String HIGGSFIELD = "taku-higgsfield";
+    private static final String CLAW = "taku-sticker-claw";
     private static final String HYPER3D = "taku-hyper3d";
     private static final String SPOTIFY = "taku-spotify";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
@@ -24,7 +25,7 @@ public final class NativeTurnSkillsTest {
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
-            "taku-tiktok", HYPER3D, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
+            "taku-tiktok", HYPER3D, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -60,7 +61,7 @@ public final class NativeTurnSkillsTest {
     }
     private static String document(String name) throws IOException {
         if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)
-                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(SPOTIFY)) {
+                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(CLAW) || name.equals(SPOTIFY)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -186,7 +187,28 @@ public final class NativeTurnSkillsTest {
             rig.start("turn/start");
             JSONArray catalog = HarnessContext.read(rig.thread).getJSONObject("current").getJSONArray("skills");
             JSONObject skill = find(catalog, name);
-            check(TaskBroker.read(body).equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
+            String installed = TaskBroker.read(body);
+            if (CLAW.equals(name)) {
+                check(skill.getString("description").contains("默认经典 Claw Club")
+                                && installed.contains("from-chat.sh\" finish \"$WORKSPACE\"")
+                                && installed.contains("CLAW_PREVIEW_DELIVERED"),
+                        "first-turn catalog and installed instructions default to classic local delivery");
+                check(installed.contains("MODE 默认 all") && installed.contains("只重做模型")
+                                && installed.contains("前 8 张不同贴纸") && installed.contains("意外返回 reuse")
+                                && installed.contains("Build the game from scratch")
+                                && !installed.contains("web.sh\" prepare"),
+                        "asset remakes stay separate from custom game authoring");
+                java.nio.file.Path skills = java.nio.file.Path.of("system/assistant/assets/skills");
+                String custom = java.nio.file.Files.readString(skills.resolve(CLAW + "/references/custom-web.md"));
+                check(custom.contains("web.sh\" prepare") && custom.contains("web.sh\" save")
+                                && custom.contains("claw:win:id") && custom.contains("web.sh\" deliver"),
+                        "explicit custom route retains version binding and gameplay verification");
+                String app = java.nio.file.Files.readString(skills.resolve("taku-app-development/SKILL.md"));
+                check(app.contains("Default to the built-in classic Claw Club")
+                                && !app.contains("Never replace this workflow with a template"),
+                        "generic app development agrees with the sticker skill");
+            }
+            check(installed.equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
             check(skill.getBoolean("enabled") && skill.getString("path").equals(body.getPath()),
                     "first native turn receives the discovered " + name + " metadata without a selected skill");
             check(rig.requests("skills/list").get(0).getJSONObject("params").getBoolean("forceReload"),
@@ -549,6 +571,7 @@ public final class NativeTurnSkillsTest {
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(MUSIC_WIDGETS);
             installBuiltinOnNativeTurn(HYPER3D);
+            installBuiltinOnNativeTurn(CLAW);
             installBuiltinOnNativeTurn(SPOTIFY);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
                 for (boolean existing : new boolean[]{false, true})

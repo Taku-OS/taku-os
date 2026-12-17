@@ -46,6 +46,21 @@ final class CardMediaPolicy {
         return new int[] {left, top, width, height};
     }
 
+    /** Normalized edges on the original image, independent of the execution screen's aspect ratio. */
+    static int[] subjectRect(JSONArray box, int width, int height) throws IOException {
+        if (box == null || box.length() != 4 || width < 1 || height < 1) throw new IOException("INVALID_IMAGE_BOX");
+        int[] edges = new int[4];
+        for (int i = 0; i < edges.length; i++) {
+            if (!(box.opt(i) instanceof Number number)) throw new IOException("INVALID_IMAGE_BOX");
+            double value = number.doubleValue();
+            if (!Double.isFinite(value) || value < 0 || value > 1) throw new IOException("INVALID_IMAGE_BOX");
+            edges[i] = (int) Math.round(value * (i % 2 == 0 ? width : height));
+        }
+        if (edges[2] - edges[0] < MIN_BOX || edges[3] - edges[1] < MIN_BOX)
+            throw new IOException("IMAGE_BOX_TOO_SMALL");
+        return edges;
+    }
+
     /** Scale so the longer side is at most [longest] pixels; never upscales. */
     static int[] fit(int width, int height, int longest) {
         double scale = Math.min(1.0, longest / (double) Math.max(width, height));

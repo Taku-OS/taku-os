@@ -116,6 +116,14 @@ public final class InvocationScreenshotsTest {
         saveSucceeds = true;
         shots.release(R1);
         check(shots.grantPending(ALLOWED), "discarding the unstored request returns the grant");
+
+        shots = shots();
+        token = shots.begin(NOW[0], A, true);
+        shots.receive(token, "com.whatsapp/.HomeActivity", false, () -> "chat");
+        before = SAVED.size();
+        text(send(shots, R1, A, true, "用我常用的表情包做一个娃娃机"), "a sticker claw request over WhatsApp: text");
+        check(SAVED.size() == before, "the WhatsApp conversation is never saved for it");
+        check(R1.equals(shots.current(ALLOWED).getGrant().getClaimedBy()), "the sticker claw request still holds the grant it spends");
         System.out.println("PASS InvocationScreenshotsTest");
     }
 
@@ -132,13 +140,18 @@ public final class InvocationScreenshotsTest {
     /** Reserves a message through ComposerState and returns the options frozen into the request. */
     private static JSONObject send(InvocationScreenshots<String> shots, String requestId, String invocationId, boolean switchOn)
             throws Exception {
+        return send(shots, requestId, invocationId, switchOn, "What is on screen?");
+    }
+
+    private static JSONObject send(InvocationScreenshots<String> shots, String requestId, String invocationId, boolean switchOn,
+            String prompt) throws Exception {
         MemoryPreferences prefs = new MemoryPreferences();
         prefs.edit().putBoolean("includeScreenshot", switchOn).commit();
-        String revision = ComposerState.write(prefs, THREAD, "", "What is on screen?").getString("revision");
+        String revision = ComposerState.write(prefs, THREAD, "", prompt).getString("revision");
         JSONObject input = new JSONObject().put("threadId", THREAD).put("action", "sendMessage")
                 .put("revision", revision).put("requestId", requestId).put("attachmentIds", new JSONArray());
         return ComposerState.INSTANCE.reserveSubmission(prefs, input, (thread, options) -> {
-            shots.reserve(requestId, options, invocationId, ALLOWED, image -> {
+            shots.reserve(requestId, options, invocationId, prompt, ALLOWED, image -> {
                 if (saveSucceeds) SAVED.add(requestId + ":" + image);
                 return saveSucceeds;
             });

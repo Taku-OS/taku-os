@@ -1,0 +1,88 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'sha256-YQZYDuDGJg/0alKzFNUfLeQCiX5ScRrzIAEBSIoEXEw='; connect-src 'self' blob:; img-src 'self' blob: data:; font-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="theme-color" content="#fffaf2" />
+    <title></title>
+    <link rel="stylesheet" href="viewer.css" />
+    <script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.min.js","three/addons/":"./vendor/three/addons/"}}</script>
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <main id="app" class="loading">
+      <div id="wall" aria-hidden="true"></div>
+      <div id="stage"></div>
+      <div class="sparkles" aria-hidden="true"><svg class="spark" viewBox="0 0 28 36"><path d="M14 0C12 13 11 14 0 18q12 2 14 18 2-15 14-18Q16 16 14 0Z"/></svg><svg class="spark" viewBox="0 0 28 36"><path d="M14 0C12 13 11 14 0 18q12 2 14 18 2-15 14-18Q16 16 14 0Z"/></svg><svg class="spark" viewBox="0 0 28 36"><path d="M14 0C12 13 11 14 0 18q12 2 14 18 2-15 14-18Q16 16 14 0Z"/></svg><svg class="spark" viewBox="0 0 28 36"><path d="M14 0C12 13 11 14 0 18q12 2 14 18 2-15 14-18Q16 16 14 0Z"/></svg></div>
+      <div id="ruler" aria-hidden="true"><i></i><span id="rulerLabel">90 mm</span></div>
+
+      <header class="appbar">
+        <div class="brand"><svg width="126.582" height="99.622" viewBox="0 0 126.582 99.622" fill="none" aria-hidden="true"><g transform="translate(-1131.71 -50.189)"><circle cx="1226.8" cy="118.319" r="31.4921" fill="#FF5A1F"/><path d="M1191.68 50.1898C1190.8 50.2049 1189.77 51.0682 1187.7 52.7956L1133.13 98.406C1132.61 98.8456 1132.34 99.0654 1132.16 99.3346C1131.99 99.5731 1131.87 99.8393 1131.79 100.12C1131.71 100.438 1131.71 100.781 1131.71 101.466L1131.85 137.273C1131.87 139.966 1131.87 141.314 1132.42 141.993C1132.9 142.582 1133.63 142.92 1134.39 142.907C1135.27 142.891 1136.3 142.028 1138.37 140.3L1192.93 94.6896C1193.46 94.2503 1193.72 94.0307 1193.91 93.7616C1194.08 93.5231 1194.2 93.2567 1194.28 92.9753C1194.36 92.6577 1194.36 92.3151 1194.36 91.6303L1194.21 55.8235C1194.2 53.1302 1194.2 51.783 1193.64 51.1039C1193.16 50.5136 1192.44 50.1766 1191.68 50.1898Z" fill="#16140F"/></g></svg><span data-text="appName"></span></div>
+        <div class="tools">
+          <button id="turn" class="glass round" data-icon="turn" data-tip="turn"></button>
+          <button id="resetView" class="glass round" data-icon="reset" data-tip="resetView"></button>
+          <button id="fullscreen" class="glass round" data-icon="full" data-tip="fullscreen"></button>
+        </div>
+      </header>
+
+      <button id="refCard" data-label="referenceLabel">
+        <img id="refImage" alt="" />
+        <span data-text="reference"></span>
+      </button>
+
+      <div class="stageBar">
+        <button id="compare" class="glass chip" aria-pressed="false">
+          <img id="compareThumb" alt="" /><span data-text="compare"></span>
+        </button>
+        <span class="gesture" data-icon="rotate" data-size="16" data-text="gesture"></span>
+      </div>
+      <button id="exitFull" class="glass chip" data-icon="exit" data-size="18" data-text="exitFull"></button>
+
+      <section id="tray" class="sheet" data-label="customize">
+        <div class="titleRow">
+          <h1 id="title"></h1>
+        </div>
+        <div class="row">
+          <span class="label" data-text="dish"></span>
+          <span class="value" id="dishState"></span>
+          <button id="dish" class="toggle" role="switch" aria-checked="true" data-label="dish"><i></i></button>
+        </div>
+        <div class="row">
+          <span class="label" data-text="height"></span>
+          <input id="height" type="range" min="60" max="150" step="5" value="90" data-label="heightLabel" />
+          <output id="mm" for="height"></output>
+        </div>
+        <div class="row finish" role="radiogroup" data-label="finish">
+          <span class="label" data-text="finish"></span>
+          <button role="radio" data-finish="matte" class="matte" aria-checked="false"><i></i></button>
+          <button role="radio" data-finish="satin" class="satin" aria-checked="true"><i></i></button>
+          <button role="radio" data-finish="gloss" class="gloss" aria-checked="false"><i></i></button>
+        </div>
+        <div class="estimate" aria-live="polite">
+          <span data-icon="spool" data-size="16"><b id="grams"></b></span>
+          <span data-icon="time" data-size="16"><b id="minutes"></b></span>
+          <span data-icon="layers" data-size="16"><b id="layers"></b></span>
+        </div>
+        <div class="buttons">
+          <button id="export" class="quiet" data-icon="download" data-text="exportStl"></button>
+          <button id="print" class="primary" data-icon="printer" data-text="print"></button>
+        </div>
+      </section>
+
+      <section id="printSheet" class="sheet" data-label="print" hidden inert>
+        <div id="printBody"></div>
+      </section>
+
+      <div id="confetti" aria-hidden="true"></div>
+      <div id="toast" role="status" aria-live="polite"></div>
+      <div id="splash">
+        <svg width="126.582" height="99.622" viewBox="0 0 126.582 99.622" fill="none" aria-hidden="true"><g transform="translate(-1131.71 -50.189)"><circle cx="1226.8" cy="118.319" r="31.4921" fill="#FF5A1F"/><path d="M1191.68 50.1898C1190.8 50.2049 1189.77 51.0682 1187.7 52.7956L1133.13 98.406C1132.61 98.8456 1132.34 99.0654 1132.16 99.3346C1131.99 99.5731 1131.87 99.8393 1131.79 100.12C1131.71 100.438 1131.71 100.781 1131.71 101.466L1131.85 137.273C1131.87 139.966 1131.87 141.314 1132.42 141.993C1132.9 142.582 1133.63 142.92 1134.39 142.907C1135.27 142.891 1136.3 142.028 1138.37 140.3L1192.93 94.6896C1193.46 94.2503 1193.72 94.0307 1193.91 93.7616C1194.08 93.5231 1194.2 93.2567 1194.28 92.9753C1194.36 92.6577 1194.36 92.3151 1194.36 91.6303L1194.21 55.8235C1194.2 53.1302 1194.2 51.783 1193.64 51.1039C1193.16 50.5136 1192.44 50.1766 1191.68 50.1898Z" fill="#16140F"/></g></svg>
+        <p id="loadText" role="status" data-text="loading"></p>
+      </div>
+    </main>
+  </body>
+</html>

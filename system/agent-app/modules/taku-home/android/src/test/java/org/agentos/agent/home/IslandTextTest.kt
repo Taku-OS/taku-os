@@ -21,6 +21,16 @@ class IslandTextTest {
     assertFalse(text.contains("|"))
   }
 
+  @Test fun onlyAnExactTrailingWebAppReceiptIsHidden() {
+    val receipt = "taku-web-app:notes-1@" + "a3".repeat(32)
+    assertEquals("Ready", ThreadProjection.plainText("Ready\r\n$receipt\r\n"))
+    assertEquals("", ThreadProjection.plainText(receipt))
+    assertEquals(receipt, ThreadProjection.plainText("```text\n$receipt"))
+    assertEquals("$receipt\nMore", ThreadProjection.plainText("$receipt\nMore"))
+    assertEquals("See $receipt", ThreadProjection.plainText("See $receipt"))
+    assertEquals(receipt.dropLast(1), ThreadProjection.plainText(receipt.dropLast(1)))
+  }
+
   @Test fun codeAndInlineMarkupStayAsBefore() {
     assertEquals("Use a **bold**".let { ThreadProjection.plainText(it) }, "Use a bold")
     assertEquals("| not a table", ThreadProjection.plainText("| not a table"))

@@ -89,6 +89,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
             return out;
         }
+        if (method.startsWith(WebPreviewGateway.PREFIX))
+            return WebPreviewGateway.call(ctx, caller, method, arg, extras);
         boolean diningPoll = method.startsWith("dining/poll/");
         boolean diningCallback = method.equals("dining/poll/send-native-v1");
         if (diningCallback && caller != 0 && caller != android.os.Process.SYSTEM_UID) {

@@ -100,9 +100,9 @@ internal object AssistantInvocationCapture {
      * as text. The power-key one-shot screenshot ([InvocationGrant]) is claimed only by a submit
      * naming its invocation and settles with that request's delivery ([settle], [discard]).
      */
-    fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String? = null) {
+    fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String?, prompt: String) {
         sweep(context)
-        screenshots.reserve(requestId, options, invocationId, { screenshotsAllowed(context) }) { image -> save(context, requestId, image) }
+        screenshots.reserve(requestId, options, invocationId, prompt, { screenshotsAllowed(context) }) { image -> save(context, requestId, image) }
     }
 
     /** Stores [image] as the screenshot of [requestId]; a failure leaves no file behind. */

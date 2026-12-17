@@ -2,6 +2,7 @@ package org.agentos.assistant
 
 import java.io.IOException
 import java.util.UUID
+import org.agentos.lab.ComposerInput
 import org.json.JSONObject
 
 /**
@@ -91,10 +92,12 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
      * - with [invocationId] (the overlay's own invocation): any other invocation's capture, or one
      *   not received yet, which also loses that invocation's grant so a quick send never carries
      *   the previous screen; without it, the latest capture only when the switch is on;
+     * - a sticker claw [prompt] over WhatsApp ([ComposerInput.omitStickerClawScreenshot]): that
+     *   workflow uses authorized sticker files, never the invoking conversation;
      * - [save] failing. A grant claimed by then stays with this request and settles with its
      *   delivery ([settle]), so a text message that was sent still spends it.
      */
-    fun reserve(requestId: String, options: JSONObject, invocationId: String?, allowed: () -> Boolean, save: (I) -> Boolean) {
+    fun reserve(requestId: String, options: JSONObject, invocationId: String?, prompt: String, allowed: () -> Boolean, save: (I) -> Boolean) {
         val requested = options.optBoolean("includeScreenshot")
         options.put("includeScreenshot", false)
         if (invocationId == null && !requested) return
@@ -110,6 +113,8 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
             val claim = invocationId?.let { capture.grant.claim(requestId) }
             if (!requested && claim == null) return
             if (claim != null) invocation = capture.copy(grant = claim)
+            // After the claim, so an accepted sticker claw request still spends the one-shot grant.
+            if (ComposerInput.omitStickerClawScreenshot(capture.foreground, prompt)) return
             image to capture.foreground
         }
         if (!save(chosen.first)) return
