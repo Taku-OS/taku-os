@@ -234,10 +234,11 @@ object TakuPopupMenu {
         val layer = FrameLayout(context)
         val hidden = ArrayList<Pair<View, Int>>()
         var back: Any? = null
+        var detaching = false
         val shown = TakuShownMenu { closing ->
             (back as? OnBackInvokedCallback)?.let { root.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(it) }
             hidden.forEach { (view, importance) -> view.importantForAccessibility = importance }
-            root.removeView(layer)
+            if (!detaching) root.removeView(layer)
             open.closed(root, closing)
         }
         val surface = if (frosted(true, Build.VERSION.SDK_INT, root.isHardwareAccelerated)) colors.overlaysPopupSurface else opaqueSurface(colors)
@@ -257,7 +258,15 @@ object TakuPopupMenu {
         }
         layer.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) {}
-            override fun onViewDetachedFromWindow(view: View) = shown.dismiss()
+            override fun onViewDetachedFromWindow(view: View) {
+                if (!shown.isShowing) return
+                // DecorView may already be removing this child during a split-screen relaunch.
+                // Restore focusability and Back now, without reentering removeView. If the entire
+                // window detached with its children intact, remove the stale layer after traversal.
+                detaching = true
+                shown.dismiss()
+                root.post { if (layer.parent === root) root.removeView(layer) }
+            }
         })
         // Above everything else in the window, the system bar backgrounds included.
         layer.translationZ = TakuTheme.dp(context, OVERLAY_Z_DP)
