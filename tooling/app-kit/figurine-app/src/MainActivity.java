@@ -6,7 +6,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Bundle;
-import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -27,14 +26,8 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
-import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -43,19 +36,13 @@ public final class MainActivity extends Activity {
     private static final String TAG = "TakuFigurine";
     private static final int BACKGROUND = Color.rgb(255, 246, 233);
     private final ArrayDeque<String> commands = new ArrayDeque<>();
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final Map<String, Export> exports = new ConcurrentHashMap<>();
+    private final StlExports exports = new StlExports(this, this::settled);
     private FrameLayout root;
+    // The page on screen and its exports; both change together, on the UI thread.
     private WebView web;
+    private StlExports.Page page;
     private Insets safe = Insets.NONE;
     private boolean foreground, pageLoaded;
-
-    // One local STL export that the page streams in chunks; the file is created on the first chunk.
-    private static final class Export {
-        final String name;
-        StlSaver saver;
-        Export(String name) { this.name = name; }
-    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -86,8 +73,8 @@ public final class MainActivity extends Activity {
         disposeWeb();
         root.removeAllViews();
         web = new WebView(this);
-        final WebView page = web;
-        web.addJavascriptInterface(new Bridge(page), "FigurineApp");
+        page = exports.page();
+        web.addJavascriptInterface(new Bridge(web, page), "FigurineApp");
         web.setBackgroundColor(BACKGROUND);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         web.setVerticalScrollBarEnabled(false);
@@ -155,11 +142,15 @@ public final class MainActivity extends Activity {
 
     // Everything the page may ask for. Calls arrive on the WebView's bridge thread.
     private final class Bridge {
-        private final WebView page;
-        Bridge(WebView page) { this.page = page; }
+        private final WebView view;
+        private final StlExports.Page page;
+        Bridge(WebView view, StlExports.Page page) {
+            this.view = view;
+            this.page = page;
+        }
 
         private void ui(Runnable command) {
-            runOnUiThread(() -> { if (web == page && !isFinishing()) command.run(); });
+            runOnUiThread(() -> { if (web == view && !isFinishing()) command.run(); });
         }
 
         @JavascriptInterface public String language() { return pageLanguage(); }
@@ -167,9 +158,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void setImmersive(boolean on) { ui(() -> immersive(on)); }
 
         @JavascriptInterface public void exportStl(String name) {
-            String file = StlSaver.safeName(name);
-            String token = UUID.randomUUID().toString();
-            exports.put(token, new Export(file));
+            String token = exports.start(page, StlSaver.safeName(name));
+            if (token == null) return;
             try {
                 String request = new JSONObject().put("token", token)
                         .put("triangleLimit", StlSaver.MAX_TRIANGLES).toString();
@@ -178,67 +168,25 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public boolean stlChunk(String token, String base64) {
-            Export export = exports.get(token);
-            if (export == null) return false;
-            try {
-                if (export.saver == null) export.saver = new StlSaver(MainActivity.this, export.name);
-                byte[] bytes = Base64.decode(base64, Base64.NO_WRAP);
-                export.saver.write(bytes, bytes.length);
-                return true;
-            } catch (IOException | IllegalArgumentException e) {
-                failExport(token, failure(e));
-                return false;
-            }
+            return exports.chunk(page, token, base64);
         }
 
         @JavascriptInterface public void stlEnd(String token, double length) {
-            Export export = exports.remove(token);
-            if (export == null || export.saver == null) return;
-            io.execute(() -> {
-                try (StlSaver saver = export.saver) {
-                    saver.finish((long) length);
-                    stlResult(saved(export.name));
-                } catch (IOException e) {
-                    stlResult(failure(e));
-                }
-            });
+            exports.end(page, token, (long) length);
         }
 
         @JavascriptInterface public void stlFailed(String token, String message) {
-            try {
-                failExport(token, new JSONObject().put("ok", false).put("error", "build").put("message", message));
-            } catch (JSONException e) { throw new IllegalStateException(e); }
+            exports.failed(page, token, message);
         }
-    }
-
-    // The page words results in its language; the host only reports what happened.
-    private static JSONObject saved(String name) {
-        try {
-            return new JSONObject().put("ok", true).put("name", name);
-        } catch (JSONException e) { throw new IllegalStateException(e); }
-    }
-
-    private static JSONObject failure(Exception error) {
-        try {
-            return new JSONObject().put("ok", false)
-                    .put("error", error instanceof StlSaver.Failure failure ? failure.code : "save")
-                    .put("limit", StlSaver.MAX_TRIANGLES);
-        } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 
     private String pageLanguage() {
         return getResources().getConfiguration().getLocales().get(0).getLanguage();
     }
 
-    private void failExport(String token, JSONObject result) {
-        Export export = exports.remove(token);
-        if (export == null) return;
-        if (export.saver != null) export.saver.close();
-        stlResult(result);
-    }
-
-    private void stlResult(JSONObject result) {
-        runOnUiThread(() -> call("stlSaved", result.toString()));
+    // A result reaches only the page that started the export, while it is still on screen.
+    private void settled(StlExports.Page from, JSONObject result) {
+        runOnUiThread(() -> { if (from == page && !isDestroyed()) call("stlSaved", result.toString()); });
     }
 
     private void call(String method, String argument) {
@@ -295,22 +243,22 @@ public final class MainActivity extends Activity {
         if (pageLoaded) call("setForeground", "true");
     }
 
+    // Unbinds the page first, so nothing more is delivered to it, then cancels its unfinished exports.
     private void disposeWeb() {
         pageLoaded = false;
         commands.clear();
         if (web == null) return;
+        StlExports.Page closed = page;
         root.removeView(web);
         web.destroy();
         web = null;
+        page = null;
+        exports.close(closed);
     }
 
     @Override protected void onDestroy() {
-        for (String token : exports.keySet()) {
-            Export export = exports.remove(token);
-            if (export != null && export.saver != null) export.saver.close();
-        }
-        io.shutdownNow();
         disposeWeb();
+        exports.shutdown();
         super.onDestroy();
     }
 }

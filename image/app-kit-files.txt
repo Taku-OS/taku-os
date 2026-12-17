@@ -31,6 +31,7 @@ figurine-app/src/FigurineInput.java
 figurine-app/src/GlbScene.java
 figurine-app/src/IconShader.java
 figurine-app/src/MainActivity.java
+figurine-app/src/StlExports.java
 figurine-app/src/StlSaver.java
 figurine-app/src/ViewerAssets.java
 figurine-app/template/index.html
