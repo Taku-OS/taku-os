@@ -1230,6 +1230,119 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 711);
             check(server.replies.get(711).getBoolean("success") && upstreamHits.get() == 3,
                     "off-lock confirmed taku_service.call executed once");
+
+            // An entire six-image batch has only one card, no socket/self-approval, and no repeat.
+            String batchTurn = "turn-svc-rodin-batch";
+            start(th, batchTurn);
+            JSONArray images = new JSONArray();
+            for (int i = 1; i <= 6; i++) {
+                java.nio.file.Path file = work.resolve("sticker-" + i + ".png");
+                java.nio.file.Files.write(file, new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, (byte) i});
+                images.put(file.toString());
+            }
+            JSONObject batchArgs = new JSONObject().put("images_json", images.toString());
+            NativeBridge.uiVoucherVerifier = (k, thread, turn, dec, v) ->
+                    th.equals(thread) && batchTurn.equals(turn) && "confirm".equals(dec) && "trusted-batch".equals(v);
+            // The bridge pins the Android workspace root. On the host, verify admission
+            // and ClawPipeline's own argument checks without touching that device path.
+            String[] clawModes = {"readOnly", "ask", "full"};
+            String[] clawErrors = {"read-only; billable call", "INVALID_ARGUMENT: Expected a local sticker workspace",
+                    "INVALID_ARGUMENT: Only the workspace returned by from-chat.sh is accepted"};
+            int beforeClaw = tokenFetches.get(), hitsBeforeClaw = upstreamHits.get();
+            for (String clawTool : java.util.List.of("claw_game","claw_start")) for (int i = 0; i < clawModes.length; i++) {
+                int id = ("claw_game".equals(clawTool) ? 736 : 12501) + i;
+                NativeBridge.setPhonePermission(th, clawModes[i]);
+                JSONObject clawArgs = new JSONObject().put("workspace", i == 1
+                        ? work.resolve("claw.AbcD1245").toString() : "/data/local/agentos/work/claw.AbcD1245");
+                if (i == 2) clawArgs.put("confirmed", true);
+                NativeBridge.request(server, new JSONObject().put("id", id).put("method", "item/tool/call")
+                        .put("params", new JSONObject().put("threadId", th).put("turnId", batchTurn)
+                                .put("namespace", "taku_service").put("tool", i == 1 ? "taku_service." + clawTool : clawTool)
+                                .put("arguments", clawArgs)));
+                awaitReply(server, id);
+                JSONObject reply = server.replies.get(id);
+                check(!reply.getBoolean("success") && reply.getString("text").contains(clawErrors[i]),
+                        clawTool + " reaches the expected admission check in " + clawModes[i]);
+                check(tokenFetches.get() == beforeClaw && upstreamHits.get() == hitsBeforeClaw
+                                && NativeBridge.state(th).getJSONArray("requests").length() == 0,
+                        "rejected " + clawTool + " does not access the account, send requests or queue a card");
+            }
+            NativeBridge.request(server, new JSONObject().put("id",12504).put("method","item/tool/call")
+                    .put("params",new JSONObject().put("threadId",th).put("turnId",batchTurn)
+                            .put("namespace","taku_service").put("tool","claw_status")
+                            .put("arguments",new JSONObject().put("confirmed",true))));
+            awaitReply(server,12504);
+            check(!server.replies.get(12504).getBoolean("success")
+                    && server.replies.get(12504).getString("text").contains("wait_seconds")
+                    && tokenFetches.get() == beforeClaw && upstreamHits.get() == hitsBeforeClaw
+                    && NativeBridge.state(th).getJSONArray("requests").length()==0,
+                    "malformed claw_status cannot request a card, token or network call");
+            JSONObject vinylArgs = new JSONObject().put("images_json", new JSONArray().put(images.getString(0)).toString());
+            for (int id = 734; id <= 735; id++) {
+                NativeBridge.setPhonePermission(th, id == 734 ? "readOnly" : "ask");
+                int before = tokenFetches.get();
+                NativeBridge.request(server, new JSONObject().put("id", id).put("method", "item/tool/call")
+                        .put("params", new JSONObject().put("threadId", th).put("turnId", batchTurn)
+                                .put("namespace", "taku_service").put("tool", "vinyl_batch").put("arguments", vinylArgs)));
+                if (id == 734) {
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && tokenFetches.get() == before,
+                            "readOnly blocks figure uploads before staging");
+                } else {
+                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (NativeBridge.state(th).getJSONArray("requests").length() == 0 && System.nanoTime() < deadline)
+                        Thread.sleep(10);
+                    String cardKey = key(th);
+                    JSONObject shown = NativeBridge.state(th).getJSONArray("requests").getJSONObject(0)
+                            .getJSONObject("params").getJSONObject("arguments");
+                    check(shown.getString("title").contains("Nano Banana Pro") && shown.getJSONArray("fields").length()==5,
+                            "figure paid card discloses the preset and local upload");
+                    rejectReply(cardKey, "confirm");
+                    NativeBridge.respond(cardKey, new JSONObject().put("decision", "cancel"));
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && upstreamHits.get()==3,
+                            "no charge after forged approval or cancel");
+                }
+            }
+            for (int id = 712; id <= 714; id++) {
+                NativeBridge.setPhonePermission(th, id == 712 ? "readOnly" : "ask");
+                int oldFetches = tokenFetches.get();
+                NativeBridge.request(server, new JSONObject().put("id", id).put("method", "item/tool/call")
+                        .put("params", new JSONObject().put("threadId", th).put("turnId", batchTurn)
+                                .put("namespace", "taku_service").put("tool", "rodin_batch").put("arguments", batchArgs)));
+                if (id == 712) {
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && tokenFetches.get() == oldFetches,
+                            "readOnly rejects batch before staging or account access");
+                    continue;
+                }
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (NativeBridge.state(th).getJSONArray("requests").length() == 0 && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                String batchKey = key(th);
+                JSONObject card = NativeBridge.state(th).getJSONArray("requests").getJSONObject(0)
+                        .getJSONObject("params").getJSONObject("arguments");
+                check(card.getString("summary").contains("648 credits") && card.getJSONArray("fields").length() == 8,
+                        "batch card shows all six inputs and 648-credit ceiling");
+                rejectReply(batchKey, "confirm");
+                check(upstreamHits.get() == 3, "no batch requests without trusted UI approval");
+                if (id == 713) {
+                    NativeBridge.respond(batchKey, new JSONObject().put("decision", "cancel"));
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && upstreamHits.get() == 3,
+                            "declining a batch sends nothing");
+                } else {
+                    NativeBridge.respond(batchKey, new JSONObject().put("decision", "confirm"), "trusted-batch");
+                    awaitReply(server, id);
+                    check(server.replies.get(id).getBoolean("success") && upstreamHits.get() == 9,
+                            "one trusted approval sends six independent requests");
+                    rejectReply(batchKey, "confirm");
+                }
+                try (var files = java.nio.file.Files.list(stage)) {
+                    check(files.findAny().isEmpty(), "all stages removed after decision");
+                }
+            }
         } finally {
             NativeBridge.uiVoucherVerifier = prevVerifier;
             TakuServices.setSharedForTest(null);

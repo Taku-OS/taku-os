@@ -9,6 +9,8 @@ Use the built-in `taku_service` tools (`list_services`, `read_docs`, `list_recei
 
 Threads retain the dynamic tools they received at creation. If an older resumed conversation does not expose `taku_service`, ask the user to start a new conversation rather than trying to call Hyper3D directly.
 
+For sticker claw machines, first follow /data/local/agentos/home/.codex/skills/taku-sticker-claw/SKILL.md for on-device originals and cache checks. Use its claw_start and claw_status workflow, never a parallel manual batch. Never resubmit an accepted or uncertain job.
+
 ## Workflow
 
 1. **Check docs if needed (free)**: Call `taku_service.read_docs` with `{"service":"hyper3d"}` whenever you need to verify optional parameters or current pricing (refused in `readOnly` conversations because the service id leaves the device).

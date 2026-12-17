@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.webpreview">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <!-- Own UID. No INTERNET, file access, platform signature, Agent permissions or native JS bridge. -->
+    <queries><package android:name="org.agentos.assistant"/><package android:name="org.agentos.agent"/></queries>
+    <application android:label="Taku Web" android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:hardwareAccelerated="true" android:theme="@android:style/Theme.Material.NoActionBar">
+        <provider android:name=".PreviewProvider" android:authorities="org.agentos.webpreview"
+            android:exported="true" android:process=":testing" android:grantUriPermissions="false"/>
+        <activity android:name=".PreviewActivity" android:exported="true"
+            android:permission="org.agentos.permission.AGENT_CLIENT" />
+    </application>
+</manifest>
