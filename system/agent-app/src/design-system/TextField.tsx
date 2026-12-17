@@ -12,7 +12,7 @@ export interface TextFieldProps extends InputProps {
   /** Shown below the field in the destructive color; the field itself gets no outline. */
   error?: string;
   disabled?: boolean;
-  /** A password field: masked, with an eye button that reveals it. */
+  /** A password field: masked, with an eye button that reveals it. A disabled field's eye button is disabled too. */
   secure?: boolean;
   style?: StyleProp<ViewStyle>;
 }
@@ -30,8 +30,8 @@ export function TextField({label, error, disabled = false, secure = false, value
           placeholderTextColor={colors.labels.placeholder} accessibilityLabel={input.accessibilityLabel ?? label}
           style={[textStyle('body/16-24', containsCjk(value ?? '')), {flex: 1, color: colors.labels.primary, paddingVertical: 0}]} />
         {secure ? (
-          <Pressable onPress={() => setRevealed(!revealed)} hitSlop={16} accessibilityRole="button"
-            accessibilityLabel={revealed ? 'Hide password' : 'Show password'}>
+          <Pressable onPress={() => setRevealed(!revealed)} disabled={disabled} hitSlop={16} accessibilityRole="button"
+            accessibilityLabel={revealed ? 'Hide password' : 'Show password'} accessibilityState={{disabled}}>
             <TakuIcon name={revealed ? 'eyeOff' : 'eyeOn'} size={size.field.icon} color={colors.icons.primary} />
           </Pressable>
         ) : null}
@@ -43,7 +43,7 @@ export function TextField({label, error, disabled = false, secure = false, value
 
 export interface SearchFieldProps extends InputProps {
   disabled?: boolean;
-  /** Clears the query; the clear button shows while there is a query. */
+  /** Clears the query; the clear button shows while there is a query, and is disabled with the field. */
   onClear?: () => void;
   style?: StyleProp<ViewStyle>;
 }
@@ -60,7 +60,8 @@ export function SearchField({disabled = false, onClear, value, style, ...input}:
       <TextInput {...input} value={value} editable={!disabled} placeholderTextColor={colors.labels.placeholder}
         accessibilityRole="search" style={[textStyle('body/16-24', containsCjk(value ?? '')), {flex: 1, color: colors.labels.primary, paddingVertical: 0}]} />
       {filled && onClear ? (
-        <Pressable onPress={onClear} hitSlop={16} accessibilityRole="button" accessibilityLabel="Clear search">
+        <Pressable onPress={onClear} disabled={disabled} hitSlop={16} accessibilityRole="button" accessibilityLabel="Clear search"
+          accessibilityState={{disabled}}>
           <TakuIcon name="close" size={size.field.icon} color={colors.icons.primary} />
         </Pressable>
       ) : null}

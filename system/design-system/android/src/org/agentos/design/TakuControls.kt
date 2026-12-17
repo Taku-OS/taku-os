@@ -205,7 +205,12 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     override fun setChecked(value: Boolean) = setChecked(value, isAttachedToWindow && isLaidOut)
 
-    fun setChecked(value: Boolean, animate: Boolean) {
+    fun setChecked(value: Boolean, animate: Boolean) = update(value, animate, notify = true)
+
+    /** Shows [value] without telling the listener: for an owner bringing the switch in line with its own state. */
+    internal fun sync(value: Boolean) = update(value, animate = false, notify = false)
+
+    private fun update(value: Boolean, animate: Boolean, notify: Boolean) {
         if (checked == value) return
         checked = value
         animator?.cancel()
@@ -220,7 +225,7 @@ class TakuToggle @JvmOverloads constructor(context: Context, attrs: AttributeSet
             invalidate()
         }
         refreshDrawableState()
-        onCheckedChangeListener?.onCheckedChanged(this, value)
+        if (notify) onCheckedChangeListener?.onCheckedChanged(this, value)
     }
 
     override fun toggle() = setChecked(!checked)

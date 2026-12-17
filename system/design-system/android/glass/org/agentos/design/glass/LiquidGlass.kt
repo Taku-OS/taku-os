@@ -152,6 +152,10 @@ class LiquidGlass @JvmOverloads constructor(private val host: View, private val 
         if (observer?.isAlive == true) return
         if (node == null) node = RenderNode("TakuLiquidGlass")
         observer = host.viewTreeObserver.also { it.addOnPreDrawListener(preDraw) }
+        // Installed while drawing, after this frame's pre-draw: ask for the next frame, whose pre-draw
+        // records the backdrop, so a glass on an otherwise idle screen does not wait for input.
+        // record() invalidates once more for its first backdrop, then nothing asks for frames.
+        host.postInvalidateOnAnimation()
     }
 
     private fun stop() {

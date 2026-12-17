@@ -123,7 +123,12 @@ class TakuListRow @JvmOverloads constructor(context: Context, attrs: AttributeSe
     @JvmField val toggle = TakuToggle(context)
 
     var type = TakuListRowType.NAV
-        set(value) { field = value; refresh() }
+        set(value) {
+            field = value
+            // A row that becomes a toggle shows the checked state it already has; no one switched it.
+            if (value == TakuListRowType.TOGGLE) toggle.sync(checked)
+            refresh()
+        }
     /** Toggle rows: on or off. Select rows: whether this is the selected row. Secret rows: whether the value shows. */
     var checked = false
         set(value) { field = value; if (type == TakuListRowType.TOGGLE) toggle.setChecked(value, isAttachedToWindow); refresh() }
