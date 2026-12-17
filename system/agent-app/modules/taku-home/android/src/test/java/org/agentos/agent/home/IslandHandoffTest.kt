@@ -64,6 +64,15 @@ class IslandHandoffTest {
     assertEquals(IslandHandoff.Outcome.REVEAL, IslandHandoff.step(handoff, "chat", turn("t2", false), "completed", "9", null).outcome)
   }
 
+  @Test fun aReplyWhoseAppTheIslandRemindsOfLeavesTheIslandToTheReminder() {
+    val handoff = Handoff("chat", turnId = "t2")
+    val id = "ab".repeat(16)
+    val figurine = turn("t2", false).copy(localApp = LocalAppReceipt(LocalAppKind.Figurine, "org.agentos.localapp.figurine.f$id"))
+    assertEquals(IslandHandoff.Outcome.DROP, IslandHandoff.step(handoff, "chat", figurine, "completed", "9", null).outcome)
+    val menu = turn("t2", false).copy(localApp = LocalAppReceipt(LocalAppKind.Menu, "org.agentos.localapp.menu.m$id"))
+    assertEquals(IslandHandoff.Outcome.REVEAL, IslandHandoff.step(handoff, "chat", menu, "completed", "9", null).outcome)
+  }
+
   @Test fun aQueuedTaskWaitsForTheFirstTurnThatStarts() {
     val queued = Handoff("chat", taskId = "9")
     val idle = IslandHandoff.step(queued, "chat", turn("t1", false), "queued", "9", null)

@@ -495,7 +495,8 @@ Figma 1-1 … 1-6. Native Kotlin/Compose (`assistant/`, `ui/assistant/`); state 
   the island with that thread's latest turn and brings Home forward. Leaving the chat any other
   way (Home, Back, Recents) while a turn runs calls `assistant/handoff`
   (`AssistantSession.handoff`, rules in `IslandHandoff`): the session follows the thread with
-  nothing drawn and expands the card once when that turn completes, needs the user or fails.
+  nothing drawn and expands the card once when that turn completes, needs the user or fails
+  (not for a reply whose app the island reminds the user of, such as a figurine).
   `assistant/reclaim` cancels it when the chat shows the thread again. See
   `docs/dynamic-island-chat-handoff-spec.md`.
 

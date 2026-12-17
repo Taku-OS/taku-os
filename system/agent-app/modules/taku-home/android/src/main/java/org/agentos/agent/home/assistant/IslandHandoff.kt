@@ -86,7 +86,10 @@ object IslandHandoff {
   /**
    * Decides from the session's current view of the thread. The card opens for a finished reply,
    * a question or approval, or a new failure; a cancelled task opens nothing. An older turn the
-   * stream shows before the awaited one starts never counts as its reply.
+   * stream shows before the awaited one starts never counts as its reply. A reply whose app the
+   * island reminds the user of ([LocalAppKind.remindsOnIsland]) opens nothing either: the chat card
+   * is the way to the app and the reminder its one island message, which the reply card would
+   * otherwise replace.
    */
   fun step(handoff: Handoff, threadId: String?, turn: TurnView?, task: String?, taskId: String?, error: String?): Step {
     if (threadId != handoff.threadId) return Step(Outcome.DROP, null)
@@ -98,7 +101,8 @@ object IslandHandoff {
     // Only this send's own task: a thread can still report an earlier task that was cancelled.
     if (task == "cancelled" && handoff.taskId != null && taskId == handoff.taskId && turn?.active != true)
       return Step(Outcome.DROP, null)
-    if (armed.turnId != null && turn != null && turn.turnId == armed.turnId && !turn.active) return Step(Outcome.REVEAL, null)
+    if (armed.turnId != null && turn != null && turn.turnId == armed.turnId && !turn.active)
+      return Step(if (turn.localApp?.kind?.remindsOnIsland == true) Outcome.DROP else Outcome.REVEAL, null)
     return Step(Outcome.WAIT, armed)
   }
 }

@@ -47,7 +47,8 @@ After printing the receipt, the builder asks the Assistant in the background
 (`content://org.agentos.assistant.agent-gateway` method `nativeFigurineReady`, for at most 20
 seconds) to remind the user on the island with **View** and **Dismiss**. The reminder is best
 effort: the receipt never waits on it, and without `content` or `timeout` there is no reminder.
-Dismiss only closes the reminder.
+Dismiss only closes the reminder. A chat the user left running does not open its reply card over
+the reminder when the reply ends with this receipt, and no island shows the receipt as text.
 
 Both Views reach the same Assistant path, one at a time per figurine: an installed app opens;
 otherwise the staged APK goes to the system local app installer for exactly the receipt's package,

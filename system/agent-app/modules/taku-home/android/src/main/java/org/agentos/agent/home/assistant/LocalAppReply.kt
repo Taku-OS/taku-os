@@ -7,9 +7,11 @@ package org.agentos.agent.home.assistant
  *
  * Kotlin port of the Agent UI's receipt rule (`src/model/localAppReply.ts`): keep the two in step.
  */
-enum class LocalAppKind(val tag: String, val prefix: String) {
-  Menu("taku-menu-app:", "taku-menu-app:org.agentos.localapp.menu.m"),
-  Figurine("taku-figurine-app:", "taku-figurine-app:org.agentos.localapp.figurine.f"),
+enum class LocalAppKind(val tag: String, val prefix: String, val remindsOnIsland: Boolean) {
+  Menu("taku-menu-app:", "taku-menu-app:org.agentos.localapp.menu.m", remindsOnIsland = false),
+  // The figurine app kit asks the Assistant to remind the user on the island once the app is
+  // packaged (tooling/app-kit/figurine-app/README.md): that reminder is the island's message.
+  Figurine("taku-figurine-app:", "taku-figurine-app:org.agentos.localapp.figurine.f", remindsOnIsland = true),
 }
 
 data class LocalAppReceipt(val kind: LocalAppKind, val packageName: String)
