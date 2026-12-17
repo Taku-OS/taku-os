@@ -85,6 +85,12 @@ class ArtifactBoundary(unittest.TestCase):
                             nested.writestr('AndroidManifest.xml',assistant_manifest)
                         for entry in ['assets/native/protocol.json','assets/skills/taku-music-widgets/SKILL.md','assets/skills/taku-app-development/SKILL.md','assets/skills/taku-app-development/references/native.md','assets/skills/taku-app-development/references/menu-scan.md','res/raw/taku_harness.json']:
                             nested.writestr(entry,(ROOT/'system/assistant'/entry).read_bytes())
+                        if 'TakuWebPreview' in (signers or {}):
+                            if omit != 'gateway':
+                                nested.writestr('classes.dex', b'Lorg/agentos/assistant/WebPreviewGateway;')
+                            reference = 'assets/skills/taku-app-development/references/web.md'
+                            if omit != reference:
+                                nested.writestr(reference, (ROOT / 'system/assistant' / reference).read_bytes())
                     content=memory.getvalue()
                 if name.endswith('agentos-task-broker.jar'):
                     memory=io.BytesIO()
@@ -92,6 +98,11 @@ class ArtifactBoundary(unittest.TestCase):
                         nested.writestr('classes.dex',b'fixture strings only\n'+b'\n'.join(('Lorg/agentos/lab/'+c+';').encode() for c in ['TurnProcesses','HarnessContext','SkillCommunity','NativeBridge','PhoneNativeTools','ModelConnection']))
                     content=memory.getvalue()
                 z.writestr('SYSTEM_EXT/'+name,content)
+            for name in ('bin/claude', 'bin/claude-acp', 'bin/dsh', 'bin/dsh-acp', 'bin/taku-claude',
+                         'bin/taku-node', 'bin/ld-musl', 'bin/taku-prepare-acp', 'etc/taku-acp/modules.tar.gz',
+                         'etc/taku-acp/modules.sha256', 'etc/taku-acp/lib/libgcc_s.so.1',
+                         'etc/taku-acp/lib/libstdc++.so.6'):
+                z.writestr('SYSTEM_EXT/'+name,b'contract fixture only')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
@@ -125,6 +136,69 @@ class ArtifactBoundary(unittest.TestCase):
         product,results=self.fixture(**kw)
         p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         return p,results
+    def test_declared_web_preview_requires_offline_host_cli_and_agent(self):
+        apk = 'SYSTEM_EXT/app/TakuWebPreview/TakuWebPreview.apk'
+        cli = 'SYSTEM_EXT/bin/taku-web'
+        reference = 'assets/skills/taku-app-development/references/web.md'
+        libs = {'assets/three.module.min.js': b'fixture module', 'assets/three.core.min.js': b'fixture core'}
+        hashes = {key: hashlib.sha256(data).hexdigest() for key, data in libs.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = pathlib.Path(tmp)
+            (snapshot / 'image').mkdir()
+            script = snapshot / 'image/verify-artifacts.py'
+            script.write_bytes((ROOT / 'image/verify-artifacts.py').read_bytes())
+            for name in ('image/core', 'image/devices', 'image/app-kit-files.txt', 'system', 'tooling'):
+                (snapshot / name).symlink_to(ROOT / name)
+            (snapshot / 'input-manifest.json').write_text(json.dumps({
+                'files': [{'path': 'system/web-preview/Android.bp'}]}))
+            for fault, message in [
+                (None, None), ('missing-both', cli), ('missing-apk', apk),
+                ('stale-cli', 'Stale Web preview launcher'), ('platform', 'non-platform signing'),
+                ('empty', 'Missing Web preview manifest root'), ('internet', 'must not request'),
+                ('permission', 'must not request'), ('shared', 'must not request'),
+                ('dex', 'Missing WebCli'), ('gateway', 'Missing WebPreviewGateway'), (reference, reference),
+                ('length', 'library lock'), *[(key, 'library lock: ' + key) for key in libs],
+            ]:
+                with self.subTest(fault=fault):
+                    locks = [{'path': 'system/web-preview/' + key, 'bytes': len(data) + int(fault == 'length'),
+                              'sha256': hashes[key]} for key, data in libs.items()]
+                    (snapshot / 'image/runtime-assets.lock.json').write_text(json.dumps({'assets': locks}))
+                    payload = io.BytesIO()
+                    with zipfile.ZipFile(payload, 'w') as app:
+                        manifest = b'<manifest/>'
+                        if fault == 'empty':
+                            manifest = b''
+                        if fault == 'internet':
+                            manifest = b'<manifest><uses-permission name="android.permission.INTERNET"/></manifest>'
+                        if fault == 'permission':
+                            manifest = '<manifest><uses-permission name="android.permission.CAMERA"/></manifest>'.encode('utf-16le')
+                        if fault == 'shared':
+                            manifest = b'<manifest android:sharedUserId="android.uid.system"/>'
+                        app.writestr('AndroidManifest.xml', manifest)
+                        if fault != 'dex':
+                            app.writestr('classes.dex', b'Lorg/agentos/webpreview/WebCli;')
+                        for key, data in libs.items():
+                            app.writestr(key, data[::-1] if key == fault else data)
+                    entries = {apk: payload.getvalue(), cli: (ROOT / 'system/web-preview/taku-web').read_bytes()}
+                    if fault == 'missing-both':
+                        entries.clear()
+                    if fault == 'missing-apk':
+                        entries.pop(apk)
+                    if fault == 'stale-cli':
+                        entries[cli] += b'changed'
+                    cert = AOSP_TEST_CERTIFICATE if fault == 'platform' else apk_signing_fixture.OTHER_CERTIFICATE
+                    product, results = self.fixture(omit=fault, extra_entries=entries, signers={'TakuWebPreview': cert})
+                    result = subprocess.run([sys.executable, str(script), str(product), str(results)],
+                                            capture_output=True, text=True)
+                    receipt = results / 'baseline-receipt.json'
+                    if message:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(message, result.stderr)
+                        self.assertFalse(receipt.exists())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(receipt.read_text())['webPreviewIntegration']['libraries'], hashes)
+
     def test_gesture_navigation_is_part_of_the_image(self):
         for omit,message in [('gesture-default','Gesture navigation is not the default'),
                              ('NavigationBarModeGesturalOverlay.apk','Missing navigation integration'),

@@ -46,6 +46,7 @@ INSTANCE_PATH = f"/zones/{ZONE}/instances/{INSTANCE}"
 
 DEFAULT_BUCKET = "taku-os-nightly"
 DEFAULT_PUBLIC_URL = "https://nightly.taku.ai"
+PUBLIC_USER_AGENT = "taku-nightly/1.0 (+https://github.com/Taku-OS/taku-os)"
 DEFAULT_BUILDER_IMAGE = "sha256:18ff84bfc1ef1bb13e4e8bfb708cc433c082a5f806711510594cc38d1b99ff3a"
 SOURCE_BASE_DIR = Path("/mnt/taku-build/source")
 DEFAULT_KEYS_DIR = Path("/mnt/taku-build/nightly-keys")
@@ -54,6 +55,11 @@ AUDIO_SDK_DIR = Path("/mnt/taku-build/audio-sdk")
 AUDIO_BUILD_TOOLS = AUDIO_SDK_DIR / "build-tools/36.0.0"
 DEFAULT_JAVA_HOME = Path("/usr/lib/jvm/java-17-openjdk-amd64")
 HOST_GOOGLE_SERVICES_DIR = Path("/mnt/taku-build/google-services")
+HOST_BUILD_TOOLS_ZIP = Path("/mnt/taku-build/build-tools_r36_linux.zip")
+HOST_KOTLIN_ZIP = Path("/mnt/taku-build/kotlin-compiler-2.3.20.zip")
+HOST_ANDROID_36_JAR = SOURCE_BASE_DIR / "prebuilts/sdk/36/public/android.jar"
+HOST_AOSP_JDK21 = SOURCE_BASE_DIR / "prebuilts/jdk/jdk21/linux-x86"
+HOST_AOSP_TEST_SECURITY = SOURCE_BASE_DIR / "build/make/target/product/security"
 WORKER_LOCK_PATH = Path("/mnt/taku-build/worker.lock")
 
 VALID_TARGETS = ("tokay", "emu64a", "emu64x", "gsi_arm64")
@@ -75,6 +81,19 @@ REQUIRED_OTA_HOST_TOOLS = (
     "avbtool",
     "aapt2",
 )
+PATCHED_AOSP_REPOS_COMMON = (
+    "packages/apps/Updater",
+    "packages/apps/Settings",
+    "packages/services/Telephony",
+    "packages/apps/Launcher3",
+    "packages/apps/Aperture",
+    "packages/modules/Permission",
+    "frameworks/base",
+    "external/bash",
+    "device/google/caimito",
+    "vendor/google/tokay",
+)
+PATCHED_AOSP_REPOS_WITH_AV = (*PATCHED_AOSP_REPOS_COMMON, "frameworks/av")
 
 
 class NightlyError(RuntimeError):
@@ -517,7 +536,10 @@ def compute_api_call(
 
 
 def public_get_json(url: str, *, allow_404: bool = False) -> dict[str, object] | None:
-    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    req = urllib.request.Request(
+        url,
+        headers={"Cache-Control": "no-cache", "User-Agent": PUBLIC_USER_AGENT},
+    )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read(16 * 1024 * 1024).decode("utf-8"))
@@ -528,7 +550,11 @@ def public_get_json(url: str, *, allow_404: bool = False) -> dict[str, object] |
 
 
 def public_head_ok(url: str) -> bool:
-    req = urllib.request.Request(url, method="HEAD", headers={"Cache-Control": "no-cache"})
+    req = urllib.request.Request(
+        url,
+        method="HEAD",
+        headers={"Cache-Control": "no-cache", "User-Agent": PUBLIC_USER_AGENT},
+    )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return 200 <= resp.status < 300
@@ -577,8 +603,15 @@ def trigger_build(
     latest_raw = r2.get_bytes("latest.json")
     if not force and latest_raw is not None:
         latest = json.loads(latest_raw.decode("utf-8"))
-        built_targets = set((latest.get("targets") or {}).keys())
-        if latest.get("sourceCommit") == commit and set(targets).issubset(built_targets):
+        latest_targets = latest.get("targets") or {}
+        if isinstance(latest_targets, dict) and all(
+            t in latest_targets and (
+                (latest_targets[t].get("sourceCommit") or latest.get("sourceCommit"))
+                if isinstance(latest_targets[t], dict)
+                else latest.get("sourceCommit")
+            ) == commit
+            for t in targets
+        ):
             msg = f"Skipped: commit {commit[:12]} already built for targets {', '.join(targets)} (buildId={latest.get('buildId')})."
             print(msg)
             write_step_summary(f"### Taku OS Nightly\n- {msg}\n")
@@ -825,9 +858,155 @@ def _run_host_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str
         raise NightlyError(f"Command failed ({returncode}): {' '.join(cmd)}{suffix}")
 
 
+def _git_commit_file(repo: Path, rel_path: str, message: str, env: dict[str, str]) -> None:
+    _run_host_cmd(
+        ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai", "add", rel_path],
+        cwd=repo,
+        env=env,
+    )
+    _run_host_cmd(
+        ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai", "commit", "-m", message],
+        cwd=repo,
+        env=env,
+    )
+
+
+def _copy_dir_files(src_dir: Path, dst_dir: Path) -> None:
+    """Copy regular non-symlink files from src_dir to dst_dir when missing at dst_dir."""
+    if not src_dir.is_dir():
+        return
+    for entry in src_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        dest = dst_dir / entry.name
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry, dest)
+
+
+def _extract_zip_with_modes(zip_path: Path, dest_dir: Path) -> None:
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as archive:
+        infos = archive.infolist()
+        for info in infos:
+            rel = PurePosixPath(info.filename)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise NightlyError(f"Unsafe zip member {info.filename!r} in {zip_path}")
+            target = (dest_root / info.filename).resolve()
+            if target != dest_root and not target.is_relative_to(dest_root):
+                raise NightlyError(f"Zip slip detected for {info.filename!r} in {zip_path}")
+        archive.extractall(dest_root)
+        for info in infos:
+            if info.is_dir():
+                continue
+            target = dest_root / info.filename
+            if target.is_symlink() or not target.exists():
+                continue
+            mode = (info.external_attr >> 16) & 0o777
+            if mode:
+                target.chmod(mode)
+
+
+def _prepare_audio_build_tools(base_dir: Path, base_env: dict[str, str]) -> dict[str, str]:
+    tools_root = base_dir / "audio-tools"
+    sdk_dir = tools_root / "sdk"
+    jar_dst = sdk_dir / "platforms/android-36/android.jar"
+    if not jar_dst.is_file() and HOST_ANDROID_36_JAR.is_file():
+        jar_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(HOST_ANDROID_36_JAR, jar_dst)
+
+    bt_36 = sdk_dir / "build-tools/36.0.0"
+    if not (bt_36 / "aapt2").is_file() and HOST_BUILD_TOOLS_ZIP.is_file():
+        bt_parent = sdk_dir / "build-tools"
+        _extract_zip_with_modes(HOST_BUILD_TOOLS_ZIP, bt_parent)
+        if (bt_parent / "android-16").is_dir() and not bt_36.exists():
+            (bt_parent / "android-16").rename(bt_36)
+
+    if not (jar_dst.is_file() and (bt_36 / "aapt2").is_file()):
+        if (AUDIO_SDK_DIR / "platforms/android-36/android.jar").is_file() and (AUDIO_BUILD_TOOLS / "aapt2").is_file():
+            sdk_dir = AUDIO_SDK_DIR
+
+    kotlin_dir = tools_root / "kotlin"
+    kotlinc = kotlin_dir / "kotlinc/bin/kotlinc"
+    if not kotlinc.is_file() and HOST_KOTLIN_ZIP.is_file():
+        _extract_zip_with_modes(HOST_KOTLIN_ZIP, kotlin_dir)
+
+    jdk_dir = HOST_AOSP_JDK21 if (HOST_AOSP_JDK21 / "bin/javac").is_file() else DEFAULT_JAVA_HOME
+    audio_env = {
+        **base_env,
+        "ANDROID_SDK_ROOT": str(sdk_dir),
+        "ANDROID_HOME": str(sdk_dir),
+        "JAVA_HOME": str(jdk_dir),
+        "PATH": f"{jdk_dir / 'bin'}:{base_env.get('PATH', os.defpath)}",
+    }
+    if kotlinc.is_file():
+        audio_env["TAKU_KOTLINC"] = str(kotlinc)
+    return audio_env
+
+
+def _ensure_audio_engine_inputs(repo: Path, base_dir: Path, upstream_commit: str,
+                                tool_env: dict[str, str]) -> bool:
+    """Validate locked Audio Engine inputs or rebuild and align them from source."""
+    audio_root = repo / "system/audio-engine"
+    lock_file = audio_root / "rom-input-lock.json"
+    if not lock_file.is_file():
+        return False
+
+    audio_mod = runpy.run_path(str(audio_root / "prepare-rom.py"))
+    try:
+        manifest_path = audio_root / "prebuilt/models/manifest.json"
+        if not manifest_path.is_file():
+            raise ValueError("Missing cached prebuilt/models/manifest.json")
+        model_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        model_names = sorted([a["path"] for a in model_manifest["files"]] + ["manifest.json"])
+        atomic_write_bytes(audio_root / "models/rom-files.mk", audio_mod["model_makefile"](model_names).encode("utf-8"))
+        atomic_write_bytes(audio_root / "prebuilt/Android.bp", audio_mod["voice_blueprint"](model_names).encode("utf-8"))
+        audio_lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        audio_mod["validate_inputs"](repo, audio_lock)
+        return False
+    except (ValueError, OSError, KeyError, json.JSONDecodeError) as exc:
+        print(f"[nightly] TakuAudioEngine prebuilt/lock missing or drifted ({exc}); rebuilding from source...")
+
+    shutil.rmtree(audio_root / "prebuilt", ignore_errors=True)
+    audio_cache = base_dir / "audio-cache"
+    _copy_dir_files(audio_cache / "downloads", audio_root / "out/downloads")
+    _copy_dir_files(audio_cache / "network", audio_root / "out/network")
+
+    dev_signing = repo / "out/development-signing"
+    for key_name in ("platform.pk8", "platform.x509.pem"):
+        src_key = HOST_AOSP_TEST_SECURITY / key_name
+        dst_key = dev_signing / key_name
+        if src_key.is_file() and not dst_key.exists():
+            dst_key.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_key, dst_key)
+
+    audio_env = _prepare_audio_build_tools(base_dir, tool_env)
+    _run_host_cmd(["bash", "system/audio-engine/build.sh", "--with-tts"], cwd=repo, env=audio_env)
+    _run_host_cmd([sys.executable, "-B", "system/audio-engine/prepare-rom.py", "--write-lock"], cwd=repo, env=audio_env)
+    _run_host_cmd([sys.executable, "-B", "system/audio-engine/prepare-rom.py"], cwd=repo, env=audio_env)
+
+    _copy_dir_files(audio_root / "out/downloads", audio_cache / "downloads")
+    _copy_dir_files(audio_root / "out/network", audio_cache / "network")
+
+    dirty = subprocess.check_output(
+        ["git", "status", "--porcelain", "--", "system/audio-engine/rom-input-lock.json"],
+        cwd=repo,
+        text=True,
+    ).strip()
+    if dirty:
+        _git_commit_file(
+            repo,
+            "system/audio-engine/rom-input-lock.json",
+            f"nightly: align TakuAudioEngine for {upstream_commit[:12]}",
+            tool_env,
+        )
+    return True
+
+
 def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
                            sub_env: dict[str, str]) -> dict[str, object]:
-    """Prepare npm deps, runtime assets, vector/appkit packs, and align TakuAgent.apk if drifted."""
+    """Prepare npm deps, runtime assets, vector/appkit packs, and align drifted APKs."""
     asset_cache = base_dir / "asset-cache"
     npm_cache = base_dir / "npm-cache"
     gradle_home = base_dir / "gradle-home"
@@ -871,17 +1050,11 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
             cwd=repo,
             env=tool_env,
         )
-        _run_host_cmd(
-            ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai",
-             "add", "image/runtime-assets.lock.json"],
-            cwd=repo,
-            env=tool_env,
-        )
-        _run_host_cmd(
-            ["git", "-c", "user.name=Taku Nightly", "-c", "user.email=nightly@taku.ai",
-             "commit", "-m", f"nightly: align TakuAgent.apk for {upstream_commit[:12]}"],
-            cwd=repo,
-            env=tool_env,
+        _git_commit_file(
+            repo,
+            "image/runtime-assets.lock.json",
+            f"nightly: align TakuAgent.apk for {upstream_commit[:12]}",
+            tool_env,
         )
         aligned = True
 
@@ -891,16 +1064,7 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
     _run_host_cmd([sys.executable, "-B", "scripts/prepare-image-assets.py", "--app-kit-archive"],
                   cwd=repo, env=tool_env)
 
-    # Generate gitignored audio prebuilt blueprint/makefile and verify complete audio closure.
-    audio_root = repo / "system/audio-engine"
-    if (audio_root / "rom-input-lock.json").is_file():
-        audio_mod = runpy.run_path(str(audio_root / "prepare-rom.py"))
-        model_manifest = json.loads((audio_root / "prebuilt/models/manifest.json").read_text(encoding="utf-8"))
-        model_names = sorted([a["path"] for a in model_manifest["files"]] + ["manifest.json"])
-        atomic_write_bytes(audio_root / "models/rom-files.mk", audio_mod["model_makefile"](model_names).encode("utf-8"))
-        atomic_write_bytes(audio_root / "prebuilt/Android.bp", audio_mod["voice_blueprint"](model_names).encode("utf-8"))
-        audio_lock = json.loads((audio_root / "rom-input-lock.json").read_text(encoding="utf-8"))
-        audio_mod["validate_inputs"](repo, audio_lock)
+    audio_aligned = _ensure_audio_engine_inputs(repo, base_dir, upstream_commit, tool_env)
 
     seed_and_persist_assets(repo, asset_cache, persist=True)
 
@@ -912,6 +1076,7 @@ def prepare_repo_workspace(repo: Path, base_dir: Path, upstream_commit: str,
 
     return {
         "aligned": aligned,
+        "audioAligned": audio_aligned,
         "alignedCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
         "assetCache": str(asset_cache),
         "appKitArchive": str(appkit_archive) if appkit_archive.is_file() else "",
@@ -1006,6 +1171,43 @@ def docker_run_checked(
             raise NightlyError(f"Container {container_name} failed ({proc.returncode}):\n{tail[-3000:]}")
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _reset_patched_aosp_repos(
+    *,
+    merged: Path,
+    builder_image: str,
+    container_name: str,
+    results_dir: Path,
+    repos: tuple[str, ...],
+) -> None:
+    """Reset Taku-patched AOSP subprojects inside OverlayFS /src before integration."""
+    if not repos:
+        return
+    print(f"[nightly] Resetting {len(repos)} patched AOSP subrepos via {container_name}...", flush=True)
+    reset_script = (
+        "set -euo pipefail\n"
+        "cd /src\n"
+        "for sub in \"$@\"; do\n"
+        "  if [ -e \"$sub/.git\" ]; then\n"
+        "    echo \"[nightly] resetting $sub\"\n"
+        "    git -c safe.directory='*' -C \"$sub\" reset --hard HEAD\n"
+        "    git -c safe.directory='*' -C \"$sub\" clean -fdx\n"
+        "  fi\n"
+        "done\n"
+    )
+    docker_run_checked(
+        container_name=container_name,
+        image=builder_image,
+        mounts=[(merged, "/src", False)],
+        env={},
+        cmd=["bash", "-c", reset_script, "reset-aosp", *repos],
+        log_path=results_dir / "reset-aosp.log",
+        network="none",
+        cpus=8,
+        memory_gib=16,
+        swap_gib=16,
+    )
 
 
 def resolve_google_services_mount(repo: Path, asset_cache: Path, sub_env: dict[str, str]) -> tuple[Path, dict[str, object]]:
@@ -1244,6 +1446,14 @@ def build_tokay_target(
         run_input["incrementalIntegration"] = incremental
         atomic_write_json(results_dir / "run-input.json", run_input)
 
+        _reset_patched_aosp_repos(
+            merged=merged,
+            builder_image=builder_image,
+            container_name=f"taku-nightly-tokay-reset-{build_number}",
+            results_dir=results_dir,
+            repos=PATCHED_AOSP_REPOS_COMMON if incremental else PATCHED_AOSP_REPOS_WITH_AV,
+        )
+
         status_cb(f"building:tokay({'incremental' if incremental else 'full-sync'})")
         build_mounts = [
             (merged, "/src", False),
@@ -1453,6 +1663,7 @@ def build_tokay_target(
 def _seal_emulator_input(
     *,
     repo: Path,
+    base_dir: Path,
     arch: str,
     input_dir: Path,
     asset_cache: Path,
@@ -1462,16 +1673,33 @@ def _seal_emulator_input(
 ) -> Path:
     if input_dir.exists():
         return input_dir
-    env = {**sub_env, "PATH": f"/usr/local/bin:{sub_env.get('PATH', os.defpath)}"}
+    audio_env = _prepare_audio_build_tools(base_dir, sub_env)
+    build_tools = Path(audio_env["ANDROID_SDK_ROOT"]) / "build-tools/36.0.0"
+    if not (build_tools / "aapt2").is_file():
+        build_tools = AUDIO_BUILD_TOOLS
+    env = {**audio_env, "PATH": f"/usr/local/bin:{audio_env.get('PATH', os.defpath)}"}
     if appkit_archive and arch == "arm64":
         env["TAKU_APP_KIT_ARCHIVE"] = appkit_archive
+    launcher = (
+        "import hashlib, runpy, sys\n"
+        "if not hasattr(hashlib, 'file_digest'):\n"
+        "    def _fd(fileobj, digest, /):\n"
+        "        h = hashlib.new(digest) if isinstance(digest, str) else digest()\n"
+        "        for chunk in iter(lambda: fileobj.read(1048576), b''):\n"
+        "            h.update(chunk)\n"
+        "        return h\n"
+        "    hashlib.file_digest = _fd\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
     _run_host_cmd(
         [
-            sys.executable, "-B", str(repo / "image/emulator/prepare-input.py"),
+            sys.executable, "-B", "-c", launcher,
+            str(repo / "image/emulator/prepare-input.py"),
             "--arch", arch,
             "--source", str(repo),
             "--agent-build", str(agent_build or repo),
-            "--tools", str(AUDIO_BUILD_TOOLS),
+            "--tools", str(build_tools),
             "--cache", str(asset_cache),
             "--output", str(input_dir),
         ],
@@ -1501,6 +1729,7 @@ def build_emulator_target(
         agent_build = _prepare_x86_64_agent_build(repo, work_dir, base_dir, sub_env)
     input_dir = _seal_emulator_input(
         repo=repo,
+        base_dir=base_dir,
         arch=arch,
         input_dir=work_dir / f"emulator-input-{arch}",
         asset_cache=asset_cache,
@@ -1513,6 +1742,13 @@ def build_emulator_target(
 
     status_cb(f"building:{target}")
     with overlay_mount(base_dir, target) as merged:
+        _reset_patched_aosp_repos(
+            merged=merged,
+            builder_image=builder_image,
+            container_name=f"taku-nightly-{target}-reset-{build_number}",
+            results_dir=results_dir,
+            repos=PATCHED_AOSP_REPOS_WITH_AV,
+        )
         docker_run_checked(
             container_name=f"taku-nightly-{target}-{build_number}",
             image=builder_image,
@@ -1573,6 +1809,7 @@ def build_gsi_target(
     status_cb("preparing:gsi_arm64")
     input_dir = _seal_emulator_input(
         repo=repo,
+        base_dir=base_dir,
         arch="arm64",
         input_dir=work_dir / "emulator-input-arm64",
         asset_cache=asset_cache,
@@ -1583,28 +1820,44 @@ def build_gsi_target(
     results_dir.mkdir(parents=True, exist_ok=True)
 
     status_cb("building:gsi_arm64")
-    with overlay_mount(base_dir, "gsi_arm64") as merged:
-        docker_run_checked(
-            container_name=f"taku-nightly-gsi_arm64-{build_number}",
-            image=builder_image,
-            mounts=[(merged, "/src", False), (input_dir, "/taku", True), (results_dir, "/results", False)],
-            env={
-                "TAKU_GSI_BUILD_NUMBER": build_number,
-                "TAKU_GSI_JOBS": "48",
-                "TAKU_RELEASE_HARDENED": "false",
-                "TAKU_INCLUDE_GOOGLE_APPS": "false",
-            },
-            cmd=["bash", "/taku/image/gsi/build.sh"],
-            log_path=results_dir / "build.log",
-            network="none",
-        )
+    try:
+        with overlay_mount(base_dir, "gsi_arm64") as merged:
+            _reset_patched_aosp_repos(
+                merged=merged,
+                builder_image=builder_image,
+                container_name=f"taku-nightly-gsi_arm64-reset-{build_number}",
+                results_dir=results_dir,
+                repos=PATCHED_AOSP_REPOS_WITH_AV,
+            )
+            docker_run_checked(
+                container_name=f"taku-nightly-gsi_arm64-{build_number}",
+                image=builder_image,
+                mounts=[(merged, "/src", False), (input_dir, "/taku", True), (results_dir, "/results", False)],
+                env={
+                    "TAKU_GSI_BUILD_NUMBER": build_number,
+                    "TAKU_GSI_JOBS": "48",
+                    "TAKU_RELEASE_HARDENED": "false",
+                    "TAKU_INCLUDE_GOOGLE_APPS": "false",
+                    "GOMEMLIMIT": "80GiB",
+                    "GOMAXPROCS": "24",
+                    "GODEBUG": "asyncpreemptoff=1",
+                },
+                cmd=["bash", "/taku/image/gsi/build.sh"],
+                log_path=results_dir / "build.log",
+                network="none",
+            )
+    finally:
+        # gsi_arm64 runs on-demand; clear persistent overlay dirs to avoid exhausting 1 TB NVMe.
+        shutil.rmtree(base_dir / "gsi_arm64/upper", ignore_errors=True)
+        shutil.rmtree(base_dir / "gsi_arm64/work", ignore_errors=True)
 
     dsu_dir = results_dir / "dsu"
     stem = f"taku-gsi-arm64-{build_number}"
     dsu_zip = dsu_dir / f"{stem}-dsu.zip"
     sys_gz = dsu_dir / f"{stem}.system.img.gz"
     dsu_manifest = dsu_dir / "dsu-manifest.json"
-    require(dsu_zip.is_file() and sys_gz.is_file() and dsu_manifest.is_file(),
+    dsu_sha = dsu_dir / "SHA256SUMS"
+    require(dsu_zip.is_file() and sys_gz.is_file() and dsu_manifest.is_file() and dsu_sha.is_file(),
             f"Missing GSI outputs in {dsu_dir}")
     return {
         "target": "gsi_arm64",
@@ -1633,6 +1886,14 @@ def build_gsi_target(
                 "bytes": dsu_manifest.stat().st_size,
                 "sha256": sha256_file(dsu_manifest),
                 "contentType": "application/json",
+            },
+            "dsuSha256Sums": {
+                "filename": dsu_sha.name,
+                "localPath": str(dsu_sha),
+                "r2RelKey": "gsi_arm64/SHA256SUMS",
+                "bytes": dsu_sha.stat().st_size,
+                "sha256": sha256_file(dsu_sha),
+                "contentType": "text/plain; charset=utf-8",
             },
         },
     }
@@ -1697,6 +1958,48 @@ def build_tokay_ota_feed(
         if len(entries) >= max_entries:
             break
     return {"response": entries}
+
+
+def _extract_target_build_ids(node: object) -> set[str]:
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if key == "url" and isinstance(val, str):
+                match = re.search(r"/builds/([^/]+)/", val)
+                if match:
+                    found.add(match.group(1))
+            else:
+                found.update(_extract_target_build_ids(val))
+    elif isinstance(node, list):
+        for item in node:
+            found.update(_extract_target_build_ids(item))
+    return found
+
+
+def _merge_latest_targets(
+    manifest_doc: dict[str, object],
+    existing_latest: dict[str, object] | None,
+    active_build_ids: set[str],
+) -> dict[str, object]:
+    """Carry forward active target entries absent from a partial/on-demand build."""
+    current_targets = manifest_doc.get("targets") or {}
+    assert isinstance(current_targets, dict)
+    merged_targets: dict[str, object] = dict(current_targets)
+    if isinstance(existing_latest, dict):
+        prev_targets = existing_latest.get("targets") or {}
+        prev_commit = existing_latest.get("sourceCommit")
+        if isinstance(prev_targets, dict):
+            for t_name, t_info in prev_targets.items():
+                if t_name in merged_targets or not isinstance(t_info, dict):
+                    continue
+                build_ids = _extract_target_build_ids(t_info)
+                if not build_ids or not build_ids.issubset(active_build_ids):
+                    continue
+                carried = dict(t_info)
+                if not carried.get("sourceCommit") and prev_commit:
+                    carried["sourceCommit"] = prev_commit
+                merged_targets[t_name] = carried
+    return {**manifest_doc, "targets": merged_targets}
 
 
 def send_lark_notification(webhook_url: str, *, title: str, lines: list[str]) -> None:
@@ -1830,6 +2133,12 @@ def run_build_job(*, job_file: Path) -> int:
         try:
             with python310_subprocess_env() as sub_env:
                 status_cb("preparing")
+                usage = shutil.disk_usage(base_dir)
+                gib = 1024 ** 3
+                print(
+                    f"[nightly] Disk {base_dir}: {usage.free / gib:.1f} GiB free / {usage.total / gib:.1f} GiB total",
+                    flush=True,
+                )
                 prep = prepare_repo_workspace(repo, base_dir, commit, sub_env)
                 asset_cache = Path(str(prep["assetCache"]))
                 appkit_archive = str(prep["appKitArchive"])
@@ -1900,6 +2209,7 @@ def run_build_job(*, job_file: Path) -> int:
                 files_map = info["files"]
                 assert isinstance(files_map, dict)
                 pub_entry: dict[str, object] = {k: v for k, v in info.items() if k != "files"}
+                pub_entry["sourceCommit"] = commit
                 for field_name, file_spec in files_map.items():
                     assert isinstance(file_spec, dict)
                     r2_key = f"builds/{build_id}/{file_spec['r2RelKey']}"
@@ -1931,6 +2241,7 @@ def run_build_job(*, job_file: Path) -> int:
                 "runId": run_id,
                 "sourceCommit": commit,
                 "agentUiAligned": bool(prep["aligned"]),
+                "audioAligned": bool(prep.get("audioAligned", False)),
                 "alignedCommit": str(prep["alignedCommit"]),
                 "manifestUrl": f"{public_url}/builds/{build_id}/manifest.json",
                 "sha256SumsUrl": f"{public_url}/{sha_key}",
@@ -1959,7 +2270,11 @@ def run_build_job(*, job_file: Path) -> int:
             }
 
             # Flip mutable pointers AFTER artifact readback succeeds.
-            r2.put_bytes("latest.json", manifest_bytes, content_type="application/json",
+            existing_latest_raw = r2.get_bytes("latest.json")
+            existing_latest = json.loads(existing_latest_raw.decode("utf-8")) if existing_latest_raw else None
+            latest_doc = _merge_latest_targets(manifest_doc, existing_latest, active_ids)
+            latest_bytes = (json.dumps(latest_doc, indent=2) + "\n").encode("utf-8")
+            r2.put_bytes("latest.json", latest_bytes, content_type="application/json",
                          cache_control="no-cache, max-age=60")
             if "tokay" in published_targets:
                 existing_raw = r2.get_bytes("tokay/ota-feed.json")
@@ -2064,14 +2379,30 @@ def render_nightly_release_notes(manifest: dict[str, object], repo: str) -> str:
                 f"| {label} | [`{img['filename']}`]({img['url']}) | "
                 f"{int(img['bytes']) / (1000 ** 3):.2f} GB | `{img['sha256']}` |"
             )
+    gsi_notes = ""
     if "gsi_arm64" in targets and isinstance(targets["gsi_arm64"], dict):
         gsi = targets["gsi_arm64"]
         dsu = gsi.get("dsuZip") or {}
         if dsu:
             rows.append(
-                f"| Generic System Image DSU (`gsi_arm64`) | [`{dsu['filename']}`]({dsu['url']}) | "
+                f"| Generic System Image DSU ZIP (`gsi_arm64`) | [`{dsu['filename']}`]({dsu['url']}) | "
                 f"{int(dsu['bytes']) / (1000 ** 2):.1f} MB | `{dsu['sha256']}` |"
             )
+        img_gz = gsi.get("systemImgGz") or {}
+        if img_gz:
+            rows.append(
+                f"| Generic System Image Raw GZ (`gsi_arm64`) | [`{img_gz['filename']}`]({img_gz['url']}) | "
+                f"{int(img_gz['bytes']) / (1000 ** 2):.1f} MB | `{img_gz['sha256']}` |"
+            )
+        extra_links: list[str] = []
+        dsu_mf = gsi.get("dsuManifest") or {}
+        if dsu_mf:
+            extra_links.append(f"[`dsu-manifest.json`]({dsu_mf['url']})")
+        dsu_sums = gsi.get("dsuSha256Sums") or {}
+        if dsu_sums:
+            extra_links.append(f"[`SHA256SUMS`]({dsu_sums['url']})")
+        if extra_links:
+            gsi_notes = f"- **GSI / DSU Metadata**: {' · '.join(extra_links)}\n"
 
     table = "\n".join(rows)
     return (
@@ -2082,6 +2413,7 @@ def render_nightly_release_notes(manifest: dict[str, object], repo: str) -> str:
         f"| Target / Package | Download | Size | SHA-256 |\n"
         f"| --- | --- | --- | --- |\n"
         f"{table}\n\n"
+        f"{gsi_notes}"
         f"- **Machine Manifest**: {manifest.get('manifestUrl', '')}\n"
         f"- **Checksums**: {manifest.get('sha256SumsUrl', '')}\n"
         f"- **Build Log**: {manifest.get('logUrl', '')}\n"
@@ -2090,7 +2422,10 @@ def render_nightly_release_notes(manifest: dict[str, object], repo: str) -> str:
 
 def _download_checked(url: str, dest: Path, *, expected_bytes: int | None = None,
                       expected_sha256: str | None = None) -> None:
-    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    req = urllib.request.Request(
+        url,
+        headers={"Cache-Control": "no-cache", "User-Agent": PUBLIC_USER_AGENT},
+    )
     with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as out:
         for chunk in iter(lambda: resp.read(1024 * 1024), b""):
             out.write(chunk)
@@ -2148,8 +2483,16 @@ def sync_github_prerelease(
                 "Downloaded build manifest does not match latest.json")
         _download_checked(f"{base}/builds/{build_id}/SHA256SUMS.txt?cb={int(time.time())}", sha_path)
 
+        effective_manifest: dict[str, object] = {
+            **manifest,
+            "targets": latest.get("targets") or manifest.get("targets") or {},
+        }
+        manifest_path.write_text(json.dumps(effective_manifest, indent=2) + "\n", encoding="utf-8")
+
         assets: list[Path] = [manifest_path, sha_path]
-        tokay = (manifest.get("targets") or {}).get("tokay")
+        effective_targets = effective_manifest.get("targets") or {}
+        assert isinstance(effective_targets, dict)
+        tokay = effective_targets.get("tokay")
         if isinstance(tokay, dict) and isinstance(tokay.get("recovery"), dict):
             rec = tokay["recovery"]
             rec_path = stage / "TakuOS-nightly-tokay-recovery.zip"
@@ -2161,7 +2504,21 @@ def sync_github_prerelease(
             )
             assets.append(rec_path)
 
-        notes_path.write_text(render_nightly_release_notes(manifest, repo), encoding="utf-8")
+        gsi = effective_targets.get("gsi_arm64")
+        if isinstance(gsi, dict):
+            for field, fname in (("dsuManifest", "dsu-manifest.json"), ("dsuSha256Sums", "SHA256SUMS")):
+                spec = gsi.get(field)
+                if isinstance(spec, dict) and spec.get("url"):
+                    dst = stage / fname
+                    _download_checked(
+                        str(spec["url"]),
+                        dst,
+                        expected_bytes=int(spec["bytes"]),
+                        expected_sha256=str(spec["sha256"]),
+                    )
+                    assets.append(dst)
+
+        notes_path.write_text(render_nightly_release_notes(effective_manifest, repo), encoding="utf-8")
         title = f"Taku OS Nightly ({build_id})"
 
         if not release_exists:

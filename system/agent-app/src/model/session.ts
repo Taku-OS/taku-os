@@ -2,7 +2,7 @@
 import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
 import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {parseMainReply} from './genuiCompose.ts';
-import {menuAppReply} from './menuAppReply.ts';
+import {appReply, type WebAppReceipt} from './appReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
@@ -24,6 +24,7 @@ export interface MessagePart {
   active: boolean;
   card?: CardPresentation;
   menuAppPackage?: string;
+  webApp?: WebAppReceipt;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
 }
@@ -40,6 +41,22 @@ export interface Thinking {
   startedAtMs?: number;
   /** Time spent on the finished records; absent unless the runtime reported every one of them. */
   durationMs?: number;
+}
+export interface LiveCallTranscriptEntry {
+  role: 'assistant' | 'user';
+  text: string;
+  at: number;
+}
+export interface LiveCallRecord {
+  callId: string;
+  threadId: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+  provider: string;
+  endReason: string;
+  transcript: LiveCallTranscriptEntry[];
 }
 export interface MessageBlock {
   id: string;
@@ -62,6 +79,8 @@ export interface MessageBlock {
    * The block then carries no text, because the task service's wake text is not something the user wrote.
    */
   eventWake?: WakeFrame;
+  /** A completed Live Talk voice call record rendered as a centered compact row (Spec B 2.8). */
+  liveCall?: LiveCallRecord;
 }
 /** A quoted earlier item as a sent message carries it: what it was, its title and its text. */
 export interface MessageQuote {
@@ -302,6 +321,36 @@ function thinkingOf(id: string, records: Json[], writing: boolean): Thinking | u
     ...(startedAtMs !== undefined ? {startedAtMs} : {}), ...(known ? {durationMs} : {})};
 }
 
+function parseLiveCall(item: Json, fallbackThreadId: string): LiveCallRecord | null {
+  const callId = label(item.callId) || label(item.id).replace(/^live-call:/, '');
+  if (!callId) return null;
+  const startedAt = typeof item.startedAt === 'number' && Number.isFinite(item.startedAt) ? item.startedAt : 0;
+  const endedAt = typeof item.endedAt === 'number' && Number.isFinite(item.endedAt) ? item.endedAt : startedAt;
+  const durationSec = typeof item.durationSec === 'number' && Number.isFinite(item.durationSec)
+    ? Math.max(0, Math.floor(item.durationSec))
+    : Math.max(0, Math.floor((endedAt - startedAt) / 1000));
+  const transcript: LiveCallTranscriptEntry[] = [];
+  for (const raw of list(item.transcript)) {
+    const entry = record(raw);
+    const text = string(entry.text).trim();
+    if (!text) continue;
+    const role = entry.role === 'user' ? 'user' : 'assistant';
+    const at = typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : startedAt;
+    transcript.push({role, text, at});
+  }
+  return {
+    callId,
+    threadId: label(item.threadId) || fallbackThreadId,
+    title: label(item.title),
+    startedAt,
+    endedAt,
+    durationSec,
+    provider: label(item.provider),
+    endReason: label(item.endReason) || 'user_hangup',
+    transcript,
+  };
+}
+
 function presentationRequest(item: Json, threadId: string): UiRequest | null {
   const args = record(item.arguments);
   if (args.action !== 'present') return parseUiRequest(args);
@@ -349,19 +398,21 @@ export function projectSession(value: unknown): SessionView {
           const reply = parseMainReply(replies[replyId], id, turnId);
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
-            const menu = menuAppReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
-            const menuReceipt = menu.text !== reply.readableText || !!menu.menuAppPackage;
-            parts.push({id: `${turnId}/reply/${reply.id}`, ...menu,
-              active: replyActive, ...(!menu.menuAppPackage ? {replyState: reply.lifecycle} : {}),
-              ...(!menuReceipt && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
+            // Only render the original card while its full readable text is still visible.
+            // An installed menu can still use a proven text receipt if rich rendering failed.
+            const app = appReply(reply.readableText, replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted',
+              reply.lifecycle.phase === 'completed');
+            parts.push({id: `${turnId}/reply/${reply.id}`, ...app,
+              active: replyActive, ...(!app.menuAppPackage && !app.webApp ? {replyState: reply.lifecycle} : {}),
+              ...(app.text === reply.readableText && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
           }
           else {
             const readableText = string(record(replies[replyId]).readableText);
             const carrier = segment.find(source => source.replyId === replyId && source.text === readableText);
             const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
-            const menu = menuAppReply(safeText, active, status !== 'completed');
-            parts.push({id: `${turnId}/reply/${replyId}`, ...menu, active: false,
-              ...(!menu.menuAppPackage ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
+            const app = appReply(safeText, active, status !== 'completed', false);
+            parts.push({id: `${turnId}/reply/${replyId}`, ...app, active: false,
+              ...(!app.menuAppPackage && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
           }
           return;
         }
@@ -381,9 +432,10 @@ export function projectSession(value: unknown): SessionView {
             && !['completed', 'failed', 'stopped'].includes(statusOfItem);
           const rawText = trimPartialSurrogate(string(item.text), itemActive);
           const reply = type === 'agentMessage'
-            ? menuAppReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'))
+            ? appReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'),
+              !active && status === 'completed' && (statusOfItem === 'completed' || item.status == null && item._streamCompleted !== false))
             : {text: rawText};
-          if (reply.text || reply.menuAppPackage) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
+          if (reply.text || reply.menuAppPackage || reply.webApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
         }
       });
       // A finished reply never ends up empty: without an answer, its last progress message is the reply.
@@ -407,6 +459,16 @@ export function projectSession(value: unknown): SessionView {
         const reaction = typeof item.reaction === 'string' && item.reaction.length > 0 && item.reaction.length <= 32 ? item.reaction : undefined;
         if (content.text || content.attachments.length || content.eventWake) blocks.push({id: `${turnId}/${anchor}`, turnId, role: 'user', ...content, parts: [], activity: [], status, active: false,
           ...(reaction && !content.eventWake ? {reaction} : {})});
+      } else if (type === 'liveCall') {
+        flush(false);
+        const call = parseLiveCall(item, id);
+        if (call) {
+          anchor = label(item.id) || `live-call-${itemIndex}`;
+          blocks.push({
+            id: `${turnId}/${anchor}`, turnId, role: 'assistant', text: '', parts: [],
+            attachments: [], activity: [], status: 'completed', active: false, liveCall: call,
+          });
+        }
       } else if (type === 'agentMessage' || type === 'plan' || toolTypes.has(type)) { segment.push(item); thoughtLast = false; }
       else if (type === 'reasoning') { thoughts.push(item); thoughtLast = true; }
       // Unknown and authentication records never become display text; reasoning shows its public summary only.
@@ -424,9 +486,10 @@ export function projectSession(value: unknown): SessionView {
   const running = Boolean(activeTurnId) || blocks.some(b => b.active) || queued;
   // The failure card is for a conversation that is idle on that failure. A running turn (e.g. after
   // Continue) or a newer native turn that completed after the failed one supersedes it.
-  const failedTurnId = label(record(root.runtime).turnId), lastTurn = record(turns[turns.length - 1]);
-  const failedTurnIndex = turns.findIndex(turn => label(record(turn).id) === failedTurnId);
-  const superseded = failedTurnIndex >= 0 && failedTurnIndex < turns.length - 1
+  const nativeTurns = turns.filter(turn => !string(record(turn).id).startsWith('live-call:'));
+  const failedTurnId = label(record(root.runtime).turnId), lastTurn = record(nativeTurns[nativeTurns.length - 1]);
+  const failedTurnIndex = nativeTurns.findIndex(turn => label(record(turn).id) === failedTurnId);
+  const superseded = failedTurnIndex >= 0 && failedTurnIndex < nativeTurns.length - 1
     && itemStatus(lastTurn) === 'completed';
   const taskFailure: TaskFailure | null = !running && !superseded && id && label(task.id) && ['failed', 'needs_user'].includes(string(task.state)) ? {
     taskId: string(task.id), message: string(task.message), messageCode: string(task.messageCode),
@@ -467,7 +530,9 @@ function supersedeCards(blocks: MessageBlock[]) {
 
 export function projectThreads(value: unknown): ThreadSummary[] {
   const root = record(value);
-  return list(root.data || root.threads).map(record).filter(t => label(t.id)).map(t => {
+  const rows = root.data ?? root.threads;
+  if (!Array.isArray(rows)) throw new Error('Missing thread list');
+  return rows.map(record).filter(t => label(t.id)).map(t => {
     const updatedAt = typeof t.updatedAt === 'number' ? t.updatedAt : 0;
     const status = typeof t.status === 'string' ? t.status : string(record(t.status).type);
     return {

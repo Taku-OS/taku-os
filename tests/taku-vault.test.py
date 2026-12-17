@@ -179,8 +179,8 @@ class TakuVaultContractTests(unittest.TestCase):
         self.assertIsNotNone(match, 'OneTimeCodeFilter block must continue before DeviceEventSources.publish')
         self.assertIn('internal/captureSmsOtp', match.group(0))
 
-    def test_skill_md_documents_vault_contract_and_boundary(self):
-        skill = (ROOT / 'system/assistant/assets/skills/taku-open-access/SKILL.md').read_text(encoding='utf-8')
+    def test_skill_documents_vault_contract_and_boundary(self):
+        skill = (ROOT / 'system/assistant/assets/skills/taku-open-access/references/vault.md').read_text(encoding='utf-8')
         for token in (
             'content://org.taku.vault.open-access',
             '--method vault/settings/set',

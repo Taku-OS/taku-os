@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The fixed dish with the template's blank figure on it. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/figurine_icon_plinth"/>
+    <item android:drawable="@drawable/figurine_icon_subject"/>
+</layer-list>

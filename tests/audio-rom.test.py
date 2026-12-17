@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -17,6 +19,39 @@ spec.loader.exec_module(verify)
 
 
 class AudioRom(unittest.TestCase):
+    def test_cached_pack_only_includes_requested_models_and_notices(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            models = root / 'models'
+            models.mkdir()
+            script = models / 'prepare.py'
+            shutil.copyfile(verify.HERE / 'models/prepare.py', script)
+            pin = {'file': 'fixture', 'sha256': hashlib.sha256(b'fixture').hexdigest()}
+            (models / 'dependencies.lock.json').write_text(json.dumps({'asr': pin, 'tts': pin}))
+            (models / 'notices.lock.json').write_text(json.dumps([pin]))
+            pack = root / 'out/model-pack'
+            notices = root / 'out/assets/licenses'
+            for folder in (root / 'out/downloads', notices, notices / 'network'):
+                folder.mkdir(parents=True)
+                (folder / 'fixture').write_bytes(b'fixture')
+            (notices / 'retired').write_text('obsolete')
+            # A warm cache from before the split: models extracted straight into the payload,
+            # including retired wake models.
+            for role in ('asr', 'tts', 'kws', 'vad'):
+                (pack / role).mkdir(parents=True)
+                (pack / role / 'tokens.txt').write_text(role)
+            for flags, expected in [(['--with-tts'], ['asr', 'tts']), ([], ['asr']), ([], ['asr'])]:
+                subprocess.run([sys.executable, script, *flags], check=True, capture_output=True)
+                files = json.loads((pack / 'manifest.json').read_text())['files']
+                self.assertEqual([item['path'] for item in files], [r + '/tokens.txt' for r in expected])
+                # install.py pushes the whole payload, so it must hold exactly the manifest's files.
+                staged = sorted(str(path.relative_to(pack)) for path in pack.rglob('*') if path.is_file())
+                self.assertEqual(staged, sorted(['manifest.json', *(item['path'] for item in files)]))
+            self.assertEqual((root / 'out/model-cache/tts/tokens.txt').read_text(), 'tts')
+            self.assertFalse((notices / 'retired').exists())
+            self.assertTrue((notices / 'network/fixture').exists())
+            self.assertTrue((notices / 'fixture').exists())
+
     def setUp(self):
         self.files = {verify.ASSISTANT_POLICY: (verify.HERE / 'permissions/org.agentos.assistant.audio.xml').read_bytes(), verify.APK: b'fixture apk', verify.POLICY: (verify.HERE / 'permissions/org.agentos.audio.xml').read_bytes(),
                       verify.MODEL_PREFIX + 'tts/model.onnx': b'fixed model',

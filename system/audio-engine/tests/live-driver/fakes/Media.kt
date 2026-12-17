@@ -11,12 +11,17 @@ internal open class LiveOutputTurn(val id: String, val inputId: String?) {
   var pendingBytes = 0; var startFrame = -1L
 }
 internal class LiveAudioIo(context: Context, failure: AtomicReference<String?>, stopped: AtomicBoolean,
-  allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000) {
+  allowed: () -> Boolean, private val listener: Listener, rate: Int = 24000,
+  playbackAllowed: () -> Boolean = allowed) {
   interface Listener {
     fun emit(event: LiveAudioEvent); fun level(level: Float, frames: Int); fun upload(bytes: ByteArray, count: Int): Boolean
     fun localSpeechStarted(); fun localSpeechMayEnd(): Boolean = true; fun speechChanged(active: Boolean) {}
     fun remember(turn: LiveOutputTurn) {}; fun chunkPlayed(ack: PlaybackChunkAck) {}; fun turnPlayed(turn: LiveOutputTurn) {}
+    fun uploadBacklog(): Long = 0L
   }
+  /** The wake capture a driver handed over as its first user audio. */
+  val prerolls = ArrayList<ByteArray>()
+  fun preroll(pcm: ByteArray) { prerolls.add(pcm); listener.upload(pcm, pcm.size) }
   var active = false; var speaking = false; var prepared = false; var capturing = false
   val duplex = LiveDuplex()
   var outputRate = rate; var prepares = 0; var reconfigures = 0; var released = 0

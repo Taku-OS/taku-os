@@ -21,6 +21,7 @@ ARM64_ONLY = {
     'taku-magpie-runtime': 'system_ext/bin/magpie-runtime',
     'taku-codex-runtime': 'system_ext/bin/codex-aarch64-unknown-linux-musl',
     'taku-code-mode-host': 'system_ext/bin/codex-code-mode-host',
+    'taku-acp-runtimes': 'system_ext/bin/taku-node',
     'taku-codex-runtime-archive': 'system_ext/etc/codex/codex.tar.gz',
     'taku-code-mode-runtime-archive': 'system_ext/etc/codex/code-mode-host.tar.gz',
 }

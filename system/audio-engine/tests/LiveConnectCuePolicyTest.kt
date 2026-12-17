@@ -28,6 +28,7 @@ fun main() {
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = true)) { "a muted session does not connect" }
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false, clientCued = true)) { "Taku Agent cued its entry when pressed" }
     check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false, repeated = true)) { "a repeated request key returns the same session" }
+    check(!LiveConnectCuePolicy.startCueOnOpen("LIVE_TALK", muted = false, wake = true)) { "a Hey Taku call was cued when the keyword was heard" }
     for(other in listOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE")) check(!LiveConnectCuePolicy.startCueOnOpen(other, false)) { other }
     println("PASS start cue: once per client Live open; not for a muted open, a client-cued entry, a repeated key or other purposes")
 

@@ -47,9 +47,9 @@ data class HomeLayout(val pages: List<List<Slot>> = listOf(emptyList()), val rev
 
 /**
  * The home screen pages, iPhone-style: apps and folders the user arranges by dragging, across
- * as many pages as they fill. The first launch lays out every app in the default order
- * ([LauncherPresentation.grid]) over pages of [HomePages.capacity]; afterwards new apps join
- * the last page, uninstalled apps leave, overflow moves to the next page and pages other than
+ * as many pages as they fill. The first launch lays out visible apps in the default order
+ * ([LauncherPresentation.grid]) over pages of [HomePages.capacity]; afterwards newly installed
+ * visible apps join the last page, uninstalled apps leave, overflow moves to the next page and pages other than
  * page 0 disappear when emptied. [HomeMode] chooses pages or one scrolling page. The GUI and
  * `content://org.agentos.agent.home-layout` share these operations and validation.
  */
@@ -61,6 +61,7 @@ class HomeLayoutRepository private constructor(private val context: Context) {
   private var revision = 0L
   private var mode = HomeMode.PAGES
   private var hidden: Set<String> = emptySet()
+  private var shownDefaults: Set<String> = emptySet()
   /** False until the installed apps have been laid out once (first launch or migration pending). */
   private var seeded = false
   private var widgetsSeeded = false
@@ -75,8 +76,9 @@ class HomeLayoutRepository private constructor(private val context: Context) {
   fun sync(apps: List<LaunchableApp>) {
     if (apps.isEmpty()) return
     synchronized(lock) {
-      val nextHidden = hidden.intersect(apps.map { it.key }.toSet())
-      val installed = apps.map { it.key }.filterNot { it in nextHidden }
+      val keys = apps.map { it.key }
+      val nextHidden = hidden.intersect(keys.toSet()) + DEFAULT_HIDDEN.filter { it in keys && it !in shownDefaults }
+      val installed = keys.filterNot { it in nextHidden }
       val next = if (!seeded) {
         val old = legacy
         val grid = LauncherPresentation.grid(apps.filterNot { it.key in nextHidden }, old?.second ?: "Taku")
@@ -129,10 +131,17 @@ class HomeLayoutRepository private constructor(private val context: Context) {
     synchronized(lock) {
       requireReady()
       val nextHidden = if (hide) hidden + key else hidden - key
+      val nextShownDefaults = when {
+        key !in DEFAULT_HIDDEN -> shownDefaults
+        hide -> shownDefaults - key
+        else -> shownDefaults + key
+      }
       val installed = AppCatalog.get(context).apps.value.map { it.key }.filterNot { it in nextHidden }
       val next = HomePages.reconcile(pages, installed)
       val result = JSONObject().put("key", key).put("hidden", hide)
-      if (next != pages || nextHidden != hidden) commit(origin, if (hide) "hide" else "show", result, next, nextHidden = nextHidden)
+      if (next != pages || nextHidden != hidden) {
+        commit(origin, if (hide) "hide" else "show", result, next, nextHidden = nextHidden, nextShownDefaults = nextShownDefaults)
+      }
       return result
     }
   }
@@ -170,14 +179,17 @@ class HomeLayoutRepository private constructor(private val context: Context) {
     }
   }
 
-  /** Back to the first-launch layout: every app on page 0 in the default order. */
+  /** Restore the first-launch app ordering and visibility. */
   fun reset(origin: String): JSONObject {
     val apps = AppCatalog.get(context).apps.value
     synchronized(lock) {
       requireReady()
       val slots = pages.flatten()
-      val defaults = slots.filterIsInstance<Slot.Widget>() + LauncherPresentation.grid(apps) + slots.filterIsInstance<Slot.WebApp>()
-      commit(origin, "reset", JSONObject(), HomePages.reconcile(listOf(defaults), apps.map { it.key }), nextHidden = emptySet())
+      val visibleApps = apps.filterNot { it.key in DEFAULT_HIDDEN }
+      val defaults = slots.filterIsInstance<Slot.Widget>() + LauncherPresentation.grid(visibleApps) + slots.filterIsInstance<Slot.WebApp>()
+      val nextHidden = apps.mapNotNullTo(mutableSetOf()) { it.key.takeIf(DEFAULT_HIDDEN::contains) }
+      commit(origin, "reset", JSONObject(), HomePages.reconcile(listOf(defaults), visibleApps.map { it.key }),
+        nextHidden = nextHidden, nextShownDefaults = emptySet())
     }
     return JSONObject().put("reset", true).put("pages", pages.size)
   }
@@ -274,19 +286,21 @@ class HomeLayoutRepository private constructor(private val context: Context) {
    * Writes the next layout to disk first and only then adopts it, so a failed write
    * (`STATE_WRITE_FAILED`) leaves memory, disk and the GUI on the previous layout.
    */
-  private fun commit(origin: String, op: String, detail: JSONObject, nextPages: List<List<Slot>> = pages, nextMode: HomeMode = mode, nextHidden: Set<String> = hidden) {
-    persist(nextPages, nextMode, revision + 1, nextHidden)
-    pages = nextPages; mode = nextMode; hidden = nextHidden; revision++
+  private fun commit(origin: String, op: String, detail: JSONObject, nextPages: List<List<Slot>> = pages, nextMode: HomeMode = mode,
+                     nextHidden: Set<String> = hidden, nextShownDefaults: Set<String> = shownDefaults) {
+    persist(nextPages, nextMode, revision + 1, nextHidden, nextShownDefaults)
+    pages = nextPages; mode = nextMode; hidden = nextHidden; shownDefaults = nextShownDefaults; revision++
     Log.i(TAG, "$origin $op $detail")
     publish()
   }
 
   private fun publish() { _layout.value = synchronized(lock) { HomeLayout(pages, revision, seeded, mode, hidden) } }
 
-  private fun persist(pages: List<List<Slot>>, mode: HomeMode, revision: Long, hidden: Set<String>) {
+  private fun persist(pages: List<List<Slot>>, mode: HomeMode, revision: Long, hidden: Set<String>, shownDefaults: Set<String>) {
     try {
       val json = JSONObject().put("version", VERSION).put("revision", revision).put("mode", mode.id)
-        .put("hidden", JSONArray(hidden.toList())).put("widgetsSeeded", widgetsSeeded)
+        .put("hidden", JSONArray(hidden.toList())).put("shownDefaults", JSONArray(shownDefaults.toList()))
+        .put("widgetsSeeded", widgetsSeeded)
         .put("pages", JSONArray(pages.map { page -> JSONArray(page.map { slotJson(it, includeIcon = true) }) }))
       FileOutputStream(pending).use { out ->
         out.write(json.toString().toByteArray(Charsets.UTF_8))
@@ -314,6 +328,7 @@ class HomeLayoutRepository private constructor(private val context: Context) {
       widgetsSeeded = o.optBoolean("widgetsSeeded")
       if (o.optInt("version") >= 2) {
         hidden = o.optJSONArray("hidden")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
+        shownDefaults = o.optJSONArray("shownDefaults")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
         val list = o.getJSONArray("pages")
         mode = HomeMode.of(o.optString("mode")) ?: HomeMode.PAGES
         // Pages saved before capacities existed may be longer: their overflow moves on.
@@ -336,6 +351,10 @@ class HomeLayoutRepository private constructor(private val context: Context) {
   companion object {
     private const val TAG = "TakuHomeLayout"
     private const val VERSION = 5
+    private val DEFAULT_HIDDEN = setOf(
+      "org.chromium.webview_shell/.WebViewBrowserActivity",
+      "com.android.quicksearchbox/.SearchActivity",
+    )
     @Volatile private var instance: HomeLayoutRepository? = null
     fun get(context: Context): HomeLayoutRepository = instance ?: synchronized(this) {
       instance ?: HomeLayoutRepository(context.applicationContext).also { instance = it }

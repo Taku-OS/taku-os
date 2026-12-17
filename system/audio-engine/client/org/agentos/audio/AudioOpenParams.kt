@@ -12,6 +12,8 @@ fun audioOpenParams(request: AudioRequest): JSONObject = JSONObject().put("purpo
         if(request.history.isNotEmpty())put("history",JSONArray().apply{request.history.forEach{put(JSONObject().put("role",it.role).put("text",it.text))}})
         // The video source chosen earlier in the conversation; absent applies the engine default.
         request.video?.let{put("video",it)}
+        request.wake?.let{put("wake",it)}
+        if(request.greet)put("greet",true)
     }
     if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
     if(request.purpose=="CALL_TRANSLATE")put("outgoingProfileId",request.outgoingProfileId).put("outgoingVoiceId",request.outgoingVoiceId).put("outgoingSpeed",request.outgoingSpeed)

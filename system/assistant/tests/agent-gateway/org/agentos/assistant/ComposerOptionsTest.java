@@ -45,6 +45,21 @@ public final class ComposerOptionsTest {
         request = new JSONObject().put("model", "gpt-removed").put("effort", "xhigh");
         new ComposerOptions.SubmissionOptions(catalog, null).resolve(request);
         check(OTHER.equals(request.getString("model")) && !request.has("effort"), "falls back to the catalog default: " + request);
+        check(request.getBoolean(ComposerOptions.FOLLOWS_DEFAULT), "a fallback to the catalog default follows the runtime default");
+
+        // Issue #262: the Broker settles the runtime default when it sends; a pick or binding stays a pick.
+        request = new JSONObject();
+        new ComposerOptions.SubmissionOptions(catalog, null).resolve(request);
+        check(OTHER.equals(request.getString("model")) && request.getBoolean(ComposerOptions.FOLLOWS_DEFAULT),
+                "no model chosen: the catalog default is sent marked as following the runtime default: " + request);
+        request = new JSONObject().put("model", ROUTE).put(ComposerOptions.FOLLOWS_DEFAULT, true);
+        new ComposerOptions.SubmissionOptions(catalog, null).resolve(request);
+        check(ROUTE.equals(request.getString("model")) && !request.has(ComposerOptions.FOLLOWS_DEFAULT),
+                "a picked model is not marked: " + request);
+        request = new JSONObject().put("model", DELETED);
+        new ComposerOptions.SubmissionOptions(catalog, ROUTE).resolve(request);
+        check(ROUTE.equals(request.getString("model")) && !request.has(ComposerOptions.FOLLOWS_DEFAULT),
+                "the assistant's binding is not the runtime default: " + request);
 
         // The binding is authoritative even before a cached catalog lists it.
         check("group/new".equals(catalog.sendable("group/new", "group/new")), "a new binding is sent as is");

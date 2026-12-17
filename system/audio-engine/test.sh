@@ -18,6 +18,12 @@ JSON_JAR=$(python3 scripts/pinned_json_jar.py)
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d $TESTS/moss.jar
 "$JDK/bin/java" -cp $TESTS/moss.jar:"$JSON_JAR" org.agentos.audio.MossWireProtocolTestKt
 "$JDK/bin/java" -cp $TESTS/moss.jar:"$JSON_JAR" org.agentos.audio.AudioParametersLiveTestKt
+# Hey Taku: queue, keywords, capture claimed once and expiring, the session's opening, greetings per provider,
+# runtime states, listener and yield decisions, Stop/Pause per boot and force-stop detection (pure).
+"$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/WakePolicy.kt \
+  system/audio-engine/src/org/agentos/audio/LiveGreeting.kt system/audio-engine/tests/WakePolicyTest.kt \
+  -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/wake.jar
+"$JDK/bin/java" -cp $TESTS/wake.jar:"$JSON_JAR" org.agentos.audio.WakePolicyTestKt
 # Live communication-route rules: headset arrival, removal fallback, platform switches (device types only).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveAudioRoute.kt system/audio-engine/tests/LiveAudioRouteTest.kt \
   -classpath "$ANDROID_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/live-route.jar
@@ -41,7 +47,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MossLiveDriver control flow against Android/socket/media fakes (CON-373 R1 regressions).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt system/audio-engine/tests/live-driver/MossLiveConnectTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
-  system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt \
+  system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveDevicePrivacy.kt \
+  system/audio-engine/src/org/agentos/audio/WakePolicy.kt system/audio-engine/src/org/agentos/audio/LiveGreeting.kt \
   system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/live-driver/MossLiveReconnectTest.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
@@ -56,7 +63,9 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt \
-  system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
+  system/audio-engine/src/org/agentos/audio/LiveDevicePrivacy.kt system/audio-engine/src/org/agentos/audio/LiveLink.kt \
+  system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
+  system/audio-engine/src/org/agentos/audio/WakePolicy.kt system/audio-engine/src/org/agentos/audio/LiveGreeting.kt \
   -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/basic-driver.jar
 "$JDK/bin/java" -cp $TESTS/basic-driver.jar:"$JSON_JAR" org.agentos.audio.BasicLiveContextTestKt
 # Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).
@@ -78,8 +87,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MOSS-Live connection state machine (pure reducer).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d $TESTS/live-link.jar
 "$JDK/bin/java" -cp $TESTS/live-link.jar org.agentos.audio.LiveLinkTestKt
-# Open-access provider gate and settings decode against Android/broker fakes.
-"$KOTLINC" system/audio-engine/tests/open-access/*.kt \
+# Open-access provider gate and settings decode (configureWake, wakeControl and the wake gate) against Android/broker fakes.
+"$KOTLINC" system/audio-engine/tests/open-access/*.kt system/audio-engine/src/org/agentos/audio/WakePolicy.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
   system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt \

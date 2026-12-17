@@ -17,6 +17,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/LocationBridge.java \
  system/assistant/broker/org/agentos/lab/TravelPlan.java \
  system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
+ system/assistant/broker/org/agentos/lab/MemoryChoice.java \
+ system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
+ system/assistant/broker/org/agentos/lab/TurnMedia.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
@@ -63,6 +66,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
  system/assistant/broker/org/agentos/lab/TakuServices.java \
  system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
+ system/assistant/broker/org/agentos/lab/ClawPipeline.java \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \

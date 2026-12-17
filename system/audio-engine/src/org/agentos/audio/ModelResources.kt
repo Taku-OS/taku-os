@@ -16,6 +16,19 @@ object ModelResources {
         val sizes=manifest(base)
         required.all { path -> val file=File(base,path);file.isFile && file.length()==sizes[path] } && File(base,"tts/espeak-ng-data").isDirectory && File(base,"tts/dict").isDirectory
     }.getOrDefault(false)
+    /** Silero VAD for "Hey Taku" (`vad/silero_vad.onnx`), present and matching its manifest size. */
+    fun vadModel(base: File): File = File(base, "vad/silero_vad.onnx")
+    fun vadReady(base: File): Boolean = runCatching {
+        val size=manifest(base)["vad/silero_vad.onnx"] ?: return@runCatching false
+        vadModel(base).let { it.isFile && it.length()==size }
+    }.getOrDefault(false)
+    /** The bilingual keyword spotter (`kws/`): encoder, decoder, joiner and tokens, each matching the manifest. */
+    fun kwsReady(base: File): Boolean = runCatching {
+        val sizes=manifest(base)
+        listOf("kws/encoder.onnx","kws/decoder.onnx","kws/joiner.onnx","kws/tokens.txt").all { path ->
+            val size=sizes[path];val file=File(base,path);size!=null && file.isFile && file.length()==size
+        }
+    }.getOrDefault(false)
     fun ready(base: File, language: String): Boolean = runCatching {
         val role=if(language=="zh-CN") "asr-zh" else "asr"
         var count=0

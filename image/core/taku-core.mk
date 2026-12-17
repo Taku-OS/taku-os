@@ -30,9 +30,12 @@ _taku_core_packages := \
     TakuSurf \
     TakuSurfBrowserOverlay \
     TakuVault \
+    TakuAi \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \
+    TakuWebPreview \
+    taku-web \
     TakuLocalInstaller \
     taku-appkit-native-tools \
     TakuAssistant \
@@ -58,6 +61,7 @@ _taku_core_packages := \
     taku-codex-launcher \
     taku-codex-runtime \
     taku-code-mode-host \
+    taku-acp-runtimes \
     taku-plugin \
     taku-magpie-launcher \
     taku-magpie-gate \
@@ -97,6 +101,7 @@ TAKU_ARM64_ONLY_PACKAGES := \
     taku-magpie-runtime \
     taku-codex-runtime \
     taku-code-mode-host \
+    taku-acp-runtimes \
     taku-codex-runtime-archive \
     taku-code-mode-runtime-archive
 ifeq ($(TAKU_NATIVE_ABI),arm64)

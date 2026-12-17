@@ -2,6 +2,7 @@
 """Unit tests for scripts/nightly_pipeline.py and .github/workflows/taku-nightly.yml."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import http.server
 import importlib.util
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -643,6 +645,392 @@ class NightlyPipelineTests(unittest.TestCase):
             self.assertFalse(NP._cleanup_pending_job_if_owned(r2, "run-1"))
         finally:
             mock.close()
+
+    def test_ensure_audio_engine_inputs_fast_path_and_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            base_dir = root / "base"
+            audio_root = repo / "system/audio-engine"
+            (audio_root / "models").mkdir(parents=True)
+            (audio_root / "prebuilt/models").mkdir(parents=True)
+            (audio_root / "prepare-rom.py").write_text("# stub\n", encoding="utf-8")
+            (audio_root / "rom-input-lock.json").write_text(json.dumps({"assets": []}), encoding="utf-8")
+            (audio_root / "prebuilt/models/manifest.json").write_text(
+                json.dumps({"files": [{"path": "tts/model.onnx"}]}),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+            audio_mod_ok = {
+                "model_makefile": lambda names: "PRODUCT_COPY_FILES += foo\n",
+                "voice_blueprint": lambda names: "prebuilt_etc {}\n",
+                "validate_inputs": mock.Mock(return_value=[]),
+            }
+            with mock.patch.object(NP.runpy, "run_path", return_value=audio_mod_ok):
+                self.assertFalse(NP._ensure_audio_engine_inputs(repo, base_dir, COMMIT_A, dict(os.environ)))
+            self.assertTrue((audio_root / "models/rom-files.mk").is_file())
+            self.assertTrue((audio_root / "prebuilt/Android.bp").is_file())
+
+            # Missing manifest triggers rebuild path, audio-cache persistence, and lockfile commit.
+            (audio_root / "prebuilt/models/manifest.json").unlink()
+            (base_dir / "audio-cache/downloads").mkdir(parents=True)
+            (base_dir / "audio-cache/downloads/cached.tar.bz2").write_bytes(b"cached")
+
+            seen_cmds = []
+
+            def fake_run_host(cmd, *, cwd=None, env=None):
+                seen_cmds.append(cmd)
+                if cmd[0] == "git":
+                    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+                elif cmd[:2] == ["bash", "system/audio-engine/build.sh"]:
+                    self.assertTrue((audio_root / "out/downloads/cached.tar.bz2").is_file())
+                    (audio_root / "out/network").mkdir(parents=True, exist_ok=True)
+                    (audio_root / "out/network/okhttp.jar").write_bytes(b"jar-bytes")
+                elif cmd[:3] == [sys.executable, "-B", "system/audio-engine/prepare-rom.py"] and "--write-lock" in cmd:
+                    (audio_root / "rom-input-lock.json").write_text(
+                        json.dumps({"rebuilt": True, "assets": []}),
+                        encoding="utf-8",
+                    )
+
+            with mock.patch.object(NP, "_run_host_cmd", side_effect=fake_run_host), \
+                 mock.patch.object(NP, "_prepare_audio_build_tools", return_value={"PATH": "/usr/bin"}):
+                self.assertTrue(NP._ensure_audio_engine_inputs(repo, base_dir, COMMIT_A, dict(os.environ)))
+
+            self.assertEqual(len(seen_cmds), 5)
+            self.assertEqual(seen_cmds[:3][0][:2], ["bash", "system/audio-engine/build.sh"])
+            self.assertIn("--write-lock", seen_cmds[1])
+            self.assertTrue((base_dir / "audio-cache/network/okhttp.jar").is_file())
+            head_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], cwd=repo, text=True).strip()
+            self.assertEqual(head_msg, f"nightly: align TakuAudioEngine for {COMMIT_A[:12]}")
+            status = subprocess.check_output(
+                ["git", "status", "--porcelain", "--", "system/audio-engine/rom-input-lock.json"],
+                cwd=repo,
+                text=True,
+            ).strip()
+            self.assertEqual(status, "")
+
+    def test_reset_patched_aosp_repos(self):
+        self.assertIn("packages/apps/Updater", NP.PATCHED_AOSP_REPOS_COMMON)
+        self.assertIn("frameworks/base", NP.PATCHED_AOSP_REPOS_COMMON)
+        for excluded in ("frameworks/av", "build/soong", "build/blueprint", "device/google/caimito-kernels"):
+            self.assertNotIn(excluded, NP.PATCHED_AOSP_REPOS_COMMON)
+        self.assertIn("frameworks/av", NP.PATCHED_AOSP_REPOS_WITH_AV)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            merged = root / "merged"
+            results_dir = root / "results"
+            merged.mkdir()
+            with mock.patch.object(NP, "docker_run_checked") as run_docker:
+                NP._reset_patched_aosp_repos(
+                    merged=merged,
+                    builder_image="img:1",
+                    container_name="taku-nightly-tokay-reset-1",
+                    results_dir=results_dir,
+                    repos=NP.PATCHED_AOSP_REPOS_COMMON,
+                )
+            run_docker.assert_called_once()
+            kwargs = run_docker.call_args.kwargs
+            self.assertEqual(kwargs["network"], "none")
+            self.assertEqual(kwargs["mounts"], [(merged, "/src", False)])
+            self.assertEqual(kwargs["log_path"], results_dir / "reset-aosp.log")
+            self.assertEqual(kwargs["cmd"][:2], ["bash", "-c"])
+            self.assertEqual(kwargs["cmd"][3], "reset-aosp")
+            self.assertEqual(tuple(kwargs["cmd"][4:]), NP.PATCHED_AOSP_REPOS_COMMON)
+
+    def test_seal_emulator_input_tools_and_file_digest_polyfill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prep_script = repo / "image/emulator/prepare-input.py"
+            prep_script.parent.mkdir(parents=True)
+            prep_script.write_text(
+                "import argparse, hashlib, io, json, os, pathlib, sys\n"
+                "assert hasattr(hashlib, 'file_digest')\n"
+                "digest = hashlib.file_digest(io.BytesIO(b'abc'), 'sha256').hexdigest()\n"
+                "p = argparse.ArgumentParser()\n"
+                "for flag in ('--arch', '--source', '--agent-build', '--tools', '--cache', '--output'):\n"
+                "    p.add_argument(flag)\n"
+                "args = p.parse_args()\n"
+                "out = pathlib.Path(args.output)\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'recorded.json').write_text(json.dumps({\n"
+                "    'digest': digest,\n"
+                "    'tools': args.tools,\n"
+                "    'path': os.environ.get('PATH', ''),\n"
+                "    'archive': os.environ.get('TAKU_APP_KIT_ARCHIVE', ''),\n"
+                "}))\n",
+                encoding="utf-8",
+            )
+
+            sdk_dir = root / "sdk"
+            aapt2 = sdk_dir / "build-tools/36.0.0/aapt2"
+            aapt2.parent.mkdir(parents=True)
+            aapt2.write_text("stub", encoding="utf-8")
+            fake_audio_env = {
+                "ANDROID_SDK_ROOT": str(sdk_dir),
+                "ANDROID_HOME": str(sdk_dir),
+                "JAVA_HOME": str(root / "jdk"),
+                "PATH": f"{root / 'jdk/bin'}:/usr/bin:/bin",
+            }
+
+            input_dir = root / "out-arm64"
+            with mock.patch.object(NP, "_prepare_audio_build_tools", return_value=fake_audio_env):
+                returned = NP._seal_emulator_input(
+                    repo=repo,
+                    base_dir=root / "base",
+                    arch="arm64",
+                    input_dir=input_dir,
+                    asset_cache=root / "cache",
+                    appkit_archive="appkit.tar.gz",
+                    sub_env=dict(os.environ),
+                )
+            self.assertEqual(returned, input_dir)
+            recorded = json.loads((input_dir / "recorded.json").read_text(encoding="utf-8"))
+            self.assertEqual(recorded["digest"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(recorded["tools"], str(aapt2.parent))
+            self.assertTrue(recorded["path"].startswith(f"/usr/local/bin:{root / 'jdk/bin'}:"))
+            self.assertEqual(recorded["archive"], "appkit.tar.gz")
+
+            # Verify fallback to AUDIO_BUILD_TOOLS and Python 3.10 polyfill when file_digest is absent.
+            missing_sdk_env = {**fake_audio_env, "ANDROID_SDK_ROOT": str(root / "missing-sdk")}
+            captured_cmds = []
+            real_run_host_cmd = NP._run_host_cmd
+
+            def run_without_native_file_digest(cmd, *, cwd=None, env=None):
+                captured_cmds.append(cmd)
+                stripped_cmd = [
+                    cmd[0],
+                    "-B",
+                    "-c",
+                    "import hashlib\nif hasattr(hashlib, 'file_digest'): delattr(hashlib, 'file_digest')\n" + cmd[3],
+                    *cmd[4:],
+                ]
+                return real_run_host_cmd(stripped_cmd, cwd=cwd, env=env)
+
+            input_x64 = root / "out-x86_64"
+            with mock.patch.object(NP, "_prepare_audio_build_tools", return_value=missing_sdk_env), \
+                 mock.patch.object(NP, "_run_host_cmd", side_effect=run_without_native_file_digest):
+                NP._seal_emulator_input(
+                    repo=repo,
+                    base_dir=root / "base",
+                    arch="x86_64",
+                    input_dir=input_x64,
+                    asset_cache=root / "cache",
+                    appkit_archive="appkit.tar.gz",
+                    sub_env=dict(os.environ),
+                )
+            rec_x64 = json.loads((input_x64 / "recorded.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec_x64["digest"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(rec_x64["tools"], str(NP.AUDIO_BUILD_TOOLS))
+            self.assertEqual(rec_x64["archive"], "")
+
+    def test_public_http_helpers_send_user_agent(self):
+        seen = []
+        payload = b'{"ok": true}'
+
+        class FakeResp:
+            status = 200
+
+            def __init__(self, data: bytes):
+                self._buf = io.BytesIO(data)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        def fake_urlopen(req, timeout=30):
+            seen.append((req.get_method(), req.get_header("User-agent"), req.get_header("Cache-control")))
+            return FakeResp(payload)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(NP.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(NP.public_get_json("https://nightly.taku.ai/latest.json"), {"ok": True})
+            self.assertTrue(NP.public_head_ok("https://nightly.taku.ai/latest.json"))
+            dest = Path(tmp) / "out.json"
+            NP._download_checked(
+                "https://nightly.taku.ai/latest.json",
+                dest,
+                expected_bytes=len(payload),
+                expected_sha256=hashlib.sha256(payload).hexdigest(),
+            )
+            self.assertEqual(dest.read_bytes(), payload)
+
+        self.assertEqual(
+            seen,
+            [
+                ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
+                ("HEAD", NP.PUBLIC_USER_AGENT, "no-cache"),
+                ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
+            ],
+        )
+
+    def test_build_gsi_target_collects_four_dsu_files_and_cleans_upper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            base_dir = root / "base"
+            work_dir = root / "work"
+            build_number = "20261217090000"
+            dsu_dir = work_dir / "gsi_arm64/results/dsu"
+
+            @contextmanager
+            def fake_overlay(bdir: Path, name: str):
+                upper = bdir / name / "upper"
+                work = bdir / name / "work"
+                upper.mkdir(parents=True, exist_ok=True)
+                work.mkdir(parents=True, exist_ok=True)
+                (upper / "stale.txt").write_text("dirty", encoding="utf-8")
+                merged = bdir / name / "merged"
+                merged.mkdir(parents=True, exist_ok=True)
+                yield merged
+
+            def fake_docker(*, container_name, image, mounts, env, cmd, log_path, network="none", **kw):
+                self.assertEqual(env["GOMEMLIMIT"], "80GiB")
+                self.assertEqual(env["GOMAXPROCS"], "24")
+                self.assertEqual(env["GODEBUG"], "asyncpreemptoff=1")
+                self.assertEqual(env["TAKU_GSI_BUILD_NUMBER"], build_number)
+                dsu_dir.mkdir(parents=True, exist_ok=True)
+                stem = f"taku-gsi-arm64-{build_number}"
+                (dsu_dir / f"{stem}-dsu.zip").write_bytes(b"zip-data")
+                (dsu_dir / f"{stem}.system.img.gz").write_bytes(b"gz-data")
+                (dsu_dir / "dsu-manifest.json").write_text("{}", encoding="utf-8")
+                (dsu_dir / "SHA256SUMS").write_text("abcd  file\n", encoding="utf-8")
+
+            with mock.patch.object(NP, "_seal_emulator_input", return_value=root / "emu-input"), \
+                 mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                 mock.patch.object(NP, "_reset_patched_aosp_repos"), \
+                 mock.patch.object(NP, "docker_run_checked", side_effect=fake_docker):
+                out = NP.build_gsi_target(
+                    repo=repo,
+                    base_dir=base_dir,
+                    work_dir=work_dir,
+                    build_number=build_number,
+                    builder_image="img:1",
+                    asset_cache=root / "cache",
+                    appkit_archive="",
+                    sub_env={},
+                    status_cb=lambda *_a, **_k: None,
+                )
+
+            files = out["files"]
+            self.assertEqual(set(files.keys()), {"dsuZip", "systemImgGz", "dsuManifest", "dsuSha256Sums"})
+            self.assertEqual(files["dsuSha256Sums"]["r2RelKey"], "gsi_arm64/SHA256SUMS")
+            self.assertFalse((base_dir / "gsi_arm64/upper").exists())
+            self.assertFalse((base_dir / "gsi_arm64/work").exists())
+
+    def test_merge_latest_targets_and_per_target_dedup(self):
+        old_bid = "20261216180700-aaaaaaa"
+        new_bid = "20261217090000-bbbbbbb"
+        pruned_bid = "20261210000000-0000000"
+        existing_latest = {
+            "buildId": old_bid,
+            "sourceCommit": COMMIT_A,
+            "targets": {
+                "tokay": {
+                    "target": "tokay",
+                    "fullOta": {
+                        "filename": "TakuOS-nightly-tokay-20261216180700-full.zip",
+                        "url": f"https://nightly.taku.ai/builds/{old_bid}/tokay/full.zip",
+                        "bytes": 2992721727,
+                        "sha256": "5" * 64,
+                    },
+                    "recovery": {
+                        "filename": "TakuOS-nightly-tokay-20261216180700-recovery.zip",
+                        "url": f"https://nightly.taku.ai/builds/{old_bid}/tokay/recovery.zip",
+                        "bytes": 42023717,
+                        "sha256": "6" * 64,
+                    },
+                },
+                "emu64x": {
+                    "target": "emu64x",
+                    "imagesTarGz": {"url": f"https://nightly.taku.ai/builds/{pruned_bid}/emu64x/images.tar.gz"},
+                },
+            },
+        }
+        manifest_doc = {
+            "schema": "taku.nightly-latest/1",
+            "buildId": new_bid,
+            "buildNumber": "20261217090000",
+            "publishedAt": "2026-12-17T09:00:00Z",
+            "sourceCommit": COMMIT_B,
+            "manifestUrl": f"https://nightly.taku.ai/builds/{new_bid}/manifest.json",
+            "sha256SumsUrl": f"https://nightly.taku.ai/builds/{new_bid}/SHA256SUMS.txt",
+            "logUrl": f"https://nightly.taku.ai/logs/{new_bid}.log",
+            "targets": {
+                "gsi_arm64": {
+                    "target": "gsi_arm64",
+                    "sourceCommit": COMMIT_B,
+                    "dsuZip": {
+                        "filename": "taku-gsi-arm64-20261217090000-dsu.zip",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/taku-gsi-arm64-20261217090000-dsu.zip",
+                        "bytes": 10485760,
+                        "sha256": "1" * 64,
+                    },
+                    "systemImgGz": {
+                        "filename": "taku-gsi-arm64-20261217090000.system.img.gz",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/taku-gsi-arm64-20261217090000.system.img.gz",
+                        "bytes": 5242880,
+                        "sha256": "2" * 64,
+                    },
+                    "dsuManifest": {
+                        "filename": "dsu-manifest.json",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/dsu-manifest.json",
+                        "bytes": 512,
+                        "sha256": "3" * 64,
+                    },
+                    "dsuSha256Sums": {
+                        "filename": "SHA256SUMS",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/SHA256SUMS",
+                        "bytes": 128,
+                        "sha256": "4" * 64,
+                    },
+                },
+            },
+        }
+        merged = NP._merge_latest_targets(manifest_doc, existing_latest, {old_bid, new_bid})
+        self.assertIn("tokay", merged["targets"])
+        self.assertEqual(merged["targets"]["tokay"]["sourceCommit"], COMMIT_A)
+        self.assertNotIn("emu64x", merged["targets"])
+        self.assertIn("gsi_arm64", merged["targets"])
+
+        notes = NP.render_nightly_release_notes(merged, "Taku-OS/taku-os")
+        self.assertIn("taku-gsi-arm64-20261217090000-dsu.zip", notes)
+        self.assertIn("taku-gsi-arm64-20261217090000.system.img.gz", notes)
+        self.assertIn("dsu-manifest.json", notes)
+        self.assertIn("SHA256SUMS", notes)
+
+        srv = MockR2Server()
+        try:
+            r2 = srv.client()
+            r2.put_bytes("latest.json", json.dumps(merged).encode("utf-8"))
+            skip_gsi = NP.trigger_build(
+                commit=COMMIT_B, ref="main", targets=["gsi_arm64"], force=False,
+                run_id="200-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok",
+            )
+            self.assertEqual(skip_gsi["action"], "skipped-unchanged")
+
+            res_tokay = NP.trigger_build(
+                commit=COMMIT_B, ref="main", targets=["tokay"], force=False,
+                run_id="201-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok",
+                api_call=lambda *_a, **_k: {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "RUNNING"},
+            )
+            self.assertEqual(res_tokay["action"], "skipped-busy")
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

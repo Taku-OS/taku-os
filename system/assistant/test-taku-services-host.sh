@@ -35,19 +35,53 @@ compile_jvm "$OUTPUT/classes" "$ANDROID_JAR:$JSON_JAR" \
   system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
+  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
   system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
   system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
   system/assistant/broker/org/agentos/lab/TakuServices.java \
   system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
+  system/assistant/broker/org/agentos/lab/ClawPipeline.java \
+  system/assistant/src/org/agentos/assistant/ClawJobs.java \
+  system/assistant/src/org/agentos/assistant/ClawIdentity.java \
   system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
   system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
-  system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt
+  system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt \
+  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
+  system/surfaces/wire/org/agentos/surfaces/SurfaceCodec.java \
+  system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
+  system/assistant/tests/org/agentos/assistant/PendingCardProjection.java
 
 "$JDK/bin/javac" --release 17 --add-modules jdk.httpserver \
   -cp "$OUTPUT/classes:$ANDROID_JAR:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
   -d "$OUTPUT/classes" \
   system/assistant/tests/org/agentos/lab/TakuServicesTest.java
 
-"$JDK/bin/java" --add-modules jdk.httpserver \
+python3 system/assistant/tests/claw-fresh-selection.py "$JSON_JAR"
+
+# The local CONNECT fixture terminates TLS for these names and the resolver address only.
+# Keep normal certificate checks.
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/taku-services-tls.XXXXXX")
+trap 'rm -rf "$fixture"' EXIT
+printf '127.0.0.1 localhost\n198.18.0.7 cdn.example.com worker.example.com\n' > "$fixture/hosts"
+"$JDK/bin/keytool" -genkeypair -alias fixture -keyalg EC -validity 1 \
+  -dname CN=worker.example.com -ext SAN=dns:worker.example.com,dns:cdn.example.com,dns:models.example.net,ip:1.1.1.1 \
+  -keystore "$fixture/tls.p12" -storetype PKCS12 -storepass fixture -noprompt
+"$JDK/bin/java" --add-modules jdk.httpserver -Djdk.net.hosts.file="$fixture/hosts" \
+  -Djavax.net.ssl.keyStore="$fixture/tls.p12" -Djavax.net.ssl.keyStorePassword=fixture \
+  -Djavax.net.ssl.trustStore="$fixture/tls.p12" -Djavax.net.ssl.trustStorePassword=fixture \
   -cp "$OUTPUT/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
   org.agentos.lab.TakuServicesTest | tee "$OUTPUT/result.txt"
+
+# Use the same freshly compiled broker to check the actual SystemUI payload contract.
+out=$(mktemp -d)
+trap 'rm -rf "$out" "$fixture"' EXIT
+cp="$out:$JSON_JAR:$OUTPUT/classes:$ANDROID_JAR"
+"$JDK/bin/javac" --release 17 -encoding UTF-8 -cp "$cp" -d "$out" \
+    system/island/src/com/android/systemui/taku/island/{IslandPayload,IslandStore}.java \
+    system/island/tests/host-shims/android/util/*.java \
+    system/assistant/src/org/agentos/assistant/{ClawDocument,ClawHandoff}.java \
+    system/assistant/src/org/agentos/assistant/ClawIsland.java \
+    system/assistant/tests/org/agentos/assistant/ClawIslandTest.java \
+    system/assistant/tests/org/agentos/lab/ClawCountersTest.java
+"$JDK/bin/java" -ea -cp "$cp" org.agentos.assistant.ClawIslandTest
+"$JDK/bin/java" -ea -cp "$cp" org.agentos.lab.ClawCountersTest

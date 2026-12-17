@@ -22,7 +22,9 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -595,6 +597,27 @@ class TakuAgentModule : Module() {
       val context = appContext.reactContext ?: throw IOException("Agent UI is not ready")
       callGateway(context.contentResolver, action, params, null)
     }.runOnQueue(appContext.backgroundCoroutineScope)
+
+    AsyncFunction("checkWebApp") { project: String, revision: String ->
+      appContext.reactContext?.let { WebAppLaunch.resolve(it, project, revision) } != null
+    }.runOnQueue(appContext.backgroundCoroutineScope)
+
+    AsyncFunction("openWebApp") Coroutine { project: String, revision: String ->
+      val activity = withContext(Dispatchers.Main) {
+        conversationActivity()?.takeIf { it === appContext.currentActivity }
+      } ?: return@Coroutine false
+      val intent = withContext(Dispatchers.IO) {
+        WebAppLaunch.resolve(activity, project, revision)
+      } ?: return@Coroutine false
+      withContext(Dispatchers.Main) {
+        if (activity !== conversationActivity() || activity !== appContext.currentActivity || !activity.hasWindowFocus()) false
+        else try {
+          activity.startActivity(intent)
+          true
+        } catch (_: android.content.ActivityNotFoundException) { false }
+          catch (_: SecurityException) { false }
+      }
+    }
 
     AsyncFunction("readMenuApp") { packageName: String ->
       appContext.reactContext?.let { MenuAppLaunch.read(it, packageName) }

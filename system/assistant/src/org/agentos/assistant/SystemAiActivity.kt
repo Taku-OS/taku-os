@@ -7,7 +7,7 @@ import android.os.Bundle
 class SystemAiActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!AgentFrontendLauncher.openRoute(this, "/system-ai"))
+        if (!AgentFrontendLauncher.openSystemAi(this, intent?.getStringExtra("section")))
             AgentFrontendLauncher.showUnavailable(this, R.string.taku_settings_unavailable)
         finish()
     }

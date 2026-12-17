@@ -90,6 +90,8 @@ final class NativeBridge {
         call.result.complete(response.getJSONObject("result"));
         return true;
     }
+    static List<GeneratedFiles.Submitted> pictures(JSONArray input) { return List.of(); }
+    static void imagesSubmitted(String thread, String turn, List<GeneratedFiles.Submitted> pictures) {}
     static void event(JSONObject event) {}
     static void request(CodexAppServer server, JSONObject request) { throw new AssertionError("Unexpected server request"); }
     static void cancellation(String thread, JSONObject cleanup) {}
@@ -111,8 +113,8 @@ final class SessionRemovalRuntime {
 }
 final class HarnessCatalog {
     static String apk() { return new File(TaskBroker.ROOT, "assistant.apk").getPath(); }
-    static String asset(String path) throws Exception {
-        try (ZipFile zip = new ZipFile(apk()); InputStream input = zip.getInputStream(zip.getEntry(path))) {
+    static String asset(ZipFile zip, String path) throws Exception {
+        try (InputStream input = zip.getInputStream(zip.getEntry(path))) {
             return new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
     }
@@ -181,7 +183,11 @@ final class SkillVersion {
 }
 final class SkillUninstall {
     static void recover(CodexAppServer server) {}
-    static void deleteTree(java.nio.file.Path path) {}
+    static void deleteTree(java.nio.file.Path path) throws IOException {
+        try (var paths = Files.walk(path)) {
+            for (var entry : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(entry);
+        }
+    }
     static void remove(CodexAppServer server, JSONObject skill) { throw new AssertionError("Unexpected uninstall"); }
 }
 final class SkillCommunity {
@@ -195,5 +201,19 @@ final class SkillCommunity {
 final class ThreadActivity {
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
+    }
+}
+
+final class RuntimeManager {
+    static boolean hasAcpHistory() { return false; }
+    static void restoreAcpThreads() {}
+    static JSONObject readAcpThread(String id) { throw new AssertionError("Unexpected ACP read"); }
+    static boolean isActiveCodex() { return true; }
+    static boolean isCodexThread(String threadId) { return true; }
+    static JSONObject createAcpThread() throws Exception {
+        throw new AssertionError("ACP runtime is outside this fixture");
+    }
+    static void runAcpTask(File directory, JSONObject request) throws Exception {
+        throw new AssertionError("ACP runtime is outside this fixture");
     }
 }

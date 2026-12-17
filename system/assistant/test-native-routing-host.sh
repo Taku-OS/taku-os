@@ -35,6 +35,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/LocationBridge.java \
  system/assistant/broker/org/agentos/lab/TravelPlan.java \
  system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
+ system/assistant/broker/org/agentos/lab/MemoryChoice.java \
+ system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
+ system/assistant/broker/org/agentos/lab/TurnMedia.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
@@ -67,6 +70,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
  system/assistant/broker/org/agentos/lab/TakuServices.java \
  system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
+ system/assistant/broker/org/agentos/lab/ClawPipeline.java \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
  system/assistant/tests/native-routing/org/agentos/lab/VaultTaskBrokerHostAdapter.java \
@@ -83,6 +88,7 @@ mkdir -p "$task_out/task-ownership"
 compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BuiltinMcpConfig.java \
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
+ system/assistant/broker/org/agentos/lab/ModelRefusals.java \
  system/assistant/broker/org/agentos/lab/TurnFailure.java \
  system/assistant/broker/org/agentos/lab/ScreenScreenshotWindow.java \
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
@@ -112,6 +118,9 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/LocationBridge.java \
  system/assistant/broker/org/agentos/lab/TravelPlan.java \
  system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
+ system/assistant/broker/org/agentos/lab/MemoryChoice.java \
+ system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
+ system/assistant/broker/org/agentos/lab/TurnMedia.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
@@ -144,16 +153,23 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/CardMediaPolicy.java \
  system/assistant/broker/org/agentos/lab/TakuServices.java \
  system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
+ system/assistant/broker/org/agentos/lab/ClawPipeline.java \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
  system/assistant/tests/native-routing/org/agentos/lab/CodexTaskOwnershipTest.java \
- system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java
+ system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/ModelRefusalsTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/CodexModelDefaultTest.java
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexTaskOwnershipTest | tee "$task_out/task-ownership-result.txt"
 "$JDK/bin/java" -cp "$task_out/task-ownership:$task_json" org.agentos.lab.LiveTaskProgressTest | tee -a "$task_out/task-ownership-result.txt"
+"$JDK/bin/java" -cp "$task_out/task-ownership:$task_json" org.agentos.lab.ModelRefusalsTest | tee -a "$task_out/task-ownership-result.txt"
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexModelDefaultTest | tee -a "$task_out/task-ownership-result.txt"
 
 # Compile the production broker to catch drift in the native screen lease and callback adapters.
 compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/*.java \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/assistant/broker/org/agentos/lab/*.kt \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \

@@ -65,6 +65,9 @@ case "${1:-}" in
         # The system-UID web-input helper attributes its bounded clipboard borrow
         # to the assistant. Updated system APKs need this new signature/role grant.
         pm grant org.agentos.assistant android.permission.READ_CLIPBOARD_IN_BACKGROUND || true
+        if [ -x /system_ext/bin/taku-prepare-acp ] && ! /system_ext/bin/taku-prepare-acp; then
+            log -t TakuRuntime 'ACP runtime extraction failed; it will be retried on launch'
+        fi
         ;;
     display)
         # Avoid duplicate ownership if TaskBroker's wrapper already started a host.

@@ -66,7 +66,8 @@ class AudioOpenAccessProvider : ContentProvider() {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
                 }
                 // The Live provider decides which cloud hears the user (and whether the screen can be shared),
-                // and locked reads are a privacy switch: an app may only tighten it, never undo the user's off.
+                // locked reads are a privacy switch, and listening for "Hey Taku" opens the microphone: an app
+                // may only tighten these, never undo the user's off.
                 if (command.isUserPrivacy) {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Only Taku Audio settings can change this"))
                 }

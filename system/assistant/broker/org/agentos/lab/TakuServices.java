@@ -2,17 +2,24 @@ package org.agentos.lab;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
@@ -57,11 +64,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -70,7 +76,9 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.SocketFactory;
+import org.agentos.assistant.ClawJobs;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -83,19 +91,35 @@ import org.json.JSONObject;
  * transmitted bytes. Artifact writes stage downloads inside broker-exclusive storage first, then
  * publish via stable-anchor {@link SecureDirectoryStream} traversal with inode pinning and
  * non-overwriting {@code CREATE_NEW | NOFOLLOW_LINKS} writes (zero temporary files or unlinks
- * inside shared {@code saveDir}), using DNS-pinned HTTPS downloads.
+ * inside shared {@code saveDir}). Every HTTPS download hop uses only public addresses the broker
+ * validated: it connects to them directly, or asks the trusted loopback HTTP proxy to tunnel to them
+ * (a proxy configured to rewrite destinations decides the final address itself).
  */
 final class TakuServices {
+    static final int RODIN_CREDITS = 108;
     static final int MAX_JSON_BODY_BYTES = 32 * 1024;
+    // A Rodin key must fit in the /status body even at six JSON bytes per escaped character.
+    private static final int MAX_SUBSCRIPTION_KEY_CHARS = 4096;
     static final long DEFAULT_CALL_DEADLINE_MS = 180_000L;
     private static final long MIN_CALL_DEADLINE_MS = 1_000L;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
+    // The turn's cancel flag offers no callback, so a download lease samples it at this interval.
+    private static final long LEASE_WATCH_MS = 100L;
+    // Behind the proxy, artifact hosts resolve over DNS-over-HTTPS. An IP-literal resolver needs no
+    // lookup of its own, and its certificate covers that address.
+    private static final String DOH_RESOLVER = "https://1.1.1.1/dns-query";
+    private static final byte[] DOH_RESOLVER_ADDRESS = {1, 1, 1, 1};
+    private static final Pattern DOH_IPV4 = Pattern.compile(
+            "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
+    private static final int MAX_DOH_ANSWER_BYTES = 64 * 1024;
+    private static final int DNS_NXDOMAIN = 3;
+    private static final int DNS_TYPE_A = 1;
     private static final int READ_TIMEOUT_MS = 150_000;
     private static final int DOCS_TIMEOUT_MS = 30_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 120_000;
     private static final int MAX_JSON_RESPONSE_BYTES = 256 * 1024;
     private static final int MAX_DOCS_BYTES = 64 * 1024;
-    private static final long MAX_UPLOAD_BYTES = 24L * 1024 * 1024;
+    static final long MAX_UPLOAD_BYTES = 24L * 1024 * 1024;
     private static final long MAX_DOWNLOAD_FILE_BYTES = 128L * 1024 * 1024;
     private static final int MAX_UPLOAD_FILES = 8;
     private static final int MAX_DOWNLOAD_FILES = 10;
@@ -109,12 +133,10 @@ final class TakuServices {
     private static final Set<PosixFilePermission> DIR_0700 = PosixFilePermissions.fromString("rwx------");
     private static final Set<PosixFilePermission> FILE_0600 = PosixFilePermissions.fromString("rw-------");
 
-    private static final ScheduledExecutorService DEADLINE_WATCHER =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "taku-service-deadline");
-                t.setDaemon(true);
-                return t;
-            });
+    static final ScheduledThreadPoolExecutor DEADLINE_WATCHER = singleThreadTimer("taku-service-deadline");
+    // Separate from DEADLINE_WATCHER: sampling a cancel flag may wait on a lock, and must never
+    // delay any deadline abort.
+    static final ScheduledThreadPoolExecutor LEASE_WATCHER = singleThreadTimer("taku-service-lease");
 
     private static final ExecutorService DNS_EXECUTOR = new ThreadPoolExecutor(
             0, 4, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(16),
@@ -126,7 +148,15 @@ final class TakuServices {
 
     private static final Pattern SERVICE_ID = Pattern.compile("[a-z0-9][a-z0-9_-]{0,63}");
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:~-]{1,240}");
+    private static final String CLAW_ID_PREFIX = "taku-claw-";
+    private static final String CLAW_DOWNLOAD_ONLY = "clawDownloadOnly";
+    private static final Pattern CLAW_INPUT = Pattern.compile(
+            "claw[.][A-Za-z0-9]{8}/input/([1-8])[.]png(?:[.]vinyl-v1/figure-([a-f0-9]{64})-([a-f0-9]{64})[.]png)?");
     private static final Pattern TASK_UUID = Pattern.compile("[A-Za-z0-9._-]{1,160}");
+    private static final Pattern RODIN_UUID = Pattern.compile(
+            "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
+    private static final String RODIN_SUBMITTED =
+            "Submitted. Please check progress via /api/v2/status and get download link via /api/v2/download";
     private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,80}");
     // Redact the entire query string of any HTTP/HTTPS URL (allowing RFC 3986 sub-delims such as
     // apostrophe '\'' in URL paths and queries) so no signed token format can leak.
@@ -136,8 +166,9 @@ final class TakuServices {
         InetAddress[] resolve(String host) throws UnknownHostException;
     }
 
+    /** Opens {@code uri} to one of {@code addresses}, creating its TCP sockets with {@code sockets}. */
     interface DownloadConnector {
-        HttpURLConnection open(URI uri, List<InetAddress> addresses) throws Exception;
+        HttpURLConnection open(URI uri, List<InetAddress> addresses, SocketFactory sockets) throws Exception;
     }
 
     interface DirectorySyncer {
@@ -147,12 +178,128 @@ final class TakuServices {
     static final class Failure extends IOException {
         final String code;
         int status;
+        // Only a typed Rodin rejection with its own committed journal entry can set this.
+        RodinReason rodinReason;
         JSONArray saved;
         JSONArray incomplete;
+        // Private, process-local proof of the exact settlement. Never exposed via OpenAccess.
+        private transient JSONObject downloadOnlyReceipt;
+        private transient RodinPollShape downloadOnlyShape;
+
+        String pollKeyShape() {
+            return downloadOnlyShape == null ? "" : downloadOnlyShape.name();
+        }
 
         Failure(String code, String message) {
             super(message);
             this.code = code;
+        }
+    }
+
+    enum RodinReason { IMAGE, INCOMPLETE, CAPACITY, CREDIT, REQUEST, AMBIGUOUS, UNSPECIFIED }
+
+    // Only a single, exact image error code may isolate one item. Conflicting fields,
+    // free text, partial bodies and unknown errors must never authorize more work.
+    private static RodinReason rodinReason(BoundedBytes body, HttpURLConnection conn, String type) {
+        if (body.truncated || body.bytes.length>8192 || conn.getHeaderField("Content-Range")!=null
+                || conn.getHeaderField("X-Taku-Credits-Charged")!=null
+                || conn.getHeaderField("Retry-After")!=null) return RodinReason.AMBIGUOUS;
+        String text=decodeStrictUtf8OrNull(body.bytes,false);
+        if (text==null || text.isBlank()) return RodinReason.UNSPECIFIED;
+        if (isJsonContentType(type) && parseStrictJsonAny(text,true) instanceof JSONObject json
+                && json.length()==1 && json.opt("error") instanceof String code
+                && Set.of("unsupported_image_format","invalid_image_format","corrupt_image").contains(code))
+            return RodinReason.IMAGE;
+        // These are non-authorizing, value-free diagnostic hints only.
+        String hint=text.toLowerCase(Locale.ROOT).replace('_',' ').replace('-',' ');
+        if (hint.contains("credit") || hint.contains("funds") || hint.contains("balance")
+                || hint.contains("payment") || hint.contains("subscription")) return RodinReason.CREDIT;
+        if (hint.contains("concurren") || hint.contains("parallelism") || hint.contains("too many")
+                || hint.contains("rate limit") || hint.contains("quota") || hint.contains("capacity"))
+            return RodinReason.CAPACITY;
+        if (hint.contains("incomplete") || hint.contains("truncated") || hint.contains("数据不完整"))
+            return RodinReason.INCOMPLETE;
+        if (hint.contains("multipart") || hint.contains("parameter") || hint.contains("invalid request")
+                || hint.contains("execution header")) return RodinReason.REQUEST;
+        return RodinReason.UNSPECIFIED;
+    }
+
+    // Fixed, value-free diagnostics. Never attach the response, key, its length, or a hash.
+    private enum RodinPollShape {
+        JOBS_MISSING, JOBS_NULL, JOBS_WRONG_TYPE, KEY_MISSING, KEY_NULL, KEY_EMPTY,
+        KEY_WRONG_TYPE, KEY_INVALID, KEY_OVERSIZED, KEY_VALID;
+
+        boolean downloadOnlyCandidate() {
+            return this == JOBS_MISSING || this == JOBS_NULL || this == KEY_MISSING
+                    || this == KEY_NULL || this == KEY_EMPTY || this == KEY_OVERSIZED;
+        }
+    }
+
+    private static RodinPollShape rodinPollShape(JSONObject rodin) {
+        if (!rodin.has("jobs")) return RodinPollShape.JOBS_MISSING;
+        if (rodin.isNull("jobs")) return RodinPollShape.JOBS_NULL;
+        JSONObject jobs = rodin.optJSONObject("jobs");
+        if (jobs == null) return RodinPollShape.JOBS_WRONG_TYPE;
+        if (!jobs.has("subscription_key")) return RodinPollShape.KEY_MISSING;
+        if (jobs.isNull("subscription_key")) return RodinPollShape.KEY_NULL;
+        Object raw = jobs.opt("subscription_key");
+        if (!(raw instanceof String)) return RodinPollShape.KEY_WRONG_TYPE;
+        String key = (String) raw;
+        if (key.isEmpty()) return RodinPollShape.KEY_EMPTY;
+        // Do not trim. Check even an oversized token before considering UUID-only recovery.
+        if (key.length() > MAX_JSON_RESPONSE_BYTES) return RodinPollShape.KEY_INVALID;
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (Character.isISOControl(c) || Character.isWhitespace(c) || Character.isSpaceChar(c)
+                    || Character.getType(c) == Character.FORMAT) return RodinPollShape.KEY_INVALID;
+        }
+        return key.length() > MAX_SUBSCRIPTION_KEY_CHARS ? RodinPollShape.KEY_OVERSIZED : RodinPollShape.KEY_VALID;
+    }
+
+    private static boolean rodinError(JSONObject obj) {
+        if (obj == null) return false;
+        if (obj.has("error") || obj.has("errors") || obj.has("error_code") || obj.has("errorCode")
+                || (obj.has("success") && !Boolean.TRUE.equals(obj.opt("success")))
+                || (obj.has("ok") && !Boolean.TRUE.equals(obj.opt("ok")))) return true;
+        Object status = obj.opt("status");
+        return status instanceof String && ((String) status).trim().matches(
+                "(?i)error|failed|failure|rejected|denied|declined|cancell?ed|aborted|expired");
+    }
+
+    // Rodin v2 also returns an informational message on successful submissions. Accept
+    // only the observed receipt shape. An arbitrary message with a UUID is ambiguous.
+    private static boolean rodinSubmittedNotice(JSONObject rodin, JSONObject jobs, RodinPollShape shape) {
+        if (shape != RodinPollShape.KEY_OVERSIZED || jobs == null || jobs.length() != 2
+                || (rodin.has("prompt") && !(rodin.opt("prompt") instanceof String))
+                || (rodin.has("submit_time") && !(rodin.opt("submit_time") instanceof String))
+                || !RODIN_SUBMITTED.equals(rodin.opt("message"))) return false;
+        for (Iterator<String> it = rodin.keys(); it.hasNext();) {
+            switch (it.next()) {
+                case "message", "uuid", "jobs", "consumed", "prompt", "submit_time", "success", "ok" -> {}
+                default -> { return false; }
+            }
+        }
+        Object consumed = rodin.opt("consumed");
+        if (!(consumed instanceof Number)) return false;
+        double credits = ((Number) consumed).doubleValue();
+        if (!Double.isFinite(credits) || credits <= 0) return false;
+        JSONArray ids = jobs.optJSONArray("uuids");
+        if (ids == null || ids.length() == 0) return false;
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < ids.length(); i++) {
+            Object id = ids.opt(i);
+            if (!(id instanceof String) || !RODIN_UUID.matcher((String) id).matches()
+                    || !seen.add(((String) id).toLowerCase(Locale.ROOT))) return false;
+        }
+        return true;
+    }
+
+    private static final class RodinPollKeyUnavailable extends IOException {
+        final RodinPollShape shape;
+
+        RodinPollKeyUnavailable(RodinPollShape shape) {
+            super("Hyper3D /rodin polling unavailable, poll_key_shape=" + shape.name());
+            this.shape = shape;
         }
     }
 
@@ -183,6 +330,8 @@ final class TakuServices {
         final long length;
         final String sha256;
         final File stagedFile;
+        /** The staged bytes open as an image; the name and declared content type say nothing about it. */
+        final boolean image;
 
         UploadFile(
                 String field,
@@ -191,7 +340,8 @@ final class TakuServices {
                 String contentType,
                 long length,
                 String sha256,
-                File stagedFile) {
+                File stagedFile,
+                boolean image) {
             this.field = field;
             this.sourcePath = sourcePath;
             this.filename = filename;
@@ -199,6 +349,7 @@ final class TakuServices {
             this.length = length;
             this.sha256 = sha256;
             this.stagedFile = stagedFile;
+            this.image = image;
         }
     }
 
@@ -217,7 +368,6 @@ final class TakuServices {
         final boolean free;
         final boolean writesDisk;
         final boolean uploadsFiles;
-        final String estimatedCost;
         final String pin;
         final String accountSub;
         final String accountLabel;
@@ -238,7 +388,6 @@ final class TakuServices {
                 String explicitRequestId,
                 String multipartBoundary,
                 boolean free,
-                String estimatedCost,
                 String pin,
                 String accountSub,
                 String accountLabel,
@@ -259,13 +408,31 @@ final class TakuServices {
             this.free = free;
             this.writesDisk = saveDir != null;
             this.uploadsFiles = !files.isEmpty();
-            this.estimatedCost = estimatedCost;
             this.pin = pin;
             this.accountSub = accountSub;
             this.accountLabel = accountLabel;
             this.initialAccessToken = initialAccessToken;
             this.stageId = stageId;
             this.deadlineMs = deadlineMs;
+        }
+
+        /**
+         * What the confirmation card says this call costs. Only the standard Rodin form (tier
+         * Gen-2.5-High, no add-ons, no query) has a known price; other tiers, add-ons and other
+         * billable endpoints can cost more, so the card names no number for them.
+         */
+        Estimate estimate() {
+            if (free) return new Estimate("Free (0 credits)", "");
+            boolean standardRodin = isRodinEndpoint(service, method, path) && query.isEmpty()
+                    && "Gen-2.5-High".equals(fields.get("tier")) && !fields.containsKey("addons");
+            return standardRodin ? new Estimate(RODIN_CREDITS + " credits", "~$0.30") : new Estimate("Billed in Taku credits", "");
+        }
+    }
+
+    /** An estimated cost in Taku credits, and in US dollars when the price is known (else empty). */
+    record Estimate(String credits, String usd) {
+        String text() {
+            return usd.isEmpty() ? credits : credits + " (" + usd + ")";
         }
     }
 
@@ -390,6 +557,7 @@ final class TakuServices {
     private final boolean allowLoopbackDownloads;
     private final DnsResolver dnsResolver;
     private final DownloadConnector downloadConnector;
+    private final PhoneNetwork network;
     private final long stageTtlNanos;
     private final Map<String, StagedSession> activeStages = new ConcurrentHashMap<>();
     private final LinkedHashMap<String, JSONObject> recentReceipts = new LinkedHashMap<>();
@@ -415,8 +583,7 @@ final class TakuServices {
                             defaultStagingRoot(),
                             false,
                             InetAddress::getAllByName,
-                            null,
-                            DEFAULT_STAGE_TTL_NANOS);
+                            null);
                 }
             }
         }
@@ -447,7 +614,8 @@ final class TakuServices {
             boolean allowLoopbackDownloads,
             DnsResolver dnsResolver,
             DownloadConnector downloadConnector) {
-        this(workerBase, tokens, allowedRoots, stagingRoot, allowLoopbackDownloads, dnsResolver, downloadConnector, DEFAULT_STAGE_TTL_NANOS);
+        this(workerBase, tokens, allowedRoots, stagingRoot, allowLoopbackDownloads, dnsResolver,
+                downloadConnector, DEFAULT_STAGE_TTL_NANOS, PhoneNetwork.SYSTEM);
     }
 
     TakuServices(
@@ -458,7 +626,9 @@ final class TakuServices {
             boolean allowLoopbackDownloads,
             DnsResolver dnsResolver,
             DownloadConnector downloadConnector,
-            long stageTtlNanos) {
+            long stageTtlNanos,
+            PhoneNetwork network) {
+        this.network = network;
         this.workerBase = workerBase.replaceAll("/+$", "");
         this.tokens = tokens;
         this.allowedRoots = new ArrayList<>();
@@ -492,12 +662,8 @@ final class TakuServices {
         return "hyper3d".equals(service) && "POST".equals(method) && "/download".equals(path);
     }
 
-    static String estimatedCost(String service, String method, String path) {
-        if (isFreeEndpoint(service, method, path)) return "Free (0 credits)";
-        if ("hyper3d".equals(service) && "POST".equals(method) && "/rodin".equals(path)) {
-            return "108 credits (~$0.30)";
-        }
-        return "Billed in Taku credits";
+    static boolean isRodinEndpoint(String service, String method, String path) {
+        return "hyper3d".equals(service) && "POST".equals(method) && "/rodin".equals(path);
     }
 
     /** Validates endpoint identity and side-effect flags without reading files or fetching tokens. */
@@ -535,7 +701,7 @@ final class TakuServices {
                         input.optBoolean("confirmed", false),
                         optStringStrict(input, "pin", ""),
                         optStringStrict(input, "stageId", ""),
-                        cancelled);
+                        cancelled, Delivery.GENERIC);
             default:
                 throw new Failure("UNSUPPORTED_SERVICE_ACTION", "Unknown takuService action: " + action);
         }
@@ -548,7 +714,160 @@ final class TakuServices {
     PreparedCall prepareCall(JSONObject input, boolean retainStage, BooleanSupplier cancelled) throws Exception {
         long deadlineMs = parseDeadlineMs(input);
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
-        return prepareCallWithDeadline(input, retainStage, deadlineNanos, deadlineMs, cancelled);
+        return prepareCallWithDeadline(input, retainStage, deadlineNanos, deadlineMs, cancelled, Delivery.GENERIC);
+    }
+
+    /** Check the staged snapshot, not the original path that could change while the card is open. */
+    PreparedCall prepareBatchMember(JSONObject input, BooleanSupplier cancelled) throws Exception {
+        long deadlineMs = parseDeadlineMs(input);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
+        Delivery delivery = VINYL_SERVICE.equals(input.optString("service")) ? Delivery.VINYL : Delivery.RODIN;
+        PreparedCall prepared = prepareCallWithDeadline(input, true, deadline, deadlineMs, cancelled, delivery);
+        try {
+            if (prepared.files.size() != 1 || !matchesRodinImageHeader(prepared.files.get(0))) {
+                throw new Failure("INVALID_ARGUMENT", "Expected a PNG, JPEG, or WebP image matching its extension");
+            }
+            return prepared;
+        } catch (Exception error) {
+            releaseStage(prepared.stageId);
+            throw error;
+        }
+    }
+
+    // Keep in sync with ClawJobs. Only inputs in the dedicated workspace use stable billing
+    // IDs. Ordinary media tools still issue independent, explicitly confirmed requests.
+    private String clawRequestId(Delivery delivery, String clawJob, String account, String service, String method,
+            String path, Map<String, String> fields, List<UploadFile> files, long deadline,
+            BooleanSupplier cancelled) throws Exception {
+        for (UploadFile image : files) {
+            if (!image.sourcePath.contains("/claw.")) continue;
+            ResolvedPath source = parseUnderRoot(image.sourcePath, true);
+            List<String> segments = source.segments;
+            if (segments.size() < 3 || !segments.get(0).matches("claw[.][A-Za-z0-9]{8}")
+                    || !"input".equals(segments.get(1))) continue;
+            Matcher input = CLAW_INPUT.matcher(String.join("/", segments));
+            if (delivery == Delivery.GENERIC || files.size() != 1 || !input.matches()
+                    || (delivery == Delivery.VINYL) != (input.group(2) == null)) {
+                throw new Failure("INVALID_ARGUMENT", "Use vinyl_batch for a claw sticker and rodin_batch for its figure");
+            }
+            String owner = sha256String(account);
+            String workspace = source.root.canonicalRoot().resolve(segments.get(0)).toString();
+            if (!owner.equals(clawMetadata(workspace + "/owner", image, deadline, cancelled))) {
+                throw new Failure("STALE_CONFIRMATION", "Claw workspace belongs to a different account");
+            }
+            String manifest = clawMetadata(workspace + "/input.tsv", image, deadline, cancelled);
+            ClawJobs.Generation generation = ClawJobs.generation(Path.of(workspace),owner,manifest);
+            if ((!clawJob.isEmpty() || !"reuse".equals(generation.mode)) && !generation.jobId.equals(clawJob))
+                throw new Failure("STALE_CONFIRMATION", "Use claw_start on the selected generation");
+            if ("models".equals(generation.mode) && delivery == Delivery.VINYL)
+                throw new Failure("INVALID_ARGUMENT", "Model-only generation requires a saved figure");
+            String[] rows = manifest.split("\n");
+            int index = Integer.parseInt(input.group(1));
+            String original = delivery == Delivery.VINYL ? image.sha256 : input.group(2);
+            if (index > rows.length || rows.length > 8 || !rows[index - 1].equals(index + "\t" + original)
+                    || (delivery == Delivery.RODIN && !image.sha256.equals(input.group(3)))) {
+                throw new Failure("INVALID_ARGUMENT", "Claw input digest changed");
+            }
+
+            // The tool controls all keys and values. Sort keys explicitly for consistent Android
+            // and host hashes, including the full vinyl prompt and every generation parameter.
+            JSONObject parameters = delivery == Delivery.VINYL
+                    ? new JSONObject(fields.get("settings")) : new JSONObject(fields);
+            StringBuilder recipe = new StringBuilder("vinyl-v1|").append(method).append('|').append(service).append(path);
+            TreeSet<String> keys = new TreeSet<>();
+            for (Iterator<String> it = parameters.keys(); it.hasNext();) keys.add(it.next());
+            for (String key : keys) recipe.append('\n').append(key).append('=').append(parameters.get(key));
+            return CLAW_ID_PREFIX + generation.keyFor(sha256String(recipe.toString()),image.sha256);
+        }
+        return null;
+    }
+
+    // Read workspace metadata through the same rooted, no-symlink traversal as the staged image.
+    private String clawMetadata(String source, UploadFile image, long deadline, BooleanSupplier cancelled)
+            throws Exception {
+        File snapshot = new File(image.stagedFile.getParentFile(), "metadata-" + UUID.randomUUID());
+        try {
+            copySourceToStage(parseUnderRoot(source, true), snapshot, 8192, deadline, cancelled);
+            return new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8).trim();
+        } finally {
+            snapshot.delete();
+        }
+    }
+
+    // The general receipt list is a bounded LRU. Spilling a claw entry must never make an
+    // old, uncertain charge look like a fresh request. Keep only broker-private metadata.
+    private Path archivePath(String id) throws Failure {
+        if (receiptsFile == null || !id.matches(CLAW_ID_PREFIX + "[0-9a-f]{64}"))
+            throw new Failure("STORAGE_ERROR", "Invalid claw receipt path");
+        return receiptsFile.toPath().resolveSibling(id + ".json");
+    }
+
+    private JSONObject clawReceiptLocked(String account, String id) throws Failure {
+        JSONObject recent = recentReceipts.get(receiptKey(account,id));
+        if (recent != null) return recent;
+        Path path = archivePath(id);
+        if (Files.notExists(path,LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            if (!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS) || Files.size(path)>MAX_RECEIPT_JOURNAL_BYTES)
+                throw new IOException();
+            JSONObject receipt = new JSONObject(new String(Files.readAllBytes(path),StandardCharsets.UTF_8));
+            if (!id.equals(receipt.opt("requestId"))) throw new IOException();
+            return account.equals(receipt.opt("accountSub")) ? receipt : null;
+        } catch (Exception e) {
+            throw new Failure("STORAGE_ERROR","Claw receipt unavailable. Do not retry this paid request.");
+        }
+    }
+
+    private void archiveEvictionsLocked(Map<String,JSONObject> retained) throws Failure {
+        for (Map.Entry<String,JSONObject> entry : recentReceipts.entrySet()) {
+            JSONObject old = entry.getValue();
+            String id = old.optString("requestId");
+            if (retained.containsKey(entry.getKey()) || !id.matches(CLAW_ID_PREFIX + "[0-9a-f]{64}")) continue;
+            Path path = archivePath(id);
+            File tmp = new File(path.getParent().toFile(),".claw-" + UUID.randomUUID() + ".tmp");
+            try {
+                createFile0600(tmp);
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(old.toString().getBytes(StandardCharsets.UTF_8));
+                    out.getFD().sync();
+                }
+                if (!tmp.renameTo(path.toFile())) throw new IOException();
+                directorySyncer.sync(path.getParent(), true);
+            } catch (Exception e) {
+                throw new Failure("STORAGE_ERROR","Cannot preserve earlier claw billing receipts");
+            } finally { tmp.delete(); }
+        }
+    }
+
+    private void checkClawReceiptLocked(String account, String id) throws Failure {
+        if (id.startsWith(CLAW_ID_PREFIX) && clawReceiptLocked(account,id) != null) {
+            throw new Failure("REQUEST_CONFLICT", "A paid receipt exists. Check list_receipts with request_id="
+                    + id + " and do not resubmit.");
+        }
+    }
+
+    private static boolean matchesRodinImageHeader(UploadFile file) throws IOException {
+        byte[] h = new byte[12];
+        int n = 0;
+        try (InputStream in = Files.newInputStream(file.stagedFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            while (n < h.length) {
+                int read = in.read(h, n, h.length - n);
+                if (read <= 0) break;
+                n += read;
+            }
+        }
+        switch (file.contentType) {
+            case "image/png":
+                return n >= 8 && h[0] == (byte) 0x89 && h[1] == 'P' && h[2] == 'N' && h[3] == 'G'
+                        && h[4] == 13 && h[5] == 10 && h[6] == 26 && h[7] == 10;
+            case "image/jpeg":
+                return n >= 3 && h[0] == (byte) 0xff && h[1] == (byte) 0xd8 && h[2] == (byte) 0xff;
+            case "image/webp":
+                return n == 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F'
+                        && h[8] == 'W' && h[9] == 'E' && h[10] == 'B' && h[11] == 'P';
+            default:
+                return false;
+        }
     }
 
     PreparedCall prepareCall(JSONObject input) throws Exception {
@@ -560,7 +879,8 @@ final class TakuServices {
             boolean retainStage,
             long deadlineNanos,
             long deadlineMs,
-            BooleanSupplier cancelled) throws Exception {
+            BooleanSupplier cancelled,
+            Delivery delivery) throws Exception {
         checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out preparing service request");
         String service = requireServiceId(optStringStrict(input, "service", ""));
         String method = optStringStrict(input, "method", "POST").trim().toUpperCase(Locale.ROOT);
@@ -597,6 +917,7 @@ final class TakuServices {
         String requestId;
         if (explicitRequestId.isEmpty()) {
             requestId = "taku-os-" + UUID.randomUUID();
+            if (delivery != Delivery.GENERIC) explicitRequestId = requestId;
         } else {
             if (!REQUEST_ID.matcher(explicitRequestId).matches()) {
                 throw new Failure("INVALID_ARGUMENT", "Invalid requestId");
@@ -667,7 +988,25 @@ final class TakuServices {
             if (tok.accessToken == null) throw signedOut(tok);
             String accountSub = requireJwtSubject(tok.accessToken);
             String accountLabel = jwtEmail(tok.accessToken);
-            String cost = estimatedCost(service, method, path);
+            if (!free) {
+                String clawId = clawRequestId(delivery, input.optString("clawJob"), accountSub, service, method, path, fields, files,
+                        deadlineNanos, cancelled);
+                if (clawId != null) {
+                    if (!existingStageId.isEmpty() && !clawId.equals(explicitRequestId)) {
+                        throw new Failure("STALE_CONFIRMATION", "The confirmed claw request changed");
+                    }
+                    // Bind the same ID to the pin, approval UI, submission and receipt. Only a typed
+                    // batch can allocate this namespace, even if a caller knows the expected digest.
+                    requestId = explicitRequestId = clawId;
+                    if (retainStage) {
+                        synchronized (recentReceipts) {
+                            checkClawReceiptLocked(accountSub, requestId);
+                        }
+                    }
+                } else if (explicitRequestId.startsWith(CLAW_ID_PREFIX)) {
+                    throw new Failure("INVALID_ARGUMENT", "Reserved claw request ID");
+                }
+            }
             String pin = computePin(
                     accountSub, service, method, path, query, jsonBody, fields, files, saveDir, explicitRequestId);
             String boundary = "----TakuOSService" + UUID.randomUUID().toString().replace("-", "");
@@ -681,7 +1020,7 @@ final class TakuServices {
             }
             return new PreparedCall(
                     service, method, path, query, jsonBody, fields, files, saveDir,
-                    requestId, explicitRequestId, boundary, free, cost, pin, accountSub, accountLabel,
+                    requestId, explicitRequestId, boundary, free, pin, accountSub, accountLabel,
                     tok.accessToken, stageId, deadlineMs);
         } catch (Exception e) {
             if (ownedStageDir != null) deleteTreeQuietly(ownedStageDir);
@@ -702,12 +1041,180 @@ final class TakuServices {
         }
     }
 
+    // Broker only. A batch member must use a previously bound upload; never replay a POST,
+    // even if the gateway says the account token needs refreshing.
+    JSONObject submitRodinMember(JSONObject input, String pin, String stageId, BooleanSupplier cancelled)
+            throws Exception {
+        CallIntent intent = inspectIntent(input);
+        if (!"hyper3d".equals(intent.service) || !"POST".equals(intent.method) || !"/rodin".equals(intent.path)
+                || stageId.isEmpty() || !stageId.equals(input.optString("stageId"))) {
+            throw new Failure("STALE_CONFIRMATION", "Invalid batch member");
+        }
+        return executeCall(input, true, pin, stageId, cancelled, Delivery.RODIN);
+    }
+
+    // A paid result with a missing or oversized polling key can still be downloaded by UUID.
+    // Receipt text alone is insufficient: require the very object committed by THIS dispatch.
+    String downloadOnlyRodinUuid(Exception error, String account, String requestId) {
+        if (!(error instanceof Failure) || !"PAID_SAVE_FAILED".equals(((Failure) error).code)) return "";
+        JSONObject entry = ((Failure) error).downloadOnlyReceipt;
+        if (entry == null || account == null || !account.equals(entry.opt("accountSub"))
+                || !requestId.equals(entry.opt("requestId")) || !"hyper3d".equals(entry.opt("service"))
+                || !"POST".equals(entry.opt("method")) || !"/rodin".equals(entry.opt("path"))
+                || !"save_failed".equals(entry.opt("state")) || entry.optInt("httpStatus") != 201
+                || !"PAID_SAVE_FAILED".equals(entry.opt("errorCode")) || entry.has("duplicateAttempts")
+                || entry.has("saved") || entry.has("incomplete")) return "";
+        try {
+            if (!account.equals(resolveLocalAccountSubject())) return "";
+        } catch (Exception unavailable) {
+            return "";
+        }
+        synchronized (recentReceipts) {
+            if (recentReceipts.get(receiptKey(account, requestId)) != entry) return "";
+            return sanitizeReceiptUuid(entry.opt("taskUuid"));
+        }
+    }
+
+    // Only a typed, confirmed batch can select this transport. Generic call/body limits stay intact.
+    private enum Delivery { GENERIC, RODIN, VINYL }
+    static final String VINYL_SERVICE = "nano_banana_pro_edit";
+    static final String VINYL_PATH = "/edit/generate";
+    static final int VINYL_LIMIT = 4 * 1024 * 1024;
+
+    JSONObject submitVinylMember(JSONObject input, String pin, String stageId, BooleanSupplier cancelled)
+            throws Exception {
+        CallIntent intent = inspectIntent(input);
+        if (!VINYL_SERVICE.equals(intent.service) || !"POST".equals(intent.method)
+                || !VINYL_PATH.equals(intent.path) || !intent.writesDisk || !intent.uploadsFiles
+                || stageId.isEmpty() || !stageId.equals(input.optString("stageId"))) {
+            throw new Failure("STALE_CONFIRMATION", "Invalid figure request");
+        }
+        return executeCall(input, true, pin, stageId, cancelled, Delivery.VINYL);
+    }
+
+    // Assemble only after the approval pin, live account and staged image were reverified.
+    // The base64 never goes through the model, confirmation snapshot, or local receipt.
+    private static byte[] vinylBody(PreparedCall call, long deadline, BooleanSupplier cancelled) throws Exception {
+        if (call.files.size() != 1 || call.fields.size() != 1 || !call.fields.containsKey("settings")
+                || call.saveDir == null || !call.query.isEmpty() || call.jsonBody != null) {
+            throw new Failure("INVALID_ARGUMENT", "Expected one local sticker and pinned settings");
+        }
+        UploadFile image = call.files.get(0);
+        if (image.length > VINYL_LIMIT || !"image_urls".equals(image.field) || !matchesRodinImageHeader(image)) {
+            throw new Failure("INVALID_ARGUMENT", "Expected one image up to 4 MiB");
+        }
+        BoundedBytes bytes = readBounded(Files.newInputStream(image.stagedFile.toPath(), LinkOption.NOFOLLOW_LINKS),
+                VINYL_LIMIT, deadline, cancelled);
+        if (bytes.truncated || bytes.bytes.length != image.length
+                || !image.sha256.equals(toHex(MessageDigest.getInstance("SHA-256").digest(bytes.bytes)))) {
+            throw new Failure("STALE_CONFIRMATION", "Staged sticker changed");
+        }
+        String imageData = "data:" + image.contentType + ";base64,"
+                + java.util.Base64.getEncoder().encodeToString(bytes.bytes);
+        return new JSONObject(call.fields.get("settings"))
+                .put("image_urls", new JSONArray().put(imageData)).toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private JSONObject saveVinyl(PreparedCall call, Object response, int status, long deadline,
+            BooleanSupplier cancelled, List<SavedFile> published, List<String> incomplete) throws Exception {
+        JSONArray images = response instanceof JSONObject ? ((JSONObject) response).optJSONArray("images") : null;
+        JSONObject result = images != null && images.length() == 1 ? images.optJSONObject(0) : null;
+        if (result == null || !(result.opt("url") instanceof String) || result.getString("url").isBlank()
+                || containsControlChars(result.getString("url"))) {
+            throw new Failure("UPSTREAM_ERROR", "Expected a single figure image URL");
+        }
+        File staging = createStageDirectory("dl-" + UUID.randomUUID());
+        try {
+            File target = new File(staging, "figure.png");
+            StagedCopy copy = downloadExternalUrlToFile(result.getString("url"), target, deadline, cancelled);
+            // Do not publish a provider error page or a cropped/oversized image under a PNG name.
+            if (copy.bytes < 45 || copy.bytes > VINYL_LIMIT) {
+                throw new Failure("DOWNLOAD_FAILED", "Unexpected figure file size");
+            }
+            try (java.io.RandomAccessFile png = new java.io.RandomAccessFile(target, "r")) {
+                if (png.readLong() != 0x89504e470d0a1a0aL || png.readLong() != 0x0000000d49484452L
+                        || png.readInt() != 1024 || png.readInt() != 1024) {
+                    throw new Failure("DOWNLOAD_FAILED", "Expected a 1K square PNG");
+                }
+                png.seek(copy.bytes - 12);
+                if (png.readInt() != 0 || png.readLong() != 0x49454e44ae426082L) {
+                    throw new Failure("DOWNLOAD_FAILED", "Incomplete figure image");
+                }
+            }
+            checkDeadlineAndCancelled(deadline, cancelled, "Stopped before saving figure");
+            // Bind both digests in the output name so the offline planner can reject stale or swapped files.
+            String name = "figure-" + call.files.get(0).sha256 + "-" + copy.sha256 + ".png";
+            published.add(publishStagedFileToDir(call.saveDir, name, target, copy,
+                    deadline, cancelled, incomplete));
+            return new JSONObject().put("status", status).put("requestId", call.requestId)
+                    .put("sha256", copy.sha256).put("saved", toSavedJsonArray(published));
+        } finally {
+            deleteTreeQuietly(staging);
+        }
+    }
+
+    // The input is always a pinned 1024-square PNG. Bound both compressed bytes
+    // and decoded scanlines; checking just the first and last chunks misses damaged IDAT.
+    static boolean completeClawPng(byte[] bytes) {
+        if (bytes.length<57 || bytes.length>VINYL_LIMIT) return false;
+        ByteBuffer png=ByteBuffer.wrap(bytes);
+        if (png.getLong()!=0x89504e470d0a1a0aL || png.getInt(8)!=13 || png.getInt(12)!=0x49484452
+                || png.getInt(16)!=1024 || png.getInt(20)!=1024 || png.getShort(26)!=0) return false;
+        int depth=bytes[24]&255, color=bytes[25]&255, interlace=bytes[28]&255;
+        int channels=switch (color) { case 0,3 -> 1; case 2 -> 3; case 4 -> 2; case 6 -> 4; default -> 0; };
+        if (channels==0 || interlace>1 || (depth!=8 && depth!=16 && depth!=4 && depth!=2 && depth!=1)
+                || (channels>1 && depth<8) || (color==3 && depth==16)) return false;
+        var crc=new java.util.zip.CRC32();
+        byte[] compressed=new byte[bytes.length];
+        int count=0;
+        boolean palette=false, ended=false, pastData=false;
+        while (png.remaining()>=12) {
+            int size=png.getInt(), type=png.getInt(), offset=png.position();
+            if (size<0 || size>png.remaining()-4) return false;
+            crc.reset();
+            crc.update(bytes,offset-4,size+4);
+            ((java.nio.Buffer)png).position(offset+size);
+            if (png.getInt()!=(int)crc.getValue()) return false;
+            if (type==0x49454e44) { ended=size==0 && !png.hasRemaining(); break; } // IEND
+            if (type==0x49444154) { // IDAT
+                if (pastData || (color==3 && !palette)) return false;
+                System.arraycopy(bytes,offset,compressed,count,size);
+                count+=size;
+            } else {
+                if (count>0) pastData=true;
+                if (type==0x504c5445) {
+                    if (palette || pastData || size<3 || size>768 || size%3!=0) return false;
+                    palette=true;
+                } else if (offset!=16 && (type&0x20000000)==0) return false;
+            }
+        }
+        if (!ended || count==0) return false;
+        // Adam7 pass sizes for a 1024 x 1024 image, or a single full-size pass.
+        int[] widths=interlace==0 ? new int[]{1024} : new int[]{128,128,256,256,512,512,1024};
+        int[] heights=interlace==0 ? new int[]{1024} : new int[]{128,128,128,256,256,512,512};
+        var z=new java.util.zip.Inflater();
+        try (var in=new java.io.DataInputStream(new java.util.zip.InflaterInputStream(
+                new java.io.ByteArrayInputStream(compressed,0,count),z))) {
+            byte[] row=new byte[8193];
+            for (int pass=0;pass<widths.length;pass++) {
+                int stride=1+widths[pass]*channels*depth/8;
+                for (int i=0;i<heights[pass];i++) {
+                    in.readFully(row,0,stride);
+                    if ((row[0]&255)>4) return false;
+                }
+            }
+            return in.read()==-1 && z.finished();
+        } catch (IOException badData) { return false; }
+        finally { z.end(); }
+    }
+
     private JSONObject executeCall(
             JSONObject input,
             boolean confirmed,
             String expectedPin,
             String suppliedStageId,
-            BooleanSupplier cancelled) throws Exception {
+            BooleanSupplier cancelled,
+            Delivery delivery) throws Exception {
         long deadlineMs = parseDeadlineMs(input);
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
         // Check paid confirmation requirement BEFORE staging files or fetching tokens.
@@ -715,15 +1222,14 @@ final class TakuServices {
         if (!intent.free && !confirmed) {
             throw new Failure(
                     "CONFIRMATION_REQUIRED",
-                    "Calling /service/" + intent.service + intent.path + " ("
-                            + estimatedCost(intent.service, intent.method, intent.path)
-                            + ") spends Taku credits and requires user confirmation via the taku_service tool");
+                    "Calling /service/" + intent.service + intent.path
+                            + " spends Taku credits and requires user confirmation via the taku_service tool");
         }
 
         PreparedCall call = null;
         String stageToClean = suppliedStageId == null ? "" : suppliedStageId.trim();
         try {
-            call = prepareCallWithDeadline(input, false, deadlineNanos, deadlineMs, cancelled);
+            call = prepareCallWithDeadline(input, false, deadlineNanos, deadlineMs, cancelled, delivery);
             if (!call.stageId.isEmpty()) stageToClean = call.stageId;
             if (!call.free) {
                 if (expectedPin == null || !expectedPin.equals(call.pin)) {
@@ -736,7 +1242,17 @@ final class TakuServices {
                         "STALE_CONFIRMATION",
                         "The confirmed service parameters or target path changed; ask the user to confirm again");
             }
-            return dispatch(call, deadlineNanos, cancelled);
+            if (delivery==Delivery.RODIN && call.requestId.startsWith(CLAW_ID_PREFIX)) {
+                UploadFile file=call.files.get(0);
+                BoundedBytes png=readBounded(Files.newInputStream(file.stagedFile.toPath(),LinkOption.NOFOLLOW_LINKS),
+                        VINYL_LIMIT,deadlineNanos,cancelled);
+                if (png.truncated || png.bytes.length!=file.length
+                        || !file.sha256.equals(toHex(MessageDigest.getInstance("SHA-256").digest(png.bytes))))
+                    throw new Failure("STALE_CONFIRMATION","Figure snapshot changed before upload");
+                if (!completeClawPng(png.bytes))
+                    throw new Failure("INVALID_FIGURE_DATA","Incomplete figure PNG. No modeling request was sent.");
+            }
+            return dispatch(call, deadlineNanos, cancelled, delivery);
         } finally {
             if (!stageToClean.isEmpty()) releaseStage(stageToClean);
         }
@@ -774,14 +1290,21 @@ final class TakuServices {
                 if (saveDir != null) {
                     throw new Failure("INVALID_ARGUMENT", "/service/hyper3d/status does not accept saveDir");
                 }
-                String subKey = requireSingleStringField(obj, "subscription_key", false);
+                String subKey = requireSubscriptionKey(
+                        requireOnlyField(obj, "subscription_key"), "INVALID_ARGUMENT", "'subscription_key'");
                 return new JSONObject().put("subscription_key", subKey).toString();
             }
             if ("hyper3d".equals(service) && "/download".equals(path)) {
                 if (saveDir == null) {
                     throw new Failure("INVALID_ARGUMENT", "saveDir is required for /service/hyper3d/download");
                 }
-                String taskUuid = requireSingleStringField(obj, "task_uuid", true);
+                Object taskUuid = requireOnlyField(obj, "task_uuid");
+                if (!(taskUuid instanceof String)) {
+                    throw new Failure("INVALID_ARGUMENT", "'task_uuid' must be a non-empty string");
+                }
+                if (!TASK_UUID.matcher((String) taskUuid).matches()) {
+                    throw new Failure("INVALID_ARGUMENT", "'task_uuid' must be a valid task UUID (1..160 safe characters)");
+                }
                 return new JSONObject().put("task_uuid", taskUuid).toString();
             }
         } catch (Failure f) {
@@ -792,23 +1315,11 @@ final class TakuServices {
         throw new Failure("INVALID_ARGUMENT", "Unsupported free endpoint contract");
     }
 
-    private static String requireSingleStringField(JSONObject obj, String key, boolean requireTaskUuid) throws Failure {
+    private static Object requireOnlyField(JSONObject obj, String key) throws Failure {
         if (obj.length() != 1 || !obj.has(key)) {
             throw new Failure("INVALID_ARGUMENT", "Body must contain only '" + key + "'");
         }
-        Object val = obj.opt(key);
-        if (!(val instanceof String)) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a non-empty string");
-        }
-        String str = (String) val;
-        if (requireTaskUuid) {
-            if (!TASK_UUID.matcher(str).matches()) {
-                throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a valid task UUID (1..160 safe characters)");
-            }
-        } else if (!isValidCredentialToken(str, 256)) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be 1..256 non-whitespace printable characters");
-        }
-        return str;
+        return obj.opt(key);
     }
 
     JSONObject catalog(String rawQuery, int rawLimit) throws Exception {
@@ -935,16 +1446,128 @@ final class TakuServices {
         String sub = resolveLocalAccountSubject();
         JSONArray out = new JSONArray();
         synchronized (recentReceipts) {
-            for (JSONObject entry : recentReceipts.values()) {
+            Iterable<JSONObject> candidates = recentReceipts.values();
+            if (needle.matches(CLAW_ID_PREFIX + "[0-9a-f]{64}")) {
+                JSONObject one = clawReceiptLocked(sub, needle);
+                candidates = one == null ? Collections.emptyList() : Collections.singletonList(one);
+            }
+            for (JSONObject entry : candidates) {
                 if (!sub.equals(entry.optString("accountSub"))) continue;
                 if (!needle.isEmpty() && !needle.equals(entry.optString("requestId"))) continue;
                 JSONObject pub = new JSONObject(entry.toString());
                 pub.remove("accountSub");
+                pub.remove(CLAW_DOWNLOAD_ONLY);
                 sanitizeReceiptEntry(pub);
                 out.put(pub);
             }
         }
         return new JSONObject().put("receipts", out);
+    }
+
+    // Internal checks only. Never put the account subject in tool output or on a card.
+    String clawOwnerHash() throws Exception {
+        return sha256String(resolveLocalAccountSubject());
+    }
+
+    // After native approval only. Same read-only endpoint and available-credit field as
+    // TakuAccountClient. A balance is a snapshot, never a quote, reservation or receipt.
+    void requireClawCredits(String owner, int models, BooleanSupplier cancelled) throws Exception {
+        if (models < 1 || models > 8) throw new Failure("INVALID_ARGUMENT", "Invalid model count");
+        int minimum = models * RODIN_CREDITS;
+        String timeout = "Balance check timed out before any new paid request";
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DOCS_TIMEOUT_MS);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            TakuProxyRelay.TokenResult token = fetchTokenWithBudget(attempt > 0,deadline,cancelled,timeout);
+            if (token.accessToken == null) throw signedOut(token);
+            String subject = requireJwtSubject(token.accessToken);
+            if (!owner.equals(sha256String(subject)) || !subject.equals(resolveLocalAccountSubject()))
+                throw new Failure("STALE_CONFIRMATION", "Account changed before balance check");
+            int left = requireRemainingMs(deadline,timeout);
+            HttpURLConnection conn = openGatewayConnection(workerBase + "/payment/balance",
+                    Math.min(left,CONNECT_TIMEOUT_MS),left);
+            ScheduledFuture<?> abort = armDeadlineAbort(conn,deadline,new AtomicBoolean());
+            try {
+                conn.setRequestMethod("GET");
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Cache-Control","no-cache");
+                conn.setRequestProperty("Accept","application/json");
+                conn.setRequestProperty("Authorization","Bearer " + token.accessToken);
+                checkDeadlineAndCancelled(deadline,cancelled,timeout);
+                int status = conn.getResponseCode();
+                if (status == 401 && attempt == 0) continue;
+                if (status != 200 || conn.getHeaderField("Content-Range") != null) break;
+                BoundedBytes body = readBounded(conn.getInputStream(),65536,deadline,cancelled);
+                long expected = expectedIdentityLength(conn);
+                if (body.truncated || (expected >= 0 && body.bytes.length != expected)) break;
+                Object parsed = parseStrictJsonAny(decodeStrictUtf8OrNull(body.bytes,false),true);
+                if (!(parsed instanceof JSONObject balance) || rodinError(balance)) break;
+                Object value = balance.opt(balance.has("available_credits") ? "available_credits" : "credits_balance");
+                if (!(value instanceof Number || value instanceof String)
+                        || !value.toString().matches("-?[0-9]{1,24}([.][0-9]{1,24})?")) break;
+                checkDeadlineAndCancelled(deadline,cancelled,timeout);
+                if (!subject.equals(resolveLocalAccountSubject()))
+                    throw new Failure("STALE_CONFIRMATION", "Account changed during balance check");
+                if (new java.math.BigDecimal(value.toString()).compareTo(java.math.BigDecimal.valueOf(minimum)) < 0)
+                    throw new Failure("INSUFFICIENT_CREDITS", "Modeling alone needs " + minimum
+                            + " Credits. No new paid requests were sent. Keep the original workspace.");
+                return;
+            } catch (Failure failure) {
+                throw failure;
+            } catch (IOException unavailable) {
+                checkDeadlineAndCancelled(deadline,cancelled,timeout);
+                break;
+            } finally {
+                abort.cancel(false);
+                conn.disconnect();
+            }
+        }
+        throw new Failure("BALANCE_UNAVAILABLE", "Cannot verify available Credits. No new paid requests were sent.");
+    }
+
+    // Only for a verified free download, including after a broker restart. A taskUuid by itself
+    // can also be present on a malformed response, which must never authorize recovery.
+    boolean mayResumeClaw(String requestId, String taskUuid) throws Exception {
+        if (requestId == null || !requestId.matches(CLAW_ID_PREFIX + "[0-9a-f]{64}")
+                || taskUuid == null || taskUuid.startsWith(".") || !TASK_UUID.matcher(taskUuid).matches()) return false;
+        String account = resolveLocalAccountSubject();
+        synchronized (recentReceipts) {
+            JSONObject r = clawReceiptLocked(account, requestId);
+            if (r == null || !account.equals(r.opt("accountSub")) || !requestId.equals(r.opt("requestId"))
+                    || !"hyper3d".equals(r.opt("service")) || !"POST".equals(r.opt("method"))
+                    || !"/rodin".equals(r.opt("path")) || r.optInt("httpStatus") != 201
+                    || !taskUuid.equals(r.opt("taskUuid")) || r.has("duplicateAttempts")
+                    || r.has("incomplete") || r.has("saved")) return false;
+            if ("succeeded".equals(r.opt("state"))) return !r.has("errorCode");
+            return "save_failed".equals(r.opt("state")) && "PAID_SAVE_FAILED".equals(r.opt("errorCode"))
+                    && Boolean.TRUE.equals(r.opt(CLAW_DOWNLOAD_ONLY)) && RODIN_UUID.matcher(taskUuid).matches();
+        }
+    }
+
+    // Internal only. Build the exact free request here. Recheck the fetched token subject
+    // as well as the local identity, so an account switch cannot send the prior user's UUID.
+    JSONObject downloadClaw(String owner, String requestId, String uuid, Path dest,
+            long timeoutMs, BooleanSupplier cancelled) throws Exception {
+        if (!mayResumeClaw(requestId, uuid))
+            throw new Failure("REQUEST_CONFLICT","Unverified model receipt. No download or paid submission.");
+        JSONObject input = new JSONObject().put("service","hyper3d").put("method","POST")
+                .put("path","/download").put("body",new JSONObject().put("task_uuid",uuid))
+                .put("saveDir",dest.toString()).put("deadlineMs",timeoutMs);
+        long ms = parseDeadlineMs(input);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms);
+        PreparedCall call = prepareCallWithDeadline(input,false,deadline,ms,cancelled,Delivery.GENERIC);
+        if (!call.free || !owner.equals(sha256String(call.accountSub)))
+            throw new Failure("STALE_CONFIRMATION","Account changed before model download");
+        return dispatch(call,deadline,cancelled,Delivery.GENERIC,call.accountSub);
+    }
+
+    // Only claw downloads carry a pinned subject. Recheck at trust boundaries, never per byte
+    // or per buffer. The cheap cancellation predicate still guards streaming and file copies.
+    private void checkDownloadOwner(String subject, long deadline, BooleanSupplier cancelled) throws Exception {
+        if (subject == null) return;
+        checkDeadlineAndCancelled(deadline,cancelled,"Stopped before model transfer");
+        if (!subject.equals(resolveLocalAccountSubject()))
+            throw new Failure("STALE_CONFIRMATION","Account changed during model download");
+        checkDeadlineAndCancelled(deadline,cancelled,"Stopped during model transfer");
     }
 
     private String resolveLocalAccountSubject() throws Exception {
@@ -1070,6 +1693,8 @@ final class TakuServices {
         if (call.free) return false;
         String key = receiptKey(call.accountSub, call.requestId);
         synchronized (recentReceipts) {
+            // Another card can be approved between preparation and this durable admission.
+            checkClawReceiptLocked(call.accountSub, call.requestId);
             String activeOwner = inFlightDispatches.get(key);
             if (activeOwner != null && !dispatchToken.equals(activeOwner)) {
                 throw new Failure(
@@ -1117,6 +1742,7 @@ final class TakuServices {
                     MAX_RECEIPT_JOURNAL_BYTES - protectedKeys.size() * RECEIPT_SETTLEMENT_HEADROOM_BYTES);
             byte[] serialized = serializeReceiptsBoundedInternal(candidate, protectedKeys, key, beginByteLimit, true);
             byte[] rollbackSerialized = serializeReceiptsBounded(new LinkedHashMap<>(recentReceipts));
+            archiveEvictionsLocked(candidate);
             persistReceiptsLocked(serialized, rollbackSerialized, true);
             recentReceipts.clear();
             recentReceipts.putAll(candidate);
@@ -1125,7 +1751,8 @@ final class TakuServices {
         }
     }
 
-    private void finishPaidReceipt(
+    // Only a newly written primary receipt can serve as evidence for a batch continuation.
+    private JSONObject finishPaidReceipt(
             PreparedCall call,
             String dispatchToken,
             boolean ownsInFlight,
@@ -1135,7 +1762,15 @@ final class TakuServices {
             JSONArray savedPaths,
             JSONArray incompletePaths,
             String taskUuid) {
-        if (call.free) return;
+        return finishPaidReceipt(call, dispatchToken, ownsInFlight, state, httpStatus, errorCode,
+                savedPaths, incompletePaths, taskUuid, false, null);
+    }
+
+    private JSONObject finishPaidReceipt(
+            PreparedCall call, String dispatchToken, boolean ownsInFlight, String state, int httpStatus,
+            String errorCode, JSONArray savedPaths, JSONArray incompletePaths, String taskUuid,
+            boolean verifiedDownloadOnly, RodinReason diagnostic) {
+        if (call.free) return null;
         String key = receiptKey(call.accountSub, call.requestId);
         String cleanUuid = sanitizeReceiptUuid(taskUuid);
         String cleanError = sanitizeReceiptErrorCode(errorCode);
@@ -1210,10 +1845,18 @@ final class TakuServices {
                         if (incompletePaths != null && incompletePaths.length() > 0) {
                             next.put("incomplete", incompletePaths);
                         }
+                        if (diagnostic!=null) next.put("rodinReason",diagnostic.name());
+                        // Save proof in the very same journal transaction as the UUID. Never
+                        // infer this from old save_failed entries or persist the polling key.
+                        if (verifiedDownloadOnly && call.requestId.startsWith(CLAW_ID_PREFIX)
+                                && isOwner && existing != null && "transmitted".equals(existing.opt("state"))
+                                && !next.has("duplicateAttempts") && !next.has("incomplete") && !next.has("saved")) {
+                            next.put(CLAW_DOWNLOAD_ONLY, true);
+                        }
                         sanitizeReceiptEntry(next);
                     }
                 } catch (Exception ignored) {
-                    return;
+                    return null;
                 }
 
                 Set<String> protectedKeys = new HashSet<>(inFlightDispatches.keySet());
@@ -1224,14 +1867,20 @@ final class TakuServices {
                     serialized = serializeReceiptsBoundedInternal(
                             candidate, protectedKeys, key, MAX_RECEIPT_JOURNAL_BYTES, false);
                 } catch (Failure impossible) {
-                    return;
+                    return null;
                 }
+                boolean committed = false;
                 try {
-                    persistReceiptsLocked(serialized, null, false);
+                    archiveEvictionsLocked(candidate);
+                    committed = persistReceiptsLocked(serialized, null, false);
                 } catch (Failure ignored) {
+                    return null; // Retain the prior transmitted marker and receipt list on archive failure.
                 }
+                if (!committed) next.remove(CLAW_DOWNLOAD_ONLY);
                 recentReceipts.clear();
                 recentReceipts.putAll(candidate);
+                return committed && isOwner && existing != null && "transmitted".equals(existing.opt("state"))
+                        && recentReceipts.get(key) == next ? next : null;
             } finally {
                 if (isRegisteredDispatch) {
                     inFlightDispatches.remove(key, dispatchToken);
@@ -1517,6 +2166,17 @@ final class TakuServices {
         return tok;
     }
 
+    /** A daemon timer whose cancelled tasks leave its queue at once instead of at their due time. */
+    private static ScheduledThreadPoolExecutor singleThreadTimer(String name) {
+        ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
+
     private static ScheduledFuture<?> armDeadlineAbort(
             HttpURLConnection conn, long deadlineNanos, AtomicBoolean expiredFlag) {
         long delayNs = Math.max(1L, deadlineNanos - System.nanoTime());
@@ -1529,7 +2189,13 @@ final class TakuServices {
         }, delayNs, TimeUnit.NANOSECONDS);
     }
 
-    private JSONObject dispatch(PreparedCall call, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
+    private JSONObject dispatch(PreparedCall call, long deadlineNanos, BooleanSupplier cancelled,
+            Delivery delivery) throws Exception {
+        return dispatch(call, deadlineNanos, cancelled, delivery, null);
+    }
+
+    private JSONObject dispatch(PreparedCall call, long deadlineNanos, BooleanSupplier cancelled,
+            Delivery delivery, String clawSubject) throws Exception {
         StringBuilder target = new StringBuilder(workerBase)
                 .append("/service/")
                 .append(call.service)
@@ -1544,7 +2210,8 @@ final class TakuServices {
             }
         }
 
-        boolean multipart = !call.fields.isEmpty() || !call.files.isEmpty();
+        boolean vinyl = delivery == Delivery.VINYL;
+        boolean multipart = !vinyl && (!call.fields.isEmpty() || !call.files.isEmpty());
         String activeToken = call.initialAccessToken;
         String dispatchToken = UUID.randomUUID().toString();
         boolean receiptBegun = false;
@@ -1560,6 +2227,7 @@ final class TakuServices {
                 attemptTransmitted = false;
                 int status = 0;
                 try {
+                    checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
                     checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out before contacting Taku service gateway");
                     int remainingMs = requireRemainingMs(deadlineNanos, "Timed out before contacting Taku service gateway");
                     conn = openGatewayConnection(
@@ -1579,8 +2247,9 @@ final class TakuServices {
                     byte[] jsonBytes = null;
                     if (multipart) {
                         envelope = prepareMultipartEnvelope(call.multipartBoundary, call.fields, call.files);
-                    } else if (call.jsonBody != null) {
-                        jsonBytes = call.jsonBody.getBytes(StandardCharsets.UTF_8);
+                    } else if (vinyl || call.jsonBody != null) {
+                        jsonBytes = vinyl ? vinylBody(call, deadlineNanos, cancelled)
+                                : call.jsonBody.getBytes(StandardCharsets.UTF_8);
                         conn.setDoOutput(true);
                         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                         conn.setFixedLengthStreamingMode(jsonBytes.length);
@@ -1634,7 +2303,7 @@ final class TakuServices {
                         try {
                             JSONObject ok = handleSuccessResponse(
                                     call, conn, status, contentType, deadlineNanos, cancelled,
-                                    partialSaved, incompletePaths, capturedTaskUuid);
+                                    partialSaved, incompletePaths, capturedTaskUuid, delivery, clawSubject);
                             String taskUuid = capturedTaskUuid[0];
                             if (taskUuid.isEmpty()) {
                                 JSONObject dataObj = ok.optJSONObject("data");
@@ -1648,9 +2317,12 @@ final class TakuServices {
                             JSONArray incompleteJson = toStringJsonArray(incompletePaths);
                             if (!call.free) {
                                 String detail = deadlineExpired.get() ? "request timed out" : saveFailure.getMessage();
-                                finishPaidReceipt(
+                                boolean verifiedDownloadOnly = delivery == Delivery.RODIN
+                                        && saveFailure instanceof RodinPollKeyUnavailable && !deadlineExpired.get();
+                                JSONObject settled = finishPaidReceipt(
                                         call, dispatchToken, ownsPrimaryReceipt, "save_failed", status,
-                                        "PAID_SAVE_FAILED", savedJson, incompleteJson, capturedTaskUuid[0]);
+                                        "PAID_SAVE_FAILED", savedJson, incompleteJson, capturedTaskUuid[0],
+                                        verifiedDownloadOnly, null);
                                 receiptSettled = true;
                                 StringBuilder msg = new StringBuilder();
                                 msg.append("Paid request ").append(call.requestId)
@@ -1672,6 +2344,11 @@ final class TakuServices {
                                 }
                                 msg.append(" Do not resubmit the paid request");
                                 Failure outFail = new Failure("PAID_SAVE_FAILED", msg.toString());
+                                if (verifiedDownloadOnly && !deadlineExpired.get()
+                                        && settled != null && capturedTaskUuid[0].equals(settled.opt("taskUuid"))) {
+                                    outFail.downloadOnlyReceipt = settled;
+                                    outFail.downloadOnlyShape = ((RodinPollKeyUnavailable) saveFailure).shape;
+                                }
                                 if (savedJson.length() > 0) outFail.saved = savedJson;
                                 if (incompleteJson.length() > 0) outFail.incomplete = incompleteJson;
                                 throw outFail;
@@ -1716,7 +2393,7 @@ final class TakuServices {
                             cancelled);
                     String errText = new String(err.bytes, StandardCharsets.UTF_8);
 
-                    if (status == 401 && attempt == 0 && isGatewayAuthUnauthorized(conn, errText)) {
+                    if (delivery == Delivery.GENERIC && status == 401 && attempt == 0 && isGatewayAuthUnauthorized(conn, errText)) {
                         // Gateway rejected auth before charging; clear transmitted so any refresh or
                         // pre-retry failure settles the receipt as 'failed' instead of 'outcome_unknown'/'transmitted'.
                         attemptTransmitted = false;
@@ -1744,12 +2421,19 @@ final class TakuServices {
                         throw unknownOutcome(call.requestId, "Upstream returned HTTP " + status);
                     }
                     Failure mapped = mapHttpError(status, conn, errText, call);
+                    boolean clawRodin=delivery==Delivery.RODIN && call.requestId.startsWith(CLAW_ID_PREFIX);
+                    if (clawSubject!=null || clawRodin) mapped.status=status;
+                    RodinReason diagnostic=clawRodin && status==400 && "BAD_REQUEST".equals(mapped.code)
+                            ? rodinReason(err,conn,contentType) : null;
                     // A 409 idempotency/already-started conflict on a fresh paid call means a prior
                     // execution (including a transparent transport retry on GET) may have billed.
                     String terminalState = (!call.free && "REQUEST_CONFLICT".equals(mapped.code))
                             ? "outcome_unknown"
                             : "failed";
-                    finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, terminalState, status, mapped.code, null, null, "");
+                    JSONObject settled=finishPaidReceipt(call, dispatchToken, ownsPrimaryReceipt, terminalState,
+                            status,mapped.code,null,null,"",false,diagnostic);
+                    if (diagnostic!=null && settled!=null && diagnostic.name().equals(settled.opt("rodinReason")))
+                        mapped.rodinReason=diagnostic;
                     receiptSettled = true;
                     throw mapped;
                 } catch (Failure failure) {
@@ -1875,9 +2559,10 @@ final class TakuServices {
             BooleanSupplier cancelled,
             List<SavedFile> partialSaved,
             List<String> incompletePaths,
-            String[] capturedTaskUuid) throws Exception {
+            String[] capturedTaskUuid, Delivery delivery, String clawSubject) throws Exception {
+        boolean vinyl = delivery == Delivery.VINYL;
         boolean artifactEndpoint = isArtifactDownloadEndpoint(call.service, call.method, call.path);
-        boolean isRodinEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/rodin".equals(call.path);
+        boolean rodinEndpoint = isRodinEndpoint(call.service, call.method, call.path);
         boolean isStatusEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/status".equals(call.path);
 
         // Unsolicited HTTP 206 / Content-Range is always partial content and must never be accepted as complete.
@@ -1886,7 +2571,7 @@ final class TakuServices {
         }
 
         if (isBinaryResponseContentType(contentType)) {
-            if (artifactEndpoint || isRodinEndpoint || isStatusEndpoint) {
+            if (vinyl || artifactEndpoint || rodinEndpoint || isStatusEndpoint) {
                 throw new Failure(
                         "UPSTREAM_ERROR",
                         "Expected JSON response from /service/" + call.service + call.path + ", got " + contentType);
@@ -1938,29 +2623,36 @@ final class TakuServices {
         }
         String trimmedText = strictUtf8.trim();
         boolean jsonCt = isJsonContentType(contentType);
-        Object strictAny = jsonCt ? parseStrictJsonAny(strictUtf8) : parseStrictJsonContainer(strictUtf8);
+        boolean distinctKeys = rodinEndpoint || clawSubject != null;
+        Object strictAny = jsonCt || distinctKeys
+                ? parseStrictJsonAny(strictUtf8, distinctKeys) : parseStrictJsonContainer(strictUtf8);
         Object parsed = strictAny != null ? strictAny : (trimmedText.isEmpty() ? new JSONObject() : trimmedText);
-        if (strictAny instanceof JSONObject) {
-            String uuid = sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid"));
-            if (!uuid.isEmpty()) capturedTaskUuid[0] = uuid;
-        }
+        String taskUuid = strictAny instanceof JSONObject
+                ? sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid")) : "";
+        if (!taskUuid.isEmpty()) capturedTaskUuid[0] = taskUuid;
 
+        if (vinyl) {
+            if (!jsonCt || body.truncated) throw new Failure("UPSTREAM_ERROR", "Invalid figure response");
+            return saveVinyl(call, strictAny, status, deadlineNanos, cancelled, partialSaved, incompletePaths);
+        }
         if (artifactEndpoint) {
+            checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
             if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Artifact download manifest was truncated or invalid");
             }
             JSONObject manifest = (JSONObject) strictAny;
+            if (clawSubject != null) {
+                if (rodinError(manifest))
+                    throw new Failure("MODEL_FAILED", "The provider reported an unsuccessful model task");
+                String requested = new JSONObject(call.jsonBody).getString("task_uuid");
+                if ((manifest.has("task_uuid") && !requested.equals(manifest.opt("task_uuid")))
+                        || (manifest.has("uuid") && !requested.equals(manifest.opt("uuid"))))
+                    throw new Failure("REQUEST_CONFLICT", "Artifact manifest belongs to a different task");
+            }
             if (!manifest.has("list") || !(manifest.opt("list") instanceof JSONArray)) {
                 throw new Failure("UPSTREAM_ERROR", "Artifact download manifest is missing a valid 'list' array");
             }
             JSONArray list = (JSONArray) manifest.opt("list");
-            if (list.length() == 0) {
-                return new JSONObject()
-                        .put("status", status)
-                        .put("requestId", call.requestId)
-                        .put("saved", new JSONArray())
-                        .put("ready", false);
-            }
             if (list.length() > MAX_DOWNLOAD_FILES) {
                 throw new Failure("UPSTREAM_ERROR", "Artifact download manifest exceeds " + MAX_DOWNLOAD_FILES + " files");
             }
@@ -1976,31 +2668,48 @@ final class TakuServices {
                         || containsControlChars((String) rawUrl)) {
                     throw new Failure("UPSTREAM_ERROR", "Missing artifact URL at index " + i);
                 }
+                if (clawSubject != null && (rodinError(item)
+                        || (item.has("name") && !(item.opt("name") instanceof String))))
+                    throw new Failure("UPSTREAM_ERROR", "Invalid model artifact at index " + i);
                 String name = item.opt("name") instanceof String ? ((String) item.opt("name")).trim() : "";
                 specs.add(new DownloadSpec(name, ((String) rawUrl).trim()));
             }
+            JSONObject answer = new JSONObject().put("status", status).put("requestId", call.requestId);
+            if (clawSubject != null) specs = clawModels(specs, deadlineNanos, cancelled);
+            if (specs.isEmpty()) return answer.put("saved", new JSONArray()).put("ready", false);
             JSONArray saved = downloadSpecs(
-                    specs, call.saveDir, call.free, deadlineNanos, cancelled, partialSaved, incompletePaths);
-            return new JSONObject()
-                    .put("status", status)
-                    .put("requestId", call.requestId)
-                    .put("saved", saved);
+                    specs, call.saveDir, call.free, deadlineNanos, cancelled, partialSaved, incompletePaths, clawSubject);
+            if (clawSubject != null) answer.put("ready", true);
+            return answer.put("saved", saved);
         }
 
-        if (isRodinEndpoint) {
+        if (rodinEndpoint) {
             if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin returned truncated or malformed JSON response");
             }
             JSONObject rodin = (JSONObject) strictAny;
-            String validatedUuid = sanitizeReceiptUuid(rodin.opt("uuid"));
-            JSONObject jobs = rodin.optJSONObject("jobs");
-            Object rawSubKey = jobs == null ? null : jobs.opt("subscription_key");
-            String subKey = rawSubKey instanceof String ? (String) rawSubKey : "";
-            if (validatedUuid.isEmpty() || !isValidCredentialToken(subKey, 256)) {
-                throw new Failure(
-                        "UPSTREAM_ERROR",
-                        "Hyper3D /rodin response has invalid or missing task credentials (uuid / jobs.subscription_key)");
+            if (taskUuid.isEmpty()) {
+                throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin response uuid is "
+                        + (rodin.isNull("uuid") ? "missing" : "invalid"));
             }
+            JSONObject jobs = rodin.optJSONObject("jobs");
+            RodinPollShape shape = rodinPollShape(rodin);
+            boolean error = rodinError(rodin) || rodinError(jobs);
+            if (error || (delivery == Delivery.RODIN && shape != RodinPollShape.KEY_VALID)) {
+                // Preserve paid-save failure classification. Only a verified, settled batch
+                // member can convert this marker into instructions for a free download.
+                boolean message = rodin.has("message") || (jobs != null && jobs.has("message"));
+                if (delivery == Delivery.RODIN && status == 201 && call.saveDir == null && jsonCt && !error
+                        && (!message || rodinSubmittedNotice(rodin, jobs, shape))
+                        && shape.downloadOnlyCandidate()
+                        && RODIN_UUID.matcher(taskUuid).matches()) {
+                    throw new RodinPollKeyUnavailable(shape);
+                }
+                throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin rejected, poll_key_shape=" + shape.name()
+                        + ", error=" + error + ", message=" + message);
+            }
+            requireSubscriptionKey(jobs == null ? null : jobs.opt("subscription_key"),
+                    "UPSTREAM_ERROR", "Hyper3D /rodin response jobs.subscription_key");
         } else if (isStatusEndpoint) {
             if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /status returned truncated or malformed JSON response");
@@ -2247,12 +2956,41 @@ final class TakuServices {
             // Free calls fail before touching saveDir; paid calls salvage valid files first so
             // PAID_SAVE_FAILED and save_failed receipts preserve already-paid artifacts.
             if (!stageBatchFirst && !specs.isEmpty()) {
-                downloadSpecs(specs, saveDir, false, deadlineNanos, cancelled, partialSaved, incompletePaths);
+                downloadSpecs(specs, saveDir, false, deadlineNanos, cancelled, partialSaved, incompletePaths, null);
             }
             throw new Failure("UPSTREAM_ERROR", malformedError);
         }
         if (specs.isEmpty()) return new JSONArray();
-        return downloadSpecs(specs, saveDir, stageBatchFirst, deadlineNanos, cancelled, partialSaved, incompletePaths);
+        return downloadSpecs(specs, saveDir, stageBatchFirst, deadlineNanos, cancelled, partialSaved, incompletePaths, null);
+    }
+
+    // Only verified claw retrievals want a single GLB. Never publish a preview or make
+    // its GET a prerequisite for the model. Generic /download keeps its all-files contract.
+    private List<DownloadSpec> clawModels(List<DownloadSpec> specs, long deadline, BooleanSupplier cancelled)
+            throws Exception {
+        List<DownloadSpec> models = new ArrayList<>(), unnamed = new ArrayList<>();
+        for (DownloadSpec spec : specs) {
+            String name = extractPathBasename(stripQueryAndFragment(spec.name)).toLowerCase(Locale.ROOT);
+            String path = extractPathBasename(stripQueryAndFragment(spec.url)).toLowerCase(Locale.ROOT);
+            // Use the original suffix before generic sanitization can truncate a long name to .bin.
+            if (name.endsWith(".glb") || path.endsWith(".glb")) {
+                models.add(spec);
+            } else if (preview(name) || preview(path)) {
+                try (DownloadLease lease = new DownloadLease(deadline, cancelled)) {
+                    resolveDownloadTarget(artifactUri(spec.url), lease, deadline);
+                }
+            } else {
+                // Opaque links and labels are only candidates. The staged bytes must pass
+                // exactly the same size and GLB checks as a named model.
+                unnamed.add(spec);
+            }
+        }
+        return models.isEmpty() ? unnamed : models;
+    }
+
+    private static boolean preview(String name) {
+        return name.equals("preview") || name.equals("thumbnail")
+                || name.matches(".*[.](webp|png|jpe?g|gif|avif|mp4|webm)");
     }
 
     private JSONArray downloadSpecs(
@@ -2262,7 +3000,8 @@ final class TakuServices {
             long deadlineNanos,
             BooleanSupplier cancelled,
             List<SavedFile> partialSaved,
-            List<String> incompletePaths) throws Exception {
+            List<String> incompletePaths,
+            String clawSubject) throws Exception {
         File batchDir = createStageDirectory("dl-" + UUID.randomUUID());
         try {
             if (stageBatchFirst) {
@@ -2276,13 +3015,29 @@ final class TakuServices {
                     DownloadSpec spec = specs.get(i);
                     String baseName = sanitizeFilename(spec.name, spec.url, i);
                     File staged = new File(batchDir, "artifact_" + i + ".bin");
-                    StagedCopy copy = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled);
+                    StagedCopy copy = downloadExternalUrlToFile(spec.url, staged, deadlineNanos, cancelled, clawSubject);
+                    if (clawSubject != null) {
+                        try {
+                            ClawJobs.validateModel(staged.toPath());
+                        } catch (IllegalArgumentException bad) {
+                            throw new Failure("INVALID_GLB", "Model failed the GLB size or header check");
+                        } catch (IOException io) {
+                            throw new Failure("STORAGE_ERROR", "Cannot verify staged model");
+                        }
+                        if (!stagedCopies.isEmpty()) {
+                            if (!stagedCopies.get(0).sha256.equals(copy.sha256))
+                                throw new Failure("AMBIGUOUS_MODEL", "Multiple distinct GLBs for one task");
+                            continue;
+                        }
+                        baseName = "model.glb";
+                    }
                     stagedFiles.add(staged);
                     stagedCopies.add(copy);
                     baseNames.add(baseName);
                 }
                 try {
                     for (int i = 0; i < stagedFiles.size(); i++) {
+                        checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
                         checkDeadlineAndCancelled(deadlineNanos, cancelled, "Timed out publishing downloaded files");
                         SavedFile published = publishStagedFileToDir(
                                 saveDir, baseNames.get(i), stagedFiles.get(i), stagedCopies.get(i),
@@ -2346,103 +3101,116 @@ final class TakuServices {
             File destFile,
             long deadlineNanos,
             BooleanSupplier cancelled) throws Exception {
-        String current = initialUrl;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-            ValidatedTarget target = validateExternalDownloadUri(current, deadlineNanos, cancelled);
-            int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-            HttpURLConnection conn = downloadConnector.open(target.uri, target.addresses);
-            conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
-            conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
-            conn.setInstanceFollowRedirects(false);
-            AtomicBoolean deadlineExpired = new AtomicBoolean(false);
-            ScheduledFuture<?> abortTask = armDeadlineAbort(conn, deadlineNanos, deadlineExpired);
-            try {
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", "taku-os-service/1");
-                int status = conn.getResponseCode();
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    String location = conn.getHeaderField("Location");
-                    if (location == null || location.isEmpty() || hop == MAX_REDIRECTS) {
-                        throw new Failure("DOWNLOAD_FAILED", "Artifact redirect failed");
+        return downloadExternalUrlToFile(initialUrl, destFile, deadlineNanos, cancelled, null);
+    }
+
+    private StagedCopy downloadExternalUrlToFile(
+            String initialUrl, File destFile, long deadlineNanos, BooleanSupplier cancelled,
+            String clawSubject) throws Exception {
+        URI current = artifactUri(initialUrl);
+        try (DownloadLease lease = new DownloadLease(deadlineNanos, cancelled)) {
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
+                HttpURLConnection conn = null;
+                try {
+                    InputStream body;
+                    long expectedBytes;
+                    try {
+                        conn = openDownloadConnection(current, lease, deadlineNanos);
+                        checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
+                        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
+                        conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
+                        conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setRequestMethod("GET");
+                        conn.setRequestProperty("User-Agent", "taku-os-service/1");
+                        int status = conn.getResponseCode();
+                        checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
+                        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                            String location = conn.getHeaderField("Location");
+                            if (location == null || location.isEmpty() || hop == MAX_REDIRECTS) {
+                                throw new Failure("DOWNLOAD_FAILED", "Artifact redirect failed");
+                            }
+                            current = current.resolve(artifactUri(location));
+                            continue;
+                        }
+                        if (status != 200 || conn.getHeaderField("Content-Range") != null) {
+                            Failure failure = new Failure("DOWNLOAD_FAILED",
+                                    status == 206 || conn.getHeaderField("Content-Range") != null
+                                            ? "Unexpected partial content response (HTTP " + status + ") downloading artifact"
+                                            : "Artifact download returned HTTP " + status);
+                            if (clawSubject != null) failure.status = status;
+                            throw failure;
+                        }
+                        expectedBytes = expectedIdentityLength(conn);
+                        if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
+                            throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
+                        }
+                        body = lease.network(conn.getInputStream());
+                    } catch (IOException network) {
+                        throw lease.classify(network, "Artifact download failed");
                     }
-                    current = target.uri.resolve(location).toString();
-                    continue;
+                    // Outside the network classification: staging errors keep their storage meaning.
+                    return stageStreamToFile(body, destFile, expectedBytes, deadlineNanos, cancelled);
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-                if (status != 200 || conn.getHeaderField("Content-Range") != null) {
-                    throw new Failure(
-                            "DOWNLOAD_FAILED",
-                            status == 206 || conn.getHeaderField("Content-Range") != null
-                                    ? "Unexpected partial content response (HTTP " + status + ") downloading artifact"
-                                    : "Artifact download returned HTTP " + status);
-                }
-                long expectedBytes = expectedIdentityLength(conn);
-                if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
-                    throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
-                }
-                return stageStreamToFile(conn.getInputStream(), destFile, expectedBytes, deadlineNanos, cancelled);
-            } catch (SocketTimeoutException timeout) {
-                throw new Failure("TIMEOUT", "Artifact download timed out");
-            } catch (Failure failure) {
-                if (deadlineExpired.get() && !"TURN_NOT_ACTIVE".equals(failure.code)) {
-                    throw new Failure("TIMEOUT", "Artifact download timed out");
-                }
-                throw failure;
-            } catch (IOException io) {
-                if (deadlineExpired.get()) {
-                    throw new Failure("TIMEOUT", "Artifact download timed out");
-                }
-                throw io;
-            } finally {
-                abortTask.cancel(false);
-                conn.disconnect();
             }
         }
         throw new Failure("DOWNLOAD_FAILED", "Too many redirects downloading artifact");
     }
 
-    private ValidatedTarget validateExternalDownloadUri(
-            String rawUrl, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
-        checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact DNS lookup timed out");
-        URI uri;
+    private static URI artifactUri(String rawUrl) throws Failure {
         try {
-            uri = URI.create(rawUrl);
-        } catch (Exception bad) {
+            return URI.create(rawUrl);
+        } catch (IllegalArgumentException bad) {
             throw new Failure("DOWNLOAD_BLOCKED", "Malformed artifact URL");
         }
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host);
+    }
+
+    private record DownloadTarget(List<InetAddress> addresses, LeasedSockets sockets) {}
+
+    private HttpURLConnection openDownloadConnection(
+            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
+        DownloadTarget target = resolveDownloadTarget(uri, lease, deadlineNanos);
+        HttpURLConnection conn = downloadConnector.open(uri, target.addresses(), target.sockets());
+        lease.register(conn::disconnect, 0);
+        return conn;
+    }
+
+    private DownloadTarget resolveDownloadTarget(
+            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
         if (uri.getRawUserInfo() != null) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must not contain userinfo");
         }
-        boolean loopbackHost = "127.0.0.1".equals(host) || "localhost".equals(host);
+        boolean loopbackTest = allowLoopbackDownloads && isLoopbackHost(host);
         if (!"https".equals(scheme)) {
-            if (!(allowLoopbackDownloads && "http".equals(scheme) && loopbackHost)) {
+            if (!(loopbackTest && "http".equals(scheme))) {
                 throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use https");
             }
         } else if (uri.getPort() != -1 && uri.getPort() != 443) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use standard HTTPS port 443");
         }
-        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
-        InetAddress[] resolved;
-        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> dnsResolver.resolve(host));
+        Proxy proxy;
         try {
-            resolved = dnsFuture.get(remainingMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeout) {
-            dnsFuture.cancel(true);
-            throw new Failure("TIMEOUT", "Artifact DNS lookup timed out");
-        } catch (InterruptedException interrupted) {
-            dnsFuture.cancel(true);
-            Thread.currentThread().interrupt();
-            throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped during DNS lookup");
-        } catch (ExecutionException exec) {
-            Throwable cause = exec.getCause();
-            if (cause instanceof UnknownHostException) {
-                throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
-            }
-            throw new Failure("DOWNLOAD_BLOCKED", "Artifact DNS resolution failed");
+            proxy = loopbackTest ? null : network.proxy();
+        } catch (IOException invalid) {
+            throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
+        LeasedSockets sockets = new LeasedSockets(
+                lease, proxy == null ? null : (InetSocketAddress) proxy.address());
+        // Behind FlClash, local DNS answers are synthetic 198.18.0.0/15 addresses. The broker then
+        // resolves through the proxy itself and asks the proxy to tunnel to the address it validated.
+        InetAddress[] resolved = proxy == null
+                ? lookupSystemDns(host, deadlineNanos)
+                : lookupThroughProxy(host, sockets, lease, deadlineNanos);
         if (resolved == null || resolved.length == 0) {
             throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
         }
@@ -2456,10 +3224,87 @@ final class TakuServices {
             }
             addresses.add(addr);
         }
-        return new ValidatedTarget(uri, addresses);
+        return new DownloadTarget(addresses, sockets);
     }
 
-    private static HttpURLConnection openPinnedHttps(URI uri, List<InetAddress> addresses) throws Exception {
+    /**
+     * Looks up IPv4 addresses over DNS-over-HTTPS on the calling thread, through the download's own
+     * leased sockets, so the lookup shares its lease and deadline.
+     */
+    private InetAddress[] lookupThroughProxy(
+            String host, LeasedSockets sockets, DownloadLease lease, long deadlineNanos) throws Exception {
+        URI query = URI.create(DOH_RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
+        HttpURLConnection conn = downloadConnector.open(
+                query, List.of(InetAddress.getByAddress("1.1.1.1", DOH_RESOLVER_ADDRESS)), sockets);
+        try {
+            lease.register(conn::disconnect, 0);
+            int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
+            conn.setConnectTimeout(remainingMs);
+            conn.setReadTimeout(remainingMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Accept", "application/dns-json");
+            int status = conn.getResponseCode();
+            if (status != 200) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup returned HTTP " + status);
+            byte[] body;
+            try (InputStream in = conn.getInputStream()) {
+                body = in.readNBytes(MAX_DOH_ANSWER_BYTES + 1);
+            }
+            if (body.length > MAX_DOH_ANSWER_BYTES) {
+                throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is too large");
+            }
+            JSONObject answer;
+            try {
+                answer = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            } catch (JSONException malformed) {
+                throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is malformed");
+            }
+            int rcode = answer.optInt("Status", -1);
+            if (rcode == DNS_NXDOMAIN) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            if (rcode != 0) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup failed with DNS status " + rcode);
+            List<InetAddress> addresses = new ArrayList<>();
+            JSONArray records = answer.optJSONArray("Answer");
+            for (int i = 0; records != null && i < records.length(); i++) {
+                JSONObject record = records.optJSONObject(i);
+                String data = record == null ? "" : record.optString("data");
+                if (record != null && record.optInt("type") == DNS_TYPE_A && DOH_IPV4.matcher(data).matches()) {
+                    String[] octets = data.split("\\.");
+                    byte[] raw = new byte[4];
+                    for (int b = 0; b < 4; b++) raw[b] = (byte) Integer.parseInt(octets[b]);
+                    addresses.add(InetAddress.getByAddress(host, raw));
+                }
+            }
+            if (addresses.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            return addresses.toArray(new InetAddress[0]);
+        } catch (IOException error) {
+            throw lease.classify(error, "Artifact DNS-over-HTTPS lookup failed");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** System DNS cannot be interrupted, so it runs on a helper thread bounded by the deadline. */
+    private InetAddress[] lookupSystemDns(String host, long deadlineNanos) throws Failure {
+        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
+        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> dnsResolver.resolve(host));
+        try {
+            return dnsFuture.get(remainingMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            dnsFuture.cancel(true);
+            throw new Failure("TIMEOUT", "Artifact DNS lookup timed out");
+        } catch (InterruptedException interrupted) {
+            dnsFuture.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped during DNS lookup");
+        } catch (ExecutionException exec) {
+            if (exec.getCause() instanceof UnknownHostException) {
+                throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            }
+            throw new Failure("DOWNLOAD_FAILED", "Artifact DNS resolution failed");
+        }
+    }
+
+    private static HttpURLConnection openPinnedHttps(
+            URI uri, List<InetAddress> addresses, SocketFactory sockets) throws Exception {
         try {
             Class<?> factoryClass = Class.forName("libcore.net.http.HttpURLConnectionFactory");
             Class<?> dnsClass = Class.forName("libcore.net.http.Dns");
@@ -2491,13 +3336,14 @@ final class TakuServices {
                     .invoke(factory, 0, 1L, TimeUnit.SECONDS);
             return (HttpURLConnection) factoryClass.getMethod(
                             "openConnection", URL.class, SocketFactory.class, Proxy.class)
-                    .invoke(factory, uri.toURL(), SocketFactory.getDefault(), Proxy.NO_PROXY);
+                    .invoke(factory, uri.toURL(), sockets, Proxy.NO_PROXY);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
             throw new Failure("DOWNLOAD_BLOCKED", "Pinned HTTPS artifact downloader is unavailable on this runtime");
         }
     }
 
-    private static HttpURLConnection openLoopbackDownload(URI uri, List<InetAddress> addresses) throws IOException {
+    private static HttpURLConnection openLoopbackDownload(
+            URI uri, List<InetAddress> addresses, SocketFactory sockets) throws IOException {
         return (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
     }
 
@@ -2628,11 +3474,8 @@ final class TakuServices {
 
     private HttpURLConnection openGatewayConnection(String rawUrl, int connectMs, int readMs) throws IOException {
         URI uri = URI.create(rawUrl);
-        String host = uri.getHost() == null ? "" : uri.getHost();
-        boolean loopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
-        HttpURLConnection conn = (HttpURLConnection) (loopback
-                ? uri.toURL().openConnection(Proxy.NO_PROXY)
-                : uri.toURL().openConnection());
+        Proxy proxy = isLoopbackHost(uri.getHost()) ? Proxy.NO_PROXY : network.proxy();
+        HttpURLConnection conn = PhoneNetwork.openConnection(uri.toURL(), proxy);
         conn.setConnectTimeout(connectMs);
         conn.setReadTimeout(readMs);
         conn.setInstanceFollowRedirects(false);
@@ -2680,7 +3523,8 @@ final class TakuServices {
                 throw new Failure("INVALID_ARGUMENT", "Upload file is empty: " + filename);
             }
             cumulative += copy.bytes;
-            out.add(new UploadFile(field, resolved.displayPath, filename, contentType, copy.bytes, copy.sha256, staged));
+            out.add(new UploadFile(field, resolved.displayPath, filename, contentType, copy.bytes, copy.sha256, staged,
+                    stagedImage(staged)));
         }
         return out;
     }
@@ -2954,12 +3798,32 @@ final class TakuServices {
                 deadlineNanos, cancelled, incompletePaths);
     }
 
+    private static SecureDirectoryStream<Path> openChildNoFollow(
+            SecureDirectoryStream<Path> parent, Path name) throws IOException {
+        try {
+            return parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException missing) {
+            throw missing;
+        } catch (IOException failure) {
+            // Some hosts report a generic ELOOP for a link. Classify it using the held parent.
+            BasicFileAttributes attrs;
+            try {
+                attrs = parent.getFileAttributeView(
+                        name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+            } catch (IOException unavailable) {
+                throw failure;
+            }
+            if (attrs.isSymbolicLink() || !attrs.isDirectory()) throw new NotDirectoryException(name.toString());
+            throw failure;
+        }
+    }
+
     private static SecureDirectoryStream<Path> openOrCreateChildSecureDir(
             SecureDirectoryStream<Path> parent, Path parentPath, Object parentKey, String seg)
             throws IOException, Failure {
         Path segPath = Paths.get(seg);
         try {
-            return parent.newDirectoryStream(segPath, LinkOption.NOFOLLOW_LINKS);
+            return openChildNoFollow(parent, segPath);
         } catch (NoSuchFileException missing) {
             // Verify held directory identity before & after mkdir; mkdir never follows a final symlink.
             verifyDirIdentity(parentPath, parentKey);
@@ -2968,7 +3832,7 @@ final class TakuServices {
             } catch (FileAlreadyExistsException ignored) {
             }
             verifyDirIdentity(parentPath, parentKey);
-            return parent.newDirectoryStream(segPath, LinkOption.NOFOLLOW_LINKS);
+            return openChildNoFollow(parent, segPath);
         }
     }
 
@@ -3731,13 +4595,23 @@ final class TakuServices {
         return false;
     }
 
-    private static boolean isValidCredentialToken(String token, int maxChars) {
-        if (token == null || token.isEmpty() || token.length() > maxChars) return false;
+    private static String requireSubscriptionKey(Object raw, String code, String field) throws Failure {
+        if (raw == null || raw == JSONObject.NULL) throw new Failure(code, field + " is missing");
+        if (!(raw instanceof String)) throw new Failure(code, field + " must be a string");
+        String token = (String) raw;
+        if (token.isEmpty()) throw new Failure(code, field + " is empty");
+        if (token.length() > MAX_SUBSCRIPTION_KEY_CHARS) {
+            throw new Failure(code, field + " has " + token.length()
+                    + " characters, maximum " + MAX_SUBSCRIPTION_KEY_CHARS);
+        }
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
-            if (c <= 0x20 || c == 0x7f || Character.isWhitespace(c)) return false;
+            if (Character.isISOControl(c)) throw new Failure(code, field + " contains a control character");
+            if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
+                throw new Failure(code, field + " contains whitespace");
+            }
         }
-        return true;
+        return token;
     }
 
     private static byte[] trimTrailingIncompleteUtf8(byte[] bytes) {
@@ -3835,8 +4709,8 @@ final class TakuServices {
      * across the entire input string. Returns {@link JSONObject#NULL} for JSON {@code null}, or
      * Java {@code null} if invalid.
      */
-    private static Object parseStrictJsonAny(String text) {
-        if (text == null || !new StrictJsonValidator(text).isValidValue()) {
+    private static Object parseStrictJsonAny(String text, boolean requireDistinctKeys) {
+        if (text == null || !new StrictJsonValidator(text, requireDistinctKeys).isValidValue()) {
             return null;
         }
         String trimmed = text.trim();
@@ -3855,7 +4729,14 @@ final class TakuServices {
         private final int len;
         private int pos;
 
+        private final boolean requireDistinctKeys;
+
         StrictJsonValidator(String s) {
+            this(s, false);
+        }
+
+        StrictJsonValidator(String s, boolean requireDistinctKeys) {
+            this.requireDistinctKeys = requireDistinctKeys;
             this.s = s;
             this.len = s.length();
         }
@@ -3914,9 +4795,24 @@ final class TakuServices {
                 pos++;
                 return true;
             }
+            // Android JSONObject keeps the last duplicate. A later null key must not
+            // erase a malformed token or an explicit error in an earlier field.
+            Set<String> keys = requireDistinctKeys ? new HashSet<>() : null;
             while (true) {
                 if (pos >= len || s.charAt(pos) != '"') return false;
+                int start = pos;
                 if (!parseString()) return false;
+                if (keys != null) {
+                    String key = s.substring(start + 1, pos - 1);
+                    if (key.indexOf('\\') >= 0) {
+                        try {
+                            key = new JSONArray("[" + s.substring(start, pos) + "]").getString(0);
+                        } catch (Exception invalid) {
+                            return false;
+                        }
+                    }
+                    if (!keys.add(key)) return false;
+                }
                 skipWs();
                 if (pos >= len || s.charAt(pos) != ':') return false;
                 pos++;
@@ -4181,6 +5077,28 @@ final class TakuServices {
         return value.replace("\\", "_").replace("\"", "_").replace("\r", "").replace("\n", "");
     }
 
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    private static final byte[] JPEG = {(byte) 0xff, (byte) 0xd8, (byte) 0xff};
+    private static final byte[] RIFF = {'R', 'I', 'F', 'F'}, WEBP = {'W', 'E', 'B', 'P'};
+
+    /**
+     * Whether a staged upload starts as a PNG, JPEG or WebP image, the formats {@link #guessContentType}
+     * names as images. Read from the staged bytes, which the hash pins and the request sends; anything
+     * else is a file, whatever the model named or declared it.
+     */
+    private static boolean stagedImage(File staged) throws IOException {
+        byte[] head;
+        try (InputStream in = new FileInputStream(staged)) {
+            head = in.readNBytes(12);
+        }
+        return bytesAt(head, 0, PNG) || bytesAt(head, 0, JPEG) || bytesAt(head, 0, RIFF) && bytesAt(head, 8, WEBP);
+    }
+
+    private static boolean bytesAt(byte[] head, int at, byte[] signature) {
+        return head.length >= at + signature.length
+                && Arrays.equals(head, at, at + signature.length, signature, 0, signature.length);
+    }
+
     private static String guessContentType(String filename) {
         String lower = filename.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".png")) return "image/png";
@@ -4291,13 +5209,229 @@ final class TakuServices {
         }
     }
 
-    private static final class ValidatedTarget {
-        final URI uri;
-        final List<InetAddress> addresses;
+    /**
+     * The single guard for everything one artifact download opens: its connections and every raw
+     * socket, all closed when the download ends. Each resource registers right before it connects;
+     * registration, like every other step that is about to send, goes through {@link #budgetMs},
+     * which reads the cancel flag and the deadline itself, so a stop between two watcher samples
+     * still refuses the step. A cancellation or the deadline aborts the lease once:
+     * the abort closes every registered resource and refuses later ones, and its reason outranks
+     * whatever I/O error it caused.
+     */
+    private static final class DownloadLease implements AutoCloseable {
+        private final long deadlineNanos;
+        private final BooleanSupplier cancelled;
+        private final List<Closeable> resources = new ArrayList<>();
+        private final ScheduledFuture<?> deadlineAbort;
+        private final ScheduledFuture<?> cancelWatch;
+        private Failure abortedWith;
 
-        ValidatedTarget(URI uri, List<InetAddress> addresses) {
-            this.uri = uri;
-            this.addresses = addresses;
+        DownloadLease(long deadlineNanos, BooleanSupplier cancelled) {
+            this.deadlineNanos = deadlineNanos;
+            this.cancelled = cancelled;
+            deadlineAbort = DEADLINE_WATCHER.schedule(() -> abort(timedOut()),
+                    Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+            // A blocking cancel flag delays only cancellations, never the deadline abort above. With a
+            // fixed delay, the next sample is queued only after the previous one has returned.
+            cancelWatch = cancelled == null ? null : LEASE_WATCHER.scheduleWithFixedDelay(() -> {
+                if (cancelled.getAsBoolean()) abort(stopped());
+            }, LEASE_WATCH_MS, LEASE_WATCH_MS, TimeUnit.MILLISECONDS);
+        }
+
+        /**
+         * Registers a resource about to connect and returns its time budget (see {@link #budgetMs});
+         * a refused resource is closed.
+         */
+        int register(Closeable resource, int capMs) throws Failure {
+            try {
+                int budget = budgetMs(capMs);
+                synchronized (this) {
+                    refuseIfAborted();
+                    resources.add(resource);
+                }
+                return budget;
+            } catch (Failure refused) {
+                closeQuietly(resource);
+                throw refused;
+            }
+        }
+
+        /**
+         * Reads the cancel flag and the deadline now and refuses once the download is stopped;
+         * otherwise returns the milliseconds left, capped at {@code capMs} when it is positive.
+         */
+        int budgetMs(int capMs) throws Failure {
+            if (cancelled != null && cancelled.getAsBoolean()) abort(stopped());
+            long remainingNs = deadlineNanos - System.nanoTime();
+            if (remainingNs <= 0) abort(timedOut());
+            synchronized (this) {
+                refuseIfAborted();
+            }
+            int remainingMs = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
+            return capMs > 0 ? Math.min(capMs, remainingMs) : remainingMs;
+        }
+
+        private void refuseIfAborted() throws Failure {
+            if (abortedWith != null) throw new Failure(abortedWith.code, abortedWith.getMessage());
+        }
+
+        private static Failure stopped() {
+            return new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped before the request completed");
+        }
+
+        private static Failure timedOut() {
+            return new Failure("TIMEOUT", "Artifact download timed out");
+        }
+
+        private synchronized void abort(Failure reason) {
+            if (abortedWith != null) return;
+            abortedWith = reason;
+            for (Closeable resource : resources) closeQuietly(resource);
+        }
+
+        /** Names an artifact network error: abort reason first, then timeout, then network failure. */
+        synchronized Failure classify(IOException error, String context) {
+            if (abortedWith != null) return new Failure(abortedWith.code, abortedWith.getMessage());
+            if (error instanceof Failure) return (Failure) error;
+            if (error instanceof SocketTimeoutException) return timedOut();
+            return new Failure("DOWNLOAD_FAILED", context + ": " + safeMessage(error));
+        }
+
+        /** Classifies read errors of an artifact body as network errors. */
+        InputStream network(InputStream body) {
+            return new FilterInputStream(body) {
+                @Override
+                public int read() throws IOException {
+                    try {
+                        return super.read();
+                    } catch (IOException error) {
+                        throw classify(error, "Artifact download failed");
+                    }
+                }
+
+                @Override
+                public int read(byte[] buffer, int offset, int length) throws IOException {
+                    try {
+                        return super.read(buffer, offset, length);
+                    } catch (IOException error) {
+                        throw classify(error, "Artifact download failed");
+                    }
+                }
+            };
+        }
+
+        private static void closeQuietly(Closeable resource) {
+            try {
+                resource.close();
+            } catch (IOException ignored) {
+            }
+        }
+
+        /** Ends the download: stops both timers and closes whatever is still open, e.g. a failed tunnel. */
+        @Override
+        public synchronized void close() {
+            deadlineAbort.cancel(false);
+            if (cancelWatch != null) cancelWatch.cancel(false);
+            for (Closeable resource : resources) closeQuietly(resource);
+        }
+    }
+
+    /**
+     * Creates every raw socket of an artifact download under its lease. Without a proxy a socket
+     * connects to the validated address itself. Behind the loopback HTTP proxy it sends
+     * {@code CONNECT <IP literal>:443}, never a name, while TLS still sends and verifies the artifact
+     * host name. The proxy is trusted; a proxy configured to rewrite destinations (such as sniffing
+     * with override-destination) decides the final address itself.
+     */
+    private static final class LeasedSockets extends SocketFactory {
+        private static final int MAX_PROXY_REPLY_BYTES = 8 * 1024;
+        private final DownloadLease lease;
+        private final InetSocketAddress proxy;
+
+        LeasedSockets(DownloadLease lease, InetSocketAddress proxy) {
+            this.lease = lease;
+            this.proxy = proxy;
+        }
+
+        @Override
+        public Socket createSocket() {
+            return new LeasedSocket();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port) throws IOException {
+            Socket socket = createSocket();
+            socket.connect(new InetSocketAddress(address, port));
+            return socket;
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort)
+                throws IOException {
+            Socket socket = createSocket();
+            socket.bind(new InetSocketAddress(localAddress, localPort));
+            socket.connect(new InetSocketAddress(address, port));
+            return socket;
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            throw new SocketException("Artifact sockets accept only validated addresses");
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localAddress, int localPort)
+                throws IOException {
+            throw new SocketException("Artifact sockets accept only validated addresses");
+        }
+
+        private final class LeasedSocket extends Socket {
+            @Override
+            public void connect(SocketAddress endpoint, int timeout) throws IOException {
+                if (!(endpoint instanceof InetSocketAddress) || ((InetSocketAddress) endpoint).isUnresolved()) {
+                    throw new SocketException("Artifact sockets accept only validated addresses");
+                }
+                int connectMs = lease.register(this, timeout);
+                if (proxy == null) {
+                    super.connect(endpoint, connectMs);
+                    return;
+                }
+                InetSocketAddress target = (InetSocketAddress) endpoint;
+                String literal = target.getAddress().getHostAddress();
+                String authority = (target.getAddress() instanceof Inet6Address ? "[" + literal + "]" : literal)
+                        + ":" + target.getPort();
+                super.connect(proxy, connectMs);
+                // The proxy acts on CONNECT at once, so a stop during the TCP connect must not reach it.
+                int replyMs = lease.budgetMs(timeout);
+                int readTimeout = getSoTimeout();
+                setSoTimeout(replyMs);
+                getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                String statusLine = readProxyReply(getInputStream());
+                if (!statusLine.matches("HTTP/1\\.[01] 200(?: .*)?")) {
+                    close();
+                    throw new Failure("DOWNLOAD_FAILED", "Proxy refused the tunnel to validated artifact address "
+                            + authority + " (" + truncate(statusLine, 80) + ")");
+                }
+                setSoTimeout(readTimeout);
+            }
+        }
+
+        /** Reads the CONNECT reply byte by byte so no tunnelled TLS bytes are consumed. */
+        private static String readProxyReply(InputStream in) throws IOException {
+            ByteArrayOutputStream reply = new ByteArrayOutputStream();
+            int matched = 0;
+            while (matched < 4) {
+                int b = in.read();
+                if (b < 0) throw new Failure("DOWNLOAD_FAILED", "Proxy closed the artifact tunnel before replying");
+                if (reply.size() == MAX_PROXY_REPLY_BYTES) {
+                    throw new Failure("DOWNLOAD_FAILED", "Proxy reply to the artifact tunnel is too large");
+                }
+                reply.write(b);
+                matched = b == (matched % 2 == 0 ? '\r' : '\n') ? matched + 1 : (b == '\r' ? 1 : 0);
+            }
+            String text = new String(reply.toByteArray(), StandardCharsets.ISO_8859_1);
+            return text.substring(0, text.indexOf("\r\n"));
         }
     }
 

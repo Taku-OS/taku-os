@@ -1,0 +1,93 @@
+{
+  "before": {
+    "enabled": false,
+    "takuChats": false,
+    "queryEnabled": false,
+    "analysisEnabled": false
+  },
+  "choices": [
+    {
+      "tap": "Cancel",
+      "receipt": {
+        "cancelled": true
+      },
+      "library": [],
+      "visible": [],
+      "switches": {
+        "enabled": false,
+        "takuChats": false,
+        "queryEnabled": false,
+        "analysisEnabled": false
+      },
+      "selinux": "Enforcing"
+    },
+    {
+      "tap": "Save privately",
+      "receipt": {
+        "id": "m-6ca8aeb0-2130-4ce9-ac11-aeb885707a35",
+        "revision": 1,
+        "kind": "explicit",
+        "allowUse": false,
+        "source": "taku-chat",
+        "first_seen": 1797475601357,
+        "updatedAt": 1797475601357,
+        "seenAt": "2026-12-16 Wed 18:46",
+        "created": true
+      },
+      "library": [
+        {
+          "id": "m-6ca8aeb0-2130-4ce9-ac11-aeb885707a35",
+          "body": "I prefer tea",
+          "allowed": 0,
+          "revision": 1
+        }
+      ],
+      "visible": [],
+      "switches": {
+        "enabled": false,
+        "takuChats": false,
+        "queryEnabled": false,
+        "analysisEnabled": false
+      },
+      "selinux": "Enforcing"
+    },
+    {
+      "tap": "Save and allow use",
+      "receipt": {
+        "id": "m-574d02a2-2524-407c-b97b-f7e192538763",
+        "revision": 1,
+        "kind": "explicit",
+        "allowUse": true,
+        "source": "taku-chat",
+        "first_seen": 1797475615874,
+        "updatedAt": 1797475615874,
+        "seenAt": "2026-12-16 Wed 18:46",
+        "created": true
+      },
+      "library": [
+        {
+          "id": "m-6ca8aeb0-2130-4ce9-ac11-aeb885707a35",
+          "body": "I prefer tea",
+          "allowed": 0,
+          "revision": 1
+        },
+        {
+          "id": "m-574d02a2-2524-407c-b97b-f7e192538763",
+          "body": "I avoid dairy",
+          "allowed": 1,
+          "revision": 1
+        }
+      ],
+      "visible": [
+        "m-574d02a2-2524-407c-b97b-f7e192538763"
+      ],
+      "switches": {
+        "enabled": false,
+        "takuChats": false,
+        "queryEnabled": false,
+        "analysisEnabled": false
+      },
+      "selinux": "Enforcing"
+    }
+  ]
+}
