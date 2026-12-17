@@ -13,6 +13,23 @@ test('each app kit receipt names its own kind of app', () => {
   assert.deepEqual(localAppReply(`taku-figurine-app:${figurine}`, false, false), {text: '', localApp: {kind: 'figurine', packageName: figurine}});
 });
 
+test('a receipt on the last line follows a list, quote or heading without joining it', () => {
+  for (const [kind, packageName] of [['menu', menu], ['figurine', figurine]]) {
+    const receipt = `taku-${kind}-app:${packageName}`;
+    for (const body of ['- Built.\n- Ready.', '1. Ready.', '> Ready.', '## Ready', 'Done.\n\n```sh\nbuild\n```']) {
+      assert.deepEqual(localAppReply(`${body}\n${receipt}`, false, false), {text: body, localApp: {kind, packageName}}, body);
+    }
+  }
+});
+
+test('a receipt inside a code or HTML block is shown as written, even while streaming', () => {
+  const receipt = `taku-figurine-app:${figurine}`;
+  for (const text of [`\`\`\`\n${receipt}`, `Built:\n\n~~~text\n${receipt}\n`, `<pre>\n${receipt}`]) {
+    assert.deepEqual(localAppReply(text, false, false), {text}, text);
+    assert.deepEqual(localAppReply(text, true, false), {text}, text);
+  }
+});
+
 test('a receipt whose tag and package disagree, or that is not the last line, is plain text', () => {
   for (const text of [`taku-menu-app:${figurine}`, `taku-figurine-app:${menu}`, `taku-figurine-app:${figurine}0`,
     `taku-figurine-app:${figurine.toUpperCase()}`, `taku-figurine-app:${figurine}\nMore text`, `See taku-figurine-app:${figurine}`,
@@ -26,8 +43,9 @@ test('a partial receipt is hidden while streaming and after an interruption, and
     for (let length = 1; length <= receipt.length; length++) {
       assert.deepEqual(localAppReply(`Ready.\n${receipt.slice(0, length)}`, true, false), {text: 'Ready.\n'});
     }
-    assert.deepEqual(localAppReply(`Ready.\n${receipt}`, false, true), {text: 'Ready.'});
-    assert.deepEqual(localAppReply(`Ready.\n${receipt.slice(0, -3)}`, false, true), {text: 'Ready.'});
+    for (let length = 1; length <= receipt.length; length++) {
+      assert.deepEqual(localAppReply(`Ready.\n${receipt.slice(0, length)}`, false, true), {text: 'Ready.'}, 'interrupted at ' + length);
+    }
   }
   assert.deepEqual(localAppReply('Ready.\ntaku-', false, false), {text: 'Ready.\ntaku-'});
 });

@@ -10,23 +10,39 @@ const receipts: readonly {kind: LocalAppKind; tag: string; prefix: string}[] = [
   {kind: 'figurine', tag: 'taku-figurine-app:', prefix: 'taku-figurine-app:org.agentos.localapp.figurine.f'},
 ];
 
+function receiptOf(line: string): LocalAppReceipt | undefined {
+  for (const {kind, tag, prefix} of receipts) {
+    if (line.startsWith(prefix) && /^[a-f0-9]{32}$/.test(line.slice(prefix.length))) return {kind, packageName: line.slice(tag.length)};
+  }
+  return undefined;
+}
+
+/** The start of a receipt that is still being written. */
+const isPartialReceipt = (line: string) => !!line && receipts.some(({prefix}) =>
+  prefix.startsWith(line) || (line.startsWith(prefix) && /^[a-f0-9]{0,31}$/.test(line.slice(prefix.length))));
+
+interface MarkdownNode {type: string; position?: {start: {line: number}; end: {line: number}}; children?: MarkdownNode[]}
+
+// A receipt the Agent quotes in a code or HTML block is shown as written.
+function verbatimAt(node: MarkdownNode, line: number): boolean {
+  if (!node.position || node.position.start.line > line || node.position.end.line < line) return false;
+  return node.type === 'code' || node.type === 'html' || !!node.children?.some(child => verbatimAt(child, line));
+}
+
 /**
  * A reply without its trailing app receipt, and the app the receipt names once the reply is
- * complete. While the reply streams (or after it was interrupted mid-receipt) a partial receipt
- * line is hidden too, so it never flashes as text.
+ * complete. The receipt is the reply's last line on its own, whatever block the Markdown above
+ * it ends with. While the reply streams, and after it was interrupted, a partial receipt line is
+ * hidden too, so what was hidden while streaming never reappears as text.
  */
 export function localAppReply(text: string, active: boolean, interrupted: boolean): {text: string; localApp?: LocalAppReceipt} {
   const trimmed = text.trimEnd();
   const lastLineStart = trimmed.lastIndexOf('\n') + 1;
   const lastLine = trimmed.slice(lastLineStart);
-  const hidePartial = active || (interrupted && receipts.some(({tag}) => lastLine.startsWith(tag)));
-  let localApp: LocalAppReceipt | undefined, partial = false;
-  for (const {kind, tag, prefix} of receipts) {
-    const suffix = lastLine.startsWith(prefix) ? lastLine.slice(prefix.length) : null;
-    if (suffix?.length === 32 && /^[a-f0-9]+$/.test(suffix)) localApp = {kind, packageName: lastLine.slice(tag.length)};
-    partial ||= hidePartial && !!lastLine && (prefix.startsWith(lastLine) || (suffix !== null && /^[a-f0-9]{0,31}$/.test(suffix)));
-  }
-  if ((!localApp && !partial) || fromMarkdown(trimmed).children.at(-1)?.type !== 'paragraph') return {text};
+  const localApp = receiptOf(lastLine);
+  const partial = (active || interrupted) && isPartialReceipt(lastLine);
+  if (!localApp && !partial) return {text};
+  if (verbatimAt(fromMarkdown(trimmed), trimmed.split('\n').length)) return {text};
   const body = text.slice(0, lastLineStart);
   if (active) return {text: body};
   return localApp && !interrupted ? {text: body.trimEnd(), localApp} : {text: body.trimEnd()};

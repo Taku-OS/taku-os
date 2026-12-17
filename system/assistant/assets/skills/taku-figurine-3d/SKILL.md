@@ -85,7 +85,8 @@ cannot be built on this phone yet and do not submit a paid generation.
 2. Build the app in the same build shell used for preflight. `--title` is a short name for this
    character in the user's language (1 to 40 characters); it becomes the app's name. Pass the
    saved `base_basic_pbr.glb` as `--model` and the verified crop as `--reference`. Leave out
-   `--reference` only when the crop is unavailable; the app then uses a fixed icon.
+   `--reference` only when the crop is unavailable; the viewer then has no picture to compare.
+   The app icon is rendered from the GLB, and shows a blank figure if rendering fails.
 
    ```sh
    sh /system_ext/etc/taku/app-kit/figurine-app/build.sh --title 'Nailong' \
