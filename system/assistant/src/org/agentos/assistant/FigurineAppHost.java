@@ -37,30 +37,25 @@ final class FigurineAppHost implements FigurineApp.Host {
         this.context = context.getApplicationContext();
     }
 
-    // Kept in the Assistant's own storage, which no Agent worker can write.
-    private static FigurineApp.Storage storage(Context context) {
-        return new FigurineApp.Storage(FigurineApp.READY, new File(context.getNoBackupFilesDir(), "figurine"));
-    }
-
     static JSONObject remind(Context context, JSONObject request) throws Exception {
-        return FigurineApp.remind(new FigurineAppHost(context), storage(context), request);
+        return FigurineApp.remind(new FigurineAppHost(context), FigurineApp.READY, request);
     }
 
     static JSONObject read(Context context, JSONObject request) throws Exception {
-        return FigurineApp.read(new FigurineAppHost(context), storage(context), VIEWS, request);
+        return FigurineApp.read(new FigurineAppHost(context), FigurineApp.READY, VIEWS, request);
     }
 
     /** The chat card's View: {package} once it has started or joined the app's View, else FIGURINE_APP_MISSING. */
     static JSONObject view(Context context, JSONObject request) throws Exception {
         String packageName = FigurineApp.packageName(request);
-        VIEWS.view(new FigurineAppHost(context), storage(context), packageName);
+        VIEWS.view(new FigurineAppHost(context), FigurineApp.READY, packageName);
         return new JSONObject().put("package", packageName);
     }
 
     /** The island's View. */
     static void view(Context context, Intent intent) {
         try {
-            VIEWS.view(new FigurineAppHost(context), storage(context), FigurineApp.packageName(intent.getStringExtra(EXTRA_PACKAGE)));
+            VIEWS.view(new FigurineAppHost(context), FigurineApp.READY, FigurineApp.packageName(intent.getStringExtra(EXTRA_PACKAGE)));
         } catch (IOException unavailable) {
             Log.w(TAG, "Ignored a figurine View with nothing to open", unavailable);
         }
@@ -77,39 +72,28 @@ final class FigurineAppHost implements FigurineApp.Host {
         return true;
     }
 
-    @Override public String packageOf(File apk) {
-        PackageInfo info = context.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
-        return info == null ? null : info.packageName;
-    }
-
-    @Override public String label(String packageName, File apk) throws IOException {
-        return application(packageName, apk).loadLabel(context.getPackageManager()).toString();
-    }
-
-    @Override public String cover(String packageName, File apk) {
+    @Override public FigurineApp.Card card(String packageName, File apk) {
+        PackageManager manager = context.getPackageManager();
+        PackageInfo info;
         try {
-            byte[] png = AppIcons.png(application(packageName, apk).loadIcon(context.getPackageManager()), COVER_PX);
+            info = apk == null ? manager.getPackageInfo(packageName, 0) : manager.getPackageArchiveInfo(apk.getPath(), 0);
+        } catch (PackageManager.NameNotFoundException absent) {
+            return null;
+        }
+        if (info == null || info.applicationInfo == null) return null;
+        ApplicationInfo app = info.applicationInfo;
+        // Resources of an uninstalled APK resolve from its own file.
+        if (apk != null) app.sourceDir = app.publicSourceDir = apk.getPath();
+        return new FigurineApp.Card(info.packageName, app.loadLabel(manager).toString(), cover(app));
+    }
+
+    private String cover(ApplicationInfo app) {
+        try {
+            byte[] png = AppIcons.png(app.loadIcon(context.getPackageManager()), COVER_PX);
             return "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP);
         } catch (Exception unreadable) {
             return null;
         }
-    }
-
-    private ApplicationInfo application(String packageName, File apk) throws IOException {
-        PackageManager manager = context.getPackageManager();
-        if (apk == null) {
-            try {
-                return manager.getApplicationInfo(packageName, 0);
-            } catch (PackageManager.NameNotFoundException absent) {
-                throw new IOException("FIGURINE_APP_MISSING");
-            }
-        }
-        PackageInfo info = manager.getPackageArchiveInfo(apk.getPath(), 0);
-        if (info == null || info.applicationInfo == null || !packageName.equals(info.packageName))
-            throw new IOException("FIGURINE_APP_INVALID");
-        // Resources of an uninstalled APK resolve from its own file.
-        info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = apk.getPath();
-        return info.applicationInfo;
     }
 
     private static void ensureChannel(NotificationManager manager) {

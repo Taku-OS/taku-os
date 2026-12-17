@@ -9,21 +9,26 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import org.agentos.lab.LocalAppUpload;
 import org.json.JSONObject;
 
 /**
  * Reminder, chat card read and View against a recording host: no notifications, installer or
- * launcher. A test APK's bytes are the package it declares.
+ * launcher. A test APK's bytes are the package it declares; any other bytes do not parse.
  */
 public final class FigurineAppTest implements FigurineApp.Host {
     private static final String PACKAGE = "org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef";
     private static final String OTHER = "org.agentos.localapp.figurine.ffedcba9876543210fedcba9876543210";
     private static int checks;
     private final List<String> events = new ArrayList<>();
-    private boolean alreadyInstalled, unreadable;
+    private boolean alreadyInstalled;
+    /** The View installs the app and removes its APK while this read parses it. */
+    private boolean installedWhileParsing;
+    private RuntimeException installedFailure;
     private Exception installFailure;
-    private LocalAppUpload.Result installResult = new LocalAppUpload.Result(true, PACKAGE);
+    private boolean approved = true;
 
     private static void check(boolean ok, String message) {
         checks++;
@@ -42,35 +47,36 @@ public final class FigurineAppTest implements FigurineApp.Host {
         throw new AssertionError("Accepted " + code);
     }
 
-    @Override public String packageOf(File apk) {
+    @Override public FigurineApp.Card card(String packageName, File apk) {
+        if (apk == null) return alreadyInstalled ? new FigurineApp.Card(packageName, "Installed Nailong", "data:installed") : null;
+        if (installedWhileParsing) {
+            apk.delete();
+            alreadyInstalled = true;
+            return null;
+        }
         try {
-            return Files.readString(apk.toPath());
-        } catch (IOException unreadable) {
+            String declared = Files.readString(apk.toPath());
+            return declared.startsWith("org.agentos.") ? new FigurineApp.Card(declared, "Nailong", "data:staged") : null;
+        } catch (IOException gone) {
             return null;
         }
     }
 
-    @Override public String label(String packageName, File apk) throws IOException {
-        if (unreadable) throw new IOException("FIGURINE_APP_INVALID");
-        return apk == null ? "Installed Nailong" : "Nailong";
-    }
-
-    @Override public String cover(String packageName, File apk) {
-        return unreadable ? null : apk == null ? "data:installed" : "data:staged";
-    }
-
-    @Override public void remind(String packageName, FigurineApp.Reminder reminder) throws Exception {
+    @Override public void remind(String packageName, FigurineApp.Reminder reminder) {
         events.add("remind " + packageName + " " + reminder.title());
     }
 
     @Override public void cancel(String packageName) { events.add("cancel " + packageName); }
 
-    @Override public boolean installed(String packageName) { return alreadyInstalled; }
+    @Override public boolean installed(String packageName) {
+        if (installedFailure != null) throw installedFailure;
+        return alreadyInstalled;
+    }
 
     @Override public LocalAppUpload.Result install(File apk, String owner, String packageName) throws Exception {
-        events.add("install " + apk.getParentFile().getName() + "/" + apk.getName() + " " + owner + " " + packageName);
+        events.add("install " + apk.getName() + " " + owner + " " + packageName);
         if (installFailure != null) throw installFailure;
-        return installResult;
+        return new LocalAppUpload.Result(approved, packageName);
     }
 
     @Override public void open(String packageName) { events.add("open " + packageName); }
@@ -78,7 +84,7 @@ public final class FigurineAppTest implements FigurineApp.Host {
     @Override public void failed(String packageName, Exception failure) { events.add("failed " + failure.getMessage()); }
 
     /** Installs wait here until the test runs them. */
-    private static final class Installs implements java.util.concurrent.Executor {
+    private static final class Installs implements Executor {
         final Queue<Runnable> queued = new ArrayDeque<>();
         @Override public void execute(Runnable install) { queued.add(install); }
         void runAll() {
@@ -92,25 +98,24 @@ public final class FigurineAppTest implements FigurineApp.Host {
         try {
             Locale.setDefault(Locale.ENGLISH);
             reminders();
-            requests(storage(root, "requests"));
-            reads(storage(root, "reads"));
-            views(storage(root, "views"));
-            concurrentViews(storage(root, "concurrent"));
-            tampering(storage(root, "tampering"));
+            requests(ready(root, "requests"));
+            reads(ready(root, "reads"));
+            views(ready(root, "views"));
+            concurrentViews(ready(root, "concurrent"));
+            failuresBeforeQueueing(ready(root, "failures"));
         } finally {
             Locale.setDefault(previous);
         }
         System.out.println("FigurineAppTest: " + checks + " checks passed (recording host; no device actions)");
     }
 
-    private static FigurineApp.Storage storage(File root, String name) throws IOException {
-        File staged = Files.createDirectories(new File(root, name + "/staged").toPath()).toFile();
-        return new FigurineApp.Storage(staged, new File(root, name + "/kept"));
+    private static File ready(File root, String name) throws IOException {
+        return Files.createDirectories(new File(root, name).toPath()).toFile();
     }
 
-    private static void stage(FigurineApp.Storage storage, String declared, String owner) throws IOException {
-        Files.writeString(FigurineApp.apk(storage.staged(), PACKAGE).toPath(), declared);
-        if (owner != null) Files.writeString(new File(storage.staged(), PACKAGE + ".owner").toPath(), owner);
+    private static void stage(File ready, String declared, String owner) throws IOException {
+        Files.writeString(FigurineApp.apk(ready, PACKAGE).toPath(), declared);
+        if (owner != null) Files.writeString(new File(ready, PACKAGE + ".owner").toPath(), owner);
     }
 
     private static List<String> names(File directory) {
@@ -120,9 +125,8 @@ public final class FigurineAppTest implements FigurineApp.Host {
         return List.of(names);
     }
 
-    private static List<String> kept(String packageName) {
-        return List.of(packageName + ".apk", packageName + ".owner", packageName + ".sha256");
-    }
+    private static final List<String> STAGED = List.of(PACKAGE + ".apk", PACKAGE + ".owner");
+    private static final JSONObject REQUEST = new JSONObject().put("package", PACKAGE);
 
     private static void reminders() throws Exception {
         FigurineApp.Reminder reminder = FigurineApp.Reminder.forTitle("Nailong");
@@ -138,156 +142,148 @@ public final class FigurineAppTest implements FigurineApp.Host {
         Locale.setDefault(Locale.ENGLISH);
     }
 
-    private static void requests(FigurineApp.Storage storage) throws Exception {
+    private static void requests(File ready) throws Exception {
         FigurineAppTest host = new FigurineAppTest();
-        JSONObject request = new JSONObject().put("package", PACKAGE);
-        rejected(() -> FigurineApp.remind(host, storage, request), "FIGURINE_APP_MISSING");
-        stage(storage, PACKAGE, "thread-1");
-        rejected(() -> FigurineApp.remind(host, storage, new JSONObject(request.toString()).put("owner", "thread-1")),
+        rejected(() -> FigurineApp.remind(host, ready, REQUEST), "FIGURINE_APP_MISSING");
+        stage(ready, PACKAGE, "thread-1");
+        rejected(() -> FigurineApp.remind(host, ready, new JSONObject(REQUEST.toString()).put("owner", "thread-1")),
                 "UNSUPPORTED_PARAMETER");
         for (String name : List.of("org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef",
                 PACKAGE.toUpperCase(Locale.ROOT), PACKAGE + "0", "../" + PACKAGE)) {
-            rejected(() -> FigurineApp.remind(host, storage, new JSONObject().put("package", name)), "INVALID_FIGURINE_PACKAGE");
+            rejected(() -> FigurineApp.remind(host, ready, new JSONObject().put("package", name)), "INVALID_FIGURINE_PACKAGE");
         }
-        check(host.events.isEmpty() && names(storage.kept()).isEmpty(), "A rejected request neither reminds nor takes the package");
+        check(host.events.isEmpty(), "A rejected request does not remind");
 
-        check(PACKAGE.equals(FigurineApp.remind(host, storage, request).getString("package")), "Reminder reply");
+        check(PACKAGE.equals(FigurineApp.remind(host, ready, REQUEST).getString("package")), "Reminder reply");
         check(host.events.equals(List.of("remind " + PACKAGE + " Nailong is ready")), "The reminder names the APK's label");
-        check(names(storage.staged()).isEmpty() && names(storage.kept()).equals(kept(PACKAGE)),
-                "The first reminder takes the staged APK and owner into the Assistant's storage");
-        check("thread-1".equals(Files.readString(new File(storage.kept(), PACKAGE + ".owner").toPath())), "The owner is kept");
-
-        stage(storage, OTHER, "thread-2");
-        check(PACKAGE.equals(FigurineApp.remind(host, storage, request).getString("package"))
-                && PACKAGE.equals(Files.readString(FigurineApp.apk(storage.kept(), PACKAGE).toPath()))
-                && "thread-1".equals(Files.readString(new File(storage.kept(), PACKAGE + ".owner").toPath())),
-                "A file staged again after the Assistant took the package changes nothing it keeps");
+        check(names(ready).equals(STAGED), "Reminding leaves the staged package where the app kit put it");
     }
 
-    private static void reads(FigurineApp.Storage storage) throws Exception {
-        JSONObject request = new JSONObject().put("package", PACKAGE);
+    private static void reads(File ready) throws Exception {
         FigurineAppTest host = new FigurineAppTest();
         FigurineApp.Views views = new FigurineApp.Views(new Installs());
-        rejected(() -> FigurineApp.read(host, storage, views, request), "FIGURINE_APP_MISSING");
-        rejected(() -> FigurineApp.read(host, storage, views, new JSONObject().put("package", "x")), "INVALID_FIGURINE_PACKAGE");
+        rejected(() -> FigurineApp.read(host, ready, views, REQUEST), "FIGURINE_APP_MISSING");
+        rejected(() -> FigurineApp.read(host, ready, views, new JSONObject().put("package", "x")), "INVALID_FIGURINE_PACKAGE");
 
-        stage(storage, OTHER, "thread-1");
-        rejected(() -> FigurineApp.read(host, storage, views, request), "FIGURINE_APP_MISSING");
-        check(names(storage.staged()).isEmpty() && names(storage.kept()).isEmpty(),
-                "A staged APK that declares another package is not the receipt's app and goes");
+        stage(ready, OTHER, null);
+        rejected(() -> FigurineApp.read(host, ready, views, REQUEST), "FIGURINE_APP_MISSING");
 
-        stage(storage, PACKAGE, null);
-        check(FigurineApp.read(host, storage, views, request).similar(new JSONObject().put("title", "Nailong")
+        stage(ready, "half-written", null);
+        rejected(() -> FigurineApp.read(host, ready, views, REQUEST), "FIGURINE_APP_UNREADABLE");
+        check(FigurineApp.apk(ready, PACKAGE).isFile(), "An APK that does not parse is kept");
+        stage(ready, PACKAGE, null);
+        check(FigurineApp.read(host, ready, views, REQUEST).similar(new JSONObject().put("title", "Nailong")
                 .put("opening", false).put("coverUri", "data:staged")),
-                "Before installation the card shows the kept APK's label and icon");
-        check(names(storage.kept()).equals(kept(PACKAGE)), "The card's first read takes the package too");
+                "Once the APK parses the card reads its label and icon");
 
-        host.alreadyInstalled = true;
-        check(FigurineApp.read(host, storage, views, request).similar(new JSONObject().put("title", "Installed Nailong")
-                .put("opening", false).put("coverUri", "data:installed")), "Once installed the card shows the installed app");
-        host.unreadable = true;
-        rejected(() -> FigurineApp.read(host, storage, views, request), "FIGURINE_APP_INVALID");
+        host.installedWhileParsing = true;
+        check(FigurineApp.read(host, ready, views, REQUEST).getString("title").equals("Installed Nailong"),
+                "A View that installs the app and removes its APK during the read leaves the read on the installed app");
+        check(FigurineApp.read(host, ready, views, REQUEST).similar(new JSONObject().put("title", "Installed Nailong")
+                .put("opening", false).put("coverUri", "data:installed")),
+                "Installed: the card shows the installed app");
         check(host.events.isEmpty(), "Reading never reminds, installs or opens");
     }
 
-    private static List<String> view(FigurineAppTest host, FigurineApp.Storage storage) throws IOException {
+    private static List<String> view(FigurineAppTest host, File ready) throws IOException {
         Installs installs = new Installs();
-        new FigurineApp.Views(installs).view(host, storage, PACKAGE);
+        new FigurineApp.Views(installs).view(host, ready, PACKAGE);
         installs.runAll();
         return host.events;
     }
 
-    private static void views(FigurineApp.Storage storage) throws Exception {
-        String cancel = "cancel " + PACKAGE, install = "install kept/" + PACKAGE + ".apk thread-1 " + PACKAGE, open = "open " + PACKAGE;
-        stage(storage, PACKAGE, "thread-1");
+    private static void views(File ready) throws Exception {
+        String cancel = "cancel " + PACKAGE, install = "install " + PACKAGE + ".apk thread-1 " + PACKAGE, open = "open " + PACKAGE;
+        stage(ready, PACKAGE, "thread-1");
 
         FigurineAppTest host = new FigurineAppTest();
-        host.installResult = new LocalAppUpload.Result(false, PACKAGE);
-        check(view(host, storage).equals(List.of(cancel, install)) && names(storage.kept()).equals(kept(PACKAGE)),
+        host.approved = false;
+        check(view(host, ready).equals(List.of(cancel, install)) && names(ready).equals(STAGED),
                 "A declined approval keeps the package for another View");
 
         host = new FigurineAppTest();
         host.installFailure = new IOException("Installer is busy");
-        check(view(host, storage).equals(List.of(cancel, install, "failed Installer is busy")) && names(storage.kept()).equals(kept(PACKAGE)),
+        check(view(host, ready).equals(List.of(cancel, install, "failed Installer is busy")) && names(ready).equals(STAGED),
                 "A failed install keeps the package");
 
         host = new FigurineAppTest();
-        host.installResult = new LocalAppUpload.Result(true, "org.agentos.localapp.other");
-        check(view(host, storage).equals(List.of(cancel, install, "failed FIGURINE_PACKAGE_CHANGED")),
-                "Only the receipt's package opens");
-
-        host = new FigurineAppTest();
-        check(view(host, storage).equals(List.of(cancel, install, open)) && names(storage.kept()).isEmpty(),
-                "Not installed: View installs the kept APK for its package on approval, removes it and opens the app");
+        check(view(host, ready).equals(List.of(cancel, install, open)) && names(ready).isEmpty(),
+                "Not installed: View installs the staged APK for the receipt's package, removes it and opens the app");
 
         host = new FigurineAppTest();
         host.alreadyInstalled = true;
-        check(view(host, storage).equals(List.of(cancel, open)), "Installed: View just opens the app");
+        check(view(host, ready).equals(List.of(cancel, open)), "Installed: View just opens the app");
 
-        host = new FigurineAppTest();
-        FigurineAppTest missing = host;
-        rejected(() -> view(missing, storage), "FIGURINE_APP_MISSING");
-        check(host.events.equals(List.of(cancel)), "Nothing to open once the package is gone");
+        FigurineAppTest missing = new FigurineAppTest();
+        rejected(() -> view(missing, ready), "FIGURINE_APP_MISSING");
+        check(missing.events.equals(List.of(cancel)), "Nothing to open once the package is gone");
 
-        stage(storage, PACKAGE, "a b");
+        stage(ready, PACKAGE, "a b");
         host = new FigurineAppTest();
-        check(view(host, storage).equals(List.of(cancel, "install kept/" + PACKAGE + ".apk null " + PACKAGE, open)),
+        check(view(host, ready).equals(List.of(cancel, "install " + PACKAGE + ".apk null " + PACKAGE, open)),
                 "An unusable owner record installs as the legacy owner");
     }
 
-    private static void concurrentViews(FigurineApp.Storage storage) throws Exception {
-        JSONObject request = new JSONObject().put("package", PACKAGE);
-        String cancel = "cancel " + PACKAGE, install = "install kept/" + PACKAGE + ".apk thread-1 " + PACKAGE, open = "open " + PACKAGE;
+    private static void concurrentViews(File ready) throws Exception {
+        String cancel = "cancel " + PACKAGE, install = "install " + PACKAGE + ".apk thread-1 " + PACKAGE, open = "open " + PACKAGE;
         Installs installs = new Installs();
         FigurineApp.Views views = new FigurineApp.Views(installs);
         FigurineAppTest host = new FigurineAppTest();
-        host.installResult = new LocalAppUpload.Result(false, PACKAGE);
-        stage(storage, PACKAGE, "thread-1");
+        host.approved = false;
+        stage(ready, PACKAGE, "thread-1");
 
-        views.view(host, storage, PACKAGE);
-        views.view(host, storage, PACKAGE);
-        check(installs.queued.size() == 1, "A second View while the first is pending joins it");
-        check(FigurineApp.read(host, storage, views, request).getBoolean("opening"), "The card sees the pending View");
+        views.view(host, ready, PACKAGE);
+        views.view(host, ready, PACKAGE);
+        check(installs.queued.size() == 1, "A second View while the first is running joins it");
+        check(FigurineApp.read(host, ready, views, REQUEST).getBoolean("opening"), "The card sees the running View");
 
-        // Another figurine that is already installed opens without waiting for that install.
         FigurineAppTest installed = new FigurineAppTest();
         installed.alreadyInstalled = true;
-        views.view(installed, storage, OTHER);
+        views.view(installed, ready, OTHER);
         check(installed.events.equals(List.of("cancel " + OTHER, "open " + OTHER)) && installs.queued.size() == 1,
-                "An installed app opens at once, ahead of another app's pending approval");
+                "An installed figurine opens at once, ahead of another figurine's pending approval");
 
         installs.runAll();
         check(host.events.equals(List.of(cancel, cancel, install)), "One approval for the joined Views; the declined one asks no more");
-        check(!FigurineApp.read(host, storage, views, request).getBoolean("opening"), "The View is over once the user answered");
+        check(!FigurineApp.read(host, ready, views, REQUEST).getBoolean("opening"), "The View is over once the user answered");
 
-        host.installResult = new LocalAppUpload.Result(true, PACKAGE);
+        host.approved = true;
         host.events.clear();
-        views.view(host, storage, PACKAGE);
+        views.view(host, ready, PACKAGE);
         installs.runAll();
         check(host.events.equals(List.of(cancel, install, open)), "After the declined View another one may install");
 
-        host.events.clear();
-        FigurineAppTest gone = host;
-        rejected(() -> views.view(gone, storage, PACKAGE), "FIGURINE_APP_MISSING");
-        check(!views.pending(PACKAGE), "A View with nothing to open does not stay pending");
+        FigurineAppTest gone = new FigurineAppTest();
+        rejected(() -> views.view(gone, ready, PACKAGE), "FIGURINE_APP_MISSING");
+        check(!views.running(PACKAGE), "A View with nothing to open does not stay running");
     }
 
-    private static void tampering(FigurineApp.Storage storage) throws Exception {
-        String cancel = "cancel " + PACKAGE;
-        stage(storage, PACKAGE, "thread-1");
-        FigurineApp.read(new FigurineAppTest(), storage, new FigurineApp.Views(new Installs()), new JSONObject().put("package", PACKAGE));
+    private static void failuresBeforeQueueing(File ready) throws Exception {
+        stage(ready, PACKAGE, "thread-1");
+        Installs installs = new Installs();
+        FigurineApp.Views views = new FigurineApp.Views(installs);
 
-        File keptApk = FigurineApp.apk(storage.kept(), PACKAGE);
-        Files.writeString(keptApk.toPath(), PACKAGE + " ");
         FigurineAppTest host = new FigurineAppTest();
-        check(view(host, storage).equals(List.of(cancel, "failed FIGURINE_APP_CHANGED")),
-                "A kept APK that is no longer the build the Assistant took is never submitted");
+        host.installedFailure = new IllegalStateException("Package manager died");
+        try {
+            views.view(host, ready, PACKAGE);
+            throw new AssertionError("The failure reached nobody");
+        } catch (IllegalStateException expected) {
+            check(!views.running(PACKAGE), "A failure before queueing ends the View");
+        }
+        host.installedFailure = null;
+        views.view(host, ready, PACKAGE);
+        check(installs.queued.size() == 1, "The next View queues its install");
+        installs.runAll();
+        check(!views.running(PACKAGE) && host.events.get(host.events.size() - 1).equals("open " + PACKAGE), "and opens the app");
 
-        Files.writeString(keptApk.toPath(), OTHER);
-        Files.writeString(new File(storage.kept(), PACKAGE + ".sha256").toPath(),
-                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(OTHER.getBytes())));
-        host = new FigurineAppTest();
-        check(view(host, storage).equals(List.of(cancel, "failed FIGURINE_APP_CHANGED")),
-                "An APK that declares another package is never submitted, whatever digest is recorded");
+        stage(ready, PACKAGE, "thread-1");
+        FigurineApp.Views refusing = new FigurineApp.Views(install -> { throw new RejectedExecutionException("Shut down"); });
+        try {
+            refusing.view(new FigurineAppTest(), ready, PACKAGE);
+            throw new AssertionError("The rejection reached nobody");
+        } catch (RejectedExecutionException expected) {
+            check(!refusing.running(PACKAGE), "An install the executor refuses ends the View");
+        }
     }
 }

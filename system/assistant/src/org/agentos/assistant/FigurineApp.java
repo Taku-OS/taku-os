@@ -1,18 +1,9 @@
 package org.agentos.assistant;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,24 +14,19 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * A figurine app the app kit packaged without installing it. The build stages the APK and its
- * owner where every Agent worker can write, so the first time the Assistant sees them (the island
- * reminder or the chat card, right after the build) it takes them into its own storage with the
- * APK's digest and from then on installs only that copy. The chat's figurine card is the way to
- * the app; the island reminds the user once, best effort. Both Views go through [Views]: an
- * installed app opens, otherwise the local app installer shows its approval card and the app opens
- * once installed. The kept copy goes once the app is installed; after a declined or failed install
- * it stays for another View for a day, as the app kit keeps what it staged.
+ * A figurine app the app kit packaged into READY without installing it. The chat's figurine card
+ * is the way to it; the island reminds the user once, best effort. Both Views go through [Views]:
+ * an installed app opens, otherwise the local app installer shows its approval card and the app
+ * opens once installed. As with a menu app, the installer gets what the app kit built: its
+ * approval card, signing and integrity checks are the trust boundary, and `begin` names the
+ * receipt's package so it takes no other. The staged APK goes once the app is installed; a
+ * declined or failed install keeps it for another View until the app kit's daily sweep.
  */
 final class FigurineApp {
     static final File READY = new File("/data/local/agentos/light-app-lab/figurine");
-    private static final long KEPT_MS = 24L * 60 * 60 * 1000;
     private static final Pattern PACKAGE = Pattern.compile("org\\.agentos\\.localapp\\.figurine\\.f[0-9a-f]{32}");
     // The installer's own owner rule. The app kit records the building thread beside the APK.
     private static final Pattern OWNER = Pattern.compile("[a-zA-Z0-9_.:/-]{1,256}");
-
-    /** Where the app kit stages a package, and where the Assistant keeps the ones it has taken. */
-    record Storage(File staged, File kept) {}
 
     record Reminder(String title, String body, String view, String dismiss) {
         static Reminder forTitle(String title) {
@@ -54,21 +40,17 @@ final class FigurineApp {
         }
     }
 
+    /** The package an app declares, its label and its icon as a data: URI (null when it cannot be drawn). */
+    record Card(String packageName, String title, String cover) {}
+
     /** The Android side: the island reminder, app labels and icons, the installer and the launcher. */
     interface Host {
-        /** The package [apk] declares, or null when it is not a readable APK. */
-        String packageOf(File apk);
-        /**
-         * The kept [apk]'s own label, so the reminder and card name exactly what View installs;
-         * the installed app's when [apk] is null.
-         */
-        String label(String packageName, File apk) throws IOException;
-        /** The same app's icon as a data: URI, or null when it cannot be drawn. */
-        String cover(String packageName, File apk);
+        /** The installed app's card when [apk] is null, else the card [apk] declares; null when there is none. */
+        Card card(String packageName, File apk);
         void remind(String packageName, Reminder reminder) throws Exception;
         void cancel(String packageName);
         boolean installed(String packageName);
-        /** Installs [apk] only if it declares [packageName]. */
+        /** The installer rejects [apk] unless it declares [packageName]. */
         LocalAppUpload.Result install(File apk, String owner, String packageName) throws Exception;
         void open(String packageName);
         void failed(String packageName, Exception failure);
@@ -87,147 +69,101 @@ final class FigurineApp {
         return packageName(request.optString("package", null));
     }
 
-    static File apk(File directory, String packageName) {
-        return new File(directory, packageName + ".apk");
+    static File apk(File ready, String packageName) {
+        return new File(ready, packageName + ".apk");
     }
 
-    private static File ownerFile(File directory, String packageName) {
-        return new File(directory, packageName + ".owner");
-    }
-
-    private static File digestFile(File kept, String packageName) {
-        return new File(kept, packageName + ".sha256");
+    private static File ownerFile(File ready, String packageName) {
+        return new File(ready, packageName + ".owner");
     }
 
     /** nativeFigurineReady {package}: the island reminder. The app kit's receipt never waits on it. */
-    static JSONObject remind(Host host, Storage storage, JSONObject request) throws Exception {
+    static JSONObject remind(Host host, File ready, JSONObject request) throws Exception {
         String name = packageName(request);
-        File apk = kept(host, storage, name);
-        if (apk == null) throw new IOException("FIGURINE_APP_MISSING");
-        host.remind(name, Reminder.forTitle(host.label(name, apk)));
+        host.remind(name, Reminder.forTitle(card(host, ready, name).title()));
         return new JSONObject().put("package", name);
     }
 
     /**
-     * figurine/read {package}: the chat card's name and icon, and whether a View of it is in
-     * progress; FIGURINE_APP_MISSING once the app is gone.
+     * figurine/read {package}: the chat card's name and icon, and whether a View of it is running.
+     * FIGURINE_APP_MISSING once the app is gone; FIGURINE_APP_UNREADABLE, worth asking again,
+     * while its APK cannot be parsed.
      */
-    static JSONObject read(Host host, Storage storage, Views views, JSONObject request) throws Exception {
+    static JSONObject read(Host host, File ready, Views views, JSONObject request) throws Exception {
         String name = packageName(request);
-        File apk = source(host, storage, name);
-        JSONObject app = new JSONObject().put("title", host.label(name, apk)).put("opening", views.pending(name));
-        String cover = host.cover(name, apk);
-        return cover == null ? app : app.put("coverUri", cover);
+        Card card = card(host, ready, name);
+        JSONObject reply = new JSONObject().put("title", card.title()).put("opening", views.running(name));
+        return card.cover() == null ? reply : reply.put("coverUri", card.cover());
     }
 
-    /** Null for an installed app, else its kept APK. */
-    private static File source(Host host, Storage storage, String packageName) throws IOException {
-        if (host.installed(packageName)) return null;
-        File apk = kept(host, storage, packageName);
-        if (apk == null) throw new IOException("FIGURINE_APP_MISSING");
-        return apk;
+    private static Card card(Host host, File ready, String packageName) throws IOException {
+        Card installed = host.card(packageName, null);
+        if (installed != null) return installed;
+        File apk = apk(ready, packageName);
+        Card staged = apk.isFile() ? host.card(packageName, apk) : null;
+        if (staged != null) {
+            if (!packageName.equals(staged.packageName())) throw new IOException("FIGURINE_APP_MISSING");
+            return staged;
+        }
+        // A View that has just installed the app removes its APK, so look for the app once more.
+        installed = host.card(packageName, null);
+        if (installed != null) return installed;
+        throw new IOException(apk.isFile() ? "FIGURINE_APP_UNREADABLE" : "FIGURINE_APP_MISSING");
     }
 
     /**
-     * The APK the Assistant keeps for [packageName], taken from the app kit's staging the first
-     * time it is asked for; null when there is none. A staged file that is not that package's APK
-     * goes.
-     */
-    private static synchronized File kept(Host host, Storage storage, String packageName) throws IOException {
-        File kept = storage.kept(), apk = apk(kept, packageName);
-        Files.createDirectories(kept.toPath());
-        sweep(kept);
-        if (apk.isFile()) return apk;
-        File staged = apk(storage.staged(), packageName), stagedOwner = ownerFile(storage.staged(), packageName);
-        if (!staged.isFile()) return null;
-        File part = new File(kept, packageName + ".part");
-        try {
-            String digest;
-            try (OutputStream out = new FileOutputStream(part)) {
-                digest = digest(staged, out);
-            }
-            boolean declared = packageName.equals(host.packageOf(part));
-            if (declared) {
-                String owner = owner(stagedOwner);
-                Files.writeString(ownerFile(kept, packageName).toPath(), owner == null ? "" : owner);
-                Files.writeString(digestFile(kept, packageName).toPath(), digest);
-                Files.move(part.toPath(), apk.toPath(), StandardCopyOption.ATOMIC_MOVE);
-            }
-            staged.delete();
-            stagedOwner.delete();
-            return declared ? apk : null;
-        } finally {
-            part.delete();
-        }
-    }
-
-    private static void sweep(File kept) {
-        File[] files = kept.listFiles();
-        if (files == null) return;
-        long expired = System.currentTimeMillis() - KEPT_MS;
-        for (File file : files) {
-            if (file.lastModified() < expired) file.delete();
-        }
-    }
-
-    private static void discard(File kept, String packageName) {
-        apk(kept, packageName).delete();
-        ownerFile(kept, packageName).delete();
-        digestFile(kept, packageName).delete();
-    }
-
-    /**
-     * The Views in progress, one per figurine whichever surface asked: another View of an app
-     * whose View is pending joins it, so the installer never asks twice and the app opens once.
-     * An installed app opens at once; only installs take turns, as the installer accepts one at a
-     * time.
+     * One View per figurine at a time, whichever surface asked: another View of an app whose View
+     * is running joins it, so the installer never asks twice and the app opens once. An installed
+     * app opens at once; only installs take turns, as the installer accepts one at a time.
      */
     static final class Views {
-        private final Set<String> pending = ConcurrentHashMap.newKeySet();
+        private final Set<String> running = ConcurrentHashMap.newKeySet();
         private final Executor installs;
 
         Views(Executor installs) {
             this.installs = installs;
         }
 
-        boolean pending(String packageName) {
-            return pending.contains(packageName);
+        boolean running(String packageName) {
+            return running.contains(packageName);
         }
 
         /** FIGURINE_APP_MISSING when there is nothing to open. */
-        void view(Host host, Storage storage, String packageName) throws IOException {
+        void view(Host host, File ready, String packageName) throws IOException {
             host.cancel(packageName);
-            if (!pending.add(packageName)) return;
-            File apk;
+            if (!running.add(packageName)) return;
+            // Whoever holds the package in [running] releases it: this call, unless its install was queued.
+            boolean queued = false;
             try {
-                apk = source(host, storage, packageName);
-            } catch (IOException missing) {
-                pending.remove(packageName);
-                throw missing;
-            }
-            Executor runner = apk == null ? Runnable::run : installs;
-            runner.execute(() -> {
-                try {
-                    if (apk != null && !install(host, storage, packageName, apk)) return;
-                    discard(storage.kept(), packageName);
+                if (host.installed(packageName)) {
                     host.open(packageName);
-                } catch (Exception failure) {
-                    host.failed(packageName, failure);
-                } finally {
-                    pending.remove(packageName);
+                    return;
                 }
-            });
+                File apk = apk(ready, packageName);
+                if (!apk.isFile()) throw new IOException("FIGURINE_APP_MISSING");
+                installs.execute(() -> {
+                    try {
+                        install(host, ready, packageName, apk);
+                    } catch (Exception failure) {
+                        host.failed(packageName, failure);
+                    } finally {
+                        running.remove(packageName);
+                    }
+                });
+                queued = true;
+            } finally {
+                if (!queued) running.remove(packageName);
+            }
         }
     }
 
-    /** True once installed, false when the user declined. */
-    private static boolean install(Host host, Storage storage, String packageName, File apk) throws Exception {
-        String recorded = Files.readString(digestFile(storage.kept(), packageName).toPath());
-        if (!recorded.equals(digest(apk, OutputStream.nullOutputStream())) || !packageName.equals(host.packageOf(apk))) throw new IOException("FIGURINE_APP_CHANGED");
-        LocalAppUpload.Result result = host.install(apk, owner(ownerFile(storage.kept(), packageName)), packageName);
-        if (!result.installed()) return false;
-        if (!packageName.equals(result.packageName())) throw new IOException("FIGURINE_PACKAGE_CHANGED");
-        return true;
+    /** Opens the app once the user approved its install; a declined one keeps the APK for another View. */
+    private static void install(Host host, File ready, String packageName, File apk) throws Exception {
+        File ownerFile = ownerFile(ready, packageName);
+        if (!host.install(apk, owner(ownerFile), packageName).installed()) return;
+        apk.delete();
+        ownerFile.delete();
+        host.open(packageName);
     }
 
     /** The thread that built the app, or null for the installer's legacy owner. */
@@ -238,20 +174,6 @@ final class FigurineApp {
         } catch (IOException absent) {
             return null;
         }
-    }
-
-    /** Streams [file] to [out] and returns the SHA-256 of what it streamed. */
-    private static String digest(File file, OutputStream out) throws IOException {
-        MessageDigest sha;
-        try {
-            sha = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IllegalStateException(unavailable);
-        }
-        try (InputStream in = new DigestInputStream(new FileInputStream(file), sha)) {
-            in.transferTo(out);
-        }
-        return HexFormat.of().formatHex(sha.digest());
     }
 
     private FigurineApp() {}

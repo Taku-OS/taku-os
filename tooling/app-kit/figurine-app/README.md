@@ -49,14 +49,13 @@ seconds) to remind the user on the island with **View** and **Dismiss**. The rem
 effort: the receipt never waits on it, and without `content` or `timeout` there is no reminder.
 Dismiss only closes the reminder.
 
-The first time the Assistant sees the package (the reminder or the chat card's first read), it
-moves the APK and owner into its own storage, which no Agent worker can write, and records the
-APK's SHA-256. Both Views reach the same Assistant path, one at a time per figurine: an installed
-app opens; otherwise the kept APK, checked against that digest and the receipt's package, goes
-to the system local app installer for exactly that package, the user confirms its approval card,
-and the app opens once installed. The kept APK is removed once the app is installed. After a
-declined or failed install it stays for another View for a day; a staged package nobody claimed
-within a day is removed by the next build.
+Both Views reach the same Assistant path, one at a time per figurine: an installed app opens;
+otherwise the staged APK goes to the system local app installer for exactly the receipt's package,
+the user confirms its approval card, and the app opens once installed. As with a menu app, the
+installer's approval card, signing and integrity checks are the trust boundary for what the
+Agent built. The staged APK is removed once the app is installed. After a declined or failed
+install it stays for another View, and a package nobody installed within a day is removed by the
+next build.
 
 ## Viewer
 
