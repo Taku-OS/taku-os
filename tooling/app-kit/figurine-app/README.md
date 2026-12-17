@@ -21,14 +21,16 @@ arguments. Execution requires Android API 36+.
 - `--title` names the launcher icon and the viewer: 1 to 40 visible characters.
 - `--model` is a self-contained glTF 2 binary of at most 56 MiB: one embedded buffer, embedded
   textures and no required extensions. The local app installer accepts APKs up to 64 MiB, and the
-  viewer and reference use the rest. Its default scene must show a mesh, its nodes must form a tree
-  that draws each mesh once, and every primitive must be a triangle surface with a float VEC3
-  `POSITION`. This is stricter than glTF on purpose: the viewer only shows triangle surfaces, and a
-  mesh drawn by several nodes would multiply what it draws. Every accessor the scenes use needs
-  bytes of its own in the buffer (no sparse or view-less accessors), aligned and inside its buffer
-  view; together they may decode to at most 56 MiB, so views that alias the same bytes cannot make
-  the viewer hold more than the file. Each texture must be an image Android can read of at most
-  4096×4096 pixels; only its header is read to check.
+  viewer and reference use the rest. The viewer shows one static triangle mesh, so only that is
+  accepted, stricter than glTF on purpose:
+  - no `animations`, `skins`, morph `targets` or `sparse` accessors;
+  - one scene, whose nodes form a tree that reaches a mesh;
+  - every primitive a list of whole triangles (mode 4) over a float VEC3 `POSITION`: at least 3
+    indices, or vertices without indices, in a multiple of 3, every index below the vertex count;
+  - every accessor and image names a buffer view of its own, inside the buffer, with accessors
+    aligned and inside their views. GLTFLoader copies each named view whole, so together they may
+    hold at most 56 MiB;
+  - every texture an image Android can read of at most 4096×4096 pixels; only its header is read.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
   megapixels. The builder re-encodes it for the compare card in the viewer.
 
