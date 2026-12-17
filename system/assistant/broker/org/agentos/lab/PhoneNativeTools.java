@@ -126,6 +126,13 @@ final class PhoneNativeTools {
     .put("text",new JSONObject().put("type","string").put("maxLength",4000))
     .put("target",new JSONObject().put("type","string").put("enum",new JSONArray().put("native").put("web"))),"text");
   tools.put(typeText);
+  tools.put(tool("crop_subject_image",
+    "Crop the original picture for 3D generation. path is image:1 through image:9 in this message, an attached image path, or a work/tmp image. box is normalized [left,top,right,bottom] (0 to 1). Returns local JPEG path, width and height. Inspect with view_image before submitting.",
+    new JSONObject().put("path",string(1024)).put("box",new JSONObject().put("type","array").put("minItems",4).put("maxItems",4)
+      .put("items",new JSONObject().put("type","number").put("minimum",0).put("maximum",1)))));
+  tools.put(tool("register_generated_preview",
+    "Register an image saved by this turn's Hyper3D /download under work/3d. Put the returned image handle in a chat card.",
+    new JSONObject().put("path",string(1024))));
   tools.put(tool("crop_card_image",
     "Cut a picture shown whole on your background screen (a product, hotel, dish or place photo, or a brand logo) for a card's image field."
       + " observe_background first; box is [x, y, width, height] in the same 720x1280 coordinates as tap, tight around the picture only."
@@ -372,6 +379,10 @@ final class PhoneNativeTools {
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
+  if(name.equals("crop_subject_image"))
+   return text(CardMedia.cropSubject(GeneratedFiles.DEVICE,args.getString("path"),NativeBridge.media(p).images(),args.optJSONArray("box")).toString());
+  if(name.equals("register_generated_preview"))
+   return text(CardMedia.generatedPreview(GeneratedFiles.DEVICE,NativeBridge.media(p),args.getString("path")).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("payment_split"))return text(PhoneVenmo.execute(p).toString());
   if(name.equals("vault_list")){

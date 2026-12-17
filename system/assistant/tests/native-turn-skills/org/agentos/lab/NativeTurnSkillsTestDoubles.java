@@ -90,6 +90,7 @@ final class NativeBridge {
         call.result.complete(response.getJSONObject("result"));
         return true;
     }
+    static void taskImages(String thread, String turn, JSONArray input) {}
     static void event(JSONObject event) {}
     static void request(CodexAppServer server, JSONObject request) { throw new AssertionError("Unexpected server request"); }
     static void cancellation(String thread, JSONObject cleanup) {}
