@@ -127,7 +127,7 @@ final class PhoneNativeTools {
     .put("target",new JSONObject().put("type","string").put("enum",new JSONArray().put("native").put("web"))),"text");
   tools.put(typeText);
   tools.put(tool("crop_subject_image",
-    "Crop the original picture for 3D generation. path is image:1 through image:9 or the exact path of an image submitted with this turn, or photo:<_id> for a photo library image the user chose. Other files are rejected. box is normalized [left,top,right,bottom] (0 to 1). Returns local JPEG path, width and height. Inspect with view_image before submitting.",
+    "Crop the original picture for 3D generation. path is image:1 through image:9 or the exact path of an image submitted with this turn. Other files are rejected. box is normalized [left,top,right,bottom] (0 to 1). Returns local JPEG path, width and height. Inspect with view_image before submitting.",
     new JSONObject().put("path",string(1024)).put("box",new JSONObject().put("type","array").put("minItems",4).put("maxItems",4)
       .put("items",new JSONObject().put("type","number").put("minimum",0).put("maximum",1)))));
   tools.put(tool("register_generated_preview",
@@ -336,19 +336,6 @@ final class PhoneNativeTools {
   if(observedAction(p))try{p=bindActionTarget(p);}catch(Exception denied){return rejected(p,NativeBridge.publicError(denied));}
   return bindForDispatch(p,false).run();
  }
- // The broker reads the chosen library photo itself, so no Agent-written file can stand in for it.
- private static byte[] photoLibraryImage(String id)throws Exception {
-  int user=PhoneAppCatalog.currentUser();
-  Process process=new ProcessBuilder("/system/bin/timeout","30","/system/bin/content","read","--user",Integer.toString(user),
-    "--uri","content://org.agentos.assistant.photos/images/"+id).redirectError(new File("/dev/null")).start();
-  try(InputStream in=process.getInputStream()){
-   byte[] photo=in.readNBytes(GeneratedFiles.SOURCE_LIMIT+1);
-   if(photo.length>GeneratedFiles.SOURCE_LIMIT)throw new IOException("INVALID_FILE_SIZE");
-   if(!process.waitFor(31,java.util.concurrent.TimeUnit.SECONDS)||process.exitValue()!=0)throw new IOException("PHOTO_NOT_FOUND");
-   if(PhoneAppCatalog.currentUser()!=user)throw new IOException("ANDROID_USER_CHANGED");
-   return photo;
-  }finally{if(process.isAlive())process.destroyForcibly();}
- }
  static String toolName(JSONObject call) {
   String name=call.optString("tool");
   name=name.substring(Math.max(name.lastIndexOf('.'),name.lastIndexOf('/'))+1);
@@ -393,7 +380,7 @@ final class PhoneNativeTools {
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("crop_subject_image"))
-   return text(CardMedia.cropSubject(GeneratedFiles.DEVICE,PhoneNativeTools::photoLibraryImage,args.getString("path"),NativeBridge.media(p).images(),args.optJSONArray("box")).toString());
+   return text(CardMedia.cropSubject(GeneratedFiles.DEVICE,args.getString("path"),NativeBridge.media(p).images(),args.optJSONArray("box")).toString());
   if(name.equals("register_generated_preview"))
    return text(CardMedia.generatedPreview(GeneratedFiles.DEVICE,NativeBridge.media(p),args.getString("path")).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
