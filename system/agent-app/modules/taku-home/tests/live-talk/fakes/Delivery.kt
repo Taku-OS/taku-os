@@ -68,7 +68,11 @@ internal class LiveTalkDelivery {
     return JSONObject(status.toString()).apply { remove("progress"); remove("reply"); remove("replyTruncated"); put("unlockRequired", true) }
   }
   private var threadCount = 0
-  suspend fun createThread() = "thread-${++threadCount}"
+  /** Conversations created so far. */
+  val threadsCreated get() = threadCount
+  /** Holds a conversation creation until completed (an exception fails it), to model a slow gateway. */
+  var threadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  suspend fun createThread(): String { threadGate?.await(); return "thread-${++threadCount}" }
   /** Holds a submit (or an answer) inside the gateway until completed, to model a slow gateway. */
   var submitGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
   var answerGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null

@@ -2,12 +2,17 @@ package org.agentos.lab;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,15 +21,28 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import javax.net.SocketFactory;
+import javax.net.ssl.ExtendedSSLSession;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import org.agentos.assistant.AgentOpenAccessPolicy;
 import org.agentos.assistant.PendingCardProjection;
 import org.agentos.assistant.TakuServiceRequest;
@@ -660,6 +678,608 @@ public final class TakuServicesTest {
             return true;
         }
         return false;
+    }
+
+    private static String readRequestLine(Socket socket) throws IOException {
+        BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+        String request = in.readLine();
+        String header;
+        while ((header = in.readLine()) != null && !header.isEmpty()) {
+            if (header.regionMatches(true, 0, "Authorization:", 0, 14)) {
+                throw new AssertionError("Gateway credentials leaked to proxy or CDN");
+            }
+        }
+        return request;
+    }
+
+    /**
+     * A loopback CONNECT proxy that also plays the DNS-over-HTTPS resolver and every HTTPS origin,
+     * so the whole proxied route runs without external sockets. {@code connects} records every
+     * CONNECT target on arrival; {@code log} records, per tunnel, the CONNECT target, the TLS server
+     * name the client sent and the request line.
+     */
+    private static final class TunnelProxy implements AutoCloseable {
+        final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        final AtomicInteger accepted = new AtomicInteger();
+        final List<String> connects = Collections.synchronizedList(new ArrayList<>());
+        final List<String> log = Collections.synchronizedList(new ArrayList<>());
+        final Map<String, String> dns = new ConcurrentHashMap<>();
+        final Map<String, String> origins = new ConcurrentHashMap<>();
+        final Set<String> refused = ConcurrentHashMap.newKeySet();
+        /**
+         * CONNECT targets that get a reset, no reply at all, an open tunnel that then stays silent,
+         * or non-TLS bytes after the tunnel opens.
+         */
+        final Set<String> reset = ConcurrentHashMap.newKeySet();
+        final Set<String> stalled = ConcurrentHashMap.newKeySet();
+        final Set<String> silent = ConcurrentHashMap.newKeySet();
+        final Set<String> brokenTls = ConcurrentHashMap.newKeySet();
+        /** null, or how the resolver misbehaves after TLS: "503" or "hang". */
+        volatile String dnsFault;
+        volatile Runnable onDnsHang;
+        volatile Runnable onStall;
+
+        TunnelProxy(ExecutorService executor) throws IOException {
+            executor.submit(() -> {
+                while (!server.isClosed()) {
+                    try {
+                        Socket socket = server.accept();
+                        accepted.incrementAndGet();
+                        executor.submit(() -> serve(socket));
+                    } catch (IOException closed) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        private Void serve(Socket socket) throws Exception {
+            try (socket) {
+                socket.setSoTimeout(5000);
+                String connect = readRequestLine(socket);
+                if (connect == null) return null;
+                String target = connect.split(" ")[1];
+                connects.add(target);
+                if (reset.contains(target)) {
+                    log.add(target + " reset");
+                    socket.setSoLinger(true, 0);
+                    return null;
+                }
+                if (stalled.contains(target)) {
+                    awaitClientClose(socket, target);
+                    return null;
+                }
+                if (refused.contains(target)) {
+                    log.add(target + " refused");
+                    socket.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    return null;
+                }
+                socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                boolean resolver = "1.1.1.1:443".equals(target);
+                if (silent.contains(target)) {
+                    awaitClientClose(socket, target);
+                    return null;
+                }
+                if (brokenTls.contains(target)) {
+                    log.add(target + " broken tls");
+                    socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    return null;
+                }
+                SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                try (SSLSocket tls = (SSLSocket) factory.createSocket(socket, "localhost", socket.getPort(), false)) {
+                    tls.setUseClientMode(false);
+                    String request = readRequestLine(tls);
+                    List<SNIServerName> names = ((ExtendedSSLSession) tls.getSession()).getRequestedServerNames();
+                    String sni = names.isEmpty() ? "-" : ((SNIHostName) names.get(0)).getAsciiName();
+                    log.add(target + " " + sni + " " + request);
+                    if (resolver && "hang".equals(dnsFault)) {
+                        Runnable hook = onDnsHang;
+                        if (hook != null) hook.run();
+                        awaitClientClose(tls, target);
+                        return null;
+                    }
+                    String path = request.split(" ")[1];
+                    String response = resolver && "503".equals(dnsFault)
+                            ? "503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            : resolver
+                            ? dnsAnswer(path.substring(path.indexOf("name=") + 5))
+                            : origins.getOrDefault(sni + " " + path, "404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    tls.getOutputStream().write(("HTTP/1.1 " + response).getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            return null;
+        }
+
+        private String dnsAnswer(String name) throws Exception {
+            String address = dns.get(name);
+            JSONObject answer = address == null ? new JSONObject().put("Status", 3) : new JSONObject().put("Status", 0)
+                    .put("Answer", new JSONArray()
+                            .put(new JSONObject().put("name", name).put("type", 5).put("data", "edge." + name + "."))
+                            .put(new JSONObject().put("name", "edge." + name).put("type", 1).put("data", address)));
+            byte[] body = answer.toString().getBytes(StandardCharsets.UTF_8);
+            return "200 OK\r\nConnection: close\r\nContent-Type: application/dns-json\r\nContent-Length: "
+                    + body.length + "\r\n\r\n" + answer;
+        }
+
+        /** Holds a connection without answering until the client closes it or stays silent for 5s. */
+        private void awaitClientClose(Socket socket, String target) throws IOException {
+            Runnable hook = onStall;
+            if (hook != null && !(socket instanceof SSLSocket)) hook.run();
+            socket.setSoTimeout(5000);
+            try {
+                InputStream in = socket.getInputStream();
+                while (in.read() >= 0) {
+                    // Drain whatever the client sends until it closes the connection.
+                }
+                log.add(target + " closed by client");
+            } catch (java.net.SocketTimeoutException open) {
+                log.add(target + " still open");
+            } catch (IOException closed) {
+                log.add(target + " closed by client");
+            }
+        }
+
+        /** Waits briefly for the client to close a held connection to {@code target}. */
+        boolean closedWithin(String target, long millis) throws InterruptedException {
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            while (System.nanoTime() < until) {
+                if (log.contains(target + " closed by client")) return true;
+                Thread.sleep(20);
+            }
+            return false;
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+    }
+
+    /**
+     * Stands in for Android's pinned connector on the JVM: it connects a socket from {@code sockets}
+     * to the first validated address and speaks HTTPS with the URL host as TLS server name. It sets
+     * no read timeout, so only the download lease can end a stalled exchange. {@code beforeSocket}
+     * runs between creating and connecting the raw socket.
+     */
+    private static final class SocketFactoryHttps extends HttpURLConnection {
+        private final InetAddress address;
+        private final SocketFactory sockets;
+        private final Runnable beforeSocket;
+        private final Map<String, String> headers = new HashMap<>();
+        private SSLSocket tls;
+        private InputStream body;
+        private int status;
+
+        SocketFactoryHttps(URI uri, List<InetAddress> addresses, SocketFactory sockets, Runnable beforeSocket)
+                throws IOException {
+            super(uri.toURL());
+            this.address = addresses.get(0);
+            this.sockets = sockets;
+            this.beforeSocket = beforeSocket;
+        }
+
+        @Override
+        public void connect() throws IOException {
+            if (connected) return;
+            Socket raw = sockets.createSocket();
+            if (beforeSocket != null) beforeSocket.run();
+            raw.connect(new InetSocketAddress(address, 443), getConnectTimeout());
+            tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, url.getHost(), 443, true);
+            SSLParameters parameters = tls.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            tls.setSSLParameters(parameters);
+            tls.getOutputStream().write(("GET " + url.getFile() + " HTTP/1.1\r\nHost: " + url.getHost()
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            body = new java.io.BufferedInputStream(tls.getInputStream());
+            status = Integer.parseInt(readLine(body).split(" ")[1]);
+            for (String header = readLine(body); !header.isEmpty(); header = readLine(body)) {
+                int colon = header.indexOf(':');
+                headers.put(header.substring(0, colon).trim().toLowerCase(Locale.ROOT), header.substring(colon + 1).trim());
+            }
+            connected = true;
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            for (int b = in.read(); b >= 0 && b != '\n'; b = in.read()) {
+                if (b != '\r') line.write(b);
+            }
+            return line.toString(StandardCharsets.US_ASCII);
+        }
+
+        @Override
+        public int getResponseCode() throws IOException {
+            connect();
+            return status;
+        }
+
+        @Override
+        public String getHeaderField(String name) {
+            return name == null ? null : headers.get(name.toLowerCase(Locale.ROOT));
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            connect();
+            return body;
+        }
+
+        @Override
+        public void disconnect() {
+            try {
+                if (tls != null) tls.close();
+            } catch (IOException ignored) {
+            }
+        }
+
+        @Override
+        public boolean usingProxy() {
+            return false;
+        }
+    }
+
+    private static void testPhoneProxy(FakeGateway gateway, TakuProxyRelay.TokenSupplier supplier,
+            Path work, Path temp) throws Exception {
+        Path setting = temp.resolve("network-proxy");
+        PhoneNetwork network = new PhoneNetwork(setting.toFile());
+        Path output = work.resolve("proxied");
+        JSONObject request = new JSONObject().put("action", "call").put("service", "hyper3d")
+                .put("method", "POST").put("path", "/download").put("saveDir", output.toString())
+                .put("body", new JSONObject().put("task_uuid", "task-proxy")).put("deadlineMs", 5000);
+        String closeOk = "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\n";
+        try (TunnelProxy proxy = new TunnelProxy(gateway.executor)) {
+            Files.writeString(setting, "http://127.0.0.1:" + proxy.port() + "\n");
+            proxy.origins.put("worker.example.com /service/docs.md", closeOk + "docs");
+            TakuServices remote = new TakuServices("https://worker.example.com", supplier, List.of(work.toFile()),
+                    temp.resolve("remote-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check("docs".equals(remote.docs("").getString("markdown")), "gateway uses configured HTTPS tunnel");
+            check(proxy.log.equals(List.of("worker.example.com:443 worker.example.com GET /service/docs.md HTTP/1.1")),
+                    "the fixed gateway host is tunnelled by name");
+            AtomicReference<Runnable> beforeConnect = new AtomicReference<>();
+            TakuServices.DownloadConnector connector = (uri, addresses, sockets) ->
+                    new SocketFactoryHttps(uri, addresses, sockets, beforeConnect.getAndSet(null));
+            TakuServices local = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
+                    temp.resolve("local-stage").toFile(), false, null, connector,
+                    TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check(local.docs("").getString("markdown").contains("hyper3d") && proxy.log.size() == 1,
+                    "loopback gateway bypasses proxy");
+            check("198.18.0.7".equals(InetAddress.getByName("cdn.example.com").getHostAddress()),
+                    "host resolver supplies a FlClash fake IP");
+
+            proxy.dns.put("cdn.example.com", "93.184.216.34");
+            proxy.dns.put("models.example.net", "151.101.1.1");
+            proxy.dns.put("vault.example.org", "10.0.0.8");
+            proxy.dns.put("fake.example.com", "198.18.0.9");
+            proxy.origins.put("cdn.example.com /start",
+                    "302 Found\r\nConnection: close\r\nLocation: https://models.example.net/model.glb?sig=test\r\n\r\n");
+            proxy.origins.put("models.example.net /model.glb?sig=test", closeOk + "glTF");
+            proxy.origins.put("cdn.example.com /vault",
+                    "302 Found\r\nConnection: close\r\nLocation: https://vault.example.org/file\r\n\r\n");
+            String doh = "1.1.1.1:443 - GET /dns-query?type=A&name=";
+
+            proxy.log.clear();
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            JSONObject result = local.control(request);
+            check(result.getJSONArray("saved").length() == 1 && "glTF".equals(Files.readString(output.resolve("m.glb"))),
+                    "proxied download follows a cross-domain redirect and publishes the artifact");
+            check(proxy.log.equals(List.of(
+                    doh + "cdn.example.com HTTP/1.1",
+                    "93.184.216.34:443 cdn.example.com GET /start HTTP/1.1",
+                    doh + "models.example.net HTTP/1.1",
+                    "151.101.1.1:443 models.example.net GET /model.glb?sig=test HTTP/1.1")),
+                    "first request and redirect each tunnel to the address validated for their own host: " + proxy.log);
+
+            proxy.log.clear();
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/vault\"}]}";
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "redirect to a private answer is blocked");
+            check(proxy.log.equals(List.of(
+                    doh + "cdn.example.com HTTP/1.1",
+                    "93.184.216.34:443 cdn.example.com GET /vault HTTP/1.1",
+                    doh + "vault.example.org HTTP/1.1")),
+                    "no tunnel is opened to a private redirect target: " + proxy.log);
+
+            proxy.log.clear();
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://fake.example.com/file\"}]}";
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "a synthetic first answer is blocked");
+            check(proxy.log.equals(List.of(doh + "fake.example.com HTTP/1.1")),
+                    "no tunnel is opened to a synthetic first-request address: " + proxy.log);
+
+            proxy.refused.add("93.184.216.34:443");
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\"}]}";
+            TakuServices.Failure refused = expectFailure(() -> local.control(request), "DOWNLOAD_FAILED",
+                    "a proxy that will not tunnel to the validated address fails the download");
+            check(refused.getMessage().contains("Proxy refused the tunnel to validated artifact address 93.184.216.34:443"),
+                    "the refusal names the validated address: " + refused.getMessage());
+            proxy.refused.clear();
+
+            proxy.refused.add("1.1.1.1:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a proxy refusing the resolver fails the download");
+            proxy.refused.clear();
+            proxy.dnsFault = "503";
+            TakuServices.Failure unavailable = expectFailure(() -> local.control(request), "DOWNLOAD_FAILED",
+                    "a resolver HTTP error fails the download");
+            check(unavailable.getMessage().contains("HTTP 503"), "the resolver error names its status: " + unavailable.getMessage());
+            proxy.dnsFault = null;
+            proxy.brokenTls.add("1.1.1.1:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a resolver TLS failure fails the download");
+            proxy.brokenTls.clear();
+
+            // Once the gateway has returned the manifest, file-server faults are download failures, not OFFLINE.
+            proxy.brokenTls.add("93.184.216.34:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a file-server TLS failure fails the download");
+            proxy.brokenTls.clear();
+            proxy.reset.add("93.184.216.34:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a reset during CONNECT fails the download");
+            proxy.reset.clear();
+
+            proxy.stalled.add("93.184.216.34:443");
+            proxy.log.clear();
+            long stallStart = System.nanoTime();
+            expectFailure(() -> local.control(new JSONObject(request.toString()).put("deadlineMs", 1000)), "TIMEOUT",
+                    "a CONNECT without a reply ends at deadlineMs");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stallStart) < 1300,
+                    "the stalled CONNECT ends near the deadline");
+            check(proxy.closedWithin("93.184.216.34:443", 500), "the stalled tunnel socket is closed: " + proxy.log);
+            proxy.log.clear();
+            AtomicBoolean stopDuringConnect = new AtomicBoolean(false);
+            proxy.onStall = () -> stopDuringConnect.set(true);
+            long stallCancelStart = System.nanoTime();
+            expectFailure(() -> local.control(request, stopDuringConnect::get), "TURN_NOT_ACTIVE",
+                    "cancelling during CONNECT stops the download");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stallCancelStart) < 1000,
+                    "cancellation during CONNECT returns well before the 5s deadline");
+            check(proxy.closedWithin("93.184.216.34:443", 500), "the cancelled tunnel socket is closed: " + proxy.log);
+            proxy.onStall = null;
+            proxy.stalled.clear();
+
+            // The cancel lands after the resolver socket is created and the download continues at
+            // once, before any watcher sample: the socket's registration must still refuse it.
+            proxy.connects.clear();
+            AtomicBoolean stopBeforeSocket = new AtomicBoolean(false);
+            beforeConnect.set(() -> stopBeforeSocket.set(true));
+            long raceStart = System.nanoTime();
+            expectFailure(() -> local.control(request, stopBeforeSocket::get), "TURN_NOT_ACTIVE",
+                    "a cancel right before the resolver socket connects stops the download");
+            check(proxy.connects.isEmpty(), "no CONNECT reaches the proxy after that cancel: " + proxy.connects);
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - raceStart) < 500,
+                    "the cancelled download returns without waiting on a connection");
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("after-race").toString()))
+                    .getJSONArray("saved").length() == 1, "the next download right after that cancel succeeds");
+
+            // The cancel lands after the TCP connection to the proxy is up but before CONNECT is sent.
+            // Armed when the resolver socket is created; only the download's own checks see it.
+            proxy.connects.clear();
+            Thread downloadThread = Thread.currentThread();
+            AtomicInteger acceptedBeforeSocket = new AtomicInteger(-1);
+            beforeConnect.set(() -> acceptedBeforeSocket.set(proxy.accepted.get()));
+            BooleanSupplier stopOnceProxyTcpIsUp = () -> {
+                int baseline = acceptedBeforeSocket.get();
+                if (baseline < 0 || Thread.currentThread() != downloadThread) return false;
+                long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
+                while (proxy.accepted.get() == baseline && System.nanoTime() < until) {
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return true;
+                    }
+                }
+                return proxy.accepted.get() > baseline;
+            };
+            expectFailure(() -> local.control(request, stopOnceProxyTcpIsUp), "TURN_NOT_ACTIVE",
+                    "a cancel after the proxy TCP connect stops the download");
+            check(proxy.accepted.get() > acceptedBeforeSocket.get(), "the proxy accepted the TCP connection");
+            check(proxy.connects.isEmpty(), "no CONNECT is sent after that cancel: " + proxy.connects);
+
+            // Another download's cancel check blocks the shared cancel watcher; this deadline must not wait for it.
+            proxy.dns.put("slow.example.com", "151.101.9.9");
+            proxy.stalled.add("151.101.9.9:443");
+            proxy.silent.add("93.184.216.34:443");
+            proxy.connects.clear();
+            AtomicReference<Thread> otherThread = new AtomicReference<>();
+            AtomicBoolean deadlineChecked = new AtomicBoolean(false);
+            BooleanSupplier blockingCancelCheck = () -> {
+                while (Thread.currentThread() != otherThread.get() && !deadlineChecked.get()) {
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                return deadlineChecked.get();
+            };
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://slow.example.com/file\"}]}";
+            Future<String> other = gateway.executor.submit(() -> {
+                otherThread.set(Thread.currentThread());
+                try {
+                    local.control(new JSONObject(request.toString()).put("deadlineMs", 8000)
+                            .put("saveDir", output.resolve("other").toString()), blockingCancelCheck);
+                    return "succeeded";
+                } catch (TakuServices.Failure failure) {
+                    return failure.code;
+                }
+            });
+            long connectWait = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!proxy.connects.contains("151.101.9.9:443") && System.nanoTime() < connectWait) Thread.sleep(10);
+            check(proxy.connects.contains("151.101.9.9:443"), "the other download is waiting on its tunnel");
+            Thread.sleep(2 * 100 + 50); // let the shared cancel watcher enter the blocking check
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\"}]}";
+            long isolatedStart = System.nanoTime();
+            expectFailure(() -> local.control(new JSONObject(request.toString()).put("deadlineMs", 1000)), "TIMEOUT",
+                    "a silent tunnel ends at deadlineMs while another cancel check blocks");
+            long isolatedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - isolatedStart);
+            int queuedWhileBlocked = TakuServices.LEASE_WATCHER.getQueue().size();
+            deadlineChecked.set(true);
+            check(queuedWhileBlocked == 0, "a blocked cancel check queues no further samples (" + queuedWhileBlocked + ")");
+            check(isolatedMs < 1300, "the deadline abort does not wait for another download's cancel check ("
+                    + isolatedMs + " ms)");
+            check("TURN_NOT_ACTIVE".equals(other.get(5, TimeUnit.SECONDS)), "the other download ends when cancelled");
+            proxy.stalled.clear();
+            proxy.silent.clear();
+
+            // Closed leases leave nothing in either timer queue.
+            int leaseRuns = "1".equals(System.getenv("TAKU_LEASE_STRESS")) ? 10 : 2;
+            for (int i = 0; i < leaseRuns; i++) {
+                check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("lease-" + i).toString()),
+                        () -> false).getJSONArray("saved").length() == 1, "lease download " + i + " succeeds");
+            }
+            check(TakuServices.DEADLINE_WATCHER.getQueue().isEmpty() && TakuServices.LEASE_WATCHER.getQueue().isEmpty(),
+                    "closed leases leave both timer queues empty: deadline="
+                            + TakuServices.DEADLINE_WATCHER.getQueue().size()
+                            + " lease=" + TakuServices.LEASE_WATCHER.getQueue().size());
+
+            // Direct downloads create their sockets through the same lease.
+            TakuServices direct = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
+                    temp.resolve("direct-stage").toFile(), true,
+                    host -> new InetAddress[]{InetAddress.getByAddress(host, new byte[]{127, 0, 0, 1})},
+                    connector, TakuServices.DEFAULT_STAGE_TTL_NANOS, new PhoneNetwork(temp.resolve("no-proxy").toFile()));
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://direct.example.com/file\"}]}";
+            AtomicBoolean stopDirect = new AtomicBoolean(false);
+            beforeConnect.set(() -> stopDirect.set(true));
+            expectFailure(() -> direct.control(request, stopDirect::get), "TURN_NOT_ACTIVE",
+                    "a cancel right before a direct socket connects stops the download");
+
+            proxy.dnsFault = "hang";
+            proxy.log.clear();
+            JSONObject shortDeadline = new JSONObject(request.toString()).put("deadlineMs", 1000);
+            long slowStart = System.nanoTime();
+            expectFailure(() -> local.control(shortDeadline), "TIMEOUT", "a hanging resolver ends at deadlineMs");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - slowStart) < 1800,
+                    "the resolver timeout returns promptly");
+            check(proxy.closedWithin("1.1.1.1:443", 1000), "the timed-out resolver connection is closed: " + proxy.log);
+
+            proxy.log.clear();
+            AtomicBoolean stopTurn = new AtomicBoolean(false);
+            proxy.onDnsHang = () -> stopTurn.set(true);
+            long cancelStart = System.nanoTime();
+            expectFailure(() -> local.control(request, stopTurn::get), "TURN_NOT_ACTIVE",
+                    "cancelling the turn stops a hanging resolver");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStart) < 1500,
+                    "cancellation returns well before the 5s deadline");
+            check(proxy.closedWithin("1.1.1.1:443", 1000), "the cancelled resolver connection is closed: " + proxy.log);
+            proxy.onDnsHang = null;
+            proxy.dnsFault = null;
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            JSONObject afterCancel = local.control(new JSONObject(request.toString())
+                    .put("saveDir", output.resolve("after-cancel").toString()));
+            check(afterCancel.getJSONArray("saved").length() == 1, "the next download after a cancelled lookup succeeds");
+
+            for (String url : List.of("http://cdn.example.com", "https://user@cdn.example.com",
+                    "https://cdn.example.com:8443", "https://127.0.0.1", "https://198.18.0.7", "https://[::1]",
+                    "https://localhost", "https://vault.internal")) {
+                proxy.log.clear();
+                gateway.customDownloadManifest = "{\"list\":[{\"url\":\"" + url + "/file\"}]}";
+                expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy blocks " + url);
+                check(proxy.log.stream().allMatch(line -> line.startsWith(doh)), "proxy opens no tunnel for " + url);
+            }
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/file\"}]}";
+            Files.delete(setting);
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "removing proxy restores fake-IP rejection");
+        } finally {
+            gateway.customDownloadManifest = null;
+        }
+    }
+
+    private static void testProxySetting(Path temp) throws Exception {
+        Path setting = temp.resolve("network-proxy-setting");
+        PhoneNetwork network = new PhoneNetwork(setting.toFile());
+        check(network.proxy() == null, "a missing proxy setting means a direct route");
+        for (String host : List.of("127.0.0.1", "localhost", "LocalHost", "[::1]")) {
+            Files.writeString(setting, "http://" + host + ":7890\n");
+            InetSocketAddress address = (InetSocketAddress) network.proxy().address();
+            check(!address.isUnresolved() && address.getAddress().isLoopbackAddress() && address.getPort() == 7890,
+                    "proxy " + host + " maps to a fixed loopback address");
+        }
+        // Each of these would have needed a resolver lookup, or pointed outside the phone.
+        for (String host : List.of("proxy.example.com", "192.0.2.1", "127.0.0.2", "0.0.0.0", "localhost.localdomain")) {
+            Files.writeString(setting, "http://" + host + ":7890\n");
+            long started = System.nanoTime();
+            expectIoError(network::proxy, "Phone network proxy must be http://127.0.0.1, http://[::1] or http://localhost",
+                    "proxy host " + host);
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 200,
+                    "proxy host " + host + " is refused before any lookup");
+        }
+        for (String value : List.of("https://127.0.0.1:7890", "http://user@127.0.0.1:7890", "http://127.0.0.1", "127.0.0.1:7890")) {
+            Files.writeString(setting, value);
+            expectIoError(network::proxy, "Invalid phone network proxy configuration", "proxy setting " + value);
+        }
+    }
+
+    private static JSONObject callRodinWithCredentials(TakuServices services, FakeGateway gateway,
+            JSONObject input, String id, String uuid, Object key) throws Exception {
+        JSONObject request = new JSONObject(input.toString()).put("requestId", "req-rodin-" + id);
+        TakuServices.PreparedCall prepared = services.prepareCall(request, true, () -> false);
+        gateway.customRodinRawBody = new JSONObject().put("uuid", uuid)
+                .put("jobs", new JSONObject().put("subscription_key", key)).toString();
+        try {
+            return services.control(request.put("confirmed", true)
+                    .put("pin", prepared.pin).put("stageId", prepared.stageId));
+        } finally {
+            gateway.customRodinRawBody = null;
+        }
+    }
+
+    private static void testRodinCredentials(TakuServices services, FakeGateway gateway, JSONObject input) throws Exception {
+        String uuid = "23c4809b-4a6e-4313-842e-85b1c11f41c6";
+        JSONObject status = new JSONObject().put("action", "call").put("service", "hyper3d")
+                .put("method", "POST").put("path", "/status");
+        for (int length : List.of(512, 4096)) {
+            String key = "aB9+/_-=".repeat(length / 8);
+            JSONObject rodin = callRodinWithCredentials(services, gateway, input, "key-" + length, uuid, key);
+            String returned = rodin.getJSONObject("data").getJSONObject("jobs").getString("subscription_key");
+            check(rodin.getInt("status") == 201 && key.equals(returned), "/rodin preserves " + length + "-char key");
+            JSONObject poll = services.control(status.put("body", new JSONObject().put("subscription_key", returned)));
+            byte[] sent = gateway.last("/service/hyper3d/status").body;
+            check(poll.getInt("status") == 201
+                    && key.equals(new JSONObject(new String(sent, StandardCharsets.UTF_8)).getString("subscription_key")),
+                    "/status sends the unmodified " + length + "-char key");
+        }
+
+        String secret = "private-key-marker";
+        record BadUuid(String id, String value, String reason) {}
+        for (BadUuid bad : List.of(
+                new BadUuid("missing-uuid", null, "missing"),
+                new BadUuid("257-uuid", "a".repeat(257), "invalid"),
+                new BadUuid("ctrl-uuid", "\u0000job\n", "invalid"))) {
+            TakuServices.Failure failure = expectFailure(
+                    () -> callRodinWithCredentials(services, gateway, input, bad.id(), bad.value(), secret),
+                    "PAID_SAVE_FAILED", bad.id());
+            check(failure.getMessage().contains("uuid is " + bad.reason()) && !failure.getMessage().contains(secret),
+                    "/rodin reports only the UUID error for " + bad.id());
+        }
+
+        record BadKey(String id, Object value, String reason) {}
+        for (BadKey bad : List.of(
+                new BadKey("missing-key", null, "is missing"),
+                new BadKey("null-key", JSONObject.NULL, "is missing"),
+                new BadKey("non-string-key", new JSONArray().put(secret), "must be a string"),
+                new BadKey("empty-key", "", "is empty"),
+                new BadKey("long-key", secret + "x".repeat(4097 - secret.length()), "has 4097 characters, maximum 4096"),
+                new BadKey("blank-key", "  ", "contains whitespace"),
+                new BadKey("padded-key", " " + secret + " ", "contains whitespace"),
+                new BadKey("space-key", secret + "\u00a0x", "contains whitespace"),
+                new BadKey("nul-key", secret + "\u0000", "contains a control character"),
+                new BadKey("control-key", secret + "\u0085x", "contains a control character"))) {
+            TakuServices.Failure rodin = expectFailure(
+                    () -> callRodinWithCredentials(services, gateway, input, bad.id(), uuid, bad.value()),
+                    "PAID_SAVE_FAILED", "/rodin " + bad.id());
+            check(rodin.getMessage().contains("jobs.subscription_key " + bad.reason())
+                    && !rodin.getMessage().contains(secret), "/rodin gives a safe diagnosis for " + bad.id());
+            TakuServices.Failure poll = expectFailure(() -> services.prepareCall(
+                    status.put("body", new JSONObject().put("subscription_key", bad.value()))),
+                    "INVALID_ARGUMENT", "/status " + bad.id());
+            check(!poll.getMessage().contains(secret), "/status does not echo " + bad.id());
+        }
+        JSONObject receipt = services.control(new JSONObject().put("action", "receipts")
+                .put("requestId", "req-rodin-long-key")).getJSONArray("receipts").getJSONObject(0);
+        check("save_failed".equals(receipt.getString("state")) && uuid.equals(receipt.getString("taskUuid"))
+                && !receipt.toString().contains(secret), "a rejected key leaves only the recoverable task UUID in the receipt");
     }
 
     public static void main(String[] args) throws Exception {
@@ -1989,22 +2609,7 @@ public final class TakuServicesTest {
                     "PAID_SAVE_FAILED", "HTTP 206 application/json without saveDir returns PAID_SAVE_FAILED");
 
             // R8 P2 #2: Rodin enforces credential length/format & rejects binary response even when saveDir is set
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "a".repeat(257))
-                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
-            JSONObject rodin257UuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-uuid");
-            expectFailure(() -> services.control(new JSONObject(rodin257UuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodin257UuidIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin 257-char uuid fails with PAID_SAVE_FAILED");
-
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "task-ok-1")
-                    .put("jobs", new JSONObject().put("subscription_key", "s".repeat(257))).toString();
-            JSONObject rodin257SubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-257-sub");
-            expectFailure(() -> services.control(new JSONObject(rodin257SubIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodin257SubIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin 257-char subscription_key fails with PAID_SAVE_FAILED");
-            gateway.customRodinRawBody = null;
+            testRodinCredentials(services, gateway, rodinInput);
 
             gateway.rodinBinaryResponse = true;
             Path rodinBinDir = allowedDir.resolve("3d/rodin-binary");
@@ -2215,32 +2820,7 @@ public final class TakuServicesTest {
                     && Files.exists(mediaMalDir.resolve("model.mp4")),
                     "malformed managed-media manifest salvages valid asset on paid call");
 
-            // R9 P2 #3: Raw credential validation rejects leading/trailing control chars and whitespace
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "\u0000job\n")
-                    .put("jobs", new JSONObject().put("subscription_key", "sub-ok")).toString();
-            JSONObject rodinCtrlUuidIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-uuid");
-            expectFailure(() -> services.control(new JSONObject(rodinCtrlUuidIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlUuidIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin uuid with leading/trailing control chars fails raw validation");
-
-            gateway.customRodinRawBody = new JSONObject()
-                    .put("uuid", "job-ok")
-                    .put("jobs", new JSONObject().put("subscription_key", "test\u0000")).toString();
-            JSONObject rodinCtrlSubIn = new JSONObject(rodinInput.toString()).put("requestId", "req-rodin-ctrl-sub");
-            expectFailure(() -> services.control(new JSONObject(rodinCtrlSubIn.toString())
-                    .put("confirmed", true).put("pin", services.prepareCall(rodinCtrlSubIn).pin)),
-                    "PAID_SAVE_FAILED", "Rodin subscription_key with trailing NUL fails raw validation");
-            gateway.customRodinRawBody = null;
-
-            expectFailure(() -> services.prepareCall(new JSONObject()
-                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", new JSONObject().put("subscription_key", "test\u0000"))),
-                    "INVALID_ARGUMENT", "free /status rejects subscription_key with NUL");
-            expectFailure(() -> services.prepareCall(new JSONObject()
-                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
-                    .put("body", new JSONObject().put("subscription_key", " sub-canon-1 "))),
-                    "INVALID_ARGUMENT", "free /status rejects subscription_key with surrounding whitespace");
+            // R9 P2 #3: /download also validates the raw task UUID.
             expectFailure(() -> services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/download")
                     .put("body", new JSONObject().put("task_uuid", "\u0000job\n"))
@@ -2466,7 +3046,7 @@ public final class TakuServicesTest {
             // Stage TTL expiry is enforced at claim time even without concurrent calls
             TakuServices shortTtl = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
-                    stagingDir.toFile(), true, InetAddress::getAllByName, null, TimeUnit.MILLISECONDS.toNanos(10));
+                    stagingDir.toFile(), true, InetAddress::getAllByName, null, TimeUnit.MILLISECONDS.toNanos(10), PhoneNetwork.SYSTEM);
             TakuServices.PreparedCall ttlPrep = shortTtl.prepareCall(rodinInput, true, () -> false);
             Thread.sleep(30);
             expectFailure(() -> shortTtl.control(new JSONObject(rodinInput.toString())
@@ -2636,6 +3216,8 @@ public final class TakuServicesTest {
                     "PATH_NOT_ALLOWED", "dot-dot upload rejected");
 
             // 9. Pinned DNS SSRF defense & redirect rebinding (#10)
+            testProxySetting(tempRoot);
+            testPhoneProxy(gateway, supplier, allowedDir, tempRoot);
             TakuServices strictDefault = new TakuServices(
                     gateway.base(), supplier, Collections.singletonList(allowedDir.toFile()),
                     stagingDir.toFile(), false, InetAddress::getAllByName, null);
@@ -2671,7 +3253,7 @@ public final class TakuServicesTest {
                     if ("bench.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("198.18.0.1")};
                     throw new java.net.UnknownHostException(host);
                 };
-                TakuServices.DownloadConnector fakeConn = (uri, addrs) -> {
+                TakuServices.DownloadConnector fakeConn = (uri, addrs, sockets) -> {
                     check("1.1.1.1".equals(addrs.get(0).getHostAddress()), "connector only called with validated public IP");
                     URI local = URI.create("http://127.0.0.1:" + redirectTarget.getAddress().getPort() + uri.getPath());
                     return (HttpURLConnection) local.toURL().openConnection(java.net.Proxy.NO_PROXY);

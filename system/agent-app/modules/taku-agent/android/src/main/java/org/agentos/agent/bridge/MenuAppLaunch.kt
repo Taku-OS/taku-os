@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 internal object MenuAppLaunch {
   private const val OPEN_ACTION = "org.agentos.generated.menu.OPEN"
@@ -24,18 +25,25 @@ internal object MenuAppLaunch {
     val installer = MenuAppTrust.INSTALLER
     val provider = packages.resolveContentProvider(installer, PackageManager.MATCH_SYSTEM_ONLY) ?: return null
     if (provider.packageName != installer || packages.checkSignatures(installer, "android") != PackageManager.SIGNATURE_MATCH) return null
-    return context.contentResolver.query(Uri.parse("content://$installer/signer"), null, null, null, null)?.use {
+    val signer = context.contentResolver.query(Uri.parse("content://$installer/signer"), null, null, null, null)
+      ?: throw IOException("Local app installer is unreachable")
+    return signer.use {
       if (it.count == 1 && it.moveToFirst()) it.getBlob(it.getColumnIndexOrThrow("certificate")) else null
     }
   }
 
   private fun resolve(context: Context, packageName: String): ActivityInfo? {
     val packages = context.packageManager
-    val trusted = MenuAppTrust.accepts(packageName,
-      source = { packages.getInstallSourceInfo(packageName).installingPackageName },
-      signer = { packages.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        .signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray() },
-      deviceSigner = { localCertificate(context) })
+    // An app that is not installed is gone; any other failure to verify it throws, so the card can retry.
+    val trusted = try {
+      MenuAppTrust.accepts(packageName,
+        source = { packages.getInstallSourceInfo(packageName).installingPackageName },
+        signer = { packages.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+          .signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray() },
+        deviceSigner = { localCertificate(context) })
+    } catch (_: PackageManager.NameNotFoundException) {
+      false
+    }
     if (!trusted) return null
     val candidates = packages.queryIntentActivities(action().setPackage(packageName),
       PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_META_DATA)

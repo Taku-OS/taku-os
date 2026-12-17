@@ -603,8 +603,15 @@ def trigger_build(
     latest_raw = r2.get_bytes("latest.json")
     if not force and latest_raw is not None:
         latest = json.loads(latest_raw.decode("utf-8"))
-        built_targets = set((latest.get("targets") or {}).keys())
-        if latest.get("sourceCommit") == commit and set(targets).issubset(built_targets):
+        latest_targets = latest.get("targets") or {}
+        if isinstance(latest_targets, dict) and all(
+            t in latest_targets and (
+                (latest_targets[t].get("sourceCommit") or latest.get("sourceCommit"))
+                if isinstance(latest_targets[t], dict)
+                else latest.get("sourceCommit")
+            ) == commit
+            for t in targets
+        ):
             msg = f"Skipped: commit {commit[:12]} already built for targets {', '.join(targets)} (buildId={latest.get('buildId')})."
             print(msg)
             write_step_summary(f"### Taku OS Nightly\n- {msg}\n")
@@ -1813,35 +1820,44 @@ def build_gsi_target(
     results_dir.mkdir(parents=True, exist_ok=True)
 
     status_cb("building:gsi_arm64")
-    with overlay_mount(base_dir, "gsi_arm64") as merged:
-        _reset_patched_aosp_repos(
-            merged=merged,
-            builder_image=builder_image,
-            container_name=f"taku-nightly-gsi_arm64-reset-{build_number}",
-            results_dir=results_dir,
-            repos=PATCHED_AOSP_REPOS_WITH_AV,
-        )
-        docker_run_checked(
-            container_name=f"taku-nightly-gsi_arm64-{build_number}",
-            image=builder_image,
-            mounts=[(merged, "/src", False), (input_dir, "/taku", True), (results_dir, "/results", False)],
-            env={
-                "TAKU_GSI_BUILD_NUMBER": build_number,
-                "TAKU_GSI_JOBS": "48",
-                "TAKU_RELEASE_HARDENED": "false",
-                "TAKU_INCLUDE_GOOGLE_APPS": "false",
-            },
-            cmd=["bash", "/taku/image/gsi/build.sh"],
-            log_path=results_dir / "build.log",
-            network="none",
-        )
+    try:
+        with overlay_mount(base_dir, "gsi_arm64") as merged:
+            _reset_patched_aosp_repos(
+                merged=merged,
+                builder_image=builder_image,
+                container_name=f"taku-nightly-gsi_arm64-reset-{build_number}",
+                results_dir=results_dir,
+                repos=PATCHED_AOSP_REPOS_WITH_AV,
+            )
+            docker_run_checked(
+                container_name=f"taku-nightly-gsi_arm64-{build_number}",
+                image=builder_image,
+                mounts=[(merged, "/src", False), (input_dir, "/taku", True), (results_dir, "/results", False)],
+                env={
+                    "TAKU_GSI_BUILD_NUMBER": build_number,
+                    "TAKU_GSI_JOBS": "48",
+                    "TAKU_RELEASE_HARDENED": "false",
+                    "TAKU_INCLUDE_GOOGLE_APPS": "false",
+                    "GOMEMLIMIT": "80GiB",
+                    "GOMAXPROCS": "24",
+                    "GODEBUG": "asyncpreemptoff=1",
+                },
+                cmd=["bash", "/taku/image/gsi/build.sh"],
+                log_path=results_dir / "build.log",
+                network="none",
+            )
+    finally:
+        # gsi_arm64 runs on-demand; clear persistent overlay dirs to avoid exhausting 1 TB NVMe.
+        shutil.rmtree(base_dir / "gsi_arm64/upper", ignore_errors=True)
+        shutil.rmtree(base_dir / "gsi_arm64/work", ignore_errors=True)
 
     dsu_dir = results_dir / "dsu"
     stem = f"taku-gsi-arm64-{build_number}"
     dsu_zip = dsu_dir / f"{stem}-dsu.zip"
     sys_gz = dsu_dir / f"{stem}.system.img.gz"
     dsu_manifest = dsu_dir / "dsu-manifest.json"
-    require(dsu_zip.is_file() and sys_gz.is_file() and dsu_manifest.is_file(),
+    dsu_sha = dsu_dir / "SHA256SUMS"
+    require(dsu_zip.is_file() and sys_gz.is_file() and dsu_manifest.is_file() and dsu_sha.is_file(),
             f"Missing GSI outputs in {dsu_dir}")
     return {
         "target": "gsi_arm64",
@@ -1870,6 +1886,14 @@ def build_gsi_target(
                 "bytes": dsu_manifest.stat().st_size,
                 "sha256": sha256_file(dsu_manifest),
                 "contentType": "application/json",
+            },
+            "dsuSha256Sums": {
+                "filename": dsu_sha.name,
+                "localPath": str(dsu_sha),
+                "r2RelKey": "gsi_arm64/SHA256SUMS",
+                "bytes": dsu_sha.stat().st_size,
+                "sha256": sha256_file(dsu_sha),
+                "contentType": "text/plain; charset=utf-8",
             },
         },
     }
@@ -1934,6 +1958,48 @@ def build_tokay_ota_feed(
         if len(entries) >= max_entries:
             break
     return {"response": entries}
+
+
+def _extract_target_build_ids(node: object) -> set[str]:
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if key == "url" and isinstance(val, str):
+                match = re.search(r"/builds/([^/]+)/", val)
+                if match:
+                    found.add(match.group(1))
+            else:
+                found.update(_extract_target_build_ids(val))
+    elif isinstance(node, list):
+        for item in node:
+            found.update(_extract_target_build_ids(item))
+    return found
+
+
+def _merge_latest_targets(
+    manifest_doc: dict[str, object],
+    existing_latest: dict[str, object] | None,
+    active_build_ids: set[str],
+) -> dict[str, object]:
+    """Carry forward active target entries absent from a partial/on-demand build."""
+    current_targets = manifest_doc.get("targets") or {}
+    assert isinstance(current_targets, dict)
+    merged_targets: dict[str, object] = dict(current_targets)
+    if isinstance(existing_latest, dict):
+        prev_targets = existing_latest.get("targets") or {}
+        prev_commit = existing_latest.get("sourceCommit")
+        if isinstance(prev_targets, dict):
+            for t_name, t_info in prev_targets.items():
+                if t_name in merged_targets or not isinstance(t_info, dict):
+                    continue
+                build_ids = _extract_target_build_ids(t_info)
+                if not build_ids or not build_ids.issubset(active_build_ids):
+                    continue
+                carried = dict(t_info)
+                if not carried.get("sourceCommit") and prev_commit:
+                    carried["sourceCommit"] = prev_commit
+                merged_targets[t_name] = carried
+    return {**manifest_doc, "targets": merged_targets}
 
 
 def send_lark_notification(webhook_url: str, *, title: str, lines: list[str]) -> None:
@@ -2067,6 +2133,12 @@ def run_build_job(*, job_file: Path) -> int:
         try:
             with python310_subprocess_env() as sub_env:
                 status_cb("preparing")
+                usage = shutil.disk_usage(base_dir)
+                gib = 1024 ** 3
+                print(
+                    f"[nightly] Disk {base_dir}: {usage.free / gib:.1f} GiB free / {usage.total / gib:.1f} GiB total",
+                    flush=True,
+                )
                 prep = prepare_repo_workspace(repo, base_dir, commit, sub_env)
                 asset_cache = Path(str(prep["assetCache"]))
                 appkit_archive = str(prep["appKitArchive"])
@@ -2137,6 +2209,7 @@ def run_build_job(*, job_file: Path) -> int:
                 files_map = info["files"]
                 assert isinstance(files_map, dict)
                 pub_entry: dict[str, object] = {k: v for k, v in info.items() if k != "files"}
+                pub_entry["sourceCommit"] = commit
                 for field_name, file_spec in files_map.items():
                     assert isinstance(file_spec, dict)
                     r2_key = f"builds/{build_id}/{file_spec['r2RelKey']}"
@@ -2197,7 +2270,11 @@ def run_build_job(*, job_file: Path) -> int:
             }
 
             # Flip mutable pointers AFTER artifact readback succeeds.
-            r2.put_bytes("latest.json", manifest_bytes, content_type="application/json",
+            existing_latest_raw = r2.get_bytes("latest.json")
+            existing_latest = json.loads(existing_latest_raw.decode("utf-8")) if existing_latest_raw else None
+            latest_doc = _merge_latest_targets(manifest_doc, existing_latest, active_ids)
+            latest_bytes = (json.dumps(latest_doc, indent=2) + "\n").encode("utf-8")
+            r2.put_bytes("latest.json", latest_bytes, content_type="application/json",
                          cache_control="no-cache, max-age=60")
             if "tokay" in published_targets:
                 existing_raw = r2.get_bytes("tokay/ota-feed.json")
@@ -2302,14 +2379,30 @@ def render_nightly_release_notes(manifest: dict[str, object], repo: str) -> str:
                 f"| {label} | [`{img['filename']}`]({img['url']}) | "
                 f"{int(img['bytes']) / (1000 ** 3):.2f} GB | `{img['sha256']}` |"
             )
+    gsi_notes = ""
     if "gsi_arm64" in targets and isinstance(targets["gsi_arm64"], dict):
         gsi = targets["gsi_arm64"]
         dsu = gsi.get("dsuZip") or {}
         if dsu:
             rows.append(
-                f"| Generic System Image DSU (`gsi_arm64`) | [`{dsu['filename']}`]({dsu['url']}) | "
+                f"| Generic System Image DSU ZIP (`gsi_arm64`) | [`{dsu['filename']}`]({dsu['url']}) | "
                 f"{int(dsu['bytes']) / (1000 ** 2):.1f} MB | `{dsu['sha256']}` |"
             )
+        img_gz = gsi.get("systemImgGz") or {}
+        if img_gz:
+            rows.append(
+                f"| Generic System Image Raw GZ (`gsi_arm64`) | [`{img_gz['filename']}`]({img_gz['url']}) | "
+                f"{int(img_gz['bytes']) / (1000 ** 2):.1f} MB | `{img_gz['sha256']}` |"
+            )
+        extra_links: list[str] = []
+        dsu_mf = gsi.get("dsuManifest") or {}
+        if dsu_mf:
+            extra_links.append(f"[`dsu-manifest.json`]({dsu_mf['url']})")
+        dsu_sums = gsi.get("dsuSha256Sums") or {}
+        if dsu_sums:
+            extra_links.append(f"[`SHA256SUMS`]({dsu_sums['url']})")
+        if extra_links:
+            gsi_notes = f"- **GSI / DSU Metadata**: {' · '.join(extra_links)}\n"
 
     table = "\n".join(rows)
     return (
@@ -2320,6 +2413,7 @@ def render_nightly_release_notes(manifest: dict[str, object], repo: str) -> str:
         f"| Target / Package | Download | Size | SHA-256 |\n"
         f"| --- | --- | --- | --- |\n"
         f"{table}\n\n"
+        f"{gsi_notes}"
         f"- **Machine Manifest**: {manifest.get('manifestUrl', '')}\n"
         f"- **Checksums**: {manifest.get('sha256SumsUrl', '')}\n"
         f"- **Build Log**: {manifest.get('logUrl', '')}\n"
@@ -2389,8 +2483,16 @@ def sync_github_prerelease(
                 "Downloaded build manifest does not match latest.json")
         _download_checked(f"{base}/builds/{build_id}/SHA256SUMS.txt?cb={int(time.time())}", sha_path)
 
+        effective_manifest: dict[str, object] = {
+            **manifest,
+            "targets": latest.get("targets") or manifest.get("targets") or {},
+        }
+        manifest_path.write_text(json.dumps(effective_manifest, indent=2) + "\n", encoding="utf-8")
+
         assets: list[Path] = [manifest_path, sha_path]
-        tokay = (manifest.get("targets") or {}).get("tokay")
+        effective_targets = effective_manifest.get("targets") or {}
+        assert isinstance(effective_targets, dict)
+        tokay = effective_targets.get("tokay")
         if isinstance(tokay, dict) and isinstance(tokay.get("recovery"), dict):
             rec = tokay["recovery"]
             rec_path = stage / "TakuOS-nightly-tokay-recovery.zip"
@@ -2402,7 +2504,21 @@ def sync_github_prerelease(
             )
             assets.append(rec_path)
 
-        notes_path.write_text(render_nightly_release_notes(manifest, repo), encoding="utf-8")
+        gsi = effective_targets.get("gsi_arm64")
+        if isinstance(gsi, dict):
+            for field, fname in (("dsuManifest", "dsu-manifest.json"), ("dsuSha256Sums", "SHA256SUMS")):
+                spec = gsi.get(field)
+                if isinstance(spec, dict) and spec.get("url"):
+                    dst = stage / fname
+                    _download_checked(
+                        str(spec["url"]),
+                        dst,
+                        expected_bytes=int(spec["bytes"]),
+                        expected_sha256=str(spec["sha256"]),
+                    )
+                    assets.append(dst)
+
+        notes_path.write_text(render_nightly_release_notes(effective_manifest, repo), encoding="utf-8")
         title = f"Taku OS Nightly ({build_id})"
 
         if not release_exists:

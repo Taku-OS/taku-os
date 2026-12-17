@@ -39,6 +39,12 @@ class AudioHomeActivity : Activity() {
     private lateinit var saveMossKey: TextView
     private lateinit var removeMossKey: TextView
     private lateinit var lockedRead: Switch
+    private lateinit var wakeEnabled: Switch
+    private lateinit var wakeLocked: Switch
+    private lateinit var wakeStatus: TextView
+    private var resumed = false
+    /** ENSURE_WAKE is sent at most once per visit, so a refused start never repeats in a loop. */
+    private var wakeEnsured = false
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -105,6 +111,24 @@ class AudioHomeActivity : Activity() {
             if (!rendering) request(AudioSettingsCommand.ConfigureLiveTalk(allowed))
         }
 
+        ui.section(root, ui.s("audio_home_wake_section"))
+        val wake = ui.card(root)
+        // The same configureWake action and Broker file as an Agent's; only this page or a trusted caller may turn it on.
+        wakeEnabled = ui.toggle(wake, ui.s("audio_home_wake_enabled"), ui.s("audio_home_wake_enabled_summary"), "audio_wake_enabled") { enabled ->
+            if (rendering) return@toggle
+            if (!enabled) request(AudioSettingsCommand.ConfigureWake(enabled = false, allowWhenLocked = null))
+            else {
+                val missing = WAKE_PERMISSIONS.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isEmpty()) { wakeEnsured = false; request(AudioSettingsCommand.ConfigureWake(enabled = true, allowWhenLocked = null)) }
+                else { requestPermissions(missing.toTypedArray(), WAKE_PERMISSION_REQUEST); render() }
+            }
+        }
+        wakeLocked = ui.toggle(wake, ui.s("audio_home_wake_locked"), ui.s("audio_home_wake_locked_summary"), "audio_wake_locked") { allowed ->
+            if (!rendering) request(AudioSettingsCommand.ConfigureWake(enabled = null, allowWhenLocked = allowed))
+        }
+        wakeStatus = ui.text("", 12).apply { id = ui.id("audio_wake_status") }
+        ui.add(wake, wakeStatus, top = 4)
+
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
         ui.navigation(features, ui.s("audio_home_dictation"), ui.s("audio_home_dictation_summary"), "audio_dictation") { openPage("dictation") }
@@ -122,6 +146,8 @@ class AudioHomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        wakeEnsured = false
         render()
         if (!busy && failure == null) request(AudioSettingsCommand.Read)
     }
@@ -138,6 +164,11 @@ class AudioHomeActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == WAKE_PERMISSION_REQUEST) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED })
+                request(AudioSettingsCommand.ConfigureWake(enabled = true, allowWhenLocked = null))
+            else { notice = ui.s("audio_home_wake_permissions"); render() }
+        }
         if (requestCode == 10) {
             if (grantResults.isNotEmpty()) getPreferences(MODE_PRIVATE).edit().putBoolean("microphoneAsked", true).apply()
             render()
@@ -180,8 +211,20 @@ class AudioHomeActivity : Activity() {
                 else -> "audio_home_saved"
             })
             render()
+            if (next != null) startWakeIfDue(next.wake)
         },
     )
+
+    /**
+     * This page is visible, so Android lets the engine start its microphone service now: listening that is
+     * on but not started in this boot starts here (as it does when Taku Agent's home screen is shown).
+     */
+    private fun startWakeIfDue(wake: AudioWakeSettings) {
+        if (!resumed || wakeEnsured || !wake.enabled || wake.state != WakeStatus.OFF) return
+        wakeEnsured = true
+        WakeRuntime.ensure(applicationContext)
+        wakeStatus.postDelayed({ if (resumed && !busy && failure == null) request(AudioSettingsCommand.Read) }, WAKE_REFRESH_MS)
+    }
     private fun request(command: AudioSettingsCommand) = requests.request(command)
 
     private fun render() {
@@ -250,6 +293,18 @@ class AudioHomeActivity : Activity() {
         // On by default: an unset choice reads as allowed in the snapshot.
         lockedRead.isChecked = live?.allowLockedReads == true
         lockedRead.isEnabled = editable
+        val wake = current?.wake
+        // A Stop (notification or Agent) reads as off here; switching on again is what ends it.
+        wakeEnabled.isChecked = wake != null && wake.enabled && wake.state != WakeStatus.STOPPED
+        wakeEnabled.isEnabled = editable
+        wakeLocked.isChecked = wake?.allowWhenLocked ?: true
+        wakeLocked.isEnabled = editable
+        wakeStatus.text = when {
+            wake == null -> ""
+            wake.state == WakeStatus.BLOCKED -> ui.s("audio_wake_blocked_${wake.blockedReason ?: "unsupported"}")
+            wake.enabled && wake.state == WakeStatus.OFF -> ui.s("audio_home_wake_pending")
+            else -> ui.s("audio_wake_state_${wake.state}")
+        }
         rendering = false
     }
 
@@ -319,8 +374,15 @@ class AudioHomeActivity : Activity() {
     }
 
     override fun onPause() {
+        resumed = false
         requests.left()
         super.onPause()
+    }
+
+    private companion object {
+        const val WAKE_PERMISSION_REQUEST = 11
+        const val WAKE_REFRESH_MS = 1_500L
+        val WAKE_PERMISSIONS = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
     }
 
     override fun onDestroy() {
