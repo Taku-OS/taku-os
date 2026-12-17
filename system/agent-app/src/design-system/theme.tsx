@@ -1,6 +1,6 @@
 import {createContext, useContext, useMemo, type ReactNode} from 'react';
 import {useColorScheme, type TextStyle} from 'react-native';
-import {colors, glass, opacity, radius, shadow, size, space, text, type ColorScheme, type TakuColors, type TextStyleName} from '../../../design-system/generated/tokens';
+import {colors, glass, opacity, radius, shadow, shape, size, space, text, type ColorScheme, type TakuColors, type TextStyleName} from '../../../design-system/generated/tokens';
 
 export type Appearance = ColorScheme | 'system';
 
@@ -47,5 +47,5 @@ export function textStyle(name: TextStyleName, cjk = false): TextStyle {
   return {...style, fontFamily: medium ? 'TakuChineseMedium' : 'TakuChinese', letterSpacing: 0, includeFontPadding: false};
 }
 
-export {colors, glass, opacity, radius, shadow, size, space, text};
+export {colors, glass, opacity, radius, shadow, shape, size, space, text};
 export type {ColorScheme, TakuColors, TextStyleName};

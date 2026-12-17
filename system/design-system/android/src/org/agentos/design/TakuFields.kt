@@ -128,7 +128,7 @@ class TakuSearchField @JvmOverloads constructor(context: Context, attrs: Attribu
     fun refresh() {
         val colors = TakuTheme.colors(this)
         val filled = !editText.text.isNullOrEmpty()
-        background = TakuGlassDrawable(context, colors.overlaysPopupSurface, colors, TakuRadius.FULL)
+        background = TakuGlassDrawable(this, TakuGlassPreset.COMPACT_SURFACES, colors.overlaysPopupSurface, colors, TakuRadius.FULL)
         val side = TakuTheme.dpInt(context, TakuSpace.STANDARD)
         val gap = TakuTheme.dpInt(context, TakuSpace.SMALL)
         setPadding(side, 0, side, 0)

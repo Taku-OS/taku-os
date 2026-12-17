@@ -252,6 +252,9 @@ def typescript(tokens):
     out.append('/** Opacity applied to a whole control in a state. */')
     out.append('export const opacity = %s as const;' % ts_object(nested(tokens.group('opacity'), 'opacity', lambda n: number(tokens.get(n)))))
     out.append('')
+    out.append('/** Shape rules for every rounded component: `cornerSmoothing` is Figma\'s corner smoothing (0 to 1). */')
+    out.append('export const shape = %s as const;' % ts_object(nested(tokens.group('shape'), 'shape', lambda n: number(tokens.get(n)))))
+    out.append('')
 
     def text(name):
         style, size, line, spacing = typography(tokens, name)
@@ -272,7 +275,7 @@ def typescript(tokens):
     out.append('')
     for mode in MODES:
         out.append('const %sGlass = %s as const;' % (mode, ts_object(nested(tokens.group('glass'), 'glass', lambda n: glass_ts(tokens, n, mode)))))
-    out.append('/** Glass surfaces: backdrop blur radius, fill, rim and highlight per appearance. */')
+    out.append('/** Liquid glass per appearance: frost (blur), refraction, depth, dispersion and light per preset, fill, rim and highlight. */')
     out.append('export const glass = {light: lightGlass, dark: darkGlass} as const;')
     out.append('')
     out.append('/** Font faces each bundle must register, keyed by the family names used in `text`. */')
@@ -308,7 +311,9 @@ def css(tokens):
     for name in tokens.group('glass'):
         if tokens.kind(name) == 'dimension':
             out.append('  --taku-glass-%s: %spx;' % (kebab(name.split('.')[1:]), number(px(tokens.get(name)))))
-    for name in tokens.group('opacity'):
+        elif tokens.kind(name) == 'number':
+            out.append('  --taku-glass-%s: %s;' % (kebab(name.split('.')[1:]), number(tokens.get(name))))
+    for name in tokens.group('opacity') + tokens.group('shape'):
         out.append('  --taku-%s: %s;' % (kebab(name.split('.')), number(tokens.get(name))))
     for name in tokens.group('typography'):
         style, size, line, spacing = typography(tokens, name)
@@ -353,7 +358,7 @@ def android_dimens(tokens):
     for name in tokens.group('typography'):
         style, size, line, spacing = typography(tokens, name)
         lines.append('    <dimen name="taku_ds_text_%s">%ssp</dimen>' % (snake(name.split('.')[1:]), number(size)))
-    for name in tokens.group('opacity'):
+    for name in tokens.group('opacity') + tokens.group('shape'):
         lines.append('    <item name="taku_ds_%s" format="float" type="dimen">%s</item>' % (snake(name.split('.')), number(tokens.get(name))))
     return xml(lines)
 
@@ -419,11 +424,22 @@ def kotlin(tokens):
         out.append('    const val %s: Float = %sf' % (ident(name.split('.')[1:], upper=True), number(tokens.get(name))))
     out.append('}')
     out.append('')
-    out.append('/** Glass surfaces: backdrop blur, rim width and highlight in dp; colors are in [TakuColors]. */')
+    out.append('/** Shape rules for every rounded component: CORNER_SMOOTHING is Figma\'s corner smoothing (0 to 1). */')
+    out.append('object TakuShape {')
+    for name in tokens.group('shape'):
+        out.append('    const val %s: Float = %sf' % (ident(name.split('.')[1:], upper=True), number(tokens.get(name))))
+    out.append('}')
+    out.append('')
+    out.append('/**')
+    out.append(' * Liquid glass per Figma preset: frost (BLUR_*, the CSS radius), depth and rim width in dp; refraction,')
+    out.append(' * dispersion and light intensity 0 to 1; light angle in degrees. Colors are in [TakuColors].')
+    out.append(' */')
     out.append('object TakuGlass {')
     for name in tokens.group('glass'):
         if tokens.kind(name) == 'dimension':
             out.append('    const val %s: Float = %sf' % (ident(name.split('.')[1:], upper=True), number(px(tokens.get(name)))))
+        elif tokens.kind(name) == 'number':
+            out.append('    const val %s: Float = %sf' % (ident(name.split('.')[1:], upper=True), number(tokens.get(name))))
     out.append('}')
     out.append('')
     out.append('/** One text style: the bundled font resource, size and line height in sp, tracking in em. */')

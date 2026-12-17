@@ -125,4 +125,5 @@
     <item name="taku_ds_opacity_pressed" format="float" type="dimen">0.8</item>
     <item name="taku_ds_opacity_disabled" format="float" type="dimen">0.4</item>
     <item name="taku_ds_opacity_toggle_disabled" format="float" type="dimen">0.36</item>
+    <item name="taku_ds_shape_corner_smoothing" format="float" type="dimen">0.6</item>
 </resources>

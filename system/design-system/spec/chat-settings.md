@@ -669,8 +669,9 @@ Specimen layout (documentation scaffolding only): column gaps 40 / 16 / 24 / 8 a
 
 1. **Blur conversion.** Figma `BACKGROUND_BLUR` radius 32 was emitted as CSS `blur(16px)` by Figma's code
    generator. Decide whether RN and Android use the Figma radius (32) or the halved value (16 sigma) and apply it
-   everywhere. `GLASS` effects (refraction, depth, dispersion, light) have no native equivalent. They need an
-   approximation: frost 8 → background blur plus the translucent fill.
+   everywhere (the design system uses the halved value as σ). `GLASS` effects (refraction, depth, dispersion,
+   light) have no native equivalent; the shared liquid glass renderer reproduces them with a shader (README,
+   "Liquid glass").
 2. **Settings Group blur placement.** `Backdrop Blur/lg` sits on the outer group frame, which has no fill. The
    filled card ("Rows" slot) has no blur. The intent is probably a blur behind the card only.
 3. **Note wrapping.** The row description says "Optional note wraps and grows the row", but the Note layer is

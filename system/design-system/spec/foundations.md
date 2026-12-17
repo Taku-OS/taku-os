@@ -250,8 +250,10 @@ None of the sample fills, strokes or backgrounds is bound to a variable. Per the
    0.5–0.8 alpha fading to 0 by mid-edge. Optionally add a faint inner top-left glow. In the renders the rim is
    brightest on the top-left and bottom-right corners.
 5. Refraction, depth and dispersion (edge lensing and chromatic fringe) have no CSS or View equivalent.
-   Drop them, or use a shader (Android 13+ `RuntimeShader` AGSL) when the effect is required. High
-   refraction (0.96–1.0) presets will look flatter than in Figma without it.
+   On Android they are reproduced with an AGSL shader over the recorded backdrop
+   (`android/glass/.../LiquidGlass.kt`, see the README's "Liquid glass"). In the Figma samples the
+   edge pulls content in from inside the shape, compressed and folded at the very edge, with a
+   colour fringe at 55% dispersion. CSS (the web gallery) keeps only steps 1–4.
 
 Related glass styles in the file (not on the frame): `Voice/Refractive Glass` and `Voice/Source Glass
 Refraction`. Each is GLASS radius 0, refraction 1, depth 24, lightAngle 0, intensity 1, dispersion 1,
@@ -331,8 +333,8 @@ Variables are in `Dimensions`, scope CORNER_RADIUS.
 
 **Notes**
 - Corner smoothing is 60% everywhere: "Set corner smoothing to 60% on the component. Smoothing is not
-  variable-bound." Android and CSS have no native smoothing. Use a squircle path or library, or accept
-  circular arcs.
+  variable-bound." Android and CSS have no native smoothing; the token `shape.corner-smoothing` and
+  the squircle paths (`SmoothCorners.kt`, `smoothCorners.ts`) reproduce it.
 - `40 Sheets` is an alias of a spacing variable, not a raw 40. The documentation frames use it for their own
   40px corners (`--radius-sheet`).
 - The `00 Square` specimen's radius is unbound (raw 0). The preview tiles use raw radius 12 on

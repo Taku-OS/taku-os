@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Pressable, TextInput, View, type StyleProp, type TextInputProps, type ViewStyle} from 'react-native';
-import {GlassSurface, type BackdropRenderer} from './Glass';
+import {GlassSurface} from './Glass';
 import {TakuIcon} from './Icon';
 import {TakuText} from './Text';
 import {containsCjk, opacity, radius, size, space, textStyle, useTakuTheme} from './theme';
@@ -45,16 +45,15 @@ export interface SearchFieldProps extends InputProps {
   disabled?: boolean;
   /** Clears the query; the clear button shows while there is a query. */
   onClear?: () => void;
-  backdrop?: BackdropRenderer;
   style?: StyleProp<ViewStyle>;
 }
 
 /** The floating search input: popup surface on compact glass, search glyph, clear button (Figma Floating Input). */
-export function SearchField({disabled = false, onClear, value, backdrop, style, ...input}: SearchFieldProps) {
+export function SearchField({disabled = false, onClear, value, style, ...input}: SearchFieldProps) {
   const {colors} = useTakuTheme();
   const filled = !!value;
   return (
-    <GlassSurface preset="compactSurfaces" surface={colors.overlays.popupSurface} radius={size.field.height / 2} backdrop={backdrop}
+    <GlassSurface preset="compactSurfaces" surface={colors.overlays.popupSurface} radius={size.field.height / 2}
       style={[{height: size.field.height, paddingHorizontal: space.standard, flexDirection: 'row', alignItems: 'center',
         gap: space.small, opacity: disabled ? opacity.disabled : 1}, style]}>
       <TakuIcon name="search" size={size.field.icon} color={filled ? colors.icons.primary : colors.icons.placeholder} />

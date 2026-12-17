@@ -20,8 +20,9 @@ LOCAL_PUBLICATION = ('unpublished: upload these bytes unchanged to an immutable 
 SOURCE_ROOTS = (
     'system/agent-app/', 'system/audio-engine/client/',
     'system/audio-engine/contract/',
-    # The shared design-system files the app bundles: generated tokens and icons, fonts, licenses.
-    'system/design-system/generated/tokens.ts',
+    # The shared design-system files the app bundles: generated tokens and icons, fonts, licenses,
+    # and the liquid glass renderer modules/taku-agent compiles.
+    'system/design-system/generated/tokens.ts', 'system/design-system/android/glass/',
     'system/design-system/generated/icons.ts', 'system/design-system/res/font/', 'system/design-system/licenses/',
     'system/island/src/org/agentos/island/', 'system/tryon/contract/',
 )

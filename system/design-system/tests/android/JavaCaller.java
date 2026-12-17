@@ -7,9 +7,13 @@ import org.agentos.design.TakuBottomSheet;
 import org.agentos.design.TakuButton;
 import org.agentos.design.TakuButtonHierarchy;
 import org.agentos.design.TakuButtonSize;
+import org.agentos.design.TakuColor;
 import org.agentos.design.TakuColors;
 import org.agentos.design.TakuDialog;
 import org.agentos.design.TakuFloatingControl;
+import org.agentos.design.TakuGlassDrawable;
+import org.agentos.design.TakuGlassPreset;
+import org.agentos.design.TakuGlassView;
 import org.agentos.design.TakuHeader;
 import org.agentos.design.TakuIcon;
 import org.agentos.design.TakuIconButton;
@@ -22,6 +26,8 @@ import org.agentos.design.TakuOpacity;
 import org.agentos.design.TakuPopupMenu;
 import org.agentos.design.TakuRadius;
 import org.agentos.design.TakuSearchField;
+import org.agentos.design.TakuShape;
+import org.agentos.design.TakuShapes;
 import org.agentos.design.TakuShadow;
 import org.agentos.design.TakuSpace;
 import org.agentos.design.TakuStatusIndicator;
@@ -32,6 +38,10 @@ import org.agentos.design.TakuTheme;
 import org.agentos.design.TakuToast;
 import org.agentos.design.TakuToastTone;
 import org.agentos.design.TakuToggle;
+import org.agentos.design.glass.GlassOptics;
+import org.agentos.design.glass.LiquidGlass;
+import org.agentos.design.glass.SmoothCorners;
+import org.agentos.design.glass.WindowBackdrop;
 
 /** Compile-time proof that Java reaches the whole library without Kotlin-only constructs. */
 final class JavaCaller {
@@ -102,5 +112,24 @@ final class JavaCaller {
         dialog.show();
         TakuBottomSheet sheet = new TakuBottomSheet(context, true);
         sheet.setContent("Add to your message", item, "Cancel");
+    }
+
+    static void glass(Context context, View host) {
+        TakuColors colors = TakuTheme.colors(host);
+        TakuGlassView card = new TakuGlassView(context);
+        card.setPreset(TakuGlassPreset.COMPACT_SURFACES);
+        card.setSurface(colors.inputsComposerBackground);
+        card.setRadiusDp(TakuRadius.MULTILINE_COMPOSER);
+        host.setBackground(new TakuGlassDrawable(host, TakuGlassPreset.CLEAR,
+                TakuColor.over(colors.overlaysPopupSurface, colors.fillsControlBackground), colors, TakuRadius.FULL));
+        host.setBackground(TakuShapes.fill(context, colors.fillsTagBackground, TakuRadius.CARDS_AND_MENUS));
+        LiquidGlass own = new LiquidGlass(host);
+        own.setOptics(new GlassOptics(4f, 0.96f, 32f, 0.55f, -45f, 0.8f));
+        own.setRadius(24f);
+        own.setSmoothing(TakuShape.CORNER_SMOOTHING);
+        own.setBackdropRoot(card);
+        SmoothCorners.Corner corner = SmoothCorners.corner(240f, 168f, 24f, TakuShape.CORNER_SMOOTHING);
+        host.setTranslationZ(corner.extent);
+        WindowBackdrop.behind(host, TakuGlassPreset.POPUP_MENU.getFrost());
     }
 }

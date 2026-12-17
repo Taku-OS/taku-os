@@ -12,6 +12,13 @@ android {
     versionCode 1
     versionName '0.1.0'
   }
+  // The design system's liquid glass renderer (TakuGlassView), compiled from its shared source so the
+  // app and the Kotlin components draw the same glass.
+  sourceSets {
+    main {
+      java.srcDirs += ["${projectDir}/../../../../design-system/android/glass"]
+    }
+  }
 }
 
 dependencies {

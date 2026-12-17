@@ -1,9 +1,9 @@
 import {useState, type ReactNode} from 'react';
 import {ScrollView, View} from 'react-native';
 import {
-  Button, Divider, FloatingControl, Header, IconButton, ListGroup, ListRow, MenuItem, PopupMenu, SearchField, StatusIndicator,
-  TakuIcon, TakuText, TakuThemeProvider, TextField, Toast, Toggle, iconGlyphs, space, useTakuTheme,
-  type ButtonHierarchy, type ButtonSize, type IconName,
+  Button, Divider, FloatingControl, GlassSurface, Header, IconButton, ListGroup, ListRow, MenuItem, PopupMenu, SearchField, StatusIndicator,
+  TakuIcon, TakuText, TakuThemeProvider, TextField, Toast, Toggle, iconGlyphs, palette, space, useTakuTheme,
+  type ButtonHierarchy, type ButtonSize, type GlassPreset, type IconName,
 } from '../design-system';
 
 function Section({title, children}: {title: string; children: ReactNode}) {
@@ -11,6 +11,22 @@ function Section({title, children}: {title: string; children: ReactNode}) {
     <View style={{gap: space.regular}}>
       <TakuText variant="label/14" color="tertiary">{title}</TakuText>
       {children}
+    </View>
+  );
+}
+
+/** Figma's glass sample: the Taku mark behind a 24-radius surface of each preset. */
+function GlassSample({preset}: {preset: GlassPreset}) {
+  const {colors} = useTakuTheme();
+  return (
+    <View style={{gap: space.small}}>
+      <View style={{width: 168, height: 124, overflow: 'hidden', borderRadius: 24, backgroundColor: colors.backgrounds.primary}}>
+        <View style={{position: 'absolute', left: 22, top: 4, width: 44, height: 140, backgroundColor: colors.labels.solid,
+          transform: [{skewY: '-40deg'}]}} />
+        <View style={{position: 'absolute', left: 92, top: 48, width: 64, height: 64, borderRadius: 32, backgroundColor: palette.accent.brand}} />
+        <GlassSurface preset={preset} radius={24} style={{position: 'absolute', left: 10, top: 10, right: 10, bottom: 10}} />
+      </View>
+      <TakuText variant="caption/12-compact" color="tertiary">{preset}</TakuText>
     </View>
   );
 }
@@ -25,6 +41,11 @@ function Specimens() {
     <ScrollView style={{flex: 1, backgroundColor: colors.backgrounds.canvas}} contentContainerStyle={{padding: space.standard, gap: space.section}}>
       <Header title="New side task" leading={{icon: 'burger', accessibilityLabel: 'Menu', onPress: () => {}}}
         trailing={{icon: 'collapse', accessibilityLabel: 'Collapse', onPress: () => {}}} />
+      <Section title="Glass">
+        <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: space.regular}}>
+          {(['clear', 'light', 'soft', 'compactSurfaces', 'popupMenu'] as const).map((preset) => <GlassSample key={preset} preset={preset} />)}
+        </View>
+      </Section>
       <Section title="Buttons">
         {hierarchies.map((hierarchy) => (
           <View key={hierarchy} style={{flexDirection: 'row', flexWrap: 'wrap', gap: space.small, alignItems: 'center'}}>

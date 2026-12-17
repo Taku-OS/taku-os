@@ -1,6 +1,6 @@
 import {Fragment} from 'react';
 import {Pressable, View, type StyleProp, type ViewStyle} from 'react-native';
-import {GlassSurface, type BackdropRenderer} from './Glass';
+import {GlassSurface, SmoothShape, smoothShapeHost} from './Glass';
 import {TakuIcon, type IconName} from './Icon';
 import {Divider} from './List';
 import {TakuText} from './Text';
@@ -22,11 +22,15 @@ export function MenuItem({label, icon, selected = false, disabled = false, onPre
   const {colors} = useTakuTheme();
   return (
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="menuitem" accessibilityState={{selected, disabled}}
-      style={({pressed}) => ({minHeight: size.menuItem.minHeight, paddingHorizontal: space.small, paddingVertical: space.regular,
-        borderRadius: radius.compactCards, flexDirection: 'row', alignItems: 'center', gap: space.small,
-        backgroundColor: selected || pressed ? colors.fills.controlBackground : 'transparent', opacity: disabled ? opacity.disabled : 1})}>
-      {icon ? <TakuIcon name={icon} size={size.menuItem.icon} color={colors.icons.primary} /> : null}
-      <TakuText variant="body/16-24" style={{flex: 1}}>{label}</TakuText>
+      style={{minHeight: size.menuItem.minHeight, paddingHorizontal: space.small, paddingVertical: space.regular,
+        flexDirection: 'row', alignItems: 'center', gap: space.small, opacity: disabled ? opacity.disabled : 1, ...smoothShapeHost}}>
+      {({pressed}) => (
+        <>
+          <SmoothShape fill={selected || pressed ? colors.fills.controlBackground : 'transparent'} radius={radius.compactCards} />
+          {icon ? <TakuIcon name={icon} size={size.menuItem.icon} color={colors.icons.primary} /> : null}
+          <TakuText variant="body/16-24" style={{flex: 1}}>{label}</TakuText>
+        </>
+      )}
     </Pressable>
   );
 }
@@ -40,20 +44,19 @@ export interface PopupMenuAction {
 
 export interface PopupMenuProps {
   actions: PopupMenuAction[];
-  backdrop?: BackdropRenderer;
   style?: StyleProp<ViewStyle>;
 }
 
 /**
- * A contextual menu on the popup surface with Popup Menu glass. Destructive actions go last; the
+ * A contextual menu on the popup surface over Glass/Popup Menu liquid glass. Destructive actions go last; the
  * menu inserts the one divider the design allows (see [menuDividerBefore]). Position it yourself,
  * next to the control that opened it.
  */
-export function PopupMenu({actions, backdrop, style}: PopupMenuProps) {
+export function PopupMenu({actions, style}: PopupMenuProps) {
   const {colors} = useTakuTheme();
   const divider = menuDividerBefore(actions.map((action) => !!action.destructive));
   return (
-    <GlassSurface preset="popupMenu" surface={colors.overlays.popupSurface} radius={radius.cardsAndMenus} backdrop={backdrop}
+    <GlassSurface preset="popupMenu" surface={colors.overlays.popupSurface} radius={radius.cardsAndMenus}
       style={[{width: size.popupMenu.width, padding: space.small, gap: space.tight}, style]}>
       <View accessibilityRole="menu" style={{gap: space.tight}}>
         {actions.map((action, index) => (

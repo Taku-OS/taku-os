@@ -42,7 +42,8 @@ python3 ../../scripts/aosp-test-keys.py "$SIGNING"
  --auto-add-overlay -R out/design-system-res.zip -R out/design-system-generated.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
- ../design-system/android/src/org/agentos/design/*.kt ../design-system/generated/android/src/org/agentos/design/*.kt \
+ ../design-system/android/src/org/agentos/design/*.kt ../design-system/android/glass/org/agentos/design/glass/*.kt \
+ ../design-system/generated/android/src/org/agentos/design/*.kt \
  broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/MailArgumentPrivacy.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \
  broker/org/agentos/lab/{AppBudgetStore,ContentWellbeingPolicy,ContentSignals,AppUsageWindow,AppUsageProbe}.java \
  broker/org/agentos/lab/LiveTaskProgress.java \

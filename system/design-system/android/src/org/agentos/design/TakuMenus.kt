@@ -76,8 +76,10 @@ class TakuMenuAction @JvmOverloads constructor(
 )
 
 /**
- * A contextual menu on the popup surface (Glass/Popup Menu approximated). Destructive actions go last;
- * the menu inserts the one divider the design allows ([TakuMenuRules]).
+ * A contextual menu on Glass/Popup Menu. Destructive actions go last; the menu inserts the one divider
+ * the design allows ([TakuMenuRules]). [content] placed in the host's own window (an overlay over the
+ * conversation) frosts and bends what is behind it. [show] opens a popup window, which cannot read
+ * the app behind it and has no region-limited window blur, so there the glass keeps its fill and rim.
  */
 object TakuPopupMenu {
     /** The menu's content view, for hosts that place it themselves. */
@@ -88,7 +90,7 @@ object TakuPopupMenu {
         val padding = TakuTheme.dpInt(context, TakuSpace.SMALL)
         val gap = TakuTheme.dpInt(context, TakuSpace.TIGHT)
         menu.setPadding(padding, padding, padding, padding)
-        menu.background = TakuGlassDrawable(context, colors.overlaysPopupSurface, colors, TakuRadius.CARDS_AND_MENUS)
+        menu.background = TakuGlassDrawable(menu, TakuGlassPreset.POPUP_MENU, colors.overlaysPopupSurface, colors, TakuRadius.CARDS_AND_MENUS)
         val divider = TakuMenuRules.dividerBefore(BooleanArray(actions.size) { actions[it].destructive })
         actions.forEachIndexed { index, action ->
             if (index == divider) {

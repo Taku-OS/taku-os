@@ -712,6 +712,21 @@ class TakuAgentModule : Module() {
 
     Function("requestId") { UUID.randomUUID().toString() }
 
+    // The design system's liquid glass (GlassSurface) and the frosted window behind a Modal (Scrim).
+    View(TakuGlassView::class) {
+      Prop("optics") { view: TakuGlassView, value: List<Float> -> view.optics(value) }
+      Prop("radius") { view: TakuGlassView, value: Float -> view.glass.radius = value }
+      Prop("smoothing") { view: TakuGlassView, value: Float -> view.glass.smoothing = value }
+      Prop("surface") { view: TakuGlassView, value: Color? -> view.glass.surface = value?.toArgb() ?: 0 }
+      Prop("rim") { view: TakuGlassView, value: Color? -> view.glass.rim = value?.toArgb() ?: 0 }
+      Prop("highlight") { view: TakuGlassView, value: Color? -> view.glass.highlight = value?.toArgb() ?: 0 }
+      Prop("rimWidth") { view: TakuGlassView, value: Float -> view.glass.rimWidth = value }
+    }
+
+    View(TakuWindowBlurView::class) {
+      Prop("sigma") { view: TakuWindowBlurView, value: Float -> view.sigma = value }
+    }
+
     View(EdgeBlurView::class) {
       Prop("topSharp") { view: EdgeBlurView, value: Float -> view.topSharp = value }
       Prop("topFull") { view: EdgeBlurView, value: Float -> view.topFull = value }

@@ -2421,6 +2421,19 @@
       }
     }
   },
+  "shape": {
+    "$type": "number",
+    "$description": "Shape rules shared by every rounded component.",
+    "corner-smoothing": {
+      "$value": 0.6,
+      "$description": "Figma corner smoothing (60%): corners ease into the straight edges like a squircle. Applies to every radius; a pill or circle has no room to smooth and stays round.",
+      "$extensions": {
+        "ai.taku.figma": {
+          "variable": "Corner smoothing 60% (component setting, not a variable)"
+        }
+      }
+    }
+  },
   "shadow": {
     "$type": "shadow",
     "$description": "Drop shadows; layers draw in order.",
@@ -3352,7 +3365,7 @@
     }
   },
   "glass": {
-    "$description": "Glass: a translucent fill and a 1px inside rim over a backdrop blur. Figma's refraction, depth and dispersion have no View or CSS equivalent; they are kept in $extensions for shader work.",
+    "$description": "Liquid glass: what is behind the surface is blurred (frost), bent at the edge (refraction, depth, dispersion) and lit (light), under a translucent fill and a rim. Values per Figma GLASS preset.",
     "blur": {
       "$type": "dimension",
       "clear": {
@@ -3360,18 +3373,10 @@
           "value": 0,
           "unit": "px"
         },
-        "$description": "Floating controls with pronounced refraction. Backdrop blur (CSS radius, half the Figma frost).",
+        "$description": "Floating controls with pronounced refraction. Frost: backdrop blur, the CSS radius (half the Figma frost).",
         "$extensions": {
           "ai.taku.figma": {
-            "variable": "Glass/Clear",
-            "glass": {
-              "frost": 0,
-              "refraction": 1.0,
-              "depth": 24,
-              "lightIntensity": 0.8,
-              "lightAngle": -45,
-              "dispersion": 0.2
-            }
+            "variable": "Glass/Clear"
           }
         }
       },
@@ -3380,18 +3385,10 @@
           "value": 4,
           "unit": "px"
         },
-        "$description": "Headers, reply previews and contextual controls. Backdrop blur (CSS radius, half the Figma frost).",
+        "$description": "Headers, reply previews and contextual controls. Frost: backdrop blur, the CSS radius (half the Figma frost).",
         "$extensions": {
           "ai.taku.figma": {
-            "variable": "Glass/Light",
-            "glass": {
-              "frost": 8,
-              "refraction": 0.8,
-              "depth": 24,
-              "lightIntensity": 0.8,
-              "lightAngle": -45,
-              "dispersion": 0.2
-            }
+            "variable": "Glass/Light"
           }
         }
       },
@@ -3400,18 +3397,10 @@
           "value": 12,
           "unit": "px"
         },
-        "$description": "Dynamic Island, voice controls, action sheets, floating controls. Backdrop blur (CSS radius, half the Figma frost).",
+        "$description": "Dynamic Island, voice controls, action sheets, floating controls. Frost: backdrop blur, the CSS radius (half the Figma frost).",
         "$extensions": {
           "ai.taku.figma": {
-            "variable": "Glass/Soft",
-            "glass": {
-              "frost": 24,
-              "refraction": 0.4,
-              "depth": 24,
-              "lightIntensity": 0.8,
-              "lightAngle": -45,
-              "dispersion": 0.2
-            }
+            "variable": "Glass/Soft"
           }
         }
       },
@@ -3420,18 +3409,10 @@
           "value": 4,
           "unit": "px"
         },
-        "$description": "Task cards, composer, plugin picker, search. Backdrop blur (CSS radius, half the Figma frost).",
+        "$description": "Task cards, composer, plugin picker, search. Frost: backdrop blur, the CSS radius (half the Figma frost).",
         "$extensions": {
           "ai.taku.figma": {
-            "variable": "Glass/Compact Surfaces",
-            "glass": {
-              "frost": 8,
-              "refraction": 0.96,
-              "depth": 32,
-              "lightIntensity": 0.8,
-              "lightAngle": -45,
-              "dispersion": 0.55
-            }
+            "variable": "Glass/Compact Surfaces"
           }
         }
       },
@@ -3440,18 +3421,157 @@
           "value": 12,
           "unit": "px"
         },
-        "$description": "Attachment and popup menus over conversation content. Backdrop blur (CSS radius, half the Figma frost).",
+        "$description": "Attachment and popup menus over conversation content. Frost: backdrop blur, the CSS radius (half the Figma frost).",
         "$extensions": {
           "ai.taku.figma": {
-            "variable": "Glass/Popup Menu",
-            "glass": {
-              "frost": 24,
-              "refraction": 0.96,
-              "depth": 32,
-              "lightIntensity": 0.8,
-              "lightAngle": -45,
-              "dispersion": 0.55
-            }
+            "variable": "Glass/Popup Menu"
+          }
+        }
+      }
+    },
+    "refraction": {
+      "$type": "number",
+      "$description": "How strongly the edge bends what is behind it, 0 to 1 (Figma Refraction).",
+      "clear": {
+        "$value": 1.0,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Clear"
+          }
+        }
+      },
+      "light": {
+        "$value": 0.8,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Light"
+          }
+        }
+      },
+      "soft": {
+        "$value": 0.4,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Soft"
+          }
+        }
+      },
+      "compact-surfaces": {
+        "$value": 0.96,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Compact Surfaces"
+          }
+        }
+      },
+      "popup-menu": {
+        "$value": 0.96,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Popup Menu"
+          }
+        }
+      }
+    },
+    "depth": {
+      "$type": "dimension",
+      "$description": "How far in from the edge the bending reaches (Figma Depth).",
+      "clear": {
+        "$value": {
+          "value": 24,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Clear"
+          }
+        }
+      },
+      "light": {
+        "$value": {
+          "value": 24,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Light"
+          }
+        }
+      },
+      "soft": {
+        "$value": {
+          "value": 24,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Soft"
+          }
+        }
+      },
+      "compact-surfaces": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Compact Surfaces"
+          }
+        }
+      },
+      "popup-menu": {
+        "$value": {
+          "value": 32,
+          "unit": "px"
+        },
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Popup Menu"
+          }
+        }
+      }
+    },
+    "dispersion": {
+      "$type": "number",
+      "$description": "Colour split of the bent edge, 0 to 1 (Figma Dispersion).",
+      "clear": {
+        "$value": 0.2,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Clear"
+          }
+        }
+      },
+      "light": {
+        "$value": 0.2,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Light"
+          }
+        }
+      },
+      "soft": {
+        "$value": 0.2,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Soft"
+          }
+        }
+      },
+      "compact-surfaces": {
+        "$value": 0.55,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Compact Surfaces"
+          }
+        }
+      },
+      "popup-menu": {
+        "$value": 0.55,
+        "$extensions": {
+          "ai.taku.figma": {
+            "variable": "Glass/Popup Menu"
           }
         }
       }
@@ -3483,7 +3603,7 @@
     },
     "highlight": {
       "$value": "{palette.white.a64}",
-      "$description": "Approximates the GLASS light (80% at -45 degrees): the lit top-left edge of the rim.",
+      "$description": "The lit part of the rim, toward the glass light (light-angle).",
       "$extensions": {
         "ai.taku.modes": {
           "dark": "{palette.white.a24}"
@@ -3498,6 +3618,16 @@
       },
       "$description": "Rim stroke width, drawn inside the shape.",
       "$type": "dimension"
+    },
+    "light-intensity": {
+      "$type": "number",
+      "$value": 0.8,
+      "$description": "Strength of the glass light on the edges, 0 to 1 (Figma Light; the same in every preset)."
+    },
+    "light-angle": {
+      "$type": "number",
+      "$value": -45,
+      "$description": "Direction the glass light comes from, in degrees: -45 lights the top-left edge (Figma Angle; the same in every preset)."
     }
   },
   "opacity": {

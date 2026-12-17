@@ -1,7 +1,6 @@
 import type {ReactNode} from 'react';
 import {View, type StyleProp, type ViewStyle} from 'react-native';
 import {FloatingControl} from './Button';
-import type {BackdropRenderer} from './Glass';
 import type {IconName} from './Icon';
 import {TakuText} from './Text';
 import {radius, size, space, useTakuTheme} from './theme';
@@ -18,15 +17,14 @@ export interface HeaderProps {
   center?: ReactNode;
   leading?: HeaderAction;
   trailing?: HeaderAction;
-  backdrop?: BackdropRenderer;
   style?: StyleProp<ViewStyle>;
 }
 
 /** The top bar: 40px glass controls at both ends and a centered title (Figma Mobile / Header). */
-export function Header({title, center, leading, trailing, backdrop, style}: HeaderProps) {
+export function Header({title, center, leading, trailing, style}: HeaderProps) {
   const slot = (action?: HeaderAction) => (
     <View style={{width: size.header.control, height: size.header.control}}>
-      {action ? <FloatingControl {...action} size="medium" backdrop={backdrop} /> : null}
+      {action ? <FloatingControl {...action} size="medium" /> : null}
     </View>
   );
   return (

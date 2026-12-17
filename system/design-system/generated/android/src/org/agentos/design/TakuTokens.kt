@@ -418,14 +418,39 @@ object TakuOpacity {
     const val TOGGLE_DISABLED: Float = 0.36f
 }
 
-/** Glass surfaces: backdrop blur, rim width and highlight in dp; colors are in [TakuColors]. */
+/** Shape rules for every rounded component: CORNER_SMOOTHING is Figma's corner smoothing (0 to 1). */
+object TakuShape {
+    const val CORNER_SMOOTHING: Float = 0.6f
+}
+
+/**
+ * Liquid glass per Figma preset: frost (BLUR_*, the CSS radius), depth and rim width in dp; refraction,
+ * dispersion and light intensity 0 to 1; light angle in degrees. Colors are in [TakuColors].
+ */
 object TakuGlass {
     const val BLUR_CLEAR: Float = 0f
     const val BLUR_LIGHT: Float = 4f
     const val BLUR_SOFT: Float = 12f
     const val BLUR_COMPACT_SURFACES: Float = 4f
     const val BLUR_POPUP_MENU: Float = 12f
+    const val REFRACTION_CLEAR: Float = 1f
+    const val REFRACTION_LIGHT: Float = 0.8f
+    const val REFRACTION_SOFT: Float = 0.4f
+    const val REFRACTION_COMPACT_SURFACES: Float = 0.96f
+    const val REFRACTION_POPUP_MENU: Float = 0.96f
+    const val DEPTH_CLEAR: Float = 24f
+    const val DEPTH_LIGHT: Float = 24f
+    const val DEPTH_SOFT: Float = 24f
+    const val DEPTH_COMPACT_SURFACES: Float = 32f
+    const val DEPTH_POPUP_MENU: Float = 32f
+    const val DISPERSION_CLEAR: Float = 0.2f
+    const val DISPERSION_LIGHT: Float = 0.2f
+    const val DISPERSION_SOFT: Float = 0.2f
+    const val DISPERSION_COMPACT_SURFACES: Float = 0.55f
+    const val DISPERSION_POPUP_MENU: Float = 0.55f
     const val RIM_WIDTH: Float = 1f
+    const val LIGHT_INTENSITY: Float = 0.8f
+    const val LIGHT_ANGLE: Float = -45f
 }
 
 /** One text style: the bundled font resource, size and line height in sp, tracking in em. */

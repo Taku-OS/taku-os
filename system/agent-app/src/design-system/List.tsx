@@ -1,5 +1,6 @@
 import {Children, Fragment, isValidElement, type ReactNode} from 'react';
 import {Pressable, View, type StyleProp, type ViewStyle} from 'react-native';
+import {SmoothSurface} from './Glass';
 import {TakuIcon} from './Icon';
 import {TakuText} from './Text';
 import {Toggle} from './Toggle';
@@ -42,14 +43,14 @@ export function ListGroup({title, children, style}: ListGroupProps) {
   return (
     <View style={[{gap: space.standard}, style]}>
       {title ? <TakuText variant="label/16" accessibilityRole="header">{title}</TakuText> : null}
-      <View style={{backgroundColor: colors.fills.tagBackground, borderRadius: radius.cardsAndMenus, paddingHorizontal: space.regular, overflow: 'hidden'}}>
+      <SmoothSurface fill={colors.fills.tagBackground} radius={radius.cardsAndMenus} style={{paddingHorizontal: space.regular, overflow: 'hidden'}}>
         {rows.map((row, index) => (
           <Fragment key={row.key ?? index}>
             {index > 0 ? <Divider /> : null}
             {row}
           </Fragment>
         ))}
-      </View>
+      </SmoothSurface>
     </View>
   );
 }

@@ -462,6 +462,11 @@ export const opacity = {
   toggleDisabled: 0.36,
 } as const;
 
+/** Shape rules for every rounded component: `cornerSmoothing` is Figma's corner smoothing (0 to 1). */
+export const shape = {
+  cornerSmoothing: 0.6,
+} as const;
+
 /** Text styles. `fontFamily` names the face registered by useTakuFonts (one family per weight); Hanken titles are title-cased like Figma. */
 export const text = {
   body: {
@@ -533,10 +538,33 @@ const lightGlass = {
     compactSurfaces: 4,
     popupMenu: 12,
   },
+  refraction: {
+    clear: 1.0,
+    light: 0.8,
+    soft: 0.4,
+    compactSurfaces: 0.96,
+    popupMenu: 0.96,
+  },
+  depth: {
+    clear: 24,
+    light: 24,
+    soft: 24,
+    compactSurfaces: 32,
+    popupMenu: 32,
+  },
+  dispersion: {
+    clear: 0.2,
+    light: 0.2,
+    soft: 0.2,
+    compactSurfaces: 0.55,
+    popupMenu: 0.55,
+  },
   surface: "rgba(255, 255, 255, 0.15)",
   rim: "rgba(255, 255, 255, 0.4)",
   highlight: "rgba(255, 255, 255, 0.64)",
   rimWidth: 1,
+  lightIntensity: 0.8,
+  lightAngle: -45,
 } as const;
 const darkGlass = {
   blur: {
@@ -546,12 +574,35 @@ const darkGlass = {
     compactSurfaces: 4,
     popupMenu: 12,
   },
+  refraction: {
+    clear: 1.0,
+    light: 0.8,
+    soft: 0.4,
+    compactSurfaces: 0.96,
+    popupMenu: 0.96,
+  },
+  depth: {
+    clear: 24,
+    light: 24,
+    soft: 24,
+    compactSurfaces: 32,
+    popupMenu: 32,
+  },
+  dispersion: {
+    clear: 0.2,
+    light: 0.2,
+    soft: 0.2,
+    compactSurfaces: 0.55,
+    popupMenu: 0.55,
+  },
   surface: "rgba(0, 0, 0, 0.15)",
   rim: "rgba(255, 255, 255, 0.16)",
   highlight: "rgba(255, 255, 255, 0.24)",
   rimWidth: 1,
+  lightIntensity: 0.8,
+  lightAngle: -45,
 } as const;
-/** Glass surfaces: backdrop blur radius, fill, rim and highlight per appearance. */
+/** Liquid glass per appearance: frost (blur), refraction, depth, dispersion and light per preset, fill, rim and highlight. */
 export const glass = {light: lightGlass, dark: darkGlass} as const;
 
 /** Font faces each bundle must register, keyed by the family names used in `text`. */

@@ -32,11 +32,16 @@ object TakuWindows {
         }
     }
 
-    /** Blurs what is behind [window]'s own background, for glass dialogs and sheets. */
+    /**
+     * Frosts what is behind [window]'s background (σ [blurDp]), for glass dialogs and sheets: their
+     * content cannot read another window, so the window blurs it. The blurred region is rounded to
+     * [radiusDp] × (1 + corner smoothing), which keeps it inside the card's smoothed outline.
+     */
     @JvmStatic
-    fun glass(window: Window, blurDp: Float) {
-        val manager = window.context.getSystemService(WindowManager::class.java)
-        if (blurDp > 0f && manager?.isCrossWindowBlurEnabled == true) window.setBackgroundBlurRadius(TakuTheme.dpInt(window.context, blurDp))
+    fun glass(window: Window, blurDp: Float, radiusDp: Float) {
+        val context = window.context
+        org.agentos.design.glass.WindowBackdrop.background(window, TakuTheme.dp(context, blurDp),
+            TakuTheme.dp(context, radiusDp * (1f + TakuShape.CORNER_SMOOTHING)))
     }
 }
 
@@ -91,19 +96,25 @@ object TakuToast {
     }
 }
 
-/** The card dialogs and sheets share: control fill under the popup surface, 40dp radius, 16dp padding and gap. */
-private fun overlayCard(context: Context, colors: TakuColors, glass: Boolean): LinearLayout {
+/**
+ * The card dialogs and sheets share: control fill under the popup surface, 40dp radius, 16dp padding
+ * and gap; [glass] puts that fill over liquid glass.
+ */
+private fun overlayCard(context: Context, colors: TakuColors, glass: TakuGlassPreset?): LinearLayout {
     val card = LinearLayout(context)
     card.orientation = LinearLayout.VERTICAL
     val padding = TakuTheme.dpInt(context, TakuSpace.STANDARD)
     card.setPadding(padding, padding, padding, padding)
     card.dividerDrawable = android.graphics.drawable.ShapeDrawable().apply { intrinsicHeight = padding; paint.color = 0 }
     card.showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
-    card.background = android.graphics.drawable.LayerDrawable(arrayOf(
-        TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.SHEETS),
-        if (glass) TakuGlassDrawable(context, colors.overlaysPopupSurface, colors, TakuRadius.SHEETS)
-        else TakuShapes.fill(context, colors.overlaysPopupSurface, TakuRadius.SHEETS)))
+    card.background = overlaySurface(card, colors, glass)
     return card
+}
+
+private fun overlaySurface(card: View, colors: TakuColors, glass: TakuGlassPreset?): android.graphics.drawable.Drawable {
+    val fill = TakuColor.over(colors.overlaysPopupSurface, colors.fillsControlBackground)
+    return if (glass != null) TakuGlassDrawable(card, glass, fill, colors, TakuRadius.SHEETS)
+    else TakuShapes.fill(card.context, fill, TakuRadius.SHEETS)
 }
 
 private fun title(context: Context, text: CharSequence, colors: TakuColors) = TextView(context).apply {
@@ -120,7 +131,7 @@ private fun title(context: Context, text: CharSequence, colors: TakuColors) = Te
  */
 class TakuDialog(context: Context) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
-    private val card = overlayCard(context, colors, glass = false)
+    private val card = overlayCard(context, colors, glass = null)
     private val buttons = LinearLayout(context)
     @JvmField val cancelButton = TakuButton(context)
     @JvmField val confirmButton = TakuButton(context)
@@ -176,14 +187,12 @@ class TakuDialog(context: Context) : Dialog(context) {
         super.onStart()
         val window = window ?: return
         setContentView(card)
-        if (glass) card.background = android.graphics.drawable.LayerDrawable(arrayOf(
-            TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.SHEETS),
-            TakuGlassDrawable(context, colors.overlaysPopupSurface, colors, TakuRadius.SHEETS)))
+        card.background = overlaySurface(card, colors, if (glass) TakuGlassPreset.LIGHT else null)
         val margin = TakuTheme.dpInt(context, TakuSpace.STANDARD)
         val width = minOf(TakuTheme.dpInt(context, TakuSize.DIALOG_WIDTH), context.resources.displayMetrics.widthPixels - 2 * margin)
         window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         TakuWindows.scrim(window, TakuBlur.SM)
-        if (glass) TakuWindows.glass(window, TakuGlass.BLUR_LIGHT)
+        if (glass) TakuWindows.glass(window, TakuGlassPreset.LIGHT.frost, TakuRadius.SHEETS)
     }
 }
 
@@ -193,7 +202,7 @@ class TakuDialog(context: Context) : Dialog(context) {
  */
 class TakuBottomSheet @JvmOverloads constructor(context: Context, private val actions: Boolean = false) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
-    private val card = overlayCard(context, colors, glass = actions)
+    private val card = overlayCard(context, colors, glass = if (actions) TakuGlassPreset.SOFT else null)
     @JvmField val cancelButton = TakuButton(context)
 
     init {
@@ -220,7 +229,7 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
         window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         window.attributes = window.attributes.apply { y = margin }
         TakuWindows.scrim(window, TakuBlur.SM)
-        TakuWindows.glass(window, if (actions) TakuGlass.BLUR_SOFT else TakuBlur.LG)
+        TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, TakuRadius.SHEETS)
     }
 }
 

@@ -1,5 +1,5 @@
 import {Pressable, View, type StyleProp, type ViewStyle} from 'react-native';
-import {GlassSurface, type BackdropRenderer} from './Glass';
+import {FrostedSurface, GlassSurface} from './Glass';
 import {TakuIcon, type IconName} from './Icon';
 import {TakuText} from './Text';
 import {colors as schemes, opacity, radius, size, space, useTakuTheme, type TakuColors} from './theme';
@@ -106,12 +106,14 @@ export interface FloatingControlProps {
   /** Glass follows the appearance; Solid is a near-white disc in both appearances (Figma pins it to light). */
   variant?: 'glass' | 'solid';
   size?: FloatingControlSize;
-  backdrop?: BackdropRenderer;
   style?: StyleProp<ViewStyle>;
 }
 
-/** A round floating action over content: voice input, header actions, content views. */
-export function FloatingControl({icon, accessibilityLabel, onPress, variant = 'glass', size: controlSize = 'medium', backdrop, style}: FloatingControlProps) {
+/**
+ * A round floating action over content: voice input, header actions, content views. Glass is
+ * Glass/Soft liquid glass; Solid frosts what is behind it (Backdrop Blur/lg).
+ */
+export function FloatingControl({icon, accessibilityLabel, onPress, variant = 'glass', size: controlSize = 'medium', style}: FloatingControlProps) {
   const {colors} = useTakuTheme();
   // Solid is pinned to the light appearance in Figma, so it reads the light roles in both.
   const solid = schemes.light;
@@ -122,14 +124,11 @@ export function FloatingControl({icon, accessibilityLabel, onPress, variant = 'g
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel} hitSlop={hitSlopFor(extent)}
       style={({pressed}) => [{width: extent, height: extent, opacity: pressed ? opacity.pressed : 1}, style]}>
       {variant === 'glass' ? (
-        <GlassSurface preset="soft" surface={colors.fills.controlBackground} radius={extent / 2} backdrop={backdrop}
+        <GlassSurface preset="soft" surface={colors.fills.controlBackground} radius={extent / 2}
           style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}><View>{glyph}</View></GlassSurface>
       ) : (
-        <View style={{flex: 1, borderRadius: extent / 2, overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
-          backgroundColor: solid.backgrounds.translucent.primary}}>
-          {backdrop ? <View style={{position: 'absolute', top: 0, left: 0, right: 0, bottom: 0}}>{backdrop(blur.lg)}</View> : null}
-          <View>{glyph}</View>
-        </View>
+        <FrostedSurface blur={blur.lg} fill={solid.backgrounds.translucent.primary} radius={extent / 2}
+          style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}><View>{glyph}</View></FrostedSurface>
       )}
     </Pressable>
   );

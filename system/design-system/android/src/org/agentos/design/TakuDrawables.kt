@@ -1,16 +1,8 @@
 package org.agentos.design
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.text.method.ReplacementTransformationMethod
 import android.view.TouchDelegate
 import android.view.View
@@ -37,67 +29,6 @@ object TakuIcons {
         view.setImageDrawable(drawable(view.context, icon, color, sizeDp))
         view.scaleType = ImageView.ScaleType.CENTER
     }
-}
-
-/** Drawables shared by the components. */
-object TakuShapes {
-    /** A rounded fill; [radiusDp] of [TakuRadius.FULL] makes a pill or circle. */
-    @JvmStatic
-    @JvmOverloads
-    fun fill(context: Context, color: Int, radiusDp: Float, strokeColor: Int = 0, strokeDp: Float = 0f): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = TakuTheme.dp(context, minOf(radiusDp, 4096f))
-            if (strokeDp > 0f) setStroke(TakuTheme.dpInt(context, strokeDp), strokeColor)
-        }
-}
-
-/**
- * Figma's Glass as a drawable: a translucent [surface] fill, a 1dp rim inside the edge and a brighter
- * rim toward the top-left for the -45 degree light. Backdrop blur is not part of a drawable: windows
- * get it from [TakuWindows.glass]; in-window glass keeps the fill and rim. Refraction, depth and
- * dispersion are not reproduced.
- */
-class TakuGlassDrawable(
-    private val context: Context,
-    surface: Int,
-    private val colors: TakuColors,
-    private val radiusDp: Float,
-) : Drawable() {
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = surface }
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val bounds = RectF()
-
-    override fun onBoundsChange(bounds: Rect) {
-        val width = TakuTheme.dp(context, TakuGlass.RIM_WIDTH)
-        rim.strokeWidth = width
-        rim.shader = LinearGradient(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(),
-            intArrayOf(colors.glassHighlight, colors.glassRim, colors.glassRim), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
-    }
-
-    override fun draw(canvas: Canvas) {
-        val radius = minOf(TakuTheme.dp(context, minOf(radiusDp, 4096f)), minOf(getBounds().width(), getBounds().height()) / 2f)
-        bounds.set(getBounds())
-        canvas.drawRoundRect(bounds, radius, radius, fill)
-        val inset = rim.strokeWidth / 2
-        bounds.inset(inset, inset)
-        canvas.drawRoundRect(bounds, radius - inset, radius - inset, rim)
-    }
-
-    override fun setAlpha(alpha: Int) {
-        fill.alpha = alpha
-        rim.alpha = alpha
-        invalidateSelf()
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        fill.colorFilter = colorFilter
-        rim.colorFilter = colorFilter
-        invalidateSelf()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
 /** Small view helpers the components share. */

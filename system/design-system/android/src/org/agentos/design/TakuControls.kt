@@ -158,7 +158,7 @@ class TakuFloatingControl @JvmOverloads constructor(context: Context, attrs: Att
     fun refresh() {
         val colors = if (solid) TakuColors.LIGHT else TakuTheme.colors(this)
         background = if (solid) TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, TakuRadius.FULL)
-        else TakuGlassDrawable(context, colors.fillsControlBackground, colors, TakuRadius.FULL)
+        else TakuGlassDrawable(this, TakuGlassPreset.SOFT, colors.fillsControlBackground, colors, TakuRadius.FULL)
         TakuIcons.apply(this, icon, colors.labelsSolid, size.icon)
         setPadding(0, 0, 0, 0)
         requestLayout()

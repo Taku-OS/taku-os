@@ -8,6 +8,8 @@ android_library {
     manifest: "AndroidManifest.xml",
     srcs: [
         "android/src/**/*.kt",
+        // The liquid glass renderer, shared with the React Native app (modules/taku-agent).
+        "android/glass/**/*.kt",
         "generated/android/src/**/*.kt",
     ],
     resource_dirs: [

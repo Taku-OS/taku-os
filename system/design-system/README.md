@@ -12,6 +12,7 @@ every Taku app and system surface, in light and dark. The values come from the F
 | `icons/svg/`, `icons/icons.json` | Figma's icon exports and the 59 monochrome glyphs made from them (`scripts/import-icons.py`). |
 | `generated/` | Code for each platform, generated from the above. Never edit it. |
 | `android/src/org/agentos/design/` | Android components (Kotlin, callable from Java). |
+| `android/glass/org/agentos/design/glass/` | The liquid glass renderer and Figma corner smoothing, depending only on the platform: the Kotlin components and the React Native app (`modules/taku-agent`) both compile it. |
 | `../agent-app/src/design-system/` | React Native components. They live in the React Native package so they resolve its `react-native`. |
 | `spec/` | Per-frame specifications read from Figma, with open questions for design. |
 
@@ -33,12 +34,14 @@ const {colors} = useTakuTheme();            // follows the system light/dark set
 Components: `Button`, `IconButton`, `FloatingControl`, `Toggle`, `TextField`, `SearchField`,
 `ListGroup`, `ListRow` (nav, info, toggle, select, secret, action, destructive, external), `Divider`,
 `StatusIndicator`, `MenuItem`, `PopupMenu`, `Toast`, `Dialog`, `BottomSheet`, `Scrim`,
-`GlassSurface`, `Header`, `GestureIndicator`, `TakuText`, `TakuIcon`. Tokens: `colors.light|dark`,
-`text`, `space`, `radius`, `size`, `opacity`, `shadow` (for `boxShadow`), `blur`, `glass`.
-`<TakuThemeProvider appearance="dark">` pins an appearance below it. React Native has no backdrop
-filter: glass components take an optional `backdrop` renderer (a blur view) and otherwise keep
-their translucent fill and rim. See every component in both appearances at
-`npm run gallery` → `/components?design=light` or `?design=dark`.
+`GlassSurface`, `FrostedSurface`, `SmoothSurface`, `SmoothShape`, `WindowBlur`, `Header`,
+`GestureIndicator`, `TakuText`, `TakuIcon`. Tokens: `colors.light|dark`, `text`, `space`, `radius`,
+`shape`, `size`, `opacity`, `shadow` (for `boxShadow`), `blur`, `glass`.
+`<TakuThemeProvider appearance="dark">` pins an appearance below it. Glass and frosted surfaces blur
+what is behind them by default: on Android through the native `TakuGlassView` (the shared
+renderer, below), on web through CSS `backdrop-filter`. A `Modal` is its own window, so `Dialog`
+and `BottomSheet` frost the app behind them with the window (`<Scrim window />`). See every component
+in both appearances at `npm run gallery` → `/components?design=light` or `?design=dark`.
 
 **Kotlin and Java** (`org.agentos.design`):
 
@@ -55,8 +58,10 @@ TakuDialog(context).apply {
 Java uses the same API (`TakuTheme.colors(view).labelsPrimary`, `new TakuButton(context)`);
 `tests/android/JavaCaller.java` compiles every component from Java. Components restyle on attach
 and on configuration change, so they switch with the system appearance;
-`TakuTheme.setAppearance(view, DARK)` pins a subtree. Dialogs and sheets use the window's dim and,
-where the device allows cross-window blur, real backdrop blur. XML layouts can use the generated
+`TakuTheme.setAppearance(view, DARK)` pins a subtree. Glass is `TakuGlassDrawable(host, preset,
+surface, colors, radiusDp)` as a background or a `TakuGlassView` container; `TakuShapes.fill`
+draws smoothed-corner fills. Dialogs and sheets use the window's dim and, where the device allows
+cross-window blur, real backdrop blur. XML layouts can use the generated
 resources: `@color/taku_ds_labels_primary` (with `values-night`), `@dimen/taku_ds_space_standard`,
 `@style/TextAppearance.Taku.Body.16`, `@drawable/taku_ic_chevron_right` (tint it).
 
@@ -86,6 +91,42 @@ with `prefers-color-scheme`, and `data-taku-theme="light|dark"` on `<html>` pins
    `npm run check:design-system-android` compiles the Android library and a Java caller against
    `android.jar` and links its resources (it needs a JDK, the Android SDK and kotlinc).
 
+## Liquid glass
+
+Figma's GLASS effect (frost, refraction, depth, dispersion, light) is reproduced by one renderer,
+`android/glass/.../LiquidGlass.kt` (Android 13+):
+
+1. **Backdrop.** Before each frame it records into its own `RenderNode` everything drawn behind the
+   glass in its window: the backgrounds of its ancestors and every sibling drawn before them, at
+   their current scroll and transform, never the glass itself or anything above it. Glass can sit
+   in scrolling content, inside or over other glass. When nothing changes, nothing is recorded.
+2. **Frost.** A Gaussian blur of the backdrop at the preset's `glass.blur` (σ, the CSS radius).
+3. **Lens.** An AGSL shader. Within `glass.depth` of the edge, the backdrop is read
+   `refraction × depth × (1 − √(1 − (1 − x/depth)²))` further in along the edge's normal, so
+   content is pulled in from inside and folded at the very edge, as in Figma's render. Red and blue
+   read slightly nearer and farther (`glass.dispersion`).
+4. **Light and fill.** The surface fill lies over the bent backdrop. The edges facing
+   `glass.light-angle`, and more faintly the opposite ones, glow at `glass.light-intensity`. A 1dp
+   rim brightens toward the light.
+5. **Shape.** Everything is clipped to the smoothed outline (below).
+
+What it cannot do: read another window. Glass in a dialog or sheet window gets its frost from the
+window (`TakuWindows.glass`, `WindowBackdrop`, `<Scrim window />`) and refracts only its own
+window's content. A popup window (`TakuPopupMenu.show`) has no region-limited window blur, so it
+keeps the fill, rim and light. Placing `TakuPopupMenu.content` in the host's window gives the full effect. Views drawn outside the view system (`SurfaceView`, video) show as empty
+behind glass. Before Android 13 and in software drawing, the fill and rim stand in.
+
+## Corner smoothing
+
+`shape.corner-smoothing` (0.6) is Figma's corner smoothing, reproduced exactly (Figma's squircle):
+each corner is a cubic out of the edge, an arc of the radius through 90° × (1 − smoothing) and the
+mirrored cubic, reaching (1 + smoothing) × radius along each edge. Where a side is too short,
+smoothing shrinks, so pills and circles stay round. Android draws it with `SmoothCorners`
+(fills, glass, outlines for clipping); React Native with `smoothRectPath` as SVG (`SmoothShape`,
+`SmoothSurface`, glass on web). A view's own clip keeps plain corners of the same radius, which
+contain the smoothed outline. A window blur region uses (1 + smoothing) × radius, which stays
+inside it.
+
 ## Decisions where Figma is silent
 
 These are recorded so every platform makes the same choice; the specs list each as a question for design.
@@ -96,8 +137,10 @@ These are recorded so every platform makes the same choice; the specs list each 
 - **States**: pressed is 0.8 opacity everywhere (Figma's buttons); disabled 0.4 (fields, rows, menu
   items) and 0.36 for a lone toggle (measured). Rows and popup menu items, which have no pressed
   state in Figma, use the same 0.8 feedback.
-- **Glass** is drawn as fill + 1dp inside rim + a brighter top-left rim; blur is the CSS radius,
-  half of Figma's. Refraction, depth and dispersion are not reproduced.
-- **Corner smoothing** (60% in Figma) is not reproduced; corners are circular arcs.
+- **Glass** frost is the CSS radius, half of Figma's. The lens profile, the dispersion strength
+  and the edge glow width (6dp) were matched by eye to Figma's glass samples. Figma's splay is not
+  reproduced.
+- **Overlay fills** that Figma stacks under one effect (control background under the popup
+  surface) are composed into one color over the glass.
 - **Floating control, Solid** stays light in both appearances, as Figma pins it.
 - **Destructive button**: the dialogs' red confirmation is a fifth `Button` hierarchy.

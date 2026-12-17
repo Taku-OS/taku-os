@@ -1,18 +1,26 @@
 import type {ReactNode} from 'react';
 import {Modal, Pressable, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle} from 'react-native';
 import {Button} from './Button';
-import {GlassSurface, type BackdropRenderer} from './Glass';
+import {FrostedSurface, GlassSurface, SmoothSurface, WindowBlur, overColor} from './Glass';
 import {TakuText} from './Text';
 import {blur} from '../../../design-system/generated/tokens';
 import {radius, size, space, useTakuTheme} from './theme';
 
-/** The dimming layer behind dialogs and sheets; a tap on it calls [onPress]. */
-export function Scrim({onPress, backdrop}: {onPress?: () => void; backdrop?: BackdropRenderer}) {
+/**
+ * The dimming layer behind dialogs and sheets (Overlays/Scrim over Backdrop Blur/sm); a tap on it
+ * calls [onPress]. Inside a `Modal` pass [window]: the modal's window frosts the app behind it,
+ * which its own content cannot read.
+ */
+export function Scrim({onPress, window = false}: {onPress?: () => void; window?: boolean}) {
   const {colors} = useTakuTheme();
   return (
     <Pressable onPress={onPress} accessible={false} style={StyleSheet.absoluteFill}>
-      {backdrop ? <View style={StyleSheet.absoluteFill}>{backdrop(blur.sm)}</View> : null}
-      <View style={[StyleSheet.absoluteFill, {backgroundColor: colors.overlays.scrim}]} />
+      {window ? (
+        <>
+          <WindowBlur blur={blur.sm} />
+          <View style={[StyleSheet.absoluteFill, {backgroundColor: colors.overlays.scrim}]} />
+        </>
+      ) : <FrostedSurface blur={blur.sm} fill={colors.overlays.scrim} radius={0} style={StyleSheet.absoluteFill} />}
     </Pressable>
   );
 }
@@ -20,35 +28,39 @@ export function Scrim({onPress, backdrop}: {onPress?: () => void; backdrop?: Bac
 export type ToastTone = 'success' | 'error' | 'info';
 
 /**
- * A one-line status pill: a 6px tone dot and the message over the popup surface. The design sets
- * no position or duration; the host places it (above the composer or the gesture area) and hides it.
+ * A one-line status pill: a 6px tone dot and the message over the popup surface, frosting what is
+ * behind it. The design sets no position or duration; the host places it (above the composer or the
+ * gesture area) and hides it.
  */
-export function Toast({tone, message, backdrop, style}: {tone: ToastTone; message: string; backdrop?: BackdropRenderer; style?: StyleProp<ViewStyle>}) {
+export function Toast({tone, message, style}: {tone: ToastTone; message: string; style?: StyleProp<ViewStyle>}) {
   const {colors} = useTakuTheme();
   const dot = tone === 'success' ? colors.accents.green : tone === 'error' ? colors.accents.red : colors.accents.brand;
   return (
-    <View accessibilityRole="alert" accessibilityLiveRegion="polite"
-      style={[{alignSelf: 'center', borderRadius: radius.full, overflow: 'hidden', backgroundColor: colors.fills.controlBackground}, style]}>
-      {backdrop ? <View style={StyleSheet.absoluteFill}>{backdrop(blur.base)}</View> : null}
-      <View style={{minHeight: size.toast.minHeight, paddingHorizontal: space.standard, paddingVertical: space.regular, gap: space.small,
-        flexDirection: 'row', alignItems: 'center', backgroundColor: colors.overlays.popupSurface}}>
+    <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={[{alignSelf: 'center'}, style]}>
+      <FrostedSurface blur={blur.base} fill={overColor(colors.overlays.popupSurface, colors.fills.controlBackground)} radius={radius.full}
+        style={{minHeight: size.toast.minHeight, paddingHorizontal: space.standard, paddingVertical: space.regular, gap: space.small,
+          flexDirection: 'row', alignItems: 'center'}}>
         <View style={{width: size.statusDot, height: size.statusDot, borderRadius: radius.full, backgroundColor: dot}} />
         <TakuText variant="body/16-24" numberOfLines={1}>{message}</TakuText>
-      </View>
+      </FrostedSurface>
     </View>
   );
 }
 
-/** The overlay card both dialogs and sheets use: control fill under the popup surface, 40 radius. */
-function OverlayCard({glass, backdrop, width, children}: {glass: 'light' | 'soft' | false; backdrop?: BackdropRenderer; width: number; children: ReactNode}) {
+/**
+ * The overlay card both dialogs and sheets use: control fill under the popup surface, 40 radius,
+ * over liquid glass ([glass]), a large backdrop blur ([frosted]) or nothing.
+ */
+function OverlayCard({glass, frosted = false, width, children}: {glass: 'light' | 'soft' | false; frosted?: boolean; width: number; children: ReactNode}) {
   const {colors} = useTakuTheme();
-  const body = <View style={{padding: space.standard, gap: space.standard, backgroundColor: colors.overlays.popupSurface}}>{children}</View>;
-  return (
-    <View style={{width, borderRadius: radius.sheets, overflow: 'hidden', backgroundColor: colors.fills.controlBackground}}>
-      {glass ? <GlassSurface preset={glass} surface="transparent" radius={radius.sheets} backdrop={backdrop}>{body}</GlassSurface>
-        : <>{backdrop ? <View style={StyleSheet.absoluteFill}>{backdrop(blur.lg)}</View> : null}{body}</>}
-    </View>
-  );
+  const style = {width, padding: space.standard, gap: space.standard};
+  if (glass) {
+    return <GlassSurface preset={glass} surface={colors.overlays.popupSurface} underlay={colors.fills.controlBackground}
+      radius={radius.sheets} style={style}>{children}</GlassSurface>;
+  }
+  const fill = overColor(colors.overlays.popupSurface, colors.fills.controlBackground);
+  return frosted ? <FrostedSurface blur={blur.lg} fill={fill} radius={radius.sheets} style={style}>{children}</FrostedSurface>
+    : <SmoothSurface fill={fill} radius={radius.sheets} style={style}>{children}</SmoothSurface>;
 }
 
 export interface DialogProps {
@@ -68,18 +80,17 @@ export interface DialogProps {
   busyLabel?: string;
   /** Glass (Glass/Light) for dialogs over conversation content; flat elsewhere. */
   glass?: boolean;
-  backdrop?: BackdropRenderer;
 }
 
 /** A centered confirmation, input or destructive dialog over the scrim (Figma Mobile / Dialog). */
 export function Dialog({visible, title, message, children, confirmLabel, cancelLabel, onConfirm, onCancel, destructive = false,
-  busy = false, busyLabel, glass = false, backdrop}: DialogProps) {
+  busy = false, busyLabel, glass = false}: DialogProps) {
   const {width} = useWindowDimensions();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel} statusBarTranslucent>
       <View style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}>
-        <Scrim onPress={busy ? undefined : onCancel} backdrop={backdrop} />
-        <OverlayCard glass={glass ? 'light' : false} backdrop={backdrop} width={Math.min(size.dialog.width, width - 2 * space.standard)}>
+        <Scrim onPress={busy ? undefined : onCancel} window />
+        <OverlayCard glass={glass ? 'light' : false} width={Math.min(size.dialog.width, width - 2 * space.standard)}>
           <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>
           {message ? <TakuText variant="body/16-24" color="secondary">{message}</TakuText> : null}
           {children ? <View style={{marginBottom: space.section - space.standard}}>{children}</View> : null}
@@ -103,17 +114,16 @@ export interface BottomSheetProps {
   onCancel: () => void;
   /** `actions` uses Glass/Soft; `selection` a large backdrop blur. */
   type?: 'selection' | 'actions';
-  backdrop?: BackdropRenderer;
 }
 
 /** A floating sheet near the bottom edge: title, content and a full-width Cancel (Figma Mobile / Bottom Sheet). */
-export function BottomSheet({visible, title, children, cancelLabel, onCancel, type = 'selection', backdrop}: BottomSheetProps) {
+export function BottomSheet({visible, title, children, cancelLabel, onCancel, type = 'selection'}: BottomSheetProps) {
   const {width} = useWindowDimensions();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel} statusBarTranslucent>
       <View style={{flex: 1, alignItems: 'center', justifyContent: 'flex-end', padding: space.standard}}>
-        <Scrim onPress={onCancel} backdrop={backdrop} />
-        <OverlayCard glass={type === 'actions' ? 'soft' : false} backdrop={backdrop} width={Math.min(size.sheet.width, width - 2 * space.standard)}>
+        <Scrim onPress={onCancel} window />
+        <OverlayCard glass={type === 'actions' ? 'soft' : false} frosted={type === 'selection'} width={Math.min(size.sheet.width, width - 2 * space.standard)}>
           <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>
           <View style={{gap: type === 'actions' ? space.tight : 0}}>{children}</View>
           <Button label={cancelLabel} hierarchy="secondary" fill onPress={onCancel} style={{flexBasis: 'auto'}} />
