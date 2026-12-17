@@ -81,12 +81,22 @@ final class GeneratedFiles {
 
     record FileRef(Path path, Object key, long size, FileTime modified) {}
 
-    private FileRef inspect(Path file, long limit) throws IOException {
+    private FileRef identity(Path file) throws IOException {
         if (!file.startsWith(root) || !file.toRealPath().equals(file)) throw new IOException("PATH_NOT_ALLOWED");
         BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class, NOFOLLOW_LINKS);
         if (!attrs.isRegularFile() || attrs.fileKey() == null) throw new IOException("PATH_NOT_ALLOWED");
-        if (attrs.size() <= 0 || attrs.size() > limit) throw new IOException("INVALID_FILE_SIZE");
         return new FileRef(file, attrs.fileKey(), attrs.size(), attrs.lastModifiedTime());
+    }
+
+    private FileRef inspect(Path file, long limit) throws IOException {
+        FileRef ref = identity(file);
+        if (ref.size() <= 0 || ref.size() > limit) throw new IOException("INVALID_FILE_SIZE");
+        return ref;
+    }
+
+    // A file replaced since its identity was taken is reported as changed, whatever its new size.
+    private void unchanged(FileRef ref) throws IOException {
+        if (!ref.equals(identity(ref.path()))) throw new IOException("ARTIFACT_CHANGED");
     }
 
     // Open relative to directory descriptors, including work itself. As in TakuServices, a host
@@ -109,10 +119,10 @@ final class GeneratedFiles {
     }
 
     InputStream read(FileRef ref) throws IOException {
-        if (!ref.equals(inspect(ref.path(), ref.size()))) throw new IOException("ARTIFACT_CHANGED");
+        unchanged(ref);
         SeekableByteChannel channel = open(ref.path(), Set.of(READ, NOFOLLOW_LINKS));
         try {
-            if (!ref.equals(inspect(ref.path(), ref.size()))) throw new IOException("ARTIFACT_CHANGED");
+            unchanged(ref);
             return Channels.newInputStream(channel);
         } catch (IOException failure) {
             channel.close();

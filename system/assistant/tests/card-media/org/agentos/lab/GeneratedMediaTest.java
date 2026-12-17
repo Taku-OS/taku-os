@@ -92,6 +92,11 @@ public final class GeneratedMediaTest {
         GeneratedFiles.FileRef renamedRef = files.source("image:1", files.submitted(List.of(renamed.toString())));
         Files.move(Files.copy(capture, attached.resolveSibling("other")), renamed, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         refused(() -> CardMedia.cropSubject(files,renamedRef,new JSONArray("[0,0,1,1]")), "ARTIFACT_CHANGED");
+        // A file grown since then is a changed file, not a file of the wrong size.
+        Path grown = Files.copy(capture, attached.resolveSibling("grown"));
+        GeneratedFiles.FileRef grownRef = files.source("image:1", files.submitted(List.of(grown.toString())));
+        Files.write(grown, new byte[64], java.nio.file.StandardOpenOption.APPEND);
+        refused(() -> CardMedia.cropSubject(files,grownRef,new JSONArray("[0,0,1,1]")), "ARTIFACT_CHANGED");
 
         System.out.println("GeneratedMediaTest: " + checks + " checks passed (host pixel fixtures)");
     }
