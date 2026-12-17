@@ -140,6 +140,7 @@ function showSettings(next) {
   if (next.revision < settings.revision) return;
   settings = next;
   renderSettings();
+  paintPrintSettings();
   stage.setHeight(settings.height);
   stage.setDish(settings.dish);
   stage.setFinish(settings.finish);
@@ -270,7 +271,7 @@ function streamStl({ token, triangleLimit, height, dish }) {
       }
       native.stlEnd(token, bytes.length);
     } catch (error) {
-      native.stlFailed(token, String(error.message || error));
+      native.stlFailed(token, error.code || 'build', String(error.message || error));
     } finally {
       exporting.delete(token);
     }
@@ -287,36 +288,54 @@ const pauseLabel = () => [icon(print.paused ? 'play' : 'pause', 18), h('span', {
 const buttonRow = (...children) => h('div', { class: 'buttons' }, ...children);
 const act = (name, kind, ...children) => h('button', { class: kind, data: { act: name } }, ...children);
 
+// Builds the print sheet for the phase it enters. The words that depend on the settings are left
+// empty and filled in by paintPrintSettings, which runs again whenever the settings change.
 function renderPrint() {
-  const e = settings.estimate;
   printBody.dataset.phase = print.phase;
   if (print.phase === 'confirm') {
-    const row = (term, value) => h('div', null, h('dt', { text: term }), h('dd', { text: value }));
+    const row = (term, id, text) => h('div', null, h('dt', { text: term }), h('dd', { id, text }));
     printBody.replaceChildren(
       h('h2', { text: t.print }),
       h('dl', { class: 'bill' },
-        row(t.piece, figurine.title),
-        row(t.size, settings.height + ' mm · ' + base()),
-        row(t.finish, t.finishes[settings.finish]),
-        row(t.filament, e.grams + ' g'),
-        row(t.time, t.duration(e.minutes))),
+        row(t.piece, null, figurine.title),
+        row(t.size, 'billSize'),
+        row(t.finish, 'billFinish'),
+        row(t.filament, 'billFilament'),
+        row(t.time, 'billTime')),
       buttonRow(act('back', 'quiet', t.back), act('start', 'primary', icon('printer'), t.startPrint)));
   } else if (print.phase === 'printing') {
     printBody.replaceChildren(
-      h('div', null, h('h2', { id: 'printTitle', text: printingTitle() }), h('p', { class: 'sub', text: summary() })),
+      h('div', null, h('h2', { id: 'printTitle', text: printingTitle() }), h('p', { class: 'sub', id: 'printSummary' })),
       h('div', { class: 'meter' }, h('strong', { id: 'percent', text: '0%' }), h('span', { id: 'layer' })),
       h('div', { class: 'track' }, h('i', { id: 'trackFill' })),
       h('p', { class: 'remain', id: 'remain' }),
       buttonRow(act('pause', 'quiet', ...pauseLabel()), act('finish', 'primary', t.skipToEnd, icon('arrow'))));
-    paintPrint();
   } else if (print.phase === 'done') {
     printBody.replaceChildren(
       h('div', { class: 'reward' },
         h('span', { class: 'badge' }, icon('sparkle', 22)),
         h('h2', { text: t.printDone }),
-        h('p', { class: 'sub', text: settings.height + ' mm · ' + t.finishes[settings.finish] + ' · '
-          + base() + ' · ' + e.grams + ' g' })),
+        h('p', { class: 'sub', id: 'doneSummary' })),
       buttonRow(act('again', 'quiet', t.keepEditing), act('download', 'primary', icon('download'), t.downloadStl)));
+  }
+  paintPrintSettings();
+}
+
+// The settings can change under any phase, the Agent's changes included: this rewrites only the
+// words that depend on them, so progress, pause and a running download keep their state.
+function paintPrintSettings() {
+  const e = settings.estimate;
+  if (print.phase === 'confirm') {
+    $('#billSize').textContent = settings.height + ' mm · ' + base();
+    $('#billFinish').textContent = t.finishes[settings.finish];
+    $('#billFilament').textContent = e.grams + ' g';
+    $('#billTime').textContent = t.duration(e.minutes);
+  } else if (print.phase === 'printing') {
+    $('#printSummary').textContent = summary();
+    paintPrint();
+  } else if (print.phase === 'done') {
+    $('#doneSummary').textContent = settings.height + ' mm · ' + t.finishes[settings.finish] + ' · '
+      + base() + ' · ' + e.grams + ' g';
   }
 }
 

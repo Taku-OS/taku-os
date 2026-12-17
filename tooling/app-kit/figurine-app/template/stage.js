@@ -8,7 +8,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-import { compact, t } from './strings.js';
+import { t } from './strings.js';
 
 // Every model is normalised to one display height, so lights and shadows stay tuned.
 const TOTAL_HEIGHT = 3.44;
@@ -540,6 +540,7 @@ export function createStage(host) {
     // Spring the dish with a light overshoot, then settle exactly on the rest state.
     if (model) {
       const target = state.dish ? 1 : 0;
+      const reshaping = state.dishMix !== target || Math.abs(state.scale - state.scaleTo) > 0.0004;
       if (Math.abs(state.dishMix - target) > 0.0005 || Math.abs(state.dishVelocity) > 0.0005) {
         const k = 170, c = 2 * Math.sqrt(k) * 0.78, s = dt / 1000;
         state.dishVelocity += (k * (target - state.dishMix) - c * state.dishVelocity) * s;
@@ -555,6 +556,9 @@ export function createStage(host) {
         model.holder.scale.setScalar(state.scale);
         dirty = true;
       }
+      // The print cut sits at a share of the printable height. When the size or the base changes,
+      // including while the print is paused, it moves with the new bounds at the same progress.
+      if (reshaping && print >= 0) setCut(print);
       if (finishMoving) {
         finishMoving = applyFinish(false, dt);
         dirty = true;
@@ -696,7 +700,8 @@ export function createStage(host) {
       collect(model.figure, lift);
       if (withDish) collect(model.dish, new Matrix4());
       if (triangles > triangleLimit) {
-        throw new Error(t.tooDense(compact(triangles), compact(triangleLimit)));
+        // Reported by code, the same failure as a file that outgrows the limit while it is saved.
+        throw Object.assign(new Error('too_large'), { code: 'too_large' });
       }
       const box = new Box3(), p = new Vector3();
       for (const { geometry, matrix } of parts) {

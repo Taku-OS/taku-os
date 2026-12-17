@@ -64,6 +64,10 @@ pm() {
   [ "$*" = 'list packages org.agentos.localapp.figurine.f' ] && [ ! -e "$TMPDIR/pm-unavailable" ] || return 1
   cat "$TMPDIR/installed" 2>/dev/null || true
 }
+grep() {
+  if [ "$1" = -qxF ] && [ -e "$TMPDIR/grep-broken" ]; then return 2; fi
+  command grep "$@"
+}
 dalvikvm() {
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --output ]; then touch "$2/classes.dex"; break; fi
@@ -172,6 +176,16 @@ test('a build removes no staged APK while the installed packages cannot be read'
   const root = fixture(t);
   const {ready, staged} = stage(root);
   writeFileSync(join(root, 'pm-unavailable'), '');
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
+  assert.equal(result.status, 0, result.stderr);
+  const [, pkg] = result.stdout.match(receipt);
+  assert.deepEqual(readdirSync(ready).sort(), [...Object.values(staged), pkg + '.apk', pkg + '.owner'].sort());
+});
+
+test('a build removes no staged APK when checking whether one is installed fails', t => {
+  const root = fixture(t);
+  const {ready, staged} = stage(root);
+  writeFileSync(join(root, 'grep-broken'), '');
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);

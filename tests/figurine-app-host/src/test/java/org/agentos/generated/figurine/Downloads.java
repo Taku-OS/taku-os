@@ -18,7 +18,7 @@ import org.robolectric.Robolectric;
 
 /** MediaStore's Downloads collection: every insert is a row of its own, and it records which rows were published or removed. */
 public final class Downloads extends ContentProvider {
-    boolean openFails;
+    boolean openFails, updateThrows;
     int updated = 1;
     // While set, removing a row waits for it, holding the export worker at that point.
     volatile CountDownLatch deletesHeld;
@@ -50,6 +50,7 @@ public final class Downloads extends ContentProvider {
         return ParcelFileDescriptor.open(files.get(uri), ParcelFileDescriptor.parseMode(mode));
     }
     @Override public synchronized int update(Uri uri, ContentValues values, String selection, String[] args) {
+        if (updateThrows) throw new IllegalStateException("MediaStore is unavailable");
         if (updated == 1 && Integer.valueOf(0).equals(values.getAsInteger(MediaStore.MediaColumns.IS_PENDING))) published.add(uri);
         return updated;
     }
