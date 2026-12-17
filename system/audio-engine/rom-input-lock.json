@@ -9,8 +9,8 @@
     "scripts/kotlin-env.sh": "91958a26f6ef40696d23c7723c8f51bb72c2b7678e6572f27636ac9b94ddf344",
     "system/ai/rom_formats.py": "ef0f895152a64614567721be67487f10d316e63cf37761d62c2018fb88482410",
     "system/audio-engine/Android.bp": "619789a5cb40893a8fed43f8996be16f60ee012d9e250bf336e461c204424b45",
-    "system/audio-engine/AndroidManifest.xml": "fb10a75f727de757e5f2d086632f14f8c2944311e39e4e36efeab9366eb7f50b",
-    "system/audio-engine/build.sh": "6cd12265d3d2176348ae16aafe0fae257d7bba0c02696dbdbcea78899b5c3421",
+    "system/audio-engine/AndroidManifest.xml": "dccfbc6592ab507a6e44248e74137924801a9d6b505a6e70f1c214d6a8fe971d",
+    "system/audio-engine/build.sh": "a1df7969eff18146a8acda9d6b8880b82a7aba5c8c4d7176c8a2a6a4cf3c7736",
     "system/audio-engine/client/org/agentos/audio/AudioClient.kt": "e6d73822ad7e5ca0a335cdf84c49de71b559dfac88b0857193f5fc253aceeb29",
     "system/audio-engine/client/org/agentos/audio/AudioConversation.kt": "220f2411542026ccbde258ae048e3bb39dc6559efb95416150895e3d4aced1a4",
     "system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt": "49baf972ff45e8eb7d7135c9e529f62f34507078c9b04b7e3394cba136e97365",
@@ -22,12 +22,12 @@
     "system/audio-engine/contract/org/agentos/audio/VoiceCatalog.kt": "257102e020b913d59ed7a2233bb01bb17290f65d4728dfd956568b9422b14e58",
     "system/audio-engine/models/dependencies.lock.json": "5ff499ff4926ac3554ae5e5474325462d5aa5aef2d72f4e07b5ad8b18a774688",
     "system/audio-engine/models/notices.lock.json": "0dcf366de3dba5575a688db08f549fe8117ac5c205b2e6e2c073d83dde029ac3",
-    "system/audio-engine/models/prepare.py": "d8355ccac7aac92f5c61c08456a258f9f2ee14473bc84cca3feb5516130b156b",
+    "system/audio-engine/models/prepare.py": "5afe8b79be4567ee38b4f10d80c5cd08df0f3c409c4d0be799572d050971442a",
     "system/audio-engine/network/LICENSE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "system/audio-engine/network/NOTICE.txt": "1708f7b1f5daa897cc51e3e4df57c7ce3d42fb101dfab5ba3f96baa3223a894c",
     "system/audio-engine/network/prepare.py": "d243675c3dfacd08a549e1b25c208829651a9875d25bcd04b9cb95e870701445",
     "system/audio-engine/permissions/org.agentos.assistant.audio.xml": "0611ff5c8f2dec0ba0b58497bd73832b8e903ba8f37417312ce19eb1caee2aeb",
-    "system/audio-engine/permissions/org.agentos.audio.xml": "83b20d47e584ae58a57179bc0b26fa53f291d42bf5ea9404e45f44a75a450ee9",
+    "system/audio-engine/permissions/org.agentos.audio.xml": "5ba8cc0b76a4b244bb7d145c4d0cb6a71d58fa63a8d91a0be95025da36b590cb",
     "system/audio-engine/prebuilt/Android.bp": "e6025d209171014de66c685b85f839780ba780207c7f397a92b06d05075fb455",
     "system/audio-engine/prepare-rom.py": "81c815fc6035697c97a276d42cd522dd404ece90ac9f19a969612794c0015d36",
     "system/audio-engine/record-build.py": "939ccc9fc40382d73fac5eb20377b25daaeb10374369780e5084a8515c9e172d",
@@ -120,18 +120,18 @@
     "system/audio-engine/src/org/agentos/audio/WhisperSignalGate.kt": "98cee40dbe03a08cac2be53ff5e586d059ca3312ff5efcc073211272c903769c",
     "system/audio-engine/src/org/agentos/audio/WhisperTranscriber.kt": "fec7522d06775dba0106180c5ee06d077e08a22c89b0cb52f5e2bda5653d8967",
     "system/audio-engine/src/org/agentos/audio/ZipformerDriver.kt": "5bf7fe870fbbde88464d59117273ef7c02dcbb284e6091b69bcebb9c7e7cac1b",
-    "system/audio-engine/verify-rom.py": "6442bc1b0fdf512851da82dd892be247ca4410feb5dec6fecd9e58a78242003b"
+    "system/audio-engine/verify-rom.py": "e39827af26c6d3cf29884e9d4a3f9933f3923b9f4f6eec191083d459503fbacf"
   },
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "c120c252b5bce87cc2551a883d94dcb63a8d369f3c61f08b42dd9405554a690e",
-      "bytes": 34924524
+      "sha256": "fc08ade760b4f480cc9291e001d355eb2c93b6b63057523d2600c0eb0d689347",
+      "bytes": 34862843
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "7de3d5a896152d6a79595414337630aab18fde9116decedad7a2409242bd8596",
-      "bytes": 1812836
+      "sha256": "dfbf3870d16fc7c6e175110cf7cccbc73a8ee53929c83a751a5d5f14f9d7a1ef",
+      "bytes": 1811853
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -184,29 +184,9 @@
       "bytes": 48697
     },
     {
-      "path": "system/audio-engine/prebuilt/models/kws/decoder.onnx",
-      "sha256": "63a22dd60f40fff082ac3e09afa507f6787da36df76ded2fbe145fa233e22c21",
-      "bytes": 759829
-    },
-    {
-      "path": "system/audio-engine/prebuilt/models/kws/encoder.onnx",
-      "sha256": "408bbd740838c42d5bf6d1c5b80b3c88b616c7860b92d980328b5b068c76ae48",
-      "bytes": 4599656
-    },
-    {
-      "path": "system/audio-engine/prebuilt/models/kws/joiner.onnx",
-      "sha256": "190d4067b4cc20b72a42a1916e69d92052000fb7051a427ebb1bc72a69207dc1",
-      "bytes": 86629
-    },
-    {
-      "path": "system/audio-engine/prebuilt/models/kws/tokens.txt",
-      "sha256": "2d3f32311f9b692b964da3c90e830258d3e78e013cb0c992dbfb15cd5a1a71b0",
-      "bytes": 1928
-    },
-    {
       "path": "system/audio-engine/prebuilt/models/manifest.json",
-      "sha256": "88d1ae72bcfba334708cd66af32963fb2725b12038fb848b0e704de8c5470e37",
-      "bytes": 64121
+      "sha256": "e173690ac2da27006c71d20de9d9e7acdf8a5b8a1e6248324dd08fc91bcd5505",
+      "bytes": 63363
     },
     {
       "path": "system/audio-engine/prebuilt/models/tts/LICENSE",
@@ -2092,37 +2072,29 @@
       "path": "system/audio-engine/prebuilt/models/tts/voices.bin",
       "sha256": "e64a5a581d8c2a350d848f51c3121657cd83aa07ed6109172177345874a7244c",
       "bytes": 53790720
-    },
-    {
-      "path": "system/audio-engine/prebuilt/models/vad/silero_vad.onnx",
-      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
-      "bytes": 643854
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "e57199e2f5c36d44348e4a9992d55cd6ece44bb7530a490481317668398f7054",
+    "AndroidManifest.xml": "79d8d9a49ba967e224e4454b17d61dfbf58a5aaa0a2bc1729d1d296274f66c09",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
-    "resources.arsc": "c386816377d5df7230a31ec987962cac1394175602deb47b20655a53ab0ff125",
-    "assets/licenses/KWS-NOTICE.md": "6a41b0761cf6e6e96634b675d529e0ec6ce0c83836c1103448d617f9a6513897",
+    "resources.arsc": "31d24c248676434c45f876183b5b1c5d81c836e4c9281442da015e269b7b8583",
     "assets/licenses/asr-MODEL_CARD.md": "c914dd28e23310a6dd345ea10495003d3e4820d2ed987181e4c2d67e501b6b76",
     "assets/licenses/asr-zh-MODEL_CARD.md": "98b45ea81164d1e1a1dd82255207053b15cd6c69d922a1c5cf3387ce604d4b74",
     "assets/licenses/espeak-ng-COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
     "assets/licenses/kotlin/COPYRIGHT.txt": "8f1a1700adb5490604c6094fb137bf73f6c28d3ee554b58f3ff8ef975a79672d",
     "assets/licenses/kotlin/LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/kotlin/NOTICE.txt": "0b09a83d3ef7795c7dec65e815866597c066c53898f2852a76599b8f5552941a",
-    "assets/licenses/kws-zipformer-APACHE-2.0": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/network/LICENSE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/network/NOTICE.txt": "1708f7b1f5daa897cc51e3e4df57c7ce3d42fb101dfab5ba3f96baa3223a894c",
     "assets/licenses/onnxruntime-LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "bb6c5c8a966f66f4b4a3a960bf8127ca7aa9d39e12b22f089b63b281c240eaa1",
+    "classes.dex": "c2eaae016f9409853b0491dbbcbf7636d1d28adaedb1a930ac19a84157e94552",
+    "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
-    "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f",
-    "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1"
+    "lib/arm64-v8a/libsherpa-onnx-jni.so": "3c6492ea91ea68fd3b72b9495efdde6dd913f6b58c387e3b07389cf335f4d26f"
   },
   "credentialsIncluded": false,
   "models": "Bundled read-only system_ext ASR en/zh and Kokoro; no first-boot data copy"

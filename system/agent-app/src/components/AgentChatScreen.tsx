@@ -63,6 +63,7 @@ import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
 import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
+import {ComposerInput} from '../chat/ComposerInput';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {insertMentionTrigger, mentionAt, removeMention} from '../chat/pluginMention';
 import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery} from '../hooks/composerDraft';
@@ -77,7 +78,7 @@ const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, second
 
 export interface AgentChatScreenProps {
   session: SessionView | null;
-  threads: ThreadSummary[];
+  threads: ThreadSummary[] | null;
   workspaces: WorkspaceView[];
   loading: boolean;
   busy: boolean;
@@ -122,13 +123,14 @@ export interface AgentChatScreenProps {
   onSend: () => void;
   onStop: () => void;
   onSelectThread: (id: string) => void;
-  onCreateThread: () => void;
   primaryThreadId?: string;
   isMainChat?: boolean;
   onSelectMainChat?: () => void;
   /** TAKU carries on in a new conversation, taking the given unsent request along as a draft. */
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
-  onCreateTaskThread?: () => void;
+  creatingTask: boolean;
+  taskCreationFailed: boolean;
+  onCreateTaskThread: (onCreated: () => void) => void;
   onRefresh: () => void;
   onAnswer: (key: string, response: Json) => void;
   onOpenWorkspace: (workspace: WorkspaceView) => void;
@@ -412,7 +414,7 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
 }
 
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
-type Layer = {kind: 'sidebar'; opens: number};
+type Layer = {kind: 'sidebar'; opens: number; closing?: boolean};
 
 /** A stable numeric toast id for a derived toast key (negative, so it never meets a manual toast's id). */
 function toastIdOf(key: string): number {
@@ -452,7 +454,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
-  const [composerHeight, setComposerHeight] = useState(40);
+  const [inputHeight, setInputHeight] = useState(0);
   const [composerBox, setComposerBox] = useState(64);
   // Where the composer sits over the list (its stack, then the composer inside it), for its glass backdrop.
   const [stackFrame, setStackFrame] = useState<{x: number; y: number} | null>(null);
@@ -465,10 +467,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Full host height; the keyboard covers its bottom `space.bottom` dp. Absolutely placed children
   // ignore the host's padding, so the composer and the list add that overlap themselves.
   const hostHeight = space.available + space.bottom;
-  // Input limits follow the space left above the keyboard; shell insets are separate.
-  const composerMaximum = space.available - insets.top < 500 ? 96 : 144;
   const oneLineHeight = Math.max(40, 24 * dimensions.fontScale + 16) + 2;
-  const multilineComposer = props.draft.includes('\n') || composerHeight > oneLineHeight;
+  const wrapped = inputHeight > oneLineHeight;
+  const multilineComposer = props.draft.includes('\n') || wrapped;
   // Figma 2-1: the title row sits under the status bar; the composer floats 40 dp above the screen
   // bottom (16 dp above the gesture bar). Figma 1-3: 16 dp above the keyboard.
   const headerBottom = insets.top + chatMetrics.header;
@@ -527,7 +528,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const sessionId = props.session?.id || '';
   const resolvedPrimaryId = props.primaryThreadId ?? '';
   const isMainChat = props.isMainChat ?? isMainConversation(sessionId, resolvedPrimaryId);
-  const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads, resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
+  const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads ?? [], resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
   const sidebarOpen = layer?.kind === 'sidebar';
   // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer
   // list, on a Task's page too, and there also TAKU itself, whose Taku Bot it shows (R02: a TAKU turn
@@ -740,7 +741,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, [stripShown, viewKey]);
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
   const pageTitle = isMainChat ? chatTitle
-    : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
+    : props.session?.title || props.threads?.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
@@ -784,7 +785,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setLayer({kind: 'sidebar', opens: externalOpens});
     Animated.timing(drawer, {toValue: 1, duration: chatMotion.drawerMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true}).start();
   };
-  const closeSidebar = () => slideSidebarOut(drawer, () => setLayer(null));
+  const closeSidebar = useCallback(() => {
+    // The drawer stays mounted during its exit. Its buttons must not accept a second tap then.
+    setLayer(current => current && {...current, closing: true});
+    slideSidebarOut(drawer, () => setLayer(null));
+  }, [drawer, setLayer]);
   const selectMainChat = () => {
     if (props.onSelectMainChat) props.onSelectMainChat();
     else if (mainThread) props.onSelectThread(mainThread.id);
@@ -800,9 +805,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
     && openedFromTaku.opens === externalOpens;
-  const createIndependentTask = () => {
-    (props.onCreateTaskThread ?? props.onCreateThread)();
-  };
   const running = props.session?.running;
   const hasDraft = !!props.draft.trim() || props.attachments.length > 0;
   // The "+" menu (1-1) belongs to the conversation it was opened in.
@@ -951,9 +953,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => {
     if (!layer) return;
     // Registered once per layer, so the sidebar's own Back (leaving its search) stays on top of it.
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { slideSidebarOut(drawer, () => setLayer(null)); return true; });
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { closeSidebar(); return true; });
     return () => back.remove();
-  }, [layer, drawer]);
+  }, [layer, closeSidebar]);
   useEffect(() => {
     if (!attachMenu && !mentionKey) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -995,9 +997,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const panelTarget = props.panelTarget ?? null;
   const panelTitle = usePanelTitle(panelTarget?.panelId);
   const composerExpanded = !dictating && (!!mention || props.plugins.length > 0 || !!panelTarget || !!props.quote);
+  const stackedActive = stackedAt !== null && Boolean(props.draft.trim()) && (multilineComposer || props.draft.length >= stackedAt * 0.7);
   // A message that wraps stacks the composer too (Figma 1-5 1754:2606): its text full width on top,
   // the actions below, one 32 dp rounded rectangle growing upward over the conversation.
-  const composerStacked = composerExpanded || (stackedAt !== null && !dictating && props.draft.trim() !== '');
+  const composerStacked = composerExpanded || (!dictating && stackedActive);
   // The composer is glass as well: the messages it covers show only blurred under it (1-5), as under
   // the "+" menu, which takes the backdrop while it is open.
   // The Live call card floats just under the title row (the Duo call card's place).
@@ -1016,9 +1019,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}>
     <ChromeIcon name="plus" size={18}/>
   </Pressable>;
-  const messageInput = <TextInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
+  const messageInput = <ComposerInput key={props.draftSessionId} ref={input} testID="message-input" accessibilityLabel={running ? t('addRequirement') : composerHint}
+    stacked={composerStacked} availableHeight={space.available - insets.top}
     placeholder={props.plugins.length ? '' : running ? t('addRequirement') : composerHint}
-    placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={props.onDraftChange} multiline textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
+    placeholderTextColor={chatColors.placeholder} value={props.draft} onChangeText={props.onDraftChange} textAlignVertical={multilineComposer || composerStacked ? 'top' : 'center'}
     selection={caret === null ? undefined : {start: caret, end: caret}}
     onSelectionChange={event => {
       const range = event.nativeEvent.selection;
@@ -1034,17 +1038,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     }}
     editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
-    onContentSizeChange={event => {
-      const height = Math.max(40, Math.min(144, Math.ceil(event.nativeEvent.contentSize.height)));
-      setComposerHeight(height);
-      const wraps = props.draft.includes('\n') || height > oneLineHeight;
-      // Stack when the pill's line wraps; go back once the text is gone or would fit the pill again
-      // (the stacked line is about 1.4 times the pill's, so the text must lose more than that).
-      setStackedAt(at => at === null ? (wraps && !composerExpanded ? props.draft.length : null)
-        : !props.draft.trim() || !wraps && props.draft.length < at * 0.7 ? null : at);
+    onLayout={event => {
+      const height = event.nativeEvent.layout.height;
+      setInputHeight(height);
+      const nextWraps = props.draft.includes('\n') || height > oneLineHeight;
+      setStackedAt(at => {
+        const active = at !== null && Boolean(props.draft.trim()) && (nextWraps || props.draft.length >= at * 0.7);
+        if (active) return at;
+        return nextWraps && !composerExpanded ? props.draft.length : null;
+      });
     }}
-    style={[chatType.bodyLg(language === 'zh' || containsChinese(props.draft)), styles.input, composerStacked && styles.inputExpanded,
-      {height: Math.min(composerHeight, composerMaximum)}]} maxLength={16000}/>;
+    style={chatType.bodyLg(language === 'zh' || containsChinese(props.draft))} maxLength={16000}/>;
   const trailingActions = <>
     {(running || props.session?.queued) && <Pressable testID="stop-turn" accessibilityRole="button" accessibilityLabel={t(props.session?.queued ? 'cancelQueued' : 'stop')}
       accessibilityState={{disabled: props.busy}} disabled={props.busy} onPress={props.onStop}
@@ -1164,7 +1168,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           [card.status === 'done' ? '' : taskStatusLabel(card.status, language).text, card.decision?.prompt ?? ''].filter(Boolean).join('\n'), view)}/>)}
       {proposals.map(view => {
         const own = view.threadId === sessionId;
-        const thread = own ? undefined : props.threads.find(item => item.id === view.threadId);
+        const thread = own ? undefined : props.threads?.find(item => item.id === view.threadId);
         return <ProposalCard key={view.taskId} language={language} view={view} now={Math.max(proposalClock, view.createdAt)}
           conversation={own ? '' : view.threadId === resolvedPrimaryId ? chatTitle : thread?.title || ct('task')}
           onConfirm={() => proactive.confirm(view.taskId)} onDismiss={() => proactive.decline(view.taskId)}
@@ -1313,15 +1317,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </Animated.View>
     </View>
     <LiveCallDetailSheet record={selectedCall} language={language} insetBottom={insets.bottom} onClose={() => setSelectedCall(null)}/>
-    {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
+    {layer?.kind === 'sidebar' && <Animated.View pointerEvents={layer.closing ? 'none' : 'auto'}
+      style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
         mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
+        creatingTask={props.creatingTask} taskCreationFailed={props.taskCreationFailed}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
-          newChat: () => { createIndependentTask(); closeSidebar(); },
+          openThread: id => { if (props.creatingTask) return; selectTaskThread(id); closeSidebar(); },
+          openMainChat: () => { if (props.creatingTask) return; setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
+          newChat: () => props.onCreateTaskThread(closeSidebar),
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
@@ -1401,7 +1407,6 @@ const styles = themedStyles(() => StyleSheet.create({
   attachmentThumb: {width: 36, height: 36, borderRadius: 8, marginLeft: -4, backgroundColor: chatColors.fillControl},
   composer: {minHeight: 64, flexDirection: 'row', backgroundColor: chatColors.composer,
     borderRadius: 32, padding: 12, gap: 0},
-  input: {flex: 1, minWidth: 0, paddingHorizontal: 0, paddingVertical: 8, margin: 0},
   composerAction: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0},
   // Several lines: a rounded rectangle (Rounded/3xl) instead of the one-line pill.
   composerMultiline: {borderRadius: 24},
@@ -1410,8 +1415,6 @@ const styles = themedStyles(() => StyleSheet.create({
   composerEntry: {flexDirection: 'column', alignItems: 'stretch', gap: 8, minHeight: 40},
   chipRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8},
   composerRow: {flex: 1, flexDirection: 'row', alignSelf: 'stretch', minWidth: 0},
-  // 1-5: the stacked text keeps 8 dp from the composer's padding on each side.
-  inputExpanded: {flex: 0, alignSelf: 'stretch', paddingHorizontal: 8},
   composerActions: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 40},
   composerTrailing: {flexDirection: 'row', alignItems: 'center'},
   // Figma 1-3 send: Main/Brand circle with the white arrow.

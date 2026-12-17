@@ -10,6 +10,8 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
+    "check:go2-basic": "python3 -B tests/go2-phone-connection.test.py && python3 -B tests/go2-readonly.test.py",
+    "check:go2": "python3 -B tests/go2-amap-mcp.test.py && python3 -B tests/go2-amap.test.py && python3 -B tests/go2-assistant.test.py && python3 -B tests/go2-audio-hub.test.py && python3 -B tests/go2-audio-library.test.py && python3 -B tests/go2-audio.test.py && python3 -B tests/go2-avoidance.test.py && python3 -B tests/go2-camera.test.py && python3 -B tests/go2-companion.test.py && python3 -B tests/go2-diagnostic.test.py && python3 -B tests/go2-distance.test.py && python3 -B tests/go2-distribution.test.py && python3 -B tests/go2-follow-control.test.py && python3 -B tests/go2-follow-http.test.py && python3 -B tests/go2-follow-motion.test.py && python3 -B tests/go2-geo-navigation.test.py && python3 -B tests/go2-geo-reference.test.py && python3 -B tests/go2-http.test.py && python3 -B tests/go2-lidar-pose.test.py && python3 -B tests/go2-lidar.test.py && python3 -B tests/go2-map-tools.test.py && python3 -B tests/go2-motion.test.py && python3 -B tests/go2-navigation-http.test.py && python3 -B tests/go2-navigation-map.test.py && python3 -B tests/go2-navigation-preview.test.py && python3 -B tests/go2-navigation.test.py && python3 -B tests/go2-perception.test.py && python3 -B tests/go2-recording.test.py && python3 -B tests/go2-simulator.test.py && node tests/go2-follow-drive.test.cjs && node tests/go2-follow-recovery.test.cjs && node tests/go2-panel.test.cjs && node tests/go2-sound-page.test.cjs",
     "check": "node scripts/check.mjs",
     "hooks": "git config core.hooksPath .githooks",
     "report": "node sdk/cli/taku.mjs extension device-report",

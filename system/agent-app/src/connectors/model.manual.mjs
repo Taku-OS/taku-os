@@ -121,7 +121,7 @@ test('every app in the broker catalog has a logo, a description and a known cate
 });
 
 test('the agent documentation lists exactly the broker catalog', () => {
-  const skill = readFileSync(new URL('../../../assistant/assets/skills/taku-open-access/SKILL.md', import.meta.url), 'utf8');
+  const skill = readFileSync(new URL('../../../assistant/assets/skills/taku-open-access/references/services.md', import.meta.url), 'utf8');
   const line = skill.split('\n').find(text => text.startsWith('App ids: '));
   assert.ok(line, 'the Connectors section names the app ids');
   assert.deepEqual([...line.matchAll(/`([a-z0-9-]+)`/g)].map(match => match[1]), brokerCatalog().map(entry => entry.id));
