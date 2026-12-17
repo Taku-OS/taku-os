@@ -17,6 +17,13 @@ paths = ['''^system/vault/tests/verify-emulator\.py$''']
 regexes = ['''^doc3_navigated$''']
 
 [[rules.allowlists]]
+description = "Taku Live session-log test fixture: a synthetic session ID that redaction must keep, not a credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/taku-live/src/test/java/org/agentos/live/log/SessionLogFilesTest\.kt$''']
+regexes = ['''^6f1d2c3b-aaaa-bbbb-cccc-0123456789ab$''']
+
+[[rules.allowlists]]
 description = "Generated lock file entry: a repository source path mapped to its SHA-256 content digest"
 # The generic detector reads a source file named like a credential (BridgeAuth.kt,
 # AudioOpenAccessProvider.kt) as a key name and its content digest as the key, so each

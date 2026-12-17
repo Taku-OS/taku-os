@@ -31,13 +31,13 @@ class SystemAssistantService : VoiceInteractionService() {
   }
 
   override fun onShutdown() {
-    if (active === this) active = null
+    if (active === this) { SystemTakuLive.stop(); active = null }
     unbindQuestionCards()
     super.onShutdown()
   }
 
   override fun onDestroy() {
-    if (active === this) active = null
+    if (active === this) { SystemTakuLive.stop(); active = null }
     unbindQuestionCards()
     super.onDestroy()
   }
@@ -92,6 +92,8 @@ object SystemAssistantEntry {
   const val SERVICE = "org.agentos.agent.home.assistant.SystemAssistantService"
   const val TRIGGER = "org.agentos.assistant.extra.TRIGGER" // Existing gesture protocol stays compatible.
   const val GESTURE_ID = "org.agentos.assistant.extra.GESTURE_ID"
+  /** Intent extra: the overlay opened for a [Route.Hardware] entry, the only one that offers Taku Live. */
+  const val EXTRA_HARDWARE = "org.agentos.agent.extra.HARDWARE_ENTRY"
   internal const val EXTRA_CHARACTER_TEXT_INVOCATION = "org.agentos.agent.extra.CHARACTER_TEXT_INVOCATION"
 
   fun home(context: Context): Intent = Intent(Intent.ACTION_MAIN)
@@ -135,6 +137,6 @@ object SystemAssistantEntry {
     return Intent(context, AssistantOverlayActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
       .putExtra("mode", route.mode)
-      .apply { if (route.navGesture) putExtra("gestureId", args?.getString(GESTURE_ID).orEmpty()) }
+      .apply { if (route.navGesture) putExtra("gestureId", args?.getString(GESTURE_ID).orEmpty()) else putExtra(EXTRA_HARDWARE, true) }
   }
 }

@@ -43,6 +43,8 @@ class AssistantOverlayActivity : AppCompatActivity() {
    * composer back the moment it is visible again.
    */
   private var hosting = false
+  /** The text field of a power-button entry offers Taku Live; a navigation gesture's does not. */
+  private val hardwareEntry = androidx.compose.runtime.mutableStateOf(false)
 
   override fun onCreate(state: Bundle?) {
     enableEdgeToEdge(SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT), SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT))
@@ -104,7 +106,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
           Box(Modifier.fillMaxSize().drawWithContent {
             scene.record { this@drawWithContent.drawContent() }; drawLayer(scene)
           })
-          AssistantLayer(scene, session)
+          AssistantLayer(scene, session, hardwareEntry = hardwareEntry.value)
         }
       }
     }
@@ -130,6 +132,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
       }
       "text" -> {
         if (!session.canOpenText) return false
+        hardwareEntry.value = intent.getBooleanExtra(SystemAssistantEntry.EXTRA_HARDWARE, false)
         characterTextInvocation = session.openOverlayText(
           intent.getStringExtra(SystemAssistantEntry.EXTRA_CHARACTER_TEXT_INVOCATION), restoring)
       }
