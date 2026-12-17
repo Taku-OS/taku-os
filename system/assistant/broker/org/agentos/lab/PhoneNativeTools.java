@@ -264,6 +264,11 @@ final class PhoneNativeTools {
     .put("imageUrl","data:"+mime+";base64,"+Base64.getEncoder().encodeToString(safeImage)));
   return response;
  }
+ /** Crops are stored and shown in cards, so they are cut from the Vault-masked frame or not at all. */
+ static JSONObject cropCardImage(int displayId,byte[] frame,JSONArray box)throws Exception {
+  try{return text(CardMedia.crop(VaultSecretScrubber.redactImage(displayId,"image/png",frame),box).toString());}
+  catch(IOException refused){return failure(refused.getMessage()==null?"IMAGE_CROP_FAILED":refused.getMessage());}
+ }
  static JSONObject text(String value)throws Exception{return new JSONObject().put("success",true).put("contentItems",new JSONArray().put(new JSONObject().put("type","inputText").put("text",value)));}
  static JSONObject failure(String value)throws Exception{return text(value).put("success",false);}
  private static JSONObject lookupResult(JSONObject result)throws Exception {
@@ -601,13 +606,11 @@ final class PhoneNativeTools {
   if(!name.equals("observe_background")&&!name.equals("device_info")&&!name.equals("crop_card_image"))PhoneGestures.wake(screen);
   if(name.equals("open_app")){
    DiningPollInput.requireAutomationAvailable();
-   VaultSecretScrubber.clearDisplay(screen.displayId);
    return PhoneAppLaunch.open(screen,args.getString("packageName"),null);
   }
   if(name.equals("open_url")){
    DiningPollInput.requireAutomationAvailable();
    if(!(args.opt("url") instanceof String url))throw new IOException("INVALID_WEB_URL");
-   VaultSecretScrubber.clearDisplay(screen.displayId);
    return PhoneAppLaunch.openUrl(screen,args.getString("packageName"),url);
   }
   PhoneGestures.prepare(screen);
@@ -642,8 +645,7 @@ final class PhoneNativeTools {
     screen.validateCapture(new JSONObject(TaskBroker.read(new File(screen.directory(),"capture.json"))));
     File frameFile=new File(screen.directory(),"screen.png");
     if(!frameFile.isFile()||frameFile.length()>3000000)throw new IOException("SCREEN_FRAME_UNAVAILABLE");
-    try{return text(CardMedia.crop(java.nio.file.Files.readAllBytes(frameFile.toPath()),args.getJSONArray("box")).toString());}
-    catch(IOException refused){return failure(refused.getMessage()==null?"IMAGE_CROP_FAILED":refused.getMessage());}
+    return cropCardImage(screen.displayId,java.nio.file.Files.readAllBytes(frameFile.toPath()),args.getJSONArray("box"));
    }
    case "open_yelp_search":return text(PhoneYelpSearchRoute.open(args, screen, call).toString());
    case "tap":
