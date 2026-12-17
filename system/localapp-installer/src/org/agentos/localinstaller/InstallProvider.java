@@ -27,13 +27,17 @@ public final class InstallProvider extends ContentProvider {
     private static final class Job {
         final String id = UUID.randomUUID().toString();
         final int callerUid;
+        final String requestedPackage;
         final CompletableFuture<Boolean> approval = new CompletableFuture<>();
         volatile String state = "uploading";
         volatile String error = "";
         volatile String packageName = "";
         final long created = SystemClock.elapsedRealtime();
         int received;
-        Job(int callerUid) { this.callerUid = callerUid; }
+        Job(int callerUid, String requestedPackage) {
+            this.callerUid = callerUid;
+            this.requestedPackage = requestedPackage;
+        }
     }
 
     @Override public boolean onCreate() {
@@ -69,7 +73,10 @@ public final class InstallProvider extends ContentProvider {
             ApkPolicy.require(latest == null || Set.of("installed", "failed", "cancelled").contains(latest.state), "Installer is busy");
             String owner = extras == null ? "legacy" : extras.getString("owner", "legacy");
             ApkPolicy.require(owner != null && owner.matches("[a-zA-Z0-9_.:/-]{1,256}"), "Invalid install owner");
-            Job job = new Job(uid);
+            // A caller that names the package it means gets that package or nothing.
+            boolean named = extras != null && extras.containsKey("package");
+            String requested = ApkPolicy.requestedPackage(named, named ? extras.getString("package") : null);
+            Job job = new Job(uid, requested);
             try {
                 Files.createDirectories(staging().toPath(), PosixFilePermissions.asFileAttribute(
                         PosixFilePermissions.fromString("rwx------")));
@@ -148,6 +155,7 @@ public final class InstallProvider extends ContentProvider {
             Context context = Objects.requireNonNull(getContext());
             ApkPolicy.checkUnsigned(raw);
             PackageInfo build = ApkPolicy.inspect(context, raw);
+            ApkPolicy.checkRequested(job.requestedPackage, build.packageName);
             DeviceIdentity identity = DeviceIdentity.load();
             PackageManager pm = context.getPackageManager();
             PackageInfo previous = ApkPolicy.checkInstalled(pm, build, identity.certificate());
