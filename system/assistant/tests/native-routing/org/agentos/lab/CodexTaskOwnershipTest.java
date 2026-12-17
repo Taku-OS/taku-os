@@ -88,6 +88,15 @@ public final class CodexTaskOwnershipTest {
                         });
                         continue;
                     }
+                    if (text.equals("owned:refused")) {
+                        // The account refuses the model this turn named before its start is answered.
+                        JSONObject ended = turn("refused-turn", "failed").put("error", new JSONObject()
+                                .put("message", "{\"code\":\"model_not_found\"}"));
+                        emit(new JSONObject().put("method", "turn/completed").put("params",
+                                new JSONObject().put("threadId", THREAD).put("turn", ended)));
+                        emit(result(request, new JSONObject().put("turn", turn("refused-turn", "inProgress"))));
+                        continue;
+                    }
                     if (text.equals("owned:live")) {
                         emit(result(request, new JSONObject().put("turn", turn("live-turn", "inProgress"))));
                         event("turn/started", THREAD, "live-turn", null);
@@ -216,6 +225,15 @@ public final class CodexTaskOwnershipTest {
                         "Diagnostics must not alter task state");
                 check(pair[1].equals(state.getString("message")), "Wrong or unsafe diagnostic for " + pair[0]);
             }
+            // The previous turns ran on host-model; this one names another model, and the refusal
+            // of it is buffered until the start response (issue #262).
+            File refused = new File(TaskBroker.ROOT, "410");
+            refused.mkdirs();
+            CodexAppServer.run(refused, new JSONObject().put("id", "410").put("conversationId", THREAD)
+                    .put("prompt", "owned:refused").put("model", "refused-model"));
+            check("failed".equals(TaskBroker.read(new File(refused, "done"))), "The refused turn failed");
+            check(CodexAppServer.shared.refusals.refused("refused-model") && !CodexAppServer.shared.refusals.refused("host-model"),
+                    "A refusal buffered before the start response is charged to the model the turn named");
         } finally {
             if (CodexAppServer.shared != null) CodexAppServer.shared.close();
             CodexAppServer.shared = null;

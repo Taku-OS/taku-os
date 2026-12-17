@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 internal object TaskRequests {
     private val conversationId = Regex("[a-f0-9-]{36}")
-    private val optionalFields = arrayOf("model", "effort", "multiAgentMode", "permissionMode", "serviceTier")
+    private val optionalFields = arrayOf("model", "effort", "multiAgentMode", "permissionMode", "serviceTier", "modelFollowsDefault")
     private val panelUpdateFields = setOf("panelId", "originThreadId", "matterId", "sourceVersion", "requestId")
 
     fun interface BeforePublish {

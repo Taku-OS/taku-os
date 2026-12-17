@@ -32,6 +32,69 @@ public final class NativeBridgeRoutingTest {
         if(pending.length()!=1)throw new AssertionError("Expected exactly one pending call for "+thread);
         return pending.getJSONObject(0).getString("key");
     }
+    private static void explicitMemory(CodexAppServer server) throws Exception {
+        String thread="explicit-user", turn="save-turn";
+        int id=16100;
+        start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"full");
+        JSONObject quote=new JSONObject().put("text","安静的餐厅");
+        NativeBridge.request(server,call(id,thread,turn,"memory_remember",quote));
+        awaitReply(server,id);
+        check(!server.replies.get(id++).optBoolean("success"),"no source in an agent-only turn");
+
+        MemoryChoice.started(thread,turn,"记住，我喜欢安静的餐厅");
+        NativeBridge.request(server,call(id,thread,turn,"memory_remember",new JSONObject().put("text"," invented ")));
+        check(!server.replies.get(id++).optBoolean("success"),"invented quote rejected");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.request(server,call(id,thread,turn,"memory_remember",quote));
+        check(!server.replies.get(id++).optBoolean("success"),"no save in read-only mode");
+        NativeBridge.setPhonePermission(thread,"full");
+
+        var verifier=NativeBridge.uiVoucherVerifier;
+        try {
+            NativeBridge.uiVoucherVerifier=(key,t,v,decision,proof)->t.equals(thread)&&v.equals(turn)&&proof.equals(decision);
+            for (int option : new int[]{0,1,2}) {
+                NativeBridge.request(server,call(id,thread,turn,"memory_remember",quote));
+                String key=key(thread);
+                JSONObject params=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                check(params.getJSONObject("arguments").getJSONArray("options").length()==3
+                        && !params.toString().contains("我喜欢"),"only reviewed quote displayed");
+                check(!NativeBridge.pendingPhoneQuestions().toString().contains("安静的餐厅"),"no personal memory overlays");
+                JSONObject payload=new JSONObject().put("optionIndex",option);
+                if(option!=2){
+                    rejectPayload(key,payload);
+                    try {
+                        NativeBridge.respond(key,payload,"memory:"+(1-option));
+                        throw new AssertionError("wrong choice voucher");
+                    } catch(IOException expected) { check(expected.getMessage().equals("UI_CONFIRMATION_REQUIRED"),"proof binds the choice"); }
+                }
+                NativeBridge.respond(key,payload,"memory:"+option);
+                awaitReply(server,id);awaitCleanup();
+                String result=server.replies.get(id++).getString("text");
+                JSONObject write=new JSONObject(result);
+                if(option==2)check(write.optBoolean("cancelled")&&!write.has("allowUse"),"no dispatch after cancellation");
+                else check(write.getBoolean("allowUse")== (option==0) && write.getString("quote").equals("安静的餐厅")
+                        && write.getString("text").equals("记住，我喜欢安静的餐厅"),"correct consent and broker-owned source dispatched");
+                rejectPayload(key,payload);
+            }
+            NativeBridge.request(server,call(id,thread,turn,"memory_remember",quote));
+            String stale=key(thread);
+            MemoryChoice.steered(thread,turn,"我改主意了");
+            NativeBridge.respond(stale,new JSONObject().put("optionIndex",0),"memory:0");
+            check(!server.replies.get(id++).optBoolean("success"),"a steer invalidates a stale choice");
+            JSONObject manage=new JSONObject().put("id","m-test").put("revision",1).put("previous","安静的餐厅").put("action","stop");
+            NativeBridge.request(server,call(id,thread,turn,"memory_manage",manage));
+            NativeBridge.respond(key(thread),new JSONObject().put("optionIndex",0),"memory:0");
+            awaitReply(server,id);awaitCleanup();
+            check(!new JSONObject(server.replies.get(id).getString("text")).getBoolean("allowUse"),"confirmed stop sharing");
+        } finally {
+            NativeBridge.uiVoucherVerifier=verifier;
+            complete(thread,turn);
+            MemoryChoice.clear();
+            NativeBridge.closed();
+            server.replies.clear();PhoneNativeTools.executions.set(0);
+        }
+    }
     private static void spotifyPermissions(CodexAppServer server) throws Exception {
         String thread="spotify-thread", turn="spotify-turn", tool="taku_phone__spotify";
         int id=9700, initial=PhoneNativeTools.executions.get();
@@ -373,6 +436,31 @@ public final class NativeBridgeRoutingTest {
                     "Failed, interrupted, and explicitly stopped turns never request retention");
         }
         NativeBridge.closed(); server.replies.clear();
+    }
+
+    private static void contentBudgetPermissions(CodexAppServer server) throws Exception {
+        String thread="content-budget-thread",turn="content-budget-turn";start(thread,turn);
+        int id=15600,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String tool:new String[]{"content_wellbeing","app_usage","content_assess"}) {
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,new JSONObject().put("action","evaluate")));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Instagram observation allowed "+tool);
+        }
+        int fetch=id++;
+        NativeBridge.request(server,call(fetch,thread,turn,"taku_phone.fetch_card_image",cardImage()));
+        check(!server.replies.get(fetch).getBoolean("success"),"An app usage observation cannot be followed by a read-only fetch");
+        for(String action:new String[]{"set_budget","clear_budget"}) {
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action",action).put("confirmed",true)));
+            check(!server.replies.get(request).getBoolean("success"),"readOnly budget mutation rejected "+action);
+        }
+        NativeBridge.setPhonePermission(thread,"full");
+        int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","set_budget").put("confirmed",true)));
+        check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
+        check(NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason").contains("system app budget"),"approval describes the system budget rather than a screen tap");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
+        check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only Instagram reads executed");
+        NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(before);
     }
 
     private static void travelPhonePermissions(CodexAppServer server) throws Exception {
@@ -1327,6 +1415,7 @@ public final class NativeBridgeRoutingTest {
             policyChangeNotices(server);
             spotifyPermissions(server);
             pendingQuestionsAcrossSessions(server);
+            contentBudgetPermissions(server);
             notebookPhonePermissions(server);
             offDevicePermissions(server);
             slackPhonePermissions(server);
@@ -1482,6 +1571,7 @@ public final class NativeBridgeRoutingTest {
             check(!server.replies.get(31).getBoolean("success"),"Closed runtime rejects stale tool");
             rideHandoffSealsLaterCalls(server);
             takuServiceConfirmationBoundary(server);
+            explicitMemory(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

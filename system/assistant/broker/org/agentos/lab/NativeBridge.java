@@ -110,6 +110,7 @@ final class NativeBridge {
  static final Map<String,String> phonePermissions=new HashMap<>();
  static final Map<String,Set<Thread>> phoneWorkers=new HashMap<>();
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();
+ private static final Map<JSONObject,MemoryChoice> memoryChoices=new WeakHashMap<>();
  private static final Map<JSONObject,String> spotifyApprovals=new WeakHashMap<>();
  private static final Map<JSONObject,PhoneSurf.Prepared> surfCalls=new WeakHashMap<>();
  // Issued under the bridge lock with the permission check. MOVE only reads the grant.
@@ -124,6 +125,7 @@ final class NativeBridge {
  }
  private static void markPhoneTurnStopped(String thread, String turn) throws JSONException {
   revokeTurnSwipe(thread, turn);
+  MemoryChoice.ended(thread,turn);
   state.computeIfAbsent(thread, key -> new JSONObject()).put("phoneStoppedTurnId", turn);
  }
  private static final Map<JSONObject,ShortcutEngine.PreparedModelRun> shortcutCalls=new WeakHashMap<>();
@@ -480,7 +482,7 @@ final class NativeBridge {
     String method = request.getString("method");
     if (!method.equals("phone/askUser") && !method.equals("phone/confirmAction")) continue;
     JSONObject params = request.getJSONObject("params");
-    if (!phoneTurnActive(params)) continue;
+    if (!phoneTurnActive(params) || memoryChoices.containsKey(params)) continue;
     JSONObject question = new JSONObject()
       .put("threadId", params.getString("threadId"))
       .put("turnId", params.getString("turnId"))
@@ -649,6 +651,24 @@ final class NativeBridge {
     if(hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),PhoneVault.errorToolResult("PERMISSION_DENIED","Wait for the current confirmation before another Vault fill"));return;}
     prepareVaultFill(server,event.get("id"),new JSONObject(params.toString()));return;
    }
+   if(matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage")){
+    if(mode.equals("readOnly") || hasPhoneQuestion(thread)){
+     server.nativeReply(event.get("id"),PhoneNativeTools.failure("MEMORY_CONFIRMATION_UNAVAILABLE"));return;
+    }
+    MemoryChoice choice;
+    JSONObject visible;
+    try {
+     choice=new MemoryChoice(params,matchesTool(tool,"memory_remember"));
+     visible=choice.card();
+     PhoneAskUser.validate(visible.getJSONObject("arguments"));
+    } catch(Exception invalid){
+     server.nativeReply(event.get("id"),PhoneNativeTools.failure(invalid instanceof IOException ? invalid.getMessage() : "INVALID_MEMORY_ARGUMENT"));return;
+    }
+    PhoneGestures.releaseTurn(thread,params.getString("turnId"));
+    DedicatedScreensOnDevice.shared().asked(thread,visible.getJSONObject("arguments").getString("question"),"");
+    memoryChoices.put(visible,choice);
+    queuePhoneCard(event.get("id"),"phone/askUser",visible);return;
+   }
    boolean confirmation=matchesTool(tool,"confirm_action");
    if(matchesTool(tool,"ask_user") || confirmation) {
     PhoneGestures.releaseTurn(params.optString("threadId"),params.optString("turnId"));
@@ -675,6 +695,15 @@ final class NativeBridge {
    if(surf!=null)observation=!surf.request().action().write;
    if(matchesTool(tool,"payment_split"))observation=params.optJSONObject("arguments")!=null && PaymentSplitTool.observation(params.getJSONObject("arguments").optString("action"));
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
+   if(outbound)observation=false;
+   if(matchesTool(tool,"app_usage")||matchesTool(tool,"content_assess"))observation=true;
+   if(matchesTool(tool,"content_wellbeing"))observation=params.optJSONObject("arguments")!=null && "evaluate".equals(params.getJSONObject("arguments").optString("action"));
+   if(matchesTool(tool,"mail")){
+    if(!mailReadOnly(params.optJSONObject("arguments"))){
+     server.nativeReply(event.get("id"),PhoneNativeTools.failure("MAIL_ACTION_INVALID"));return;
+    }
+    observation=true;
+   }
    if(matchesTool(tool,"food_delivery")) {
     try { FoodDeliveryTool.validate(params.optJSONObject("arguments")); }
     catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(publicError(invalid)));return; }
@@ -696,7 +725,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||notebookApproval)){
+   if(!observation&&(mode.equals("ask")||calendarApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -731,6 +760,13 @@ final class NativeBridge {
   }
   String key=UUID.randomUUID().toString();requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method",method).put("params",params));
  } }
+ private static boolean outboundDispatchAllowed(String thread,boolean approved){
+  String mode=phonePermissions.get(thread);
+  return "full".equals(mode)||"ask".equals(mode)&&approved;
+ }
+ static boolean mailReadOnly(JSONObject args){
+  return args!=null&&"extract_signals".equals(args.optString("action"));
+ }
  /**
   * Prepares a vault_fill on its own thread, then re-checks the turn, permissions and pending
   * cards under the lock before asking the user or filling, since they may have changed meanwhile.
@@ -787,6 +823,7 @@ final class NativeBridge {
       &&"webapp_inspect".equals(args.optString("action"));
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"content_wellbeing"))return "Confirm Taku system app budget action "+(args==null?"":args.optString("action"))+" for "+(args==null?"":args.optString("packageName"))+" with the displayed settings? This does not change Instagram recommendations.";
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
@@ -1104,22 +1141,22 @@ final class NativeBridge {
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
   boolean turnBound = outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
-      || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || PhoneNativeTools.observedAction(params);
+      || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
+      || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
     if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
-    if(changes.isEmpty()){
-     boolean outboundAllowed=true;
-     if(outbound){
-      try(CleanupWork.Held held=lock()){
-       if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
-       String mode=phonePermissions.get(params.optString("threadId"));
-       outboundAllowed="full".equals(mode)||"ask".equals(mode)&&approved;
-      }
+    boolean outboundAllowed=true;
+    if(outbound&&changes.isEmpty()){
+     try(CleanupWork.Held held=lock()){
+      if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
+      outboundAllowed=outboundDispatchAllowed(params.optString("threadId"),approved);
      }
+    }
+    if(changes.isEmpty()){
      if(!outboundAllowed)result=PhoneNativeTools.rejected(params,"This conversation does not authorize requesting web resources");
      else if(surf!=null)result=PhoneSurf.execute(surf,approved);
      else if(preparedVault!=null){
@@ -1254,7 +1291,16 @@ final class NativeBridge {
    if(payload==null)throw new IOException("Invalid response format");
    if(CodexAppServer.shared==null)throw new IOException("The runtime is temporarily unavailable. Check the latest task status");
    JSONObject takuService=method.equals("phone/confirmAction")?params.optJSONObject("takuService"):null;
-   if(takuService!=null){
+   if(memoryChoices.containsKey(params)){
+    int choice=PhoneAskUser.answer(params.getJSONObject("arguments"),payload).getInt("optionIndex");
+    if(choice==params.getJSONObject("arguments").getJSONArray("options").length()-1)
+        return respondLocked(key,payload,null);
+    verifiedServiceTarget=r;
+    voucherThread=params.getString("threadId");
+    voucherTurn=params.getString("turnId");
+    voucherDecision="memory:"+choice;
+    payload=new JSONObject().put("optionIndex",choice);
+   }else if(takuService!=null){
     String decision=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload).getString("decision");
     if(decision.equals("confirm")){
      if(!pendingServiceCalls.containsKey(key))throw new IOException("The request has ended. Check the latest task status");
@@ -1288,6 +1334,7 @@ final class NativeBridge {
   String spotifyApproval=spotifyApprovals.get(params);
   JSONObject spotifyHandoff=null;
   boolean executeSpotify=false;
+  JSONObject approvedMemory=null;
   if(method.equals("phone/action/requestApproval")) {
    Object decision=payload.get("decision");
    if(!(decision instanceof String)||!Set.of("accept","accept_always","decline","cancel").contains(decision))throw new IOException("Select an action that is actually displayed");
@@ -1353,14 +1400,30 @@ final class NativeBridge {
     }
    }else reply=PhoneNativeTools.text(handedOver(params,answer).toString());
   }else if(method.equals("phone/askUser")) {
-   reply=PhoneNativeTools.text(handedOver(params,PhoneAskUser.answer(params.getJSONObject("arguments"),payload)).toString());
+   JSONObject answer=PhoneAskUser.answer(params.getJSONObject("arguments"),payload);
+   MemoryChoice memory=memoryChoices.get(params);
+   if(memory==null)reply=PhoneNativeTools.text(handedOver(params,answer).toString());
+   else {
+    int index=answer.getInt("optionIndex");
+    boolean cancelled=index==params.getJSONObject("arguments").getJSONArray("options").length()-1;
+    if(!cancelled && verifiedServiceTarget!=r)throw new IOException("UI_CONFIRMATION_REQUIRED");
+    DedicatedScreensOnDevice.shared().questionEnded(params.getString("threadId"));
+    if(cancelled)reply=PhoneNativeTools.text(new JSONObject().put("cancelled",true).toString());
+    else if("readOnly".equals(phonePermission(params.getString("threadId"))))reply=PhoneNativeTools.failure("MEMORY_READ_ONLY");
+    else {
+     try { approvedMemory=memory.approved(index);reply=null; }
+     catch(IOException changed){reply=PhoneNativeTools.failure(changed.getMessage());}
+    }
+    memoryChoices.remove(params);
+   }
   }else reply=new JSONObject(payload.toString());
   // Consume only a fully validated response, before publishing it or starting its action.
   // Delivery can be uncertain after a write failure: never restore a replayable approval.
   requests.remove(key);
   spotifyApprovals.remove(params);
   try {
-   if(executeSpotify)executePhone(server,id,new JSONObject(spotifyApproval),true,0,spotifyHandoff);
+   if(approvedMemory!=null)executePhone(server,id,approvedMemory,true);
+   else if(executeSpotify)executePhone(server,id,new JSONObject(spotifyApproval),true,0,spotifyHandoff);
    else if(executePhoneApproved)executePhone(server,id,params,true);
    else if(connectorApproved!=null)connectorConfirmed(server,id,params,connectorApproved);
    else if(serviceApproved!=null)serviceConfirmed(server,id,params,serviceApproved,serviceHandedOver);
@@ -1373,6 +1436,8 @@ final class NativeBridge {
   swipeGrants.clear();
   AgentViews.runtimeClosed();admissions.clear();PhoneGestures.cancelAll();
   for(String thread:new ArrayList<>(state.keySet())){PhoneSurf.turnEnded(thread,"");ShortcutEngineOnDevice.shared().cancelTurnRuns(thread,"");}
+  memoryChoices.clear();
+  MemoryChoice.clear();
   spotifyApprovals.clear();
   surfCalls.clear();
   for(ShortcutEngine.PreparedModelRun prepared:shortcutCalls.values())prepared.clearInputs();

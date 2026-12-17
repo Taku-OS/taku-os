@@ -24,7 +24,9 @@ PY
   system/notebook/tests/org/agentos/notebook/NotebookNoteRequestTest.java \
   system/assistant/broker/org/agentos/lab/NotebookBridge.java \
   system/assistant/broker/org/agentos/lab/PhoneAppCatalog.java \
+  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
   system/assistant/broker/org/agentos/lab/NotebookVideoSource.java \
+  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
   system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
   system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
   system/notebook/tests/org/agentos/notebook/NotebookRecallTest.java \

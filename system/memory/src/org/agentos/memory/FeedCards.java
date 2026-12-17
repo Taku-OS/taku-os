@@ -65,9 +65,17 @@ final class FeedCards {
  }
 
  /** A new message touched something remembered: the message, what Taku remembers about it, and a reply or hand-off. */
- static JSONObject message(Context c,String id,String sender,String message,String say,boolean conflict,String pkg,long now)throws Exception{
+ enum MessageKind {
+    NOTICE, REQUEST, CONFLICT;
+
+    static MessageKind of(boolean conflict, boolean request) {
+        if (conflict) return CONFLICT;
+        return request ? REQUEST : NOTICE;
+    }
+ }
+ static JSONObject message(Context c,String id,String sender,String message,String say,MessageKind kind,String pkg,long now)throws Exception{
   String who=who(c,sender);
-  JSONObject actions=messageActions(c,who,message,say,conflict,pkg);
+  JSONObject actions=messageActions(c,who,message,say,kind,pkg);
   boolean open=actions.has("open");String primary=actions.getJSONObject("go").getString("label");
   JSONObject el=new JSONObject()
    .put("header",node("AppHeader",new JSONObject().put("icon",ICON).put("title",c.getString(R.string.app_name)).put("trailing",cut(c.getString(R.string.nudge_message_title,who),16))))
@@ -79,11 +87,11 @@ final class FeedCards {
    .put("buttons",node("Row",new JSONObject().put("gap",8),open?"open":"hide","go"))
    .put("go",button(primary,"primary",true,"go"));
   List<String> kids=new ArrayList<>(List.of("header","quote","say"));
-  if(conflict){el.put("tags",node("Tags",new JSONObject().put("items",new JSONArray().put(cut(c.getString(R.string.feed_conflict),24)))));kids.add("tags");}
+  if(kind==MessageKind.CONFLICT){el.put("tags",node("Tags",new JSONObject().put("items",new JSONArray().put(cut(c.getString(R.string.feed_conflict),24)))));kids.add("tags");}
   kids.add("buttons");el.put("card",node("Column",new JSONObject().put("gap",12),kids.toArray(new String[0])));
   if(open)el.put("open",button(c.getString(R.string.feed_open),"secondary",false,"open"));
   else el.put("hide",button(c.getString(R.string.feed_hide),"secondary",false,"hide"));
-  return card(c,id,rank(conflict?RANK_CLASH:RANK_MESSAGE,now),now,now+24L*3600000L,say.trim(),new JSONObject().put("label",cut(who,24)).put("detail",cut(say.trim(),32)).put("icon",new JSONObject().put("kind","pixel").put("glyph","chat")),
+  return card(c,id,rank(kind==MessageKind.CONFLICT?RANK_CLASH:RANK_MESSAGE,now),now,now+24L*3600000L,say.trim(),new JSONObject().put("label",cut(who,24)).put("detail",cut(say.trim(),32)).put("icon",new JSONObject().put("kind","pixel").put("glyph","chat")),
    el,new JSONObject(),actions);
  }
 
@@ -101,8 +109,8 @@ final class FeedCards {
    .put("plan",action(c.getString(R.string.feed_plan),new JSONObject().put("type","ask-taku").put("prompt",c.getString(R.string.feed_plan_prompt)+all)));
  }
  /** Buttons of a message reminder, in display order: open the source app (or hide), then draft a reply or ask Taku. */
- static JSONObject messageActions(Context c,String who,String message,String say,boolean conflict,String pkg)throws Exception{
-  boolean reply=conflict||Proactive.REQUEST.matcher(message==null?"":message).find();
+ static JSONObject messageActions(Context c,String who,String message,String say,MessageKind kind,String pkg)throws Exception{
+  boolean reply=kind!=MessageKind.NOTICE;
   String primary=c.getString(reply?R.string.feed_reply:R.string.feed_ask);
   boolean open=pkg!=null&&!pkg.isBlank()&&!pkg.equals(c.getPackageName())&&pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+");
   String m=cut(message==null?"":message.trim(),300);
@@ -128,12 +136,12 @@ final class FeedCards {
   String prompt=c.getString(R.string.feed_describe_evening,head,shown.size(),list.toString().trim())+"\n\n"+rules(c,R.string.feed_describe_tree_brief,actions,briefSummary(c,title,shown));
   return new Ask(prompt,actions,shown,expiresTomorrow(now));
  }
- static Ask describeMessage(Context c,String sender,String message,String say,boolean conflict,String pkg,long now)throws Exception{
+ static Ask describeMessage(Context c,String sender,String message,String say,MessageKind kind,String pkg,long now)throws Exception{
   String who=who(c,sender),m=cut(message==null?"":message.trim(),200),said=cut(say.trim(),160);
   String head=c.getString(R.string.feed_describe_head_titled,c.getString(R.string.app_name),cut(c.getString(R.string.nudge_message_title,who),16));
-  JSONObject actions=messageActions(c,who,message,say,conflict,pkg);
+  JSONObject actions=messageActions(c,who,message,say,kind,pkg);
   StringBuilder p=new StringBuilder(c.getString(R.string.feed_describe_message,who,head,cut(c.getString(R.string.feed_from,who),24),m,said));
-  if(conflict)p.append('\n').append(c.getString(R.string.feed_describe_conflict,cut(c.getString(R.string.feed_conflict),24)));
+  if(kind==MessageKind.CONFLICT)p.append('\n').append(c.getString(R.string.feed_describe_conflict,cut(c.getString(R.string.feed_conflict),24)));
   p.append("\n\n").append(rules(c,R.string.feed_describe_tree_message,actions,said));
   List<String> texts=new ArrayList<>();if(!m.isEmpty())texts.add(m);texts.add(said);
   return new Ask(p.toString(),actions,texts,now+24L*3600000L);

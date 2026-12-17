@@ -1,0 +1,36 @@
+[
+  {
+    "before": {
+      "enabled": false,
+      "takuChats": false,
+      "queryEnabled": false,
+      "analysisEnabled": false
+    },
+    "after": {
+      "enabled": false,
+      "takuChats": false,
+      "queryEnabled": false,
+      "analysisEnabled": false
+    },
+    "revoked": 3,
+    "retained": 4,
+    "visible": []
+  },
+  {
+    "before": {
+      "enabled": false,
+      "takuChats": false,
+      "queryEnabled": true,
+      "analysisEnabled": false
+    },
+    "after": {
+      "enabled": false,
+      "takuChats": false,
+      "queryEnabled": true,
+      "analysisEnabled": false
+    },
+    "revoked": 2,
+    "retained": 6,
+    "visible": []
+  }
+]

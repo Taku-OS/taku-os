@@ -22,11 +22,23 @@ final class MemoryStore extends SQLiteOpenHelper {
  static final Uri URI=Uri.parse("content://org.agentos.memory");
  static MemoryStore instance;
  static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
+ final MemoryIntents intents;
+ final ExplicitMemory explicit = new ExplicitMemory(this);
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
  ContentObserver systemSettingsObserver;
  MemoryStore(Context c){this(c,()->c.getContentResolver().notifyChange(URI,null));}
- MemoryStore(Context c,Runnable notification){super(c,"memories.db",null,3);context=c;this.notification=notification;prefs=c.getSharedPreferences("memory",0);setWriteAheadLoggingEnabled(true);}
+ MemoryStore(Context c, Runnable notification) {
+    super(c, "memories.db", null, 3);
+    context = c;
+    this.notification = notification;
+    intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents), text -> {
+        Embedder encoder = Recall.embedder(context);
+        return encoder == null ? null : encoder.encode(text);
+    });
+    prefs = c.getSharedPreferences("memory", 0);
+    setWriteAheadLoggingEnabled(true);
+ }
  void startSystemSettings(){observeSystemSettings();systemChanged();}
  void observeSystemSettings(){
   if(systemSettingsObserver!=null)return;
@@ -92,7 +104,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   // Legacy whole-page records: first line becomes head, the rest incremental content; maintenance computes missing vectors.
   d.execSQL("UPDATE memories SET head=CASE WHEN instr(body,char(10))>0 THEN substr(body,1,instr(body,char(10))-1) ELSE body END,fresh=CASE WHEN instr(body,char(10))>0 THEN substr(body,instr(body,char(10))+1) ELSE '' END");
  }
- @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
+ @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
   Set<String> nc=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(nudges)",null)){while(c.moveToNext())nc.add(c.getString(1));}
   for(String col:new String[]{"context","task","card","feedback"})if(!nc.contains(col))d.execSQL("ALTER TABLE nudges ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''");}}
  static void createQueue(SQLiteDatabase d){d.execSQL("CREATE TABLE analysis_queue(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,queued_at INTEGER NOT NULL,due_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)");}
@@ -101,6 +113,54 @@ final class MemoryStore extends SQLiteOpenHelper {
   JSONArray sources=new JSONArray();for(String s:new TreeSet<>(prefs.getStringSet("sources",Set.of())))sources.put(s);
   return new JSONObject().put("neverObserved",new JSONArray(new TreeSet<>(NEVER_OBSERVED))).put("languages",new JSONArray(new TreeSet<>(Lang.SUPPORTED))).put("vectorModel",Embedder.MODEL_ID).put("enabled",prefs.getBoolean("enabled",false)).put("takuChats",prefs.getBoolean("takuChats",false)).put("analysisEnabled",prefs.getBoolean("analysisEnabled",false)).put("analysisGeneration",prefs.getLong("analysisGeneration",0)).put("queryEnabled",prefs.getBoolean("queryEnabled",false)).put("proactive",prefs.getBoolean("proactive",true)).put("nudges",prefs.getBoolean("nudges",false)).put("feedCards",prefs.getBoolean("feedCards",false)).put("feedDescribe",prefs.getBoolean("feedDescribe",false)).put("model",effectiveModel()).put("modelOverride",prefs.getString("model","")).put("followsSystem",followsSystem()).put("sources",sources).put("generation",prefs.getLong("generation",0)).put("retentionDays",prefs.getInt("retentionDays",0)).put("userName",userName()).put("autoOrganize",prefs.getBoolean("autoOrganize",true)).put("organizeModel",organizeModel()).put("agentBoard",prefs.getBoolean("agentBoard",true)).put("agentProfile",prefs.getBoolean("agentProfile",true)).put("debugHooks",BuildFlags.DEBUG).put("testNow",BuildFlags.DEBUG?prefs.getLong("testNow",0):0);
  }
+ /** Only the first-party reader can use per-entry grants. An allow decision never
+  * changes queryEnabled or expands access to old captures, profiles, or graphs. */
+ synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    pruneSoon();
+    if (method.equals("get") && p.optString("id").startsWith("m-"))
+        return explicit.get(p.getString("id"), false, true);
+    if (method.equals("explicitList")) {
+        int limit = Math.max(1, Math.min(50, p.optInt("limit", 20)));
+        return new JSONObject().put("items", explicit.list(false, p.optString("query"), scope(p),
+                limit, Math.max(0, p.optInt("offset")))).put("revokedAt", revokedAt());
+    }
+    if (method.equals("search") && explicit.shared()) {
+        int limit = Math.max(1, Math.min(50, p.optInt("limit", 10)));
+        String text = p.optString("query");
+        Recall.Scope window = scope(p);
+        JSONArray items = explicit.list(false, text, window, limit, 0);
+        if (prefs.getBoolean("queryEnabled", false) && items.length() < limit) {
+            JSONArray history = search(text, limit - items.length(), window, null);
+            for (int i = 0; i < history.length(); i++) items.put(history.get(i));
+        }
+        return new JSONObject().put("items", items).put("revokedAt", revokedAt());
+    }
+    return query(method, p, true, true);
+ }
+
+ synchronized JSONArray explicitPage(int limit) throws Exception {
+    prune();
+    return explicit.list(true, "", Recall.Scope.AUTO, limit, 0);
+ }
+
+ synchronized JSONObject explicitAction(String method, JSONObject p, boolean local) throws Exception {
+    prune();
+    return switch (method) {
+        case "explicitRevokeAll" -> new JSONObject().put("revoked", explicit.revokeAll());
+        case "remember" -> explicit.fromTurn(p);
+        case "explicitSave" -> {
+            // Trusted management callers may save privately. A new grant requires
+            // the local editor or the separate Broker-confirmed conversation path.
+            boolean allow = p.getBoolean("allowUse");
+            if (allow && !local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
+            yield explicit.manual(p.getString("operationId"), p.getString("text"), allow);
+        }
+        case "manageExplicit" -> explicit.manageTurn(p);
+        case "explicitManage" -> explicit.manage(p, local);
+        default -> throw new IllegalArgumentException("Unknown memory action");
+    };
+ }
+
  /** Content reads share the same live switch across the signed and open Android APIs. */
  static final Set<String> QUERY_METHODS=Set.of("search","get","board","profile","agenda","nudges","graph","browse");
  synchronized JSONObject query(String method,JSONObject p,boolean requireEnabled,boolean managementView)throws Exception{
@@ -140,6 +200,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
+  if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();
@@ -179,6 +240,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   SQLiteDatabase d=getWritableDatabase();d.delete("forgotten","until_at<?",new String[]{""+System.currentTimeMillis()});
   int days=prefs.getInt("retentionDays",0);if(days<=0)return;
   long until=System.currentTimeMillis()-days*86400000L;List<String> old=new ArrayList<>();
+  explicit.expire(until);
   d.delete("boards","t<?",new String[]{""+until});d.delete("profiles2","t<?",new String[]{""+until});
   try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE first_seen<?",new String[]{""+until})){while(c.moveToNext())old.add(c.getString(0));}
   for(String id:old)try{remove(id,false);}catch(Exception ignored){}
@@ -225,25 +287,13 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(note)Proactive.captured(context,this,source,title,body,now());
   return read(id,false);
  }
- /** The source and title of a Taku conversation turn. Screen capture of the Taku app itself stays off (NEVER_OBSERVED). */
- static final String CHAT_SOURCE="org.agentos.agent",CHAT_TITLE="Taku";
- /** Turns that hold a password or a one-time code are not kept, like such notifications. */
- static final java.util.regex.Pattern CHAT_SECRET=java.util.regex.Pattern.compile("(?i)\\b(password|passcode|passphrase|pin code)\\b|密码|口令");
- /**
-  * One turn of a conversation with Taku (Broker only, while "Remember Taku conversations" and capture are on). The user's
-  * message is evidence like a captured page: searched, organized into the graph, quoted on the user card. Taku's reply is
-  * stored too, with speaker "assistant", but only for questions about what Taku said: search leaves it out unless the query
-  * asks about Taku's earlier answers or the caller asks for replies, and the organizer and the card never read it, so memory
-  * does not feed on its own output. Messages memory itself wrote (a reminder handed to Taku from the home feed) are dropped
-  * with their replies. Neither turn enters the analysis queue. A message the user sends while Taku is still replying shares
-  * that turn, so a turn can hold several of the user's messages; the same text in the same turn is kept once.
-  */
- JSONObject chat(JSONObject p)throws Exception{
-  // The hand-off check scans a week of reminders: done before taking the store's lock, which search and ingest wait on.
-  boolean handedOff=p.optString("speaker").equals("user")&&chatsOn()&&handoff(chatText(p));
-  return chat(p,handedOff);
+ /** Check hand-offs and classify short messages outside the SQLite monitor. */
+ JSONObject chat(JSONObject input) throws Exception {
+    ChatTurn turn = ChatTurn.read(input, context);
+    String excluded = turn.exclusion(this);
+    boolean keep = excluded == null && turn.worthKeeping(intents);
+    return recordChat(turn, excluded, keep);
  }
- static String chatText(JSONObject p){return bounded(p.optString("text").replaceAll("[ \\t]+"," ").trim(),8000);}
  /** Conversation memory is on: "Remember Taku conversations" and capture. The Broker is told when this changes (tellBroker). */
  boolean chatsOn(){return prefs.getBoolean("enabled",false)&&prefs.getBoolean("takuChats",false);}
  /**
@@ -269,29 +319,62 @@ final class MemoryStore extends SQLiteOpenHelper {
    else android.util.Log.w("TakuMemory","Broker not told about conversation memory",brokerUnavailable);
   }
  }
- synchronized JSONObject chat(JSONObject p,boolean handedOff)throws Exception{
-  String thread=p.getString("thread"),turn=p.getString("turn"),speaker=p.getString("speaker");
-  if(thread.isEmpty()||turn.isEmpty()||(thread+turn).length()>256||(thread+turn).chars().anyMatch(Character::isISOControl)||!Set.of("user","assistant").contains(speaker))throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
-  JSONObject no=new JSONObject().put("stored",false);
-  String key=digest(thread+"\n"+turn).substring(0,24),text=chatText(p);
-  // A reply is dropped with its message when that message was dropped as a hand-off, for a secret, or while the switch
-  // was off: the reply may repeat what was not to be kept ("noted, the garage code is 4821").
-  if(speaker.equals("assistant")){JSONArray skipped=new JSONArray(kvGet("chatSkipped","[]"));for(int i=0;i<skipped.length();i++)if(skipped.optString(i).equals(key))return no.put("reason","withMessage");}
-  String why=!chatsOn()?"off":handedOff?"handoff"
-   :Privacy.SECRET.matcher(text).find()||CHAT_SECRET.matcher(text).find()?"secret":null;
-  if(why!=null){if(speaker.equals("user"))skipChatTurn(key);return no.put("reason",why);}
-  if(weight(text)<8)return no.put("reason","short");
-  text=Privacy.mask(text,Privacy.CARD_NUMBER);
-  prune();SQLiteDatabase d=getWritableDatabase();String page="taku-chat:"+key+":"+speaker,hash=digest(CHAT_SOURCE+"\n"+page+"\n"+text);
-  try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL SELECT 1 FROM memories WHERE digest=?",new String[]{hash,hash})){if(c.moveToFirst())return no.put("reason","known");}
-  String id=UUID.randomUUID().toString();long now=System.currentTimeMillis();StringBuilder keys=new StringBuilder();
-  d.beginTransaction();try{
-   for(String l:text.split("\n",-1)){if(keys.length()>0)keys.append(',');keys.append(Delta.key(l));d.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{Delta.key(l),l});}
-   ContentValues v=new ContentValues();v.put("id",id);v.put("source",CHAT_SOURCE);v.put("page",page);v.put("title",CHAT_TITLE);v.put("body",text);v.put("head","");v.put("fresh",text);v.put("lines",keys.toString());v.put("digest",hash);v.put("first_seen",now);v.put("last_seen",now);v.put("speaker",speaker);v.put("analysis","none");
-   d.insertOrThrow("memories",null,v);d.setTransactionSuccessful();
-  }finally{d.endTransaction();}
-  embedLater(id,Recall.evidenceText(CHAT_TITLE,"",text),now);changed();
-  return new JSONObject().put("stored",true).put("id",id);
+ private synchronized JSONObject recordChat(ChatTurn turn, String excluded, boolean keep) throws Exception {
+    JSONObject no = new JSONObject().put("stored", false);
+    if (!turn.user()) {
+        JSONArray skipped = new JSONArray(kvGet("chatSkipped", "[]"));
+        for (int i = 0; i < skipped.length(); i++) {
+            if (skipped.optString(i).equals(turn.key())) return no.put("reason", "withMessage");
+        }
+    }
+    if (!chatsOn()) excluded = "off";
+    if (excluded != null) {
+        if (turn.user()) skipChatTurn(turn.key());
+        return no.put("reason", excluded);
+    }
+    if (!keep) return no.put("reason", "short");
+
+    String text = Privacy.mask(turn.text(), Privacy.CARD_NUMBER);
+    String hash = turn.digest();
+    if (explicit.owns(turn, hash)) return no.put("reason", "explicit");
+    prune();
+    SQLiteDatabase db = getWritableDatabase();
+    try (Cursor known = db.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL "
+            + "SELECT 1 FROM memories WHERE digest=?", new String[]{hash, hash})) {
+        if (known.moveToFirst()) return no.put("reason", "known");
+    }
+    String id = UUID.randomUUID().toString();
+    long now = System.currentTimeMillis();
+    db.beginTransaction();
+    try {
+        StringJoiner keys = new StringJoiner(",");
+        for (String line : text.split("\n", -1)) {
+            String key = Delta.key(line);
+            keys.add(key);
+            db.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)", new Object[]{key, line});
+        }
+        ContentValues values = new ContentValues();
+        values.put("id", id);
+        values.put("source", ChatTurn.SOURCE);
+        values.put("page", turn.page());
+        values.put("title", ChatTurn.TITLE);
+        values.put("body", text);
+        values.put("head", "");
+        values.put("fresh", text);
+        values.put("lines", keys.toString());
+        values.put("digest", hash);
+        values.put("first_seen", now);
+        values.put("last_seen", now);
+        values.put("speaker", turn.speaker());
+        values.put("analysis", "none");
+        db.insertOrThrow("memories", null, values);
+        db.setTransactionSuccessful();
+    } finally {
+        db.endTransaction();
+    }
+    embedLater(id, Recall.evidenceText(ChatTurn.TITLE, "", text), now);
+    changed();
+    return new JSONObject().put("stored", true).put("id", id);
  }
  /** Remembers the last 64 turns whose message was dropped, so their replies are dropped too. */
  void skipChatTurn(String key)throws Exception{
@@ -343,7 +426,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   return out;
  }
  static void addNudgeLines(List<Map.Entry<Long,String>> out,long at,String body){
-  for(String line:body.split("\n")){String l=line.trim();if(weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
+  for(String line:body.split("\n")){String l=line.trim();if(ChatTurn.weight(l)>=12)out.add(new AbstractMap.SimpleImmutableEntry<>(at,l));}
  }
  /** A reminder was just saved (saveNudge, which holds the store's monitor): its lines join the cached ones, and lines older than a week leave. */
  private void nudgeSaved(long at,String body){
@@ -362,17 +445,6 @@ final class MemoryStore extends SQLiteOpenHelper {
    }
   }
   return feedPrompts=Collections.unmodifiableList(out);
- }
- /**
-  * How much a message says, for the minimum length: a Han, kana or Hangul character counts two, another letter or digit
-  * one. "我住在杭州" (10) and "I live in Hangzhou" (15) are kept; "好的" (4) and "ok" (2) are not.
-  */
- static int weight(String s){
-  int n=0;for(int i=0;i<s.length();){int cp=s.codePointAt(i);i+=Character.charCount(cp);
-   Character.UnicodeScript sc=Character.UnicodeScript.of(cp);
-   if(sc==Character.UnicodeScript.HAN||sc==Character.UnicodeScript.HIRAGANA||sc==Character.UnicodeScript.KATAKANA||sc==Character.UnicodeScript.HANGUL)n+=2;
-   else if(Character.isLetterOrDigit(cp))n++;}
-  return n;
  }
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{
