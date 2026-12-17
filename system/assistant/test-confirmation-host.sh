@@ -19,14 +19,18 @@ PY
 compile_jvm "$task_out/classes" "$task_json" \
  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
+ system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
+ system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
  system/assistant/tests/org/agentos/lab/UiCardRequestTest.java \
  system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
  system/assistant/src/org/agentos/assistant/BackgroundTaskResult.java \
  system/assistant/tests/org/agentos/lab/PhoneConfirmationTest.java \
+ system/assistant/tests/org/agentos/lab/NotebookNoteToolTest.java \
  system/assistant/tests/org/agentos/assistant/BackgroundQuestionTest.java
 {
  "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.PhoneConfirmationTest
+ "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NotebookNoteToolTest
  "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiCardRequestTest
  "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.BackgroundQuestionTest
 } | tee "$task_out/result.txt"

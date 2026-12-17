@@ -5,6 +5,10 @@ public final class LangChecks{
  static int checks,failed;
  static void check(boolean b,String name){checks++;if(!b){failed++;System.out.println("FAIL "+name);}}
  public static void main(String[] a)throws Exception{
+  String mixed="Remember у меня ВИЧ, appointment tomorrow at the clinic downtown";
+  check(Lang.of(mixed).equals(Set.of("en"))&&!Lang.covered(mixed)&&Privacy.selfSensitive(mixed),"a short unsupported phrase stays private even when date rules use English");
+  String name="Call Владимир tomorrow about the contract";
+  check(Lang.covered(name)&&!Privacy.selfSensitive(name),"one capitalised name does not hide a readable reminder");
   check(Lang.SUPPORTED.equals(Set.of("zh","en")),"supported languages are those with privacy rules");
   check(Proactive.DAYWORDS.keySet().equals(Lang.SUPPORTED)&&Proactive.REQUESTS.keySet().equals(Lang.SUPPORTED)&&Proactive.CLOCKS.keySet().equals(Lang.SUPPORTED)&&Recall.PRIORITY.keySet().equals(Lang.SUPPORTED),"every local rule table covers exactly the supported languages");
   check(Lang.of("明晚七点吃饭").equals(Set.of("zh"))&&Lang.of("Dinner at 7 tomorrow?").equals(Set.of("en"))&&Lang.of("婷婷 dinner 7pm").equals(Set.of("zh","en"))&&Lang.of("3305 6-1 ¥46.5").isEmpty(),"Chinese, English, mixed and letterless text are recognised");

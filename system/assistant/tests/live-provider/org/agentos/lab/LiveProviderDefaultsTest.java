@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.lab;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import org.json.JSONObject;
+
+/** Host checks for the MOSS-Live key view and the default Live Talk provider of an unsaved selection. */
+public final class LiveProviderDefaultsTest {
+  static void check(boolean condition, String label) { if (!condition) throw new AssertionError(label); }
+  static void write(File dir, String name, String text) throws Exception {
+    Files.write(new File(dir, name).toPath(), text.getBytes(StandardCharsets.UTF_8));
+  }
+  static void clear(File dir) { for (File f : dir.listFiles()) f.delete(); }
+
+  public static void main(String[] args) throws Exception {
+    File dir = Files.createTempDirectory("taku-live-provider").toFile();
+    ByokProviders byok = new ByokProviders(dir, new File(dir, "magpie"), "http://127.0.0.1:1");
+
+    String[][] combinations = {
+      // fal, gemini, moss -> default
+      {"", "", "", "fal-grok"}, {"fal", "", "", "fal-grok"}, {"", "gemini", "", "gemini-live"}, {"", "", "moss", "moss-live"},
+      {"fal", "gemini", "", "fal-grok"}, {"fal", "", "moss", "moss-live"}, {"", "gemini", "moss", "moss-live"}, {"fal", "gemini", "moss", "moss-live"},
+    };
+    for (String[] keys : combinations) {
+      clear(dir);
+      if (!keys[0].isEmpty()) write(dir, "fal.json", "{\"key\":\"fal-fixture-key-1234\"}");
+      if (!keys[1].isEmpty()) write(dir, "gemini-live.json", "{\"key\":\"gemini-fixture-key-5678\"}");
+      if (!keys[2].isEmpty()) write(dir, "moss.json", "{\"key\":\"moss-fixture-key-abcd\"}");
+      String label = String.join("+", keys[0], keys[1], keys[2]);
+      check(AudioConfigBridge.defaultLiveProfile(byok).equals(keys[3]), "default for keys " + label);
+      check(AudioConfigBridge.liveProfileId(new JSONObject(), byok).equals(keys[3]), "no explicit choice follows the default for " + label);
+      for (String chosen : new String[] {"fal-grok", "gemini-live", "moss-live"})
+        check(AudioConfigBridge.liveProfileId(new JSONObject().put("liveProfileId", chosen), byok).equals(chosen), "explicit " + chosen + " wins for " + label);
+    }
+
+    // Saving a fal key and then a MOSS key, with no explicit choice, moves the default to MOSS-Live.
+    clear(dir);
+    JSONObject unchosen = new JSONObject().put("revision", 0).put("profiles", new JSONObject());
+    check(AudioConfigBridge.liveProfileId(unchosen, byok).equals("fal-grok"), "no key: Grok");
+    write(dir, "fal.json", "{\"key\":\"fal-fixture-key-1234\"}");
+    check(AudioConfigBridge.liveProfileId(unchosen, byok).equals("fal-grok"), "fal key: Grok");
+    write(dir, "moss.json", "{\"key\":\"moss-fixture-key-abcd\"}");
+    check(AudioConfigBridge.liveProfileId(unchosen, byok).equals("moss-live"), "a later MOSS key switches to MOSS-Live");
+    check(!unchosen.has("liveProfileId"), "the default is never pinned");
+
+    clear(dir);
+    JSONObject none = byok.mossSettings();
+    check(!none.getBoolean("configured") && none.isNull("masked") && none.isNull("error"), "no MOSS key");
+    write(dir, "moss.json", "{\"key\":\"moss-fixture-key-abcd\"}");
+    write(dir, "gemini-live.json", "{\"key\":\"gemini-fixture-key-5678\"}");
+    JSONObject saved = byok.mossSettings();
+    check(saved.getBoolean("configured") && saved.getString("masked").equals("•••• abcd") && saved.isNull("error"), "masked MOSS key");
+    check(!saved.toString().contains("moss-fixture-key"), "settings never expose the key");
+    check(byok.geminiSettings().getBoolean("configured"), "Gemini key independent of MOSS");
+
+    write(dir, "moss.json", "{\"key\":42}");
+    JSONObject unreadable = byok.mossSettings();
+    check(!unreadable.getBoolean("configured") && unreadable.getString("error").equals("KEY_UNREADABLE"), "unreadable MOSS key degrades");
+    check(AudioConfigBridge.defaultLiveProfile(byok).equals("moss-live"), "an unreadable MOSS key still marks a MOSS device");
+
+    clear(dir);
+    write(dir, "gemini-live.json", "{\"key\":\"gemini-fixture-key-5678\"}");
+    write(dir, "fal.json", "not json");
+    check(AudioConfigBridge.defaultLiveProfile(byok).equals("fal-grok"), "an unreadable fal key still counts as a fal key");
+    clear(dir); dir.delete();
+    System.out.println("PASS LiveProviderDefaultsTest: default provider for every key combination, explicit choice wins, MOSS key masking and unreadable keys");
+  }
+}

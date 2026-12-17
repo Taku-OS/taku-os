@@ -89,7 +89,10 @@ the Board contract; missing mappings fail rather than inheriting source-tree key
 Standard platform/shared/media/networkstack/releasekey names map to that
 directory; testkey/devkey map to releasekey in release mode. Unknown keys and
 EXTERNAL records stop signing. Core platform/presigned module boundaries are
-enforced. PRESIGNED packages must stay byte-identical. Actual system and vendor
+enforced. Release signing replaces the imported signatures on TakuAgent
+(platform) and TakuInputMethod (independent ime). The matching otatools
+must include aapt2 to verify the [compiled IME signer](../README.md#independent-ime-signing).
+Other PRESIGNED packages must stay byte-identical. Actual system and vendor
 APK certificates and APEX container/payload signatures are checked after signing.
 Repeated APK names in different partitions are allowed only when their signing
 records agree. Signing must preserve the complete set of package paths.

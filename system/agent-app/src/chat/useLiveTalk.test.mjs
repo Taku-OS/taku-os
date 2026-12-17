@@ -124,19 +124,52 @@ test('inactive and loading empty chats do not adopt stale conversations', async 
   env.emit(snapshot('old', false)); await env.settle();
   assert.deepEqual(env.selected, []);
   env.host.loading = true; env.host.render();
+  env.emit(snapshot(null)); await env.settle();
   env.emit(snapshot('new')); await env.settle();
   assert.deepEqual(env.selected, []);
   env.host.loading = false; env.host.render(); await env.settle();
   assert.deepEqual(env.selected, ['new']);
 });
 
-test('switching away from an owned conversation stops only that conversation', async t => {
+test('an empty chat never adopts the conversation of a detached Live session', async t => {
+  const env = environment(t);
+  // Live Talk keeps running for its own conversation from the island; the user opens an empty chat.
+  env.emit({liveTalk: {...snapshot('island-thread').liveTalk, generation: 1}}); await env.settle();
+  assert.deepEqual(env.selected, []);
+  // A later snapshot of the same session (new sequence) still does not pull the empty chat into it.
+  env.emit({liveTalk: {...snapshot('island-thread').liveTalk, generation: 1, muted: true}}); await env.settle();
+  assert.deepEqual(env.selected, []);
+  // Nor does the empty chat show or control it: its mic, video and stop act only on its own session.
+  assert.equal(env.host.result.active, false);
+  env.host.result.stop(); await env.host.result.toggleMic(); await env.host.result.setVideo('screen'); await env.settle();
+  assert.deepEqual(env.actions, []);
+});
+
+test('a new empty chat does not take over the session an earlier empty chat adopted', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  env.emit(snapshot('first-thread')); await env.settle();
+  assert.deepEqual(env.selected, ['first-thread']);
+  assert.equal(env.host.result.active, true);
+  // The user taps New chat while the call keeps running for first-thread.
+  env.host.threadId = ''; env.host.render(); await env.settle();
+  assert.equal(env.host.result.active, false);
+  assert.deepEqual(env.selected, ['first-thread']);
+});
+
+test('switching conversations keeps Live Talk running for its own thread', async t => {
   const env = environment(t, 'current');
   env.emit(snapshot('current')); await env.settle();
   await env.host.result.toggleMic();
   env.host.threadId = 'next'; env.host.render(); await env.settle();
   assert.equal(env.host.result.active, false);
-  assert.deepEqual(env.actions, [['assistant/live-set-mic', {sessionId: 'live-1', muted: true}], ['assistant/live-stop', {sessionId: 'live-1'}]]);
+  // Another conversation cannot stop or mute a session it does not own.
+  env.host.result.stop(); await env.host.result.toggleMic(); await env.settle();
+  assert.deepEqual(env.actions, [['assistant/live-set-mic', {sessionId: 'live-1', muted: true}]]);
+  env.host.threadId = 'current'; env.host.render(); await env.settle();
+  assert.equal(env.host.result.active, true);
+  assert.equal(env.host.result.state.sessionId, 'live-1');
 });
 
 test('a late closed snapshot cannot overwrite a newer session', async t => {

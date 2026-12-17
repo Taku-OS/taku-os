@@ -245,8 +245,10 @@ final class AgentViewProjection {
     private static JSONObject projectItem(JSONObject source, Budget budget) throws JSONException {
         JSONObject item = new JSONObject();
         budget.nodes--;
-        boolean notebookTool = "dynamicToolCall".equals(source.optString("type"))
-                && source.optBoolean("success") && isNotebookReferenceTool(source);
+        String phoneTool = "dynamicToolCall".equals(source.optString("type")) ? phoneToolName(source) : "";
+        boolean privateArguments = MailArgumentPrivacy.hidesArguments(source);
+        boolean notebookTool = source.optBoolean("success")
+                && ("notebook_recall".equals(phoneTool) || "notebook_read_video".equals(phoneTool));
         String[] fields = {
             "id", "type", "status", "success", "exitCode", "phase", "text", "command",
             "server", "tool", "namespace", "arguments", "aggregatedOutput", "contentItems",
@@ -254,6 +256,8 @@ final class AgentViewProjection {
         };
         for (String key : fields) {
             if (!source.has(key) || budget.nodes <= 0) continue;
+            // Mail bodies can contain codes before the result is available, even on failed calls.
+            if (privateArguments && "arguments".equals(key)) continue;
             Object value = source.opt(key);
             if (notebookTool && value instanceof String text && isNotebookRoutingField(key, text)) {
                 // Keep native identifiers usable for history merging even when display text is exhausted.
@@ -312,14 +316,12 @@ final class AgentViewProjection {
         return summary;
     }
 
-    private static boolean isNotebookReferenceTool(JSONObject item) {
+    private static String phoneToolName(JSONObject item) {
         String tool = item.optString("tool");
-        if (tool.startsWith("taku_phone/") || tool.startsWith("taku_phone.")) {
-            tool = tool.substring("taku_phone/".length());
-        } else if (!"taku_phone".equals(item.optString("namespace"))) {
-            return false;
-        }
-        return "notebook_recall".equals(tool) || "notebook_read_video".equals(tool);
+        if (tool.startsWith("taku_phone__")) return tool.substring("taku_phone__".length());
+        if (tool.startsWith("taku_phone/") || tool.startsWith("taku_phone."))
+            return tool.substring("taku_phone/".length());
+        return "taku_phone".equals(item.optString("namespace")) ? tool : "";
     }
 
     private static boolean isNotebookRoutingField(String key, String text) {

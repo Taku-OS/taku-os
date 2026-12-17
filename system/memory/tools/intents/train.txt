@@ -1,0 +1,509 @@
+# Synthetic utterances. Each line is an independent example. No user logs.
+[REPLY +]
+你上次说的那家面馆在哪里
+你之前给我列过哪些书
+那回你帮我挑的酒店叫啥
+我们以前聊过的项目还有记录吗
+你当时怎么算的
+你上回让我看的文章再发一遍
+你给我的健身计划还在吗
+把你写的那份邮件找回来
+你不是提到过一本讲鸟类的书吗
+Taku 之前建议我去哪玩
+咱们说好的那个办法是什么来着
+你当时帮我选了哪双鞋
+上回那个路线你是怎么安排的
+能翻出我们上次讨论的内容吗
+我想再看一下你那时的回复
+那道题你之前给的解法是什么
+再给我看看你上回起草的清单
+你替我选的那个键盘是什么牌子
+你以前跟我讲过的那个研究
+上次你教我怎么调这个设置的
+上次聊天里我们提到哪部电影
+你当时说下雨怎么办来着
+你帮我定的培训方案叫什么
+咱俩之前聊到的时间管理
+上回你给我挑的是哪一款
+之前你帮我选的餐厅我忘了
+你说过上海哪家店好吃来着
+你刚才的回答能再发一下吗
+你建议过什么
+上次你推荐的书名
+你之前给我算出的预算
+你提醒我带什么来着
+翻一下我们那天的对话
+你上次推荐的音乐
+上回你说的那个人是谁
+What was that bakery you recommended?
+Which laptop did you pick for me last week
+What did you tell me about the contract
+You once gave me a list of museums
+What was your suggestion on commuting
+Show me the reply you wrote for me
+Where is the book you suggested
+What did we discuss in our last chat
+Can you pull up your last answer on that
+What did you recommend for a quick meal
+Which route had you planned for us
+What was the brand you picked out
+Where did you suggest going for lunch
+Find the checklist you made for my trip
+What was our conversation about last time
+That plugin you told me to try
+Can we revisit the plan you gave me earlier
+What did you say the deadline was
+Play back our previous discussion on budgets
+the book you chose for me
+Your earlier explanation of sorting
+What advice did you give me about Alex
+Did you recommend a camera to me last month
+the recipes you shared
+What did Taku say about my bike
+Which dentist did you mention in our last conversation
+You helped me choose some shoes which were they
+The hotel you recommended
+Show me your previous answer
+I forgot what you called the technique
+What was the train you found for me
+You listed three choices for dinner which were they
+Remind me of our chat last Tuesday
+Bring back that draft you wrote
+[REPLY -]
+你能推荐一家面馆吗
+我上次去的是哪家店
+今天给我挑个包
+我之前说过想搬到哪儿
+小张上次说的那家是什么
+他们之前推荐的酒店叫什么
+我给你说过哪些忌口
+我上次告诉你我的手机号了吗
+我以前跟你讲的预算还记得吗
+你知道我什么时候出发吗
+推荐几个附近的超市
+你觉得哪家比较好
+给我列一下最近的行程
+上回我让你记住的号码
+我们公司之前讨论的方案
+上次我和老王聊的装修
+我说的书名是什么
+你帮我看看明天有没有雨
+给我推荐一条路线
+我之前给你看的照片
+他建议我去杭州
+帮我选个性价比高的键盘
+你能给我算一下预算吗
+昨天的牙科预约几点
+上次的外卖点了什么
+高铁票
+你上次来学校是什么时候
+我上次给你发了什么
+上次吃火锅的日期
+李老师给我的建议
+我之前说不吃什么
+你记得我以前住哪儿吗
+我之前跟你说过什么
+我给你的任务还有哪些没完成
+你帮我选一下吧
+你给我写一封信
+你推荐哪种咖啡
+Taku 能做什么
+what did I tell you about my sister
+where did you put my keys
+what was the name of my previous employer
+what restaurant did I recommend to Tom
+what did we eat last night
+show me my last message
+what is the name of the hotel I booked
+recommend a film for me
+give me your recommendation for a new laptop
+Can you suggest somewhere nice for dinner
+Which one would you choose
+when is my dentist appointment
+help me plan my trip
+the article I shared with you
+what did I say about my running shoes
+where was my last meeting
+what did Alice tell me last week
+find the email Paul wrote to me
+what's the place my friend recommended
+what books does my teacher recommend
+can you tell me what I said earlier
+do you remember what I ordered
+where did I go for lunch last time
+what did I mention to you about Paris
+the book she suggested
+what was the last conversation with my manager
+what was my reply to your question
+Did I tell you my budget for dinner
+who offered to drive me
+the list I gave you
+when did I sign up
+what happened the last time we went to Seattle
+could you write a reply to my friend
+what was the name of my old school
+what did we decide in the team meeting
+cheese factory milkshake
+sushi
+[REQUEST +]
+明天有空来吃饭不
+今晚要不要一起看球
+有时间帮忙看下我的申请吗
+下午请把发票发给我
+麻烦明早给我回个电话
+明天你几点到
+周六我们去爬山吧
+来一起吃晚饭吧
+周末出来打球不
+下班能来接下我么
+能帮我带杯咖啡吗
+到家说一声
+有空给我一份名单
+咱明晚约个饭呗
+记得把书带回来
+劳驾发个地址过来
+想约你聊聊进度
+还来得及改吗
+周五见面行不行
+周四碰个头怎么样
+请尽快回复我
+明晚八点老地方见？
+能不能把资料补齐
+有空来坐坐
+明天早上开个会吧
+下周二过来一下
+方便接电话么
+您周六有时间见一面吗
+回来时顺便买点面包
+你想吃什么呀
+现在方便吗
+请于明天前确认参加
+今天能把表交了么
+我们一起去跑个步吧
+抽空把那个链接给我
+这周能过来一趟吗
+你周日有安排没
+一起吃饭？
+are you around this weekend
+are you free on Friday
+want to grab a coffee
+Can you call when you're back
+Could you send the proposal by noon
+Please check the schedule for me
+Would you mind picking up the tickets
+Let's have dinner at seven
+Wanna join me at the game
+Dinner at my place tonight?
+Do you have time to talk
+Are we still on for lunch tomorrow
+Are you coming to the party
+Any chance you can cover my shift
+Let me know when you arrive
+Bring your laptop tomorrow please
+mind sending me that file
+How about a quick call
+Could we move lunch to Tuesday
+Need you to review this today
+Will you be able to make it
+Can I count you in
+send me your new address
+Please come by after work
+What time will you arrive
+Up for a run at six
+would love to catch up tomorrow
+are you available for a chat
+join us for drinks tonight
+can we grab breakfast
+please confirm by Friday
+I need a hand with the move
+Don't forget your ID when you come
+what should we order
+Fancy a walk by the river
+Free to talk after lunch?
+[REQUEST -]
+我明天要去上班
+你的包裹已经送达
+我们一起做的项目获奖了
+上次一起看的电影真好看
+我会帮你安排好
+我不知道几点开始
+麻烦已经解决
+我没空参加聚会
+好像要下雨了
+明晚八点活动开始
+请假申请已通过
+我不知道他来不来
+收到你的请求了
+这是你要的地址
+你已经确认过了
+周五会议取消
+他们周末一起出去玩了
+今天开会的材料已经上传
+有什么问题再说
+明天没有什么新的安排
+周五我有时间
+今晚我可以去买菜
+明天我会准时到达
+我还记得上次去看电影
+我昨天请你吃的面很好吃
+你看起来气色很好
+您有一条待查看的通知
+我不确定几点到
+我可以替你值班
+订单已发货
+我来接你
+准备工作已完成
+你有一张新优惠券
+您已成功预约
+下雨了，路上注意安全
+我想知道他为什么辞职
+他问我周末有没有空
+The package is at the front desk
+Lunch is on my calendar
+I'm free tomorrow afternoon
+I'll send the file after work
+We can talk later
+Your meeting was rescheduled
+I asked if you were going
+I don't know when the train leaves
+Thank you for your help
+I already picked up the tickets
+Dinner tomorrow is canceled
+No need to call me back
+Your reservation is confirmed
+The game starts at seven
+You can find it online
+We went out for lunch together
+I'm looking forward to seeing you
+Your ride has arrived
+The application was received
+I wonder if he'll make it
+Today is the last day of class
+I can cover for you tomorrow
+Everything is fine here
+Your order will arrive on Friday
+It was nice to meet you
+See you at the office
+Your request is being reviewed
+Nothing for you to do
+I'm on my way
+We agreed to go to the park
+You are invited to view an ad
+No reply required
+Monday meeting notes
+I know how to do this
+She asked when you are free
+I'll be there by noon
+[SHORT +]
+取消吧
+已取消
+取消
+取消啦
+别订了
+不订了
+别去了
+不去
+去不了
+不来了
+改明晚
+改明天
+改下周
+改周日
+改八点
+换周一
+推迟了
+已改签
+改期了
+延后
+我不去
+我去
+不参加
+别买了
+已付
+付了
+付完了
+付过了
+交了
+已交费
+买好了
+订好了
+已完成
+完成了
+已寄出
+已发货
+已取件
+发完了
+过期了
+退款了
+搬家了
+我到了
+没空
+没买
+不是他
+不要辣
+免辣
+不吃辣
+不要糖
+不喝酒
+别加冰
+无牛奶
+我吃素
+忌口
+周五见
+周三吧
+六点半
+cancel
+drop it
+no go
+I'm out
+can't go
+won't go
+skip it
+changed
+delayed
+moved
+later
+Friday
+Mon 8pm
+at noon
+done
+paid
+sent
+booked
+shipped
+ordered
+sold
+arrived
+I paid
+I quit
+I moved
+I can't
+sold out
+no milk
+no eggs
+no nuts
+no meat
+vegan
+no ice
+not me
+all set
+unpaid
+[SHORT -]
+好
+好的
+好啊
+好呀
+好吧
+好的呀
+收到
+收到了
+收到啦
+明白
+明白了
+懂了
+行
+行吧
+行啊
+可以
+可以的
+谢谢
+谢谢你
+多谢
+辛苦了
+嗯
+嗯嗯
+哦
+哦哦
+哈哈
+哈哈哈
+嘿嘿
+厉害
+你好
+您好
+在吗
+嗨
+拜拜
+再见
+晚安
+早安
+谢啦
+知道了
+了解
+了解了
+没事
+没事儿
+没问题
+无所谓
+真好
+对
+是的
+好哒
+棒
+确实
+随便
+对的
+赞
+好嘞
+OK
+okay
+k
+yes
+yeah
+yep
+sure
+cool
+great
+thanks
+thank u
+thx
+lol
+hahaha
+got it
+gotcha
+noted
+fine
+hi
+hello
+bye
+hmm
+oh
+see ya
+alright
+nice
+cheers
+right
+wow
+ok then
+I see
+hey
+ha
+bye bye
+[SHORT +]
+已收货
+已送达
+签了
+已签
+已买
+已还
+已退
+已订
+已结清
+已报销
+已领
+shipped
+gone
+moved
+filed
+[SHORT -]
+谢
+谢谢啦
+不客气
+不用啦
+没事啦
+谢你
+感谢
+goodbye
+evening
+morning
+welcome
+g'night
