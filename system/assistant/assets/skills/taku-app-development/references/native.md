@@ -36,6 +36,17 @@ The framework rejects direct `pm install` for this namespace with exit 1 and
 `INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
 use the shared installer above to preserve signing, policy validation, and approval.
 
+Callers that drive `content://org.agentos.localinstaller` directly upload through
+`begin`, `append`, `finish` and `status`, and may bind the request to one package with the
+optional string extra `package` at `begin`. Without that key the request accepts any valid
+local app package. A `package` key that is null, not a string or not a valid
+`org.agentos.localapp.*` name fails `begin` with
+`SecurityException: Package outside the local app namespace` and creates no request.
+With a valid name, `finish` still returns at once; if the uploaded APK declares another
+package, `status` later reports `state=failed` with
+`error=SecurityException: APK is not the requested package`, before signing or approval.
+`LocalAppCli` does not send `package`, so the binding is active only on the direct provider path.
+
 Write `AndroidManifest.xml` and `src/` for a standalone Java app. Use a lowercase package
 under `org.agentos.localapp.` and set the target SDK to the current device API or higher.
 Only INTERNET and ACCESS_NETWORK_STATE are allowed. The builder compiles with ECJ and D8 and
