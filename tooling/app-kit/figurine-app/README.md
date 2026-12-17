@@ -16,6 +16,11 @@ Preflight and its exit codes match the [menu builder](../menu-app/README.md): 0 
 77 denied execution, 70 a native tool failure and 75 a lock conflict. Exit 2 indicates invalid
 arguments. Execution requires Android API 36+.
 
+The island's ready card is the only way to the app, so preflight also asks the Assistant
+(`nativeFigurineDelivery`) whether the island can show it. If not, it exits 78 with
+`APP_KIT_STATUS=delivery_unavailable` and, for a switch the user can turn on,
+`FIGURINE_DELIVERY_OFF=notifications` (Assistant notifications) or `FIGURINE_DELIVERY_OFF=island`.
+
 ## Input
 
 - `--title` names the launcher icon and the viewer: 1 to 40 visible characters.
@@ -41,8 +46,16 @@ shows a ready card on the island with **View** and **Dismiss**. View submits the
 system local app installer, whose approval card the user confirms, and opens the app once it is
 installed. Dismiss deletes the APK. A package left alone for a day is removed by the next build.
 
-On success, stdout contains one line `taku-figurine-app:<package>`. Validation, packaging and
-offer failures exit nonzero with diagnostics on stderr and leave no package behind.
+The offer succeeds only once SystemUI holds the card as an active island activity; a plain
+notification is withdrawn. On success, stdout contains one line `taku-figurine-app:<package>`.
+Validation and packaging failures exit nonzero with diagnostics on stderr and leave no package
+behind. When the island cannot show the card, stdout has `taku-figurine-app-held:<package>`, the
+APK stays, and the exit code is 78 with `FIGURINE_DELIVERY_OFF` on stderr for a switched-off
+setting, or 1 otherwise. Offer the kept package again, without building, with:
+
+```sh
+sh "$kit/figurine-app/build.sh" --offer <package>
+```
 
 ## Viewer
 

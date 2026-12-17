@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -27,12 +28,18 @@ final class FigurineReadyIsland implements FigurineOffer.Host {
     private static final String DISMISS = "org.agentos.assistant.FIGURINE_DISMISS";
     static final String EXTRA_PACKAGE = "package", EXTRA_OWNER = "owner";
     private static final Uri INSTALLER = Uri.parse("content://org.agentos.localinstaller");
+    // SystemUI files a posted notification as an island activity on its own threads.
+    private static final long ISLAND_ACCEPT_MS = 4_000, ISLAND_POLL_MS = 150;
     // One install at a time, as the installer itself accepts; a View tap returns at once.
     private static final ExecutorService INSTALLS = Executors.newSingleThreadExecutor();
     private final Context context;
 
     FigurineReadyIsland(Context context) {
         this.context = context.getApplicationContext();
+    }
+
+    static JSONObject delivery(Context context, JSONObject request) throws Exception {
+        return FigurineOffer.delivery(new FigurineReadyIsland(context), request);
     }
 
     static JSONObject offer(Context context, JSONObject request) throws Exception {
@@ -72,16 +79,30 @@ final class FigurineReadyIsland implements FigurineOffer.Host {
         return info.applicationInfo.loadLabel(manager).toString();
     }
 
-    @Override public void post(FigurineOffer.App app, FigurineOffer.Card card) throws Exception {
+    @Override public void requireDelivery() throws IOException {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
-        if (channel == null) {
-            channel = new NotificationChannel(CHANNEL, "Taku phone task", NotificationManager.IMPORTANCE_LOW);
-            manager.createNotificationChannel(channel);
-        }
-        if (!manager.areNotificationsEnabled() || channel.getImportance() == NotificationManager.IMPORTANCE_NONE)
-            throw new IOException("FIGURINE_ISLAND_UNAVAILABLE");
+        if (!manager.areNotificationsEnabled() || channel(manager).getImportance() == NotificationManager.IMPORTANCE_NONE)
+            throw new IOException("FIGURINE_NOTIFICATIONS_OFF");
+        JSONObject island = canShowIsland();
+        if (!island.optBoolean("ok") || !island.optBoolean("customAllowed")) throw new IOException("FIGURINE_ISLAND_UNAVAILABLE");
+        if (!island.optBoolean("enabled")) throw new IOException("FIGURINE_ISLAND_OFF");
+    }
 
+    private JSONObject canShowIsland() {
+        return DiningFollowupIsland.island(context, "canShowIsland", context.getPackageName());
+    }
+
+    private static NotificationChannel channel(NotificationManager manager) {
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+        if (channel != null) return channel;
+        channel = new NotificationChannel(CHANNEL, "Taku phone task", NotificationManager.IMPORTANCE_LOW);
+        manager.createNotificationChannel(channel);
+        return channel;
+    }
+
+    @Override public boolean post(FigurineOffer.App app, FigurineOffer.Card card) throws Exception {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        channel(manager);
         // The identifier keeps each package's one-shot actions apart.
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT;
         Intent viewIntent = new Intent(context, FigurineViewActivity.class).setIdentifier(app.packageName())
@@ -107,7 +128,23 @@ final class FigurineReadyIsland implements FigurineOffer.Host {
                 .setContentIntent(view).setDeleteIntent(dismiss)
                 .addAction(primary).addAction(secondary).addExtras(extras).build();
         manager.notify(app.packageName(), ID, notification);
+        if (!shownOnIsland(app.packageName())) return false;
         DiningFollowupIsland.expand(context, app.packageName(), ID, () -> true);
+        return true;
+    }
+
+    /** Whether SystemUI holds the card as an active island activity while the island is on. */
+    private boolean shownOnIsland(String tag) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + ISLAND_ACCEPT_MS;
+        while (true) {
+            String key = DiningFollowupIsland.notificationKey(context, tag, ID);
+            JSONObject activity = key == null ? null
+                    : DiningFollowupIsland.island(context, "get", key).optJSONObject("activity");
+            if (activity != null && activity.optBoolean("active"))
+                return canShowIsland().optBoolean("enabled");
+            if (SystemClock.elapsedRealtime() >= deadline) return false;
+            Thread.sleep(ISLAND_POLL_MS);
+        }
     }
 
     @Override public void cancel(String packageName) {

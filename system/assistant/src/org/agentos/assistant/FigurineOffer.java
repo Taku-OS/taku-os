@@ -13,6 +13,7 @@ import org.json.JSONObject;
  * A figurine app the app kit packaged but nobody installed yet. The island offers it without
  * interrupting the user; only their View submits it to the local app installer, whose approval
  * card they confirm, and the installed app then opens. Dismiss and a declined approval discard it.
+ * The island card is the only way to the app, so an offer counts only once the island shows it.
  */
 final class FigurineOffer {
     static final File READY = new File("/data/local/agentos/light-app-lab/figurine");
@@ -46,8 +47,11 @@ final class FigurineOffer {
 
     /** The Android side: the island card, the APK's own label, the installer and the launcher. */
     interface Host {
+        /** FIGURINE_NOTIFICATIONS_OFF or FIGURINE_ISLAND_OFF for a switch the user turned off, else FIGURINE_ISLAND_UNAVAILABLE. */
+        void requireDelivery() throws IOException;
         String label(File apk, String packageName) throws IOException;
-        void post(App app, Card card) throws Exception;
+        /** Posts the card and answers whether the island took it; a plain notification does not count. */
+        boolean post(App app, Card card) throws Exception;
         void cancel(String packageName);
         boolean installed(String packageName);
         LocalAppUpload.Result install(File apk, String owner) throws Exception;
@@ -55,7 +59,17 @@ final class FigurineOffer {
         void failed(String packageName, Exception failure);
     }
 
-    /** nativeFigurineReady: {package, owner?} for an APK the app kit left in READY. */
+    /** nativeFigurineDelivery: {} before a paid generation, so a card nobody can see never waits behind a charge. */
+    static JSONObject delivery(Host host, JSONObject request) throws Exception {
+        if (request.length() != 0) throw new IOException("UNSUPPORTED_PARAMETER");
+        host.requireDelivery();
+        return new JSONObject().put("ready", true);
+    }
+
+    /**
+     * nativeFigurineReady: {package, owner?} for an APK the app kit left in READY. When the island does
+     * not show the card, the APK stays for another offer and the error names the switch to turn on.
+     */
     static JSONObject offer(Host host, File ready, JSONObject request) throws Exception {
         for (var keys = request.keys(); keys.hasNext(); ) {
             if (!Set.of("package", "owner").contains(keys.next())) throw new IOException("UNSUPPORTED_PARAMETER");
@@ -63,7 +77,14 @@ final class FigurineOffer {
         App app = App.of(request.optString("package", null), request.optString("owner", null));
         File apk = app.apk(ready);
         if (!apk.isFile()) throw new IOException("FIGURINE_APP_MISSING");
-        host.post(app, Card.forTitle(host.label(apk, app.packageName())));
+        Card card = Card.forTitle(host.label(apk, app.packageName()));
+        host.requireDelivery();
+        if (!host.post(app, card)) {
+            host.cancel(app.packageName());
+            // The user may have switched the island or notifications off while SystemUI took the card.
+            host.requireDelivery();
+            throw new IOException("FIGURINE_ISLAND_UNAVAILABLE");
+        }
         return new JSONObject().put("offered", true).put("package", app.packageName());
     }
 
@@ -85,7 +106,8 @@ final class FigurineOffer {
         } catch (Exception failure) {
             host.failed(app.packageName(), failure);
             try {
-                if (apk.isFile()) host.post(app, Card.forTitle(host.label(apk, app.packageName())));
+                if (apk.isFile() && !host.post(app, Card.forTitle(host.label(apk, app.packageName()))))
+                    host.cancel(app.packageName());
             } catch (Exception unavailable) {
                 apk.delete();
             }

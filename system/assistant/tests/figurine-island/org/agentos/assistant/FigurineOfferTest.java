@@ -14,7 +14,9 @@ public final class FigurineOfferTest implements FigurineOffer.Host {
     private static final String PACKAGE = "org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef";
     private static int checks;
     private final List<String> events = new ArrayList<>();
-    private boolean alreadyInstalled, unreadable;
+    private boolean alreadyInstalled, unreadable, islandTakesCard = true;
+    /** The switch the user has off, and the one they turn off while SystemUI receives the card. */
+    private String switchedOff, switchedOffDuringPost;
     private Exception installFailure;
     private LocalAppUpload.Result installResult = new LocalAppUpload.Result(true, PACKAGE);
 
@@ -40,8 +42,14 @@ public final class FigurineOfferTest implements FigurineOffer.Host {
         return "Nailong";
     }
 
-    @Override public void post(FigurineOffer.App app, FigurineOffer.Card card) {
+    @Override public void requireDelivery() throws IOException {
+        if (switchedOff != null) throw new IOException(switchedOff);
+    }
+
+    @Override public boolean post(FigurineOffer.App app, FigurineOffer.Card card) {
         events.add("post " + app.packageName() + " " + app.owner() + " " + card.title());
+        if (switchedOffDuringPost != null) switchedOff = switchedOffDuringPost;
+        return islandTakesCard && switchedOff == null;
     }
 
     @Override public void cancel(String packageName) { events.add("cancel " + packageName); }
@@ -65,7 +73,9 @@ public final class FigurineOfferTest implements FigurineOffer.Host {
         try {
             Locale.setDefault(Locale.ENGLISH);
             cards();
+            delivery();
             offers(ready, apk);
+            undeliveredOffers(ready, apk);
             views(ready, apk);
         } finally {
             Locale.setDefault(previous);
@@ -85,6 +95,41 @@ public final class FigurineOfferTest implements FigurineOffer.Host {
         check(FigurineOffer.Card.forTitle("奶龙").equals(new FigurineOffer.Card("奶龙 已就绪",
                 "你的 3D 手办已生成，点击即可查看和打印。", "查看", "关闭")), "Chinese card");
         Locale.setDefault(Locale.ENGLISH);
+    }
+
+    private static void delivery() throws Exception {
+        FigurineOfferTest host = new FigurineOfferTest();
+        check(FigurineOffer.delivery(host, new JSONObject()).getBoolean("ready"), "Card can be shown");
+        rejected(() -> FigurineOffer.delivery(host, new JSONObject().put("package", PACKAGE)), "UNSUPPORTED_PARAMETER");
+        for (String code : List.of("FIGURINE_NOTIFICATIONS_OFF", "FIGURINE_ISLAND_OFF", "FIGURINE_ISLAND_UNAVAILABLE")) {
+            host.switchedOff = code;
+            rejected(() -> FigurineOffer.delivery(host, new JSONObject()), code);
+        }
+        check(host.events.isEmpty(), "Checking delivery posts nothing");
+    }
+
+    // Paid work is never lost to a hidden card: the APK stays for another offer once the switch is on.
+    private static void undeliveredOffers(File ready, File apk) throws Exception {
+        JSONObject request = new JSONObject().put("package", PACKAGE).put("owner", "thread-1");
+        String post = "post " + PACKAGE + " thread-1 Nailong is ready", cancel = "cancel " + PACKAGE;
+        for (String code : List.of("FIGURINE_NOTIFICATIONS_OFF", "FIGURINE_ISLAND_OFF")) {
+            FigurineOfferTest host = new FigurineOfferTest();
+            host.switchedOff = code;
+            rejected(() -> FigurineOffer.offer(host, ready, request), code);
+            check(host.events.isEmpty() && apk.isFile(), code + " posts nothing and keeps the package");
+
+            FigurineOfferTest during = new FigurineOfferTest();
+            during.switchedOffDuringPost = code;
+            rejected(() -> FigurineOffer.offer(during, ready, request), code);
+            check(during.events.equals(List.of(post, cancel)) && apk.isFile(),
+                    code + " during the post withdraws the notification and keeps the package");
+        }
+        FigurineOfferTest host = new FigurineOfferTest();
+        host.islandTakesCard = false;
+        rejected(() -> FigurineOffer.offer(host, ready, request), "FIGURINE_ISLAND_UNAVAILABLE");
+        check(host.events.equals(List.of(post, cancel)) && apk.isFile(), "A plain notification is not an offer");
+        host.islandTakesCard = true;
+        check(FigurineOffer.offer(host, ready, request).getBoolean("offered"), "The kept package can be offered again");
     }
 
     private static void offers(File ready, File apk) throws Exception {
@@ -139,6 +184,13 @@ public final class FigurineOfferTest implements FigurineOffer.Host {
         host.installResult = new LocalAppUpload.Result(true, "org.agentos.localapp.other");
         check(view(host, ready).equals(List.of("cancel " + PACKAGE, install, "failed FIGURINE_PACKAGE_CHANGED",
                 "post " + PACKAGE + " thread-1 Nailong is ready")), "Only the offered package opens");
+
+        host = new FigurineOfferTest();
+        host.installFailure = new IOException("Installer is busy");
+        host.islandTakesCard = false;
+        check(view(host, ready).equals(List.of("cancel " + PACKAGE, install, "failed Installer is busy",
+                "post " + PACKAGE + " thread-1 Nailong is ready", "cancel " + PACKAGE)) && apk.isFile(),
+                "A card the island no longer shows is withdrawn; the package stays");
 
         host = new FigurineOfferTest();
         host.installFailure = new IOException("Timed out waiting for installation");

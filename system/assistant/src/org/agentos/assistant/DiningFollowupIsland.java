@@ -41,32 +41,32 @@ final class DiningFollowupIsland {
                 .postDelayed(
                         () -> {
                             if (!stillCurrent.getAsBoolean()) return;
-                            try {
-                                NotificationManager manager =
-                                        context.getSystemService(NotificationManager.class);
-                                for (var notification : manager.getActiveNotifications()) {
-                                    if (notification.getId() != id
-                                            || !tag.equals(notification.getTag())
-                                            || !context.getPackageName()
-                                                    .equals(notification.getPackageName()))
-                                        continue;
-                                    Bundle response =
-                                            context.getContentResolver()
-                                                    .call(
-                                                            Uri.parse(ISLAND),
-                                                            "expand",
-                                                            notification.getKey(),
-                                                            null);
-                                    if (response != null
-                                            && new JSONObject(response.getString("json", "{}"))
-                                                    .optBoolean("ok")) return;
-                                }
-                            } catch (Exception unavailable) {
-                                // SystemUI may be starting or has not observed the notification
-                                // yet.
-                            }
+                            String key = notificationKey(context, tag, id);
+                            if (key != null && island(context, "expand", key).optBoolean("ok")) return;
                             if (attempt < 20) expand(context, tag, id, stillCurrent, attempt + 1);
                         },
                         attempt == 0 ? 50 : 150);
+    }
+
+    /** SystemUI's key for this app's active [tag]/[id] notification, or null while it is not posted. */
+    static String notificationKey(Context context, String tag, int id) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        for (var notification : manager.getActiveNotifications()) {
+            if (notification.getId() == id
+                    && tag.equals(notification.getTag())
+                    && context.getPackageName().equals(notification.getPackageName()))
+                return notification.getKey();
+        }
+        return null;
+    }
+
+    /** One island provider call; an empty answer while SystemUI is starting or unreachable. */
+    static JSONObject island(Context context, String method, String arg) {
+        try {
+            Bundle response = context.getContentResolver().call(Uri.parse(ISLAND), method, arg, null);
+            return new JSONObject(response == null ? "{}" : response.getString("json", "{}"));
+        } catch (Exception unavailable) {
+            return new JSONObject();
+        }
     }
 }

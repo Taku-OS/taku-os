@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-  echo "Usage: sh $0 --check-env | --title TITLE --model MODEL.glb [--reference REFERENCE.jpg]" >&2
+  echo "Usage: sh $0 --check-env | --offer PACKAGE | --title TITLE --model MODEL.glb [--reference REFERENCE.jpg]" >&2
   exit 2
 }
 
@@ -13,18 +13,52 @@ FONTS="$KIT/../menu-app/template/fonts"
 THREE_LICENSE="$KIT/../licenses/three.txt"
 . "$KIT/../build-environment.sh"
 
-CHECK_ENV=false TITLE= MODEL= REFERENCE=
-[ "$#" -gt 0 ] || usage
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --check-env) [ "$#" -eq 1 ] || usage; CHECK_ENV=true; shift;;
-    --title) [ "$#" -ge 2 ] || usage; TITLE=$2; shift 2;;
-    --model) [ "$#" -ge 2 ] && [ -f "$2" ] || usage; MODEL=$2; shift 2;;
-    --reference) [ "$#" -ge 2 ] && [ -f "$2" ] || usage; REFERENCE=$2; shift 2;;
-    *) usage;;
+# The island's ready card is the only way to the app. The Assistant answers which switch hides it.
+assistant() {
+  reply=$(content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+    --method "$1" --arg "$2" 2>&1) || true
+  case "$reply" in
+    *'"ok":true'*) return 0;;
+    *FIGURINE_NOTIFICATIONS_OFF*) echo 'FIGURINE_DELIVERY_OFF=notifications' >&2; return 78;;
+    *FIGURINE_ISLAND_OFF*) echo 'FIGURINE_DELIVERY_OFF=island' >&2; return 78;;
   esac
-done
-[ "$CHECK_ENV" = true ] || { [ -n "$TITLE" ] && [ -n "$MODEL" ]; } || usage
+  echo "The Assistant could not show the ready card: $reply" >&2
+  return 1
+}
+
+offer_figurine() {
+  offer="{\"package\":\"$1\""
+  case "${CODEX_THREAD_ID:-}" in
+    ''|*[!A-Za-z0-9_.:/-]*) ;;
+    *) offer="$offer,\"owner\":\"$CODEX_THREAD_ID\"" ;;
+  esac
+  assistant nativeFigurineReady "$offer}" && printf 'taku-figurine-app:%s\n' "$1"
+}
+
+MODE=build TITLE= MODEL= REFERENCE= OFFER_PACKAGE=
+case "${1:-}" in
+  --check-env) [ "$#" -eq 1 ] || usage; MODE=check;;
+  --offer)
+    # The Assistant validates the package name; this keeps it a plain JSON string.
+    [ "$#" -eq 2 ] && [ -n "$2" ] || usage
+    case "$2" in *[!a-z0-9.]*) usage;; esac
+    MODE=offer OFFER_PACKAGE=$2;;
+  *)
+    [ "$#" -gt 0 ] || usage
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --title) [ "$#" -ge 2 ] || usage; TITLE=$2; shift 2;;
+        --model) [ "$#" -ge 2 ] && [ -f "$2" ] || usage; MODEL=$2; shift 2;;
+        --reference) [ "$#" -ge 2 ] && [ -f "$2" ] || usage; REFERENCE=$2; shift 2;;
+        *) usage;;
+      esac
+    done
+    [ -n "$TITLE" ] && [ -n "$MODEL" ] || usage;;
+esac
+if [ "$MODE" = offer ]; then
+  offer_figurine "$OFFER_PACKAGE" || exit $?
+  exit 0
+fi
 
 for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/src/FigurineInput.java" "$KIT/src/MainActivity.java" \
   "$KIT/src/ViewerAssets.java" "$KIT/src/StlSaver.java" "$KIT/res/mipmap-anydpi-v26/ic_launcher.xml" \
@@ -37,8 +71,10 @@ for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/src/FigurineInput.java" "$K
   "$KIT/template/vendor/three/addons/exporters/STLExporter.js" "$FONTS/HankenGrotesk.woff2" "$FONTS/HankenGrotesk-OFL.txt" "$THREE_LICENSE" "$BUILDER"; do
   [ -f "$prerequisite" ] && [ -r "$prerequisite" ] || missing_path rom_file "$prerequisite"
 done
-if [ "$CHECK_ENV" = true ]; then
+if [ "$MODE" = check ]; then
   check_build_environment "$KIT/.." -n
+  # Checked before the paid generation, so nobody pays for an app the island cannot offer.
+  assistant nativeFigurineDelivery '{}' || { echo 'APP_KIT_STATUS=delivery_unavailable' >&2; exit 78; }
   report_build_ready
   exit 0
 fi
@@ -124,21 +160,10 @@ fi
 APK="$READY/$PACKAGE.apk"
 mv "$PROJECT/build/aligned.apk" "$APK"
 
-# The Assistant offers the package on the island; installation waits for the user's View.
-OFFER="{\"package\":\"$PACKAGE\""
-case "${CODEX_THREAD_ID:-}" in
-  ''|*[!A-Za-z0-9_.:/-]*) ;;
-  *) OFFER="$OFFER,\"owner\":\"$CODEX_THREAD_ID\"" ;;
-esac
-OFFER="$OFFER}"
-REPLY=$(content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
-  --method nativeFigurineReady --arg "$OFFER" 2>&1) || REPLY=
-case "$REPLY" in
-  *'"ok":true'*) ;;
-  *)
-    rm -f "$APK"
-    echo "The Assistant could not offer the figurine: $REPLY" >&2
-    exit 1
-    ;;
-esac
-printf 'taku-figurine-app:%s\n' "$PACKAGE"
+# Installation waits for the user's View. A package the island cannot show yet stays for --offer
+# until the daily sweep above, so the paid generation is never lost to a switched-off card.
+offer_figurine "$PACKAGE" || {
+  status=$?
+  printf 'taku-figurine-app-held:%s\n' "$PACKAGE"
+  exit "$status"
+}
