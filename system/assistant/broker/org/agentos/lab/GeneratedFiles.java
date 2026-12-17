@@ -203,16 +203,21 @@ final class GeneratedFiles {
         long now = System.currentTimeMillis();
         for (Crop crop : ledger.values())
             if (crop.hash().equals(hash)) return Paths.get(use(crop, holder, now).path());
-        List<Crop> idle = ledger.values().stream().filter(crop -> !holders.containsKey(crop.path()))
-                .sorted(Comparator.comparingLong(Crop::used)).toList();
-        for (Crop crop : idle) {
-            if (fits(jpeg.length)) break;
+        // Choose every crop to evict before deleting any: a crop that will not fit costs no files.
+        List<Crop> evicted = new ArrayList<>();
+        int count = ledger.size();
+        long bytes = ledger.values().stream().mapToLong(Crop::size).sum();
+        for (Crop crop : ledger.values().stream().filter(crop -> !holders.containsKey(crop.path()))
+                .sorted(Comparator.comparingLong(Crop::used)).toList()) {
+            if (count < cropCount && bytes + jpeg.length <= cropBytes) break;
+            evicted.add(crop);
+            count--;
+            bytes -= crop.size();
+        }
+        if (count >= cropCount || bytes + jpeg.length > cropBytes) throw new IOException("CROP_STORAGE_FULL");
+        for (Crop crop : evicted) {
             if (current(crop)) Files.deleteIfExists(Paths.get(crop.path()));
             ledger.remove(crop.path());
-        }
-        if (!fits(jpeg.length)) {
-            persist();
-            throw new IOException("CROP_STORAGE_FULL");
         }
         Path file = input.resolve(UUID.randomUUID() + ".jpg");
         SeekableByteChannel created = open(file, Set.of(WRITE, CREATE_NEW, NOFOLLOW_LINKS));
@@ -256,10 +261,6 @@ final class GeneratedFiles {
         holders.computeIfAbsent(used.path(), path -> new ArrayList<>()).add(holder);
         persist();
         return used;
-    }
-
-    private boolean fits(long size) {
-        return ledger.size() < cropCount && ledger.values().stream().mapToLong(Crop::size).sum() + size <= cropBytes;
     }
 
     private boolean current(Crop crop) {

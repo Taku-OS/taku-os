@@ -106,6 +106,7 @@ public final class GeneratedMediaTest {
         refused(() -> CardMedia.cropSubject(files,grownRef,new JSONArray("[0,0,1,1]"),turn), "ARTIFACT_CHANGED");
 
         cropBudget(Files.createDirectories(base.resolve("budget")));
+        refusalKeepsIdleCrops(Files.createDirectories(base.resolve("refusal")));
         concurrentBudget(Files.createDirectories(base.resolve("count")), 4, 1L << 20, 10);
         concurrentBudget(Files.createDirectories(base.resolve("bytes")), 100, 1000, 300);
         System.out.println("GeneratedMediaTest: " + checks + " checks passed (host pixel fixtures)");
@@ -167,6 +168,21 @@ public final class GeneratedMediaTest {
         d.set(false);
         restarted.saveInput(crop(11, 100), e::get);
         check(!Files.exists(five), "The later turn's hold ends with it");
+    }
+
+    // Evicting every idle crop would still not make room, so none is deleted for a refused crop.
+    private static void refusalKeepsIdleCrops(Path base) throws Exception {
+        Files.createDirectories(base.resolve("private"));
+        GeneratedFiles files = new GeneratedFiles(base, 3, 300);
+        AtomicBoolean ended = new AtomicBoolean(true);
+        Path idle = files.saveInput(crop(1, 50), ended::get);
+        ended.set(false);
+        Path held = files.saveInput(crop(2, 240), () -> true);
+        refused(() -> files.saveInput(crop(3, 70), () -> true), "CROP_STORAGE_FULL");
+        check(Files.exists(idle) && Files.exists(held) && crops(base.resolve("work/3d/input")).size() == 2,
+                "A refused crop deletes nothing");
+        Path fits = files.saveInput(crop(4, 60), () -> true);
+        check(!Files.exists(idle) && Files.exists(held) && Files.exists(fits), "A crop that fits after eviction evicts");
     }
 
     // Many turns save distinct crops at once against one limit: exactly the limit succeeds.
