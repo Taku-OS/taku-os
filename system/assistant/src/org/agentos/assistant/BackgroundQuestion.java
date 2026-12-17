@@ -78,7 +78,7 @@ final class BackgroundQuestion {
             title=text(args,"title",120);summary=text(args,"summary",300);
             String confirmLabel=text(args,"confirmLabel",40);
             JSONArray fields=args.getJSONArray("fields");
-            // PhoneConfirmation.MAX_FIELDS: as many facts as the surface's blocks can show in full.
+            // PhoneConfirmation.Origin.TAKU_SERVICE: as many facts as the surface's blocks can show in full.
             if(fields.length()<1 || fields.length()>SURFACE_BLOCKS*FACTS_PER_BLOCK)throw new IllegalArgumentException("Invalid confirmation field count");
             List<SurfaceSpec.Block> facts=new ArrayList<>();
             for(int i=0;i<fields.length();i++) {

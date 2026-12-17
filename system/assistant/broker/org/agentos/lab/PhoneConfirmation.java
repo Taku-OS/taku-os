@@ -8,20 +8,33 @@ import org.json.JSONObject;
 
 /** Confirmation of the exact, bounded details shown by one pending native call. */
 final class PhoneConfirmation {
-    /**
-     * The most facts a card holds. The bottom surface (BackgroundQuestion) has 8 blocks of 2,000
-     * characters and shows a longer card 3 facts to a block, so every fact of a card stays on screen.
-     */
-    static final int MAX_FIELDS = 24;
+    /** Who made a card, which sets how many facts it may hold. */
+    enum Origin {
+        /** The model's confirm_action, and the connector and Spotify cards: one fact per block of the bottom surface. */
+        STANDARD(8),
+        /**
+         * A taku_service call the broker prepared, with every parameter it sends. The bottom surface
+         * (BackgroundQuestion) has 8 blocks of 2,000 characters and shows a longer card 3 facts to a
+         * block, so every fact stays on screen.
+         */
+        TAKU_SERVICE(24);
 
-    static JSONObject validate(JSONObject arguments) throws Exception {
+        final int maxFields;
+
+        Origin(int maxFields) { this.maxFields=maxFields; }
+
+        /** A pending card's origin: only the broker puts the takuService marker on a call it queues. */
+        static Origin of(JSONObject params) { return params.has("takuService")?TAKU_SERVICE:STANDARD; }
+    }
+
+    static JSONObject validate(Origin origin,JSONObject arguments) throws Exception {
         if(arguments==null)throw new IllegalArgumentException("Confirmation arguments required");
         String title=text(arguments,"title",120),summary=text(arguments,"summary",300);
         String confirmLabel=text(arguments,"confirmLabel",40);
         Object raw=arguments.get("fields");
         if(!(raw instanceof JSONArray))throw new IllegalArgumentException("Confirmation fields must be an array");
         JSONArray fields=(JSONArray)raw,copy=new JSONArray();
-        if(fields.length()<1 || fields.length()>MAX_FIELDS)throw new IllegalArgumentException("Confirmation needs 1–"+MAX_FIELDS+" fields");
+        if(fields.length()<1 || fields.length()>origin.maxFields)throw new IllegalArgumentException("Confirmation needs 1–"+origin.maxFields+" fields");
         for(int i=0;i<fields.length();i++) {
             if(!(fields.get(i) instanceof JSONObject))throw new IllegalArgumentException("Invalid confirmation field");
             JSONObject field=fields.getJSONObject(i);
@@ -32,8 +45,8 @@ final class PhoneConfirmation {
         return new JSONObject().put("title",title).put("summary",summary).put("fields",copy).put("confirmLabel",confirmLabel);
     }
 
-    static JSONObject answer(JSONObject arguments,JSONObject response) throws Exception {
-        JSONObject snapshot=validate(arguments);
+    static JSONObject answer(Origin origin,JSONObject arguments,JSONObject response) throws Exception {
+        JSONObject snapshot=validate(origin,arguments);
         if(response==null)throw new IllegalArgumentException("Explicit confirmation decision required");
         String decision=text(response,"decision",10);
         if(!Set.of("confirm","modify","cancel").contains(decision))throw new IllegalArgumentException("Invalid confirmation decision");

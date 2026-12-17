@@ -183,6 +183,8 @@ final class TakuServices {
         final long length;
         final String sha256;
         final File stagedFile;
+        /** The staged bytes open as an image; the name and declared content type say nothing about it. */
+        final boolean image;
 
         UploadFile(
                 String field,
@@ -191,7 +193,8 @@ final class TakuServices {
                 String contentType,
                 long length,
                 String sha256,
-                File stagedFile) {
+                File stagedFile,
+                boolean image) {
             this.field = field;
             this.sourcePath = sourcePath;
             this.filename = filename;
@@ -199,6 +202,7 @@ final class TakuServices {
             this.length = length;
             this.sha256 = sha256;
             this.stagedFile = stagedFile;
+            this.image = image;
         }
     }
 
@@ -2690,7 +2694,8 @@ final class TakuServices {
                 throw new Failure("INVALID_ARGUMENT", "Upload file is empty: " + filename);
             }
             cumulative += copy.bytes;
-            out.add(new UploadFile(field, resolved.displayPath, filename, contentType, copy.bytes, copy.sha256, staged));
+            out.add(new UploadFile(field, resolved.displayPath, filename, contentType, copy.bytes, copy.sha256, staged,
+                    stagedImage(staged)));
         }
         return out;
     }
@@ -4189,6 +4194,28 @@ final class TakuServices {
 
     private static String sanitizeQuoted(String value) {
         return value.replace("\\", "_").replace("\"", "_").replace("\r", "").replace("\n", "");
+    }
+
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    private static final byte[] JPEG = {(byte) 0xff, (byte) 0xd8, (byte) 0xff};
+    private static final byte[] RIFF = {'R', 'I', 'F', 'F'}, WEBP = {'W', 'E', 'B', 'P'};
+
+    /**
+     * Whether a staged upload starts as a PNG, JPEG or WebP image, the formats {@link #guessContentType}
+     * names as images. Read from the staged bytes, which the hash pins and the request sends; anything
+     * else is a file, whatever the model named or declared it.
+     */
+    private static boolean stagedImage(File staged) throws IOException {
+        byte[] head;
+        try (InputStream in = new FileInputStream(staged)) {
+            head = in.readNBytes(12);
+        }
+        return bytesAt(head, 0, PNG) || bytesAt(head, 0, JPEG) || bytesAt(head, 0, RIFF) && bytesAt(head, 8, WEBP);
+    }
+
+    private static boolean bytesAt(byte[] head, int at, byte[] signature) {
+        return head.length >= at + signature.length
+                && Arrays.equals(head, at, at + signature.length, signature, 0, signature.length);
     }
 
     private static String guessContentType(String filename) {

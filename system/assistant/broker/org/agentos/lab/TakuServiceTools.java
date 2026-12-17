@@ -227,7 +227,7 @@ final class TakuServiceTools {
         List<JSONObject> rows = new ArrayList<>();
         rows.add(row(ESTIMATE_LABEL, call.estimate().text(), "notice"));
         rows.add(row("Endpoint", clean(call.method + " /service/" + call.service + call.path), "fact"));
-        int capacity = PhoneConfirmation.MAX_FIELDS - rows.size();
+        int capacity = PhoneConfirmation.Origin.TAKU_SERVICE.maxFields - rows.size();
 
         // Ordered by parameter source, keeping raw key names and escaped reversible values.
         List<JSONObject> details = new ArrayList<>();
@@ -300,9 +300,8 @@ final class TakuServiceTools {
         List<String> parts = new ArrayList<>();
         int count = call.files.size();
         if (count > 0) {
-            // The noun follows the declared content types, which the Files row lists in full.
-            boolean images = call.files.stream()
-                    .allMatch(file -> file.contentType.toLowerCase(Locale.ROOT).startsWith("image/"));
+            // The noun follows what the staged bytes are; the declared types stay in the Files row.
+            boolean images = call.files.stream().allMatch(file -> file.image);
             String noun = images ? (count == 1 ? "image" : "images") : (count == 1 ? "file" : "files");
             parts.add("Uploads " + count + " " + noun);
         }

@@ -907,7 +907,7 @@ public final class TakuServicesTest {
             check(Files.exists(stagingDir.resolve(stagedPrep.stageId)), "broker staging folder created");
 
             // Card shows full source path, contentType, full 64-char hash, explicit requestId, and escapes bidi override (#7, R3 #5, R4 #10)
-            JSONObject card = PhoneConfirmation.validate(TakuServiceTools.card(stagedPrep));
+            JSONObject card = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(stagedPrep));
             check(card.toString().contains(samplePng.toString()), "card shows real canonical source path");
             check(card.toString().contains("sha256:" + stagedPrep.files.get(0).sha256)
                     && stagedPrep.files.get(0).sha256.length() == 64, "card shows full 64-char SHA-256 digest");
@@ -924,7 +924,7 @@ public final class TakuServicesTest {
                             .put("material", "PBR").put("mesh_mode", "Raw").put("prompt", "A tempura-shaped plush character"))
                     .put("files", new JSONArray().put(new JSONObject().put("field", "images").put("path", samplePng.toString())))
                     .put("saveDir", tempuraDir.toString()), true, () -> false);
-            JSONArray caseRows = PhoneConfirmation.validate(TakuServiceTools.card(casePrep)).getJSONArray("fields");
+            JSONArray caseRows = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(casePrep)).getJSONArray("fields");
             List<String> caseLabels = new ArrayList<>();
             for (int i = 0; i < caseRows.length(); i++) caseLabels.add(caseRows.getJSONObject(i).getString("label"));
             check(caseLabels.size() == 9 && caseLabels.subList(0, 2).equals(List.of("Estimated cost", "Endpoint"))
@@ -942,6 +942,30 @@ public final class TakuServicesTest {
             check(caseRows.getJSONObject(0).getString("value").equals("108 Credits (~$0.30)")
                     && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
             services.releaseStage(casePrep.stageId);
+
+            // The glance names uploads by their staged bytes: an image name or a declared image type is not an image.
+            JSONObject realPng = new JSONObject().put("field", "images").put("path", samplePng.toString());
+            JSONObject namedPng = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("photo.png"), "not a picture".getBytes(StandardCharsets.UTF_8)).toString());
+            JSONObject declaredJpeg = new JSONObject().put("field", "images").put("contentType", "image/jpeg")
+                    .put("path", Files.write(allowedDir.resolve("notes.txt"), "plain text".getBytes(StandardCharsets.UTF_8)).toString());
+            JSONObject unnamedJpeg = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("scan.bin"), new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xe0, 0, 16}).toString());
+            JSONObject unnamedWebp = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("frame.dat"), new byte[]{'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}).toString());
+            Object[][] uploads = {
+                    {new JSONArray().put(namedPng), "Uploads 1 file"},
+                    {new JSONArray().put(declaredJpeg), "Uploads 1 file"},
+                    {new JSONArray().put(realPng).put(namedPng), "Uploads 2 files"},
+                    {new JSONArray().put(unnamedJpeg).put(unnamedWebp), "Uploads 2 images"}};
+            for (Object[] upload : uploads) {
+                TakuServices.PreparedCall uploadPrep = services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("fields", new JSONObject().put("prompt", "lamp")).put("files", upload[0]), true, () -> false);
+                String effects = TakuServiceTools.glance(uploadPrep).getString("effects");
+                services.releaseStage(uploadPrep.stageId);
+                check(effects.equals(upload[1]), "upload noun follows the staged bytes: " + effects + " for " + upload[0]);
+            }
 
             TakuServices.PreparedCall textOnly = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
@@ -2418,7 +2442,7 @@ public final class TakuServicesTest {
                     .put("path", "/autocomplete")
                     .put("query", new JSONObject().put("q", "tokyo"));
             TakuServices.PreparedCall getPrep = services.prepareCall(paidGet);
-            JSONObject getCard = PhoneConfirmation.validate(TakuServiceTools.card(getPrep));
+            JSONObject getCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(getPrep));
             check(getCard.toString().contains("tokyo"), "paid GET card shows full query parameters (#7)");
 
             gateway.dropGetPaid = true;
@@ -2467,7 +2491,7 @@ public final class TakuServicesTest {
                             .put("literal_empty", "(empty)")
                             .put("space_param", "   ")
                             .put(longKey, "longVal")));
-            JSONObject collideCard = PhoneConfirmation.validate(TakuServiceTools.card(collidePrep));
+            JSONObject collideCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(collidePrep));
             String cardText = collideCard.toString();
             check(cardText.contains("Query.query") && cardText.contains("qval")
                     && cardText.contains("Field.query") && cardText.contains("fval")
