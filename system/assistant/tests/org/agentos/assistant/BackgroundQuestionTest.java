@@ -104,8 +104,24 @@ public final class BackgroundQuestionTest {
         for(int i=0;i<8;i++)escapedApproval.getJSONArray("approvalDetails").put("\"".repeat(2000));
         SurfaceSpec approvalSurface=BackgroundQuestion.fromPending("phone/action/requestApproval",escapedApproval,Locale.ENGLISH).surface("approval",1);
         check(SurfaceCodec.encode(approvalSurface).length()<=SurfaceCodec.MAX_CHARS,"Escaped approval details fit the surface payload");
-        check(approvalSurface.blocks().get(0).text().endsWith("… (truncated)") && approvalSurface.actions().get(0).id().equals("answer-0"),
-            "Cutting approval details keeps the approval's own options");
+        BackgroundQuestion cutApproval=BackgroundQuestion.fromPending("phone/action/requestApproval",escapedApproval,Locale.ENGLISH);
+        check(approvalSurface.blocks().get(0).text().endsWith("… (truncated)")
+                && approvalSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
+                && cutApproval.response("answer-0",1,1)==null
+                && cutApproval.response("answer-1",1,1).getString("decision").equals("decline"),"A cut approval can only be declined");
+        // A vault fill injects a credential: cut, it can neither be approved nor always allowed.
+        JSONObject longVault=new JSONObject().put("label","\u0001".repeat(1990)).put("destination","\u0001".repeat(2000))
+            .put("canAlwaysAllow",true).put("fields",new JSONArray().put("\u0001".repeat(1990)));
+        BackgroundQuestion cutVault=BackgroundQuestion.fromPending("phone/action/requestApproval",
+            new JSONObject().put("vaultApproval",longVault),Locale.ENGLISH);
+        SurfaceSpec vaultSurface=cutVault.surface("vault",1);
+        check(SurfaceCodec.encode(vaultSurface).length()<=SurfaceCodec.MAX_CHARS
+                && vaultSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
+                && cutVault.response("answer-0",1,1)==null && cutVault.response("answer-2",1,1)==null,"A cut vault fill can only be denied");
+        JSONObject shortVault=new JSONObject().put("label","Card").put("destination","shop.example").put("canAlwaysAllow",true)
+            .put("fields",new JSONArray().put("number"));
+        check(BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject().put("vaultApproval",shortVault),Locale.ENGLISH)
+                .surface("vault",1).actions().size()==3,"An uncut vault fill keeps its options");
         check(SurfaceCodec.encode(fullSurface).length()<=SurfaceCodec.MAX_CHARS
                 && fullSurface.blocks().stream().noneMatch(block->block.text().contains("(truncated)")),"A plain 24-fact card is not cut");
         check(fullSurface.actions().get(0).id().equals("answer-0"),"An uncut card keeps Confirm");
