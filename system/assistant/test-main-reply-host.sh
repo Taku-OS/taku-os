@@ -38,6 +38,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ThreadListOrder.java \
  system/assistant/broker/org/agentos/lab/AgentViews.kt \
  system/assistant/broker/org/agentos/lab/ThreadActivity.java \
+ system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
  system/assistant/tests/main-reply/android/system/Os.java \
  system/assistant/tests/main-reply/org/agentos/lab/MainReplyHostAdapters.java \
@@ -57,8 +58,5 @@ chat_cp="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar"
  system/assistant/tests/chat-memory/org/agentos/lab/TakuChatMemorySwitchTest.java
 "$JDK/bin/java" -cp "$task_out/chat:$chat_cp" org.agentos.lab.TakuChatMemorySwitchTest
 
-# Read the real generated contract through the production bounded APK asset reader.
-"$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/catalog" \
- system/assistant/broker/org/agentos/lab/HarnessCatalog.java \
- system/assistant/tests/harness-catalog/org/agentos/lab/HarnessCatalogAssetTest.java
-"$JDK/bin/java" -cp "$task_out/catalog:$task_json" org.agentos.lab.HarnessCatalogAssetTest "$task_contract"
+# Read the real generated contract and every bundled skill through the production APK reader.
+TAKU_TEST_JSON_JAR="$task_json" bash system/assistant/test-harness-catalog-host.sh "$task_contract"

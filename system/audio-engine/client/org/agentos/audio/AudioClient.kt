@@ -11,6 +11,8 @@ class AudioClient(context: Context, private val listener: Listener) : AutoClosea
         fun connected()
         fun event(event: String)
         fun failed(message: String)
+        /** A response that carries a file (a Live Talk screen snapshot); the receiver owns and closes it. */
+        fun file(id: String, descriptor: android.os.ParcelFileDescriptor) { runCatching { descriptor.close() } }
     }
     private val context = context.applicationContext
     private var service: Messenger? = null
@@ -22,6 +24,7 @@ class AudioClient(context: Context, private val listener: Listener) : AutoClosea
         if(!bound)return@Handler true
         val raw=message.data.getString("json", "{}")
         val value=JSONObject(raw)
+        message.data.getParcelable("file", android.os.ParcelFileDescriptor::class.java)?.let { listener.file(value.optString("id"), it) }
         if(value.optString("type")=="response" && value.optString("id")==handshakeId) {
             if(value.optBoolean("ok") && value.getJSONObject("result").optBoolean("configured")) listener.connected()
             else if(++readinessChecks<30) main.postDelayed({ if(bound) handshake() },100)
@@ -41,6 +44,25 @@ class AudioClient(context: Context, private val listener: Listener) : AutoClosea
         bound = context.bindService(Intent().setComponent(ComponentName("org.agentos.audio", "org.agentos.audio.AudioEngineService")), connection, Context.BIND_AUTO_CREATE or Context.BIND_INCLUDE_CAPABILITIES)
         if (!bound) listener.failed("Install Taku Audio first")
     }
+    /** Token of this client's latest foreground promotion; the next Live Talk open names it. Main thread only. */
+    private var promotion: String? = null
+    /**
+     * Starts AudioEngineService as a foreground service from the caller's process (e.g. a TOP
+     * Activity) so Android grants while-in-use microphone capability. The promotion carries a fresh
+     * token that the next Live Talk [open] of this client repeats, so only that open's refusal (or the
+     * engine's 30-second timeout) releases it, never another client's failure.
+     */
+    fun promoteForeground(): Boolean = runCatching {
+        val token = java.util.UUID.randomUUID().toString()
+        val intent = Intent().setComponent(ComponentName("org.agentos.audio", "org.agentos.audio.AudioEngineService"))
+            .setAction(ACTION_PROMOTE_LIVE).putExtra(EXTRA_PROMOTION, token)
+        (context.startForegroundService(intent) != null).also { if(it) promotion = token }
+    }.getOrDefault(false)
+    companion object {
+        const val ACTION_PROMOTE_LIVE = "org.agentos.audio.PROMOTE_LIVE"
+        /** The promotion token: `[A-Za-z0-9-]{1,64}`, repeated as the `promotion` parameter of `audio.session.open`. */
+        const val EXTRA_PROMOTION = "promotion"
+    }
     fun call(method: String, params: JSONObject): String {
         val id = java.util.UUID.randomUUID().toString()
         val message = Message.obtain(null,1)
@@ -49,16 +71,11 @@ class AudioClient(context: Context, private val listener: Listener) : AutoClosea
         (service ?: throw IllegalStateException("Audio engine is not connected")).send(message)
         return id
     }
-    fun open(request: AudioRequest): String = open(JSONObject().put("purpose",request.purpose).put("language",request.language).put("profileId",request.profileId).put("voiceId",request.voiceId).put("speed",request.speed).apply {
-        if(request.interruptible)put("interruptible",true)
-        if(request.purpose=="LIVE_TALK") {
-            put("muted",request.muted)
-            if(request.history.isNotEmpty())put("history",org.json.JSONArray().apply{request.history.forEach{put(JSONObject().put("role",it.role).put("text",it.text))}})
-        }
-        if(request.purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE"))put("targetLanguage",request.targetLanguage).put("targetPackage",request.targetPackage).put("output",request.output).put("originalAudio",request.originalAudio)
-        if(request.purpose=="CALL_TRANSLATE")put("outgoingProfileId",request.outgoingProfileId).put("outgoingVoiceId",request.outgoingVoiceId).put("outgoingSpeed",request.outgoingSpeed)
-    })
-    fun open(params: JSONObject): String = call("audio.session.open",JSONObject(params.toString()).apply{if(!has("requestKey"))put("requestKey",java.util.UUID.randomUUID().toString())})
+    fun open(request: AudioRequest): String = open(audioOpenParams(request))
+    fun open(params: JSONObject): String = call("audio.session.open",JSONObject(params.toString()).apply{
+        if(!has("requestKey"))put("requestKey",java.util.UUID.randomUUID().toString())
+        if(optString("purpose")=="LIVE_TALK" && !has("promotion"))promotion?.let{put("promotion",it)}
+    }).also { if(params.optString("purpose")=="LIVE_TALK")promotion=null }
     fun append(id: String,index: Long,text: String): String = call("audio.session.append",JSONObject().put("sessionId",id).put("index",index).put("text",text))
     fun finish(id: String) { call("audio.session.finish",JSONObject().put("sessionId",id)) }
     fun cancel(id: String) { call("audio.session.close",JSONObject().put("sessionId",id)) }

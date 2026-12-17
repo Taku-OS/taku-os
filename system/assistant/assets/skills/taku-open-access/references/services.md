@@ -1,0 +1,262 @@
+# Connected services, Relay and cross-app tasks
+
+Use the [shell helpers and access rules](../SKILL.md) for these commands.
+
+## Connectors
+
+Connectors link the signed-in Taku account to outside apps and services (Gmail, Slack, Notion, Google Calendar and others) through Taku's Composio gateway. The Connector page (sidebar > Connector, or `taku-agent://connectors`) and these methods share one source of truth; in a conversation the same operations are the `taku_connectors` tools (`list_apps`, `search_tools`, `execute`). No Composio key or service token is stored on the device.
+
+```sh
+A=content://org.agentos.assistant.open-access
+# Every connectors method serves trusted callers only (root, system, shell, platform-signed).
+# A third-party app gets PERMISSION_DENIED whatever it was granted.
+# Every app with its state: connected | authorizing | available.
+content call --uri $A --method connectors/list
+# {signedIn, code?, gateway?:{status,code?,ray?}, stale?, statesKnown?, apps:[{id,name,category,state,readOnly?,needsAttention?,accountLabel?}]}
+# Start or resume connecting.
+content call --uri $A --method connectors/connect --arg '{"id":"gmail"}'
+# {id,state:"authorizing",authorizeUrl}: the user must open authorizeUrl and sign in.
+content call --uri $A --method connectors/disconnect --arg '{"id":"gmail"}'
+# One app's tool permissions and, once connected, every tool it offers.
+content call --uri $A --method connectors/detail --arg '{"id":"gmail"}'
+# {id,connected,readOnly,permissions:{read,write,high_risk},options:{read:[..],write:[..],high_risk:[..]},counts?,tools?:[{tool,name,risk}],toolsCode?}
+# Choose the permission for one kind of tool: allow | ask | block.
+content call --uri $A --method connectors/permit --arg '{"id":"gmail","risk":"write","policy":"allow"}'
+# Tools of a connected app matching the query, best match first: {tools:[{tool,name,description,risk:"read"|"write"|"high_risk",permission:"allow"|"ask",input}],total}.
+content call --uri $A --method connectors/tools --arg '{"id":"gmail","query":"send email","limit":10}'
+# Run a tool whose permission is allow (reads, by default). One that asks runs only from a conversation.
+content call --uri $A --method connectors/execute --arg '{"id":"gmail","tool":"GMAIL_FETCH_EMAILS","arguments":{"max_results":5}}'
+# {id,tool,risk,successful,data?,error?,truncated?}
+```
+
+App ids: `gmail`, `slack`, `discord`, `zoom`, `google-meet`, `notion`, `google-calendar`, `google-docs`, `google-sheets`, `google-slides`, `google-drive`, `google-tasks`, `instagram`, `reddit`, `youtube`, `figma`, `google-photos`, `github`, `google-ads`.
+
+- `connectors/list` always answers with the catalog. `code` says why it is not a fresh signed-in list: `SIGN_IN_REQUIRED` or `ACCOUNT_SETUP_REQUIRED` with `signedIn:false`, or a service failure (`GATEWAY_ERROR`, `RATE_LIMITED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`, `GATEWAY_INVALID_RESPONSE`) with `signedIn:true`. After a service failure `gateway` carries the failed answer's HTTP `status`, the gateway's own error `code` and the Cloudflare request id `ray` (quote these when reporting the failure), and the states are either the gateway's last stored ones (`stale:true`) or unknown (`statesKnown:false`, every app `available`; do not conclude an app is disconnected). Tool calls then fail with the same code rather than `NOT_CONNECTED`.
+- A missing or malformed connection list returns `GATEWAY_INVALID_RESPONSE`. A valid stored list can still be used as stale data. An explicit empty list means there are no connections. A disconnect requires a valid fresh list.
+- `authorizing` means a sign-in was started and not finished, or (`needsAttention`) the connection expired and the user must sign in again. `connect` returns the same `authorizeUrl` for 10 minutes; after that the app is `available` again. When the sign-in ends, the gateway sends the browser to `taku-account://composio/callback?status=success|failed&toolkit=...`, which opens the Connector page; the link itself proves nothing, and the state is only ever read from the gateway with `connectors/list`. You cannot finish a sign-in for the user. Show them the Connector page or open the URL: `am start -a android.intent.action.VIEW -d "<authorizeUrl>"`.
+- Risk is the gateway's: `read`, `write`, or `high_risk` (sends, publishes or deletes). Each app has a permission per risk, which the user sets in the app's sheet on the Connector page (`connectors/detail` reads it, `connectors/permit` sets it): `allow` runs without asking, `ask` needs the user's agreement for each run, `block` never runs (`ACTION_BLOCKED`) and its tools are not listed by `connectors/tools`. The standard is `read: allow`, `write: ask`, `high_risk: ask`. `high_risk` can only be `ask` or `block`, and a read-only app's `write` and `high_risk` stay `block`; any other choice answers `INVALID_ARGUMENT`. Do not change a permission unless the user asked you to. A tool whose permission is `ask` needs the user's agreement. In a conversation, `taku_connectors` `execute` shows the confirmation card itself and runs the tool only if the user confirms; a conversation in ask mode shows the card for every `write` and `high_risk` tool, whatever the app's permission. Over open access no caller can confirm for the user: such a tool answers `CONFIRMATION_REQUIRED`, and `confirmed` is not a parameter (`UNSUPPORTED_PARAMETER`).
+- The confirmation card shows every argument the tool will run with, in full: a long value continues over several fields and extra arguments are shown as JSON. An action that does not fit the card (8 fields of 500 characters, 7 for a `high_risk` tool) answers `TOO_LARGE_TO_CONFIRM` and nothing runs; shorten it or split it into smaller actions. The card names the outside account when the gateway gives one, and a confirmation holds only for the Taku account and the connection it was shown for: if either changed while the card waited, the answer is `CONNECTION_CHANGED` and nothing runs; ask again.
+- A conversation in read-only mode still reads from connected apps; a `write` or `high_risk` tool is refused there without a card, whatever its permission. Every conversation holds the user's data (each turn carries the memory card and board, buffered events and the current screen), so a `taku_phone` tool that sends what the model wrote or chose off the device is never read-only: `fetch_card_image` (a web address), `understand_video` (a link and question) and searches through Taku Workers to SerpAPI. A read-only conversation refuses them; an `ask` conversation shows the approval card with every argument in full in `approvalDetails` (at most 8 parts of 2,000 characters; longer arguments are refused with `TOO_LARGE_TO_CONFIRM` and nothing is sent). Only tools declared to send nothing the model chose off the device run as reads; any other tool is an action.
+- A connector call from a turn the user has stopped is not sent.
+- `OUTCOME_UNKNOWN` means a `write` or `high_risk` tool was sent and no clear answer came back (timeout, dropped connection, server failure): it may or may not have happened. Do not run it again; check first with a read tool. `RESULT_TOO_LARGE` on such a tool means the change was made and only its result could not be read.
+- `google-ads` is read-only: any change answers `ACTION_BLOCKED`.
+- A started sign-in and the chosen permissions belong to the Taku account that made them. After another account signs in, every app starts from `available`.
+- A tool call trusts a list from the last minute that showed its app connected; otherwise it reads the gateway's connections first. A connection removed elsewhere in that minute is still refused by the gateway (`NOT_CONNECTED`).
+- `NOT_CONNECTED` on a tool of an app listed as `connected` means the app refused its stored sign-in (expired or withdrawn); the user reconnects it on the Connector page.
+- The gateway limits each account to 60 tool runs a minute, 500 a day and 20 connect links an hour; beyond that the answer is `RATE_LIMITED`.
+- Results above 200,000 characters come back cut with `truncated:true`; ask the tool for less.
+
+Errors (`code`): `SIGN_IN_REQUIRED` (no Taku account signed in; see `taku_account/status`), `ACCOUNT_SETUP_REQUIRED` (the account must finish registration or accept terms in the browser), `NOT_CONNECTED`, `UNKNOWN_CONNECTOR`, `TOOL_NOT_FOUND`, `CONFIRMATION_REQUIRED`, `ACTION_BLOCKED`, `RATE_LIMITED`, `CREDITS_EXHAUSTED`, `OFFLINE`, `GATEWAY_UNAVAILABLE`, `GATEWAY_ERROR`, `GATEWAY_INVALID_RESPONSE` (the service answered in a form this device does not understand), `OUTCOME_UNKNOWN`, `TOO_LARGE_TO_CONFIRM` and `CONNECTION_CHANGED` (conversation card only), `RESULT_TOO_LARGE`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `PERMISSION_DENIED`.
+
+Not available: Yelp and Google Maps (not connectors; Taku reaches them through its own services), Higgsfield (no managed sign-in), TikTok, Spotify and Lark (planned; they need Taku's own OAuth apps at the gateway first), event triggers (nothing pushes to the device; read on demand), and reading a connection's tokens (they never leave the gateway).
+
+## Taku Proxy services
+
+Broker-owned gateway client for `https://worker.taku.ai/service/*` (Hyper3D Rodin v2, FAL, and other Taku Proxy services) authenticated with the signed-in Taku account inside `taku_broker`. In a conversation, use the `taku_service` native tools (`list_services`, `read_docs`, `list_receipts`, `call`); see [Hyper3D Rodin v2](../../taku-hyper3d/SKILL.md) for the 3D generation workflow.
+
+```sh
+# External root/shell CLI only (UID 0 / 2000). On-device Agent (UID 1000) must use native taku_service tools; third-party apps get PERMISSION_DENIED.
+# Search available services from /service/catalog/v1 (free, no sign-in required).
+taku_call "$D" taku_service/catalog '{"query":"hyper3d","limit":10}'
+# Read one service's markdown docs from /service/docs/<service>.md (empty service for index).
+taku_call "$D" taku_service/docs '{"service":"hyper3d"}'
+# Inspect durable broker-local paid call receipts for the signed-in account (reconcile OUTCOME_UNKNOWN / PAID_SAVE_FAILED).
+taku_call "$D" taku_service/receipts '{"requestId":"REQUEST_ID"}'
+# Call a known-free endpoint (e.g. Hyper3D /status or /download with direct artifact download).
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/status","body":{"subscription_key":"SUB_KEY"}}'
+taku_call "$D" taku_service/call '{"service":"hyper3d","method":"POST","path":"/download","body":{"task_uuid":"TASK_UUID"},"saveDir":"/data/local/agentos/work/3d/TASK_UUID"}'
+```
+
+- `taku_service/call` supports JSON (`body`, max 32 KiB UTF-8), streaming `multipart/form-data` (`fields` + `files:[{field,path,filename?,contentType?}]`, max 8 files / 24 MiB total, broker-staged into `/data/local/agentos/private/service-uploads` before confirmation), URL `query`, optional `requestId` (`X-Request-Id`), and `saveDir` (downloads returned `list`/`images`/`url` manifests over DNS-pinned HTTPS — stripping all URL query strings — or stages raw binary responses inside broker-private `0700` storage first and publishes into `saveDir` via non-overwriting `CREATE_NEW | NOFOLLOW_LINKS` with zero temp files or unlinks in `saveDir`, max 128 MiB). All local paths must resolve inside `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks (`PATH_NOT_ALLOWED` otherwise). Catalog paths returned by `taku_service/catalog` are normalized relative to the service (e.g. `/status`), and `call` also accepts matching `/service/<service>/...` paths.
+- Free endpoints enforce strict schemas: `hyper3d` `POST /status` accepts only `body:{"subscription_key":"..."}` (no `files`/`fields`/`query`/`saveDir`), and `hyper3d` `POST /download` accepts only `body:{"task_uuid":"..."}` and requires `saveDir`. Billable endpoints (such as `hyper3d` `POST /rodin`, 108 credits / ~$0.30) cannot be confirmed over open access (`CONFIRMATION_REQUIRED`; `confirmed`, `pin`, and `stageId` are rejected as `UNSUPPORTED_PARAMETER`): they run only from a conversation via `taku_service.call`, where the broker displays a native confirmation card showing all executed arguments (preserving raw keys, sources, and empty values) and staged file paths/digests in full (refusing with `TOO_LARGE_TO_CONFIRM` rather than truncating). Confirming a `taku_service` card requires a one-time voucher minted by a trusted first-party UI surface (`requests/read|submit|respond` over OpenAccess return `UI_CONFIRMATION_REQUIRED` to system/shell callers and `SECURE_INPUT_REQUIRED` to third-party apps).
+- `readOnly` conversations refuse all `taku_service.call` and `taku_service.read_docs` requests before staging or fetching tokens (because request bodies/paths send model-chosen text to an external service), and refuse `taku_service.list_services` after reading from a connected app (`taku_service.list_receipts` remains local-only). `ask` conversations require a confirmation card showing full parameters for every `taku_service.call` (including free `/status` and `/download`).
+- Errors (`code`): `SIGN_IN_REQUIRED`, `INSUFFICIENT_CREDITS`, `CONFIRMATION_REQUIRED`, `UI_CONFIRMATION_REQUIRED`, `STALE_CONFIRMATION`, `TOO_LARGE_TO_CONFIRM`, `OUTCOME_UNKNOWN`, `PAID_SAVE_FAILED`, `REQUEST_CONFLICT`, `CONFLICT`, `TIMEOUT`, `TURN_NOT_ACTIVE`, `SERVICE_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `BAD_REQUEST`, `RATE_LIMITED`, `UPSTREAM_ERROR`, `OFFLINE`, `PATH_NOT_ALLOWED`, `FILE_NOT_FOUND`, `PAYLOAD_TOO_LARGE`, `FILE_TOO_LARGE`, `DOWNLOAD_BLOCKED`, `DOWNLOAD_FAILED`, `STORAGE_ERROR`, `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER`, `UNSUPPORTED_SERVICE_ACTION`, `PERMISSION_DENIED`, `SECURE_INPUT_REQUIRED`.
+
+## Network proxy for root runtimes
+
+The broker, Codex and Magpie send their traffic through the HTTP proxy in
+`/data/local/agentos/network-proxy` (one line, `http://HOST:PORT`, root-only, mode 0600)
+when the file exists. Read it with `su 0 cat /data/local/agentos/network-proxy`; set it with
+`su 0 sh -c 'umask 077; printf "%s\n" http://127.0.0.1:7890 > /data/local/agentos/network-proxy; rm -f /data/local/agentos/network-proxy.auto'`
+and remove it with `su 0 rm -f /data/local/agentos/network-proxy /data/local/agentos/network-proxy.auto`. Codex and Magpie read it when
+they start; the broker reads it for every request. It is written automatically only for the
+ROM's preinstalled FlClash (marker `network-proxy.auto`), and that automatic value is removed
+when no preinstalled FlClash is present. An explicit setting is never changed. Unmarked
+values from older images are preserved because their origin is unknown; inspect and remove
+an unwanted legacy value explicitly. When setting the same URL manually, remove the marker
+as shown above to release automatic ownership.
+
+## Taku Relay
+
+The owner’s Relay account and computer bindings are shared with My projects.
+Use `content call --uri content://org.agentos.assistant.open-access --method <method> --arg '<json>'`.
+Use an empty object for methods without arguments. A pairing approval binds a computer
+to the account. Access to shared projects still requires the computer’s existing Steward pairing.
+
+| Method | Arguments | Scope | Result |
+| --- | --- | --- | --- |
+| `taku_relay/status` | None | `taku.control` | `signedIn`, `environment` |
+| `taku_relay/regions` | None | `taku.control` | Available Relay regions |
+| `taku_relay/quota` | None | `taku.control` | `used`, `limit`, `effectivePlan`, `overLimit`, `upgradeRequired` |
+| `taku_relay/machines` | None | `taku.control` | Machines, targets, status, online state and quota |
+| `taku_relay/pairing/inspect` | `code`, format `XXXX-XXXX` | `taku.root` | Computer name, fingerprint and quota to review |
+| `taku_relay/pairing/approve` | `code`, optional `displayName`, `relayRegion` | `taku.root` | The bound machine |
+| `taku_relay/pairing/deny` | `code` | `taku.root` | `status: "denied"` |
+| `taku_relay/machines/update` | `machineId`, at least one of `displayName`, `relayRegion` | `taku.root` | The updated machine |
+| `taku_relay/machines/revoke` | `machineId` | `taku.root` | `revoked` and independently `kicked` |
+| `taku_relay/client-keys` | None | `taku.control` | Public key IDs, fingerprints and status |
+| `taku_relay/client-keys/revoke` | `clientKeyId` | `taku.root` | `revoked` |
+
+Machine and client key IDs are UUIDs. Review the name, fingerprint and quota with the user
+before approving. Errors include `ERR_NOT_SIGNED_IN`, `ERR_RELAY_SIGN_IN`, `ERR_SESSION_REPLACED`,
+`ERR_INVALID_REQUEST`, `PAIRING_NOT_FOUND`, `MACHINE_LIMIT_REACHED`, `MACHINE_NOT_FOUND`,
+`MACHINE_OFFLINE`, `MACHINE_REVOKED`, `MACHINE_SUSPENDED` and `RATE_LIMITED`. Worker errors
+can include `details.retryAfter` in seconds or the quota fields on a limit rejection.
+A binding is removed when `revoked` is true. A false `kicked` means the edge has yet to confirm
+disconnection. After an ambiguous write failure, read the current state before retrying.
+The Assistant retains the Taku account credential. Key registration and session bootstrap are
+available only through the signature-checked native gateway.
+
+## Share dining options as a WhatsApp poll
+
+With the group chat visible, use the existing bottom Assistant entry. Enable
+the Assistant's screenshot option and Android's assist screenshot access
+when the request relies on chat context that the user has not typed.
+
+When asked to find restaurants, verify the query and area in Yelp and return
+the observed restaurant names and branch addresses in the completed reply.
+Use the actual Yelp listing or observed facts as the source for each candidate.
+If the native form cannot settle, `taku_phone.open_yelp_search` accepts
+`{query,location}` after the task holds Yelp on its own execution display. The
+result carries `requiresObservation:true` and `resultVerified:false`. Inspect
+the resulting app screen and listing before reporting facts.
+
+On Home, read `options` and `share` with `taku_call "$A" assistant/get '{}'`.
+Pass the current `replyId` to `options/open`, `options/dismiss` and
+`options/share/open`. Add `itemId` for `options/select`. In the share
+editor, `options/share/pick-group` opens WhatsApp's own chooser and
+`options/share/set-poll` takes `{replyId,question}`. After the user confirms
+the destination and previewed question, `options/share/send-poll` takes
+`{replyId}`. The preview includes the short Taku reference sent in the
+WhatsApp question and used to verify this exact poll.
+`options/share/cancel` takes `{replyId}`. The `options/share/continue-poll`
+and `options/share/check-poll` actions take `{}` for the current poll task.
+Share actions require `taku.root`. A stale reply or editor fails with
+`REQUEST_EXPIRED`.
+
+Use the poll flow after an explicit user decision to send the displayed
+question and selected options to a specific WhatsApp group. The following
+actions on `content://org.agentos.assistant.open-access` require `taku.root`
+and use the same send journal as the share UI.
+
+| Method | Arguments | Result |
+| --- | --- | --- |
+| `dining/poll/send-register` | `{intentId,sourceThreadId,sourceReply,groupName,question,options}` | Records the exact intent before execution. Use UUIDs for the intent and source thread, `{kind:"primary",replyId,turnId,revision,contractHash}` for the canonical completed reply, and two or more distinct option labels from that reply. |
+| `dining/poll/send-status` | `{intentId}` | Reads the durable state, including any native send receipt. This read has no WhatsApp effect. |
+| `dining/poll/send-bind` | `{intentId,executionThreadId?}` | Verifies the exact group in the owning WhatsApp task, prepares a single-choice poll and returns `prepared:true` and the bound execution thread. |
+| `dining/poll/send` | `{intentId,executionThreadId?}` | Makes the one authorized send attempt in the prepared editor. |
+| `dining/poll/send-inspect` | `{intentId,executionThreadId?}` | Reconciles the original message in the owning task after an uncertain attempt. |
+
+On the owning execution task, acquire WhatsApp with `taku_phone.request_apps`,
+open it if needed and navigate to the confirmed group. Keep any existing
+unrelated draft and stop if the group or editor cannot be verified. Bind,
+send and inspection require the same `pollSendIntentId` on the current task
+and its `full` phone permission.
+The share UI submits that task through the native composer using
+`action:"sendMessage"`, `includeInvocationScreenshot:false` and
+`attachmentIds:[]`.
+
+Check `send-status` before resuming a prior intent. Report success only when
+`status:"sent"`, `sent:true` and an observed message `anchor` are present. If
+the send result is `unknown`, inspect that intent without retrying the send.
+An unavailable or ambiguous group, unmatched reply or different task returns
+an error and leaves the action unverified.
+
+If `send` or `send-inspect` returns a confirmed receipt with
+`cleanupConfirmed:false` and `cleanupCode:"DINING_POLL_CLEANUP_UNVERIFIED"`, the poll
+was sent. Assistant recovers its input connection, and the broker blocks further
+automation until it can confirm cleanup. Use `send-status` to read the saved receipt.
+
+### Book from the poll result
+
+The native watcher reads votes for the original sent poll. It offers a
+booking only when the observed votes have one leader. OpenTable submission
+requires the user's decision for the current leader and the confirmed branch,
+date, restaurant-local time, IANA zone and party size.
+
+| Method on `content://org.agentos.assistant.open-access` | Arguments and result |
+| --- | --- |
+| `dining/poll/state` | `{}` reads the watches, current offer keys, booking state, and background receipt recovery status. |
+| `dining/poll/watch` | `{intentId}` opens or reuses the watcher for an already confirmed send. The native poll receipt supplies its group and options. |
+| `dining/poll/respond` | `{id,key,accepted}` records the user's decision after rechecking the current poll. |
+| `dining/poll/booking-form`, `dining/poll/submit-booking-form` | `{id,key,revision}` reads the active form. Add `values` to submit the exact missing fields shown by the form. Dates use `YYYY-MM-DD`, times use `HH:mm`, zones use IANA names and party size is an integer. |
+| `dining/poll/retry-confirmation`, `dining/poll/dismiss-confirmation` | `{id,key}` retries a known pre-submission failure after a user decision, or dismisses the current offer. |
+| `dining/poll/verify-date`, `dining/poll/begin-submit`, `dining/poll/inspect` | `{id}`. On the bound OpenTable task, verify the full date, validate and perform the one native checkout attempt, and inspect the app's actual receipt. |
+| `dining/poll/reconcile-date`, `dining/poll/reconcile` | `{id}`. After the booking task ends, read the full date or verified receipt from its retained OpenTable screen or the single OpenTable view already opened by the user. These calls do not send input. |
+
+Keep the verified restaurant and exact request on that task's OpenTable
+screen. Generic phone input is limited to supported navigation and form fields
+in the booking task. Use `begin-submit` for final confirmation. Stop for changed
+terms, a deposit, a payment prompt or an ambiguous target. `REQUEST_EXPIRED`
+means the offer or form revision has changed. An equivalent reservation for
+the same branch, time and party may already be confirmed or have an uncertain
+checkout. Inspect or reconcile the existing attempt in either case. A verified
+native receipt publishes or reuses one card in the existing Home Feed.
+
+A saved checkout attempt also appears under the watch's `bookingRecovery`.
+Read it with the same authority as the reservation UI:
+
+```sh
+content call --uri content://org.agentos.assistant.open-access \
+  --method dining/poll/state --arg '{}'
+```
+
+Recovery statuses are `PENDING`, `CONFIRMED`, `NOT_FOUND`, `EXHAUSTED`, and
+`EXPIRED`. The record supplies the attempt count `attempts`, the timestamps
+`nextAttemptAt` and `expiresAt` in epoch milliseconds, and a diagnostic
+`lastError` code when available. A pending attempt
+wakes on usable network. A locked phone defers the lookup by 15 minutes or
+until expiry, without using a retry. The pending notice appears when checkout
+or receipt inspection fails, or the device is offline. It clears after
+confirmation or when the watch leaves recovery. Taku first reads the original receipt when available.
+Otherwise it can open the signed-in OpenTable app on an isolated execution
+display, navigate to the existing reservation detail, and run the same
+verification. Recovery can read and navigate only. It cannot submit, modify,
+cancel, change an account, or start a payment.
+
+`NOT_FOUND` means two separate checks of the loaded list for the current
+OpenTable account found no matching reservation. A guest booking, another account,
+an incomplete list, a pending update from OpenTable, or an unavailable
+screen cannot establish server-side rejection. `EXHAUSTED` and `EXPIRED`
+mean that automatic verification stopped without a verified receipt.
+Keep the existing claim in every case. Only a verified receipt makes the
+booking confirmed. The existing `dining/poll/reconcile` with `{id}` can read
+a visible receipt without sending input.
+
+### Add the meal to Calendar and prepare a ride
+
+After sharing from the reservation card, the user selects **I sent it to the
+original group** on the card or answers the Agent's Feed confirmation prompt.
+The Calendar offer uses the verified reservation after that confirmation. Confirm the
+writable calendar and meal details. An existing matching event is reused.
+The resulting Feed card opens the exact saved Calendar event. The Uber
+offer waits until Taku verifies that exact event's details and observes the user
+leave them.
+
+| Method on `content://org.agentos.assistant.open-access` | Arguments and result |
+| --- | --- |
+| `dining/poll/calendar-state`, `dining/poll/ride-state` | `{}` reads the authoritative continuation entries, including their phases and current keys. |
+| `dining/poll/calendar-open`, `dining/poll/ride-open` | `{id}` opens the available offer for the reservation watch. Missing share or event-view evidence returns `DINING_CALENDAR_SHARE_REQUIRED` or `DINING_RIDE_EVENT_DETAILS_REQUIRED`. |
+| `dining/poll/calendar-respond` | `{id,key,action}` where `action` is `confirm`, `edit`, `select` or `dismiss`. `select` additionally takes the numeric `calendarId`. |
+| `dining/poll/ride-respond` | `{id,key,action}` where `action` is `confirm`, `edit` or `dismiss`. Confirm and edit open the native ride details form. |
+| `dining/poll/ride-input-read`, `dining/poll/ride-input-cancel` | `{id,key}` reads the current form or cancels its draft. |
+| `dining/poll/ride-input-save`, `dining/poll/ride-input-submit` | `{id,key,pickup,departureLocal}`. Use a real pickup address and local `YYYY-MM-DDTHH:mm` departure before the meal. Submit the actual user-approved form. |
+| `dining/poll/ride-validate-plan` | `{id,pickup,departureLocal}` validates the proposed route and local departure without publishing a task. |
+| `dining/poll/ride-resume-input` | `{id,taskId,turnId,requestId}` recovers the form only for the matching earlier choice-only task with verified terminal evidence. |
+
+On the owned Uber screen, `taku_phone.inspect_uber_upcoming({})` checks the
+visible Upcoming view before changing the draft. If it cannot establish
+the state, ask the user to verify it. After preparing the ride, call
+`taku_phone.handoff_for_review({title,summary})` to keep the same Uber
+screen and draft for user control. The user verifies the live quote and
+performs the final reservation and any payment in Uber.

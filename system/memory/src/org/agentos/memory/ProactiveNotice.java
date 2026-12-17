@@ -11,7 +11,7 @@ final class ProactiveNotice {
   return title==null||title.isBlank()?c.getString(R.string.nudge_kind_message):c.getString(R.string.nudge_message_title,title);
  }
  static long deliver(Context c,MemoryStore s,String kind,String title,String body,String anchor,String context,long now)throws Exception{return deliver(c,s,kind,title,body,anchor,context,now,null);}
- /** @param extra for message reminders: {message, conflict, package} of the notification that triggered it, used by the feed card. @return the reminder's id */
+ /** @param extra for message reminders: {message, conflict, request, package} of the notification that triggered it, used by the feed card. @return the reminder's id */
  static long deliver(Context c,MemoryStore s,String kind,String title,String body,String anchor,String context,long now,org.json.JSONObject extra)throws Exception{
   long id=s.saveNudge(kind,title==null?"":title,body,anchor,context,now);   // Store the original title and localize its framing on display; context preserves what the model saw for assistant handoff.
   publishEvent(c,id,kind,title,body,anchor,now);
@@ -61,11 +61,12 @@ final class ProactiveNotice {
   try{
    readBack(c,s,now);sweep(c,s,now);
    boolean evening=kind.equals("evening");java.util.List<String> items=java.util.Arrays.asList(body.split("\n"));
-   String message=extra==null?"":extra.optString("message"),pkg=extra==null?"":extra.optString("package");boolean conflict=extra!=null&&extra.optBoolean("conflict");
+   String message=extra==null?"":extra.optString("message"),pkg=extra==null?"":extra.optString("package");
+   FeedCards.MessageKind type = FeedCards.MessageKind.of(extra!=null&&extra.optBoolean("conflict"), extra!=null&&extra.optBoolean("request"));
    String cardId=null;
-   if(s.prefs.getBoolean("feedDescribe",false))cardId=described(c,s,evening?FeedCards.describeEvening(c,title,items,now):FeedCards.describeMessage(c,title,message,body,conflict,pkg,now));
+   if(s.prefs.getBoolean("feedDescribe",false))cardId=described(c,s,evening?FeedCards.describeEvening(c,title,items,now):FeedCards.describeMessage(c,title,message,body,type,pkg,now));
    if(cardId==null){
-    org.json.JSONObject card=evening?FeedCards.evening(c,"memory.brief."+id,title,items,now):FeedCards.message(c,"memory.nudge."+id,title,message,body,conflict,pkg,now);
+    org.json.JSONObject card=evening?FeedCards.evening(c,"memory.brief."+id,title,items,now):FeedCards.message(c,"memory.nudge."+id,title,message,body,type,pkg,now);
     FeedCards.publish(c,card);cardId=card.getString("id");expiring(s,cardId,card.getLong("expiresAt"));
    }
    s.nudgeCard(id,cardId);

@@ -143,6 +143,19 @@ final class TakuAccountTokenServer {
     static JSONObject handleRequest(TakuAuthManager manager, JSONObject req) {
         try {
             String action = req.optString("action", "getAccessToken");
+            if ("consumeUiVoucher".equals(action)) {
+                boolean valid = UiConfirmationVouchers.consume(
+                        req.optString("key", ""),
+                        req.optString("threadId", ""),
+                        req.optString("turnId", ""),
+                        req.optString("decision", ""),
+                        req.optString("voucher", ""));
+                return new JSONObject().put("ok", true).put("valid", valid);
+            }
+            if ("getAccountSubject".equals(action)) {
+                String sub = manager.getLocalAccountSubject();
+                return new JSONObject().put("ok", true).put("accountSub", sub);
+            }
             if (!"getAccessToken".equals(action)) {
                 return new JSONObject().put("ok", false).put("code", "UNKNOWN_ACTION");
             }

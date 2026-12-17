@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "org.taku.focus-mode",
+  "name": "Focus Mode",
+  "description": "Let Agent read and switch Do Not Disturb on this phone, and report the state read back from the system.",
+  "author": "Ishraq (Duo Dev Logs)",
+  "category": "System setting",
+  "license": "Apache-2.0",
+  "version": "1.0.0",
+  "type": "tool-provider",
+  "minHostVersion": "1.0.0",
+  "targets": [
+    "local"
+  ],
+  "capabilities": [
+    "do-not-disturb",
+    "local-tool",
+    "mcp"
+  ],
+  "permissions": [],
+  "ui": [],
+  "settings": [],
+  "hooks": [],
+  "runtime": "agent",
+  "mcp": {
+    "command": "/system/bin/sh",
+    "args": [
+      "server.sh"
+    ],
+    "env": {}
+  },
+  "skills": [
+    "skills/focus-mode/SKILL.md"
+  ],
+  "healthcheck": {
+    "timeoutMs": 5000
+  }
+}
