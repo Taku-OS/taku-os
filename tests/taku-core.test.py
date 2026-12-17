@@ -88,10 +88,12 @@ class TakuCoreTest(unittest.TestCase):
         pixel = expand((ROOT / 'image/taku.mk').read_text(), PROFILES)
         kit = ROOT / 'tooling/app-kit'
         runtime_files = {'build-environment.sh', 'build-native.sh', 'install-toolchain.sh', 'toolchain.device.lock',
-                         'toolchain.sh', 'native-project.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml'}
-        for folder in ('src', 'template'):
-            runtime_files.update(p.relative_to(kit).as_posix() for p in (kit / 'menu-app' / folder).rglob('*')
-                                 if p.is_file() and not p.name.startswith('.'))
+                         'toolchain.sh', 'native-project.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml',
+                         'figurine-app/build.sh', 'figurine-app/AndroidManifest.xml', 'licenses/three.txt'}
+        for template, folders in (('menu-app', ('src', 'template')), ('figurine-app', ('src', 'template', 'res'))):
+            for folder in folders:
+                runtime_files.update(p.relative_to(kit).as_posix() for p in (kit / template / folder).rglob('*')
+                                     if p.is_file() and not p.name.startswith('.'))
         copies = {f'vendor/taku/tooling/app-kit/{name}:system_ext/etc/taku/app-kit/{name}'
                   for name in runtime_files}
         required_packages = {
