@@ -1,18 +1,29 @@
 package org.taku.vault
 
 import android.app.Activity
-import android.graphics.Color
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewParent
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuListRow
+import org.agentos.design.TakuListRowType
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextField
+import org.agentos.design.TakuTheme
+import org.agentos.design.TakuToggle
 import java.util.Locale
 
 internal object VaultEditorSheet {
@@ -44,7 +55,7 @@ internal object VaultEditorSheet {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = style.dp(12) }
+                ).apply { bottomMargin = style.dp(TakuSpace.STANDARD) }
             }
             val catRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
             catHolder.addView(catRow)
@@ -59,7 +70,7 @@ internal object VaultEditorSheet {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = style.dp(14) }
+                ).apply { topMargin = style.dp(TakuSpace.SMALL) }
             }
             container.addView(policySection)
 
@@ -68,7 +79,12 @@ internal object VaultEditorSheet {
 
             fun renderPolicySelector() {
                 policySection.removeAllViews()
-                policySection.addView(sectionHeading(activity, style, "Agent Blind-Fill Policy"))
+                val policyGroup = style.group("Agent Blind-Fill Policy").apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = style.dp(TakuSpace.STANDARD) }
+                }
 
                 val modes = if (selectedKind == VaultKind.CARD) {
                     listOf(VaultPolicyMode.CONFIRM_ALWAYS, VaultPolicyMode.NEVER_AGENT)
@@ -83,97 +99,45 @@ internal object VaultEditorSheet {
                 if (selectedPolicy !in modes) selectedPolicy = modes.first()
 
                 modes.forEach { mode ->
-                    val chosen = selectedPolicy == mode
-                    val (badgeBg, badgeFg) = style.policyColors(mode)
-                    val optionCard = LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        background = style.rounded(
-                            fill = if (chosen) Color.WHITE else style.card,
-                            radiusDp = 14f,
-                            strokeColor = if (chosen) style.accent else style.border,
-                            strokeWidthDp = if (chosen) 2f else 1f,
-                        )
-                        setPadding(style.dp(13), style.dp(11), style.dp(13), style.dp(11))
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = style.dp(8) }
+                    policyGroup.addRow(TakuListRow(activity).apply {
+                        type = TakuListRowType.SELECT
+                        setLabel(style.policyLabel(mode))
+                        setNote(style.policyDescription(mode))
+                        checked = selectedPolicy == mode
                         setOnClickListener {
                             selectedPolicy = mode
                             renderPolicySelector()
                         }
-                    }
-                    val top = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                    }
-                    top.addView(style.pill(style.policyLabel(mode), badgeBg, badgeFg, textSizeSp = 11.5f, padH = 9, padV = 4))
-                    val sp = View(activity).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
-                    top.addView(sp)
-                    if (chosen) {
-                        top.addView(TextView(activity).apply {
-                            text = "● Selected"
-                            setTextColor(style.accent)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                            typeface = style.mediumFont
-                        })
-                    }
-                    optionCard.addView(top)
-                    optionCard.addView(TextView(activity).apply {
-                        text = style.policyDescription(mode)
-                        setTextColor(style.muted)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        typeface = style.bodyFont
-                        setPadding(0, style.dp(5), 0, 0)
                     })
-                    policySection.addView(optionCard)
                 }
+                policySection.addView(policyGroup)
 
                 // Biometric Verification Row
-                val bioRow = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = style.rounded(style.card, 14f, style.border, 1f)
-                    setPadding(style.dp(14), style.dp(11), style.dp(14), style.dp(11))
+                val bioGroup = style.group().apply {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = style.dp(4); bottomMargin = style.dp(14) }
+                    ).apply { bottomMargin = style.dp(TakuSpace.SECTION) }
                 }
-                val bioText = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = style.dp(10)
-                    }
-                }
-                bioText.addView(TextView(activity).apply {
-                    text = "Require Biometric / Screen Lock"
-                    setTextColor(style.ink)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    typeface = style.mediumFont
+                bioGroup.addRow(TakuListRow(activity).apply {
+                    type = TakuListRowType.TOGGLE
+                    setLabel("Require Biometric / Screen Lock")
+                    setNote("Verify identity before approving agent blind-fills")
+                    checked = requireBiometric
+                    toggle.onCheckedChangeListener = TakuToggle.OnCheckedChangeListener { _, value -> requireBiometric = value }
                 })
-                bioText.addView(TextView(activity).apply {
-                    text = "Verify identity before approving agent blind-fills"
-                    setTextColor(style.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                })
-                bioRow.addView(bioText)
-                bioRow.addView(TakuSwitchView(activity, style, requireBiometric) { requireBiometric = it })
-                policySection.addView(bioRow)
+                policySection.addView(bioGroup)
 
                 // Primary Save CTA
-                val saveBtn = TextView(activity).apply {
-                    text = if (existing == null) "Save to Taku Vault" else "Save Changes"
-                    setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                    typeface = style.mediumFont
-                    gravity = Gravity.CENTER
-                    background = style.rounded(style.accent, 14f)
-                    setPadding(style.dp(16), style.dp(14), style.dp(16), style.dp(14))
+                val saveBtn = style.button(
+                    if (existing == null) "Save to Taku Vault" else "Save Changes",
+                    TakuButtonHierarchy.ATTENTION,
+                    TakuButtonSize.COMFORTABLE,
+                ).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                    )
+                    ).apply { bottomMargin = style.dp(TakuSpace.TIGHT) }
                     setOnClickListener { collectAndSave?.invoke() }
                 }
                 policySection.addView(saveBtn)
@@ -191,7 +155,7 @@ internal object VaultEditorSheet {
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
                                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                            ).apply { topMargin = style.dp(6) }
+                            ).apply { topMargin = style.dp(TakuSpace.TIGHT) }
                         }
                         val pkgInput = styledField(activity, style, "com.github.android (optional)", existing?.bindings?.packages?.joinToString(", ").orEmpty())
 
@@ -212,9 +176,9 @@ internal object VaultEditorSheet {
                         val genRow = LinearLayout(activity).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, style.dp(8), 0, style.dp(4))
+                            setPadding(0, style.dp(TakuSpace.REGULAR), 0, style.dp(TakuSpace.STANDARD))
                         }
-                        genRow.addView(style.pill("⚡ Generate 20-char Strong Password", style.ink, Color.WHITE, textSizeSp = 12f, padH = 12, padV = 7).apply {
+                        genRow.addView(style.button("⚡ Generate 20-char Strong Password", TakuButtonHierarchy.SECONDARY).apply {
                             setOnClickListener {
                                 val pw = VaultPasswordGenerator.generate(20)
                                 pwInput.setText(pw)
@@ -263,7 +227,7 @@ internal object VaultEditorSheet {
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
                                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                            ).apply { bottomMargin = style.dp(12) }
+                            ).apply { bottomMargin = style.dp(TakuSpace.STANDARD) }
                         }
                         val labelInput = styledField(activity, style, "Personal Chase Visa", existing?.label.orEmpty())
                         val holderInput = styledField(activity, style, "ALICE TAKU", existing?.publicFields?.get("holderName").orEmpty())
@@ -271,11 +235,12 @@ internal object VaultEditorSheet {
                             inputType = InputType.TYPE_CLASS_NUMBER
                             setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
                         }
-                        val luhnBadge = TextView(activity).apply {
-                            text = if (existing != null) "Encrypted card on file" else "Enter 12–19 card digits (Luhn checked)"
-                            setTextColor(style.muted)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                            setPadding(0, style.dp(4), 0, 0)
+                        val luhnBadge = style.text(
+                            if (existing != null) "Encrypted card on file" else "Enter 12–19 card digits (Luhn checked)",
+                            TakuText.CAPTION_12_COMPACT,
+                            style.colors.labelsSecondary,
+                        ).apply {
+                            setPadding(0, 0, 0, style.dp(TakuSpace.STANDARD))
                         }
                         val expInit = listOf(existing?.publicFields?.get("expMonth").orEmpty(), existing?.publicFields?.get("expYear")?.takeLast(2).orEmpty())
                             .filter { it.isNotEmpty() }.joinToString("/")
@@ -301,10 +266,10 @@ internal object VaultEditorSheet {
                             if (digits.length >= 12) {
                                 val ok = isValidLuhn(digits)
                                 luhnBadge.text = if (ok) "✓ Valid ${brand.uppercase(Locale.ROOT)} card number" else "⚠ Check card digits (Luhn check)"
-                                luhnBadge.setTextColor(if (ok) style.success else style.warn)
+                                luhnBadge.setTextColor(if (ok) style.colors.labelsPrimary else style.colors.labelsDestructive)
                             } else if (digits.isNotEmpty()) {
                                 luhnBadge.text = "${brand.uppercase(Locale.ROOT)} · ${digits.length} digits"
-                                luhnBadge.setTextColor(style.muted)
+                                luhnBadge.setTextColor(style.colors.labelsSecondary)
                             }
                         }
                         refreshCardPreview()
@@ -321,10 +286,17 @@ internal object VaultEditorSheet {
 
                         val sideRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                         sideRow.addView(fieldBlock(activity, style, "Expiry (MM/YY)", expInput).apply {
-                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = style.dp(10) }
+                            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
+                                width = 0
+                                weight = 1f
+                                marginEnd = style.dp(TakuSpace.SMALL)
+                            }
                         })
                         sideRow.addView(fieldBlock(activity, style, "CVV / CVC", cvvWrap).apply {
-                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
+                                width = 0
+                                weight = 1f
+                            }
                         })
                         dynamicForm.addView(sideRow)
                         dynamicForm.addView(fieldBlock(activity, style, "Billing ZIP (optional)", zipInput))
@@ -370,18 +342,19 @@ internal object VaultEditorSheet {
                         val issuerInput = styledField(activity, style, "GitHub", existing?.publicFields?.get("issuer").orEmpty())
                         val accountInput = styledField(activity, style, "alice@example.com", existing?.publicFields?.get("account").orEmpty())
                         val (seedWrap, seedInput) = secretField(activity, style, if (existing != null) "Leave blank to keep existing Base32 seed" else "Base32 Secret Seed (e.g. JBSWY3DPEHPK3PXP)")
-                        val livePreview = TextView(activity).apply {
-                            text = "Live 2FA code preview appears here once seed is entered"
-                            setTextColor(style.muted)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                            typeface = style.mediumFont
+                        val livePreview = style.text(
+                            "Live 2FA code preview appears here once seed is entered",
+                            TakuText.LABEL_14,
+                            style.colors.labelsSecondary,
+                        ).apply {
                             setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
-                            background = style.rounded(style.card, 12f, style.border, 1f)
-                            setPadding(style.dp(12), style.dp(10), style.dp(12), style.dp(10))
+                            background = TakuShapes.fill(activity, style.colors.fillsTagBackground, TakuRadius.MEDIUM_ELEMENTS)
+                            val pad = style.dp(TakuSpace.REGULAR)
+                            setPadding(pad, pad, pad, pad)
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
                                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                            ).apply { topMargin = style.dp(8) }
+                            ).apply { bottomMargin = style.dp(TakuSpace.STANDARD) }
                         }
                         val originInput = styledField(activity, style, "https://github.com", existing?.bindings?.origins?.joinToString(", ").orEmpty())
 
@@ -395,16 +368,16 @@ internal object VaultEditorSheet {
                             val cleaned = seed.trim()
                             if (cleaned.isEmpty()) {
                                 livePreview.text = "Live 2FA code preview appears here"
-                                livePreview.setTextColor(style.muted)
+                                livePreview.setTextColor(style.colors.labelsSecondary)
                                 return@simpleWatcher
                             }
                             runCatching { VaultTotp.generate(cleaned) }.onSuccess { code ->
                                 val spaced = code.code.chunked(3).joinToString(" ")
                                 livePreview.text = "✓ Valid TOTP seed · Live code: $spaced (${code.remainingSec}s)"
-                                livePreview.setTextColor(style.success)
+                                livePreview.setTextColor(style.colors.labelsPrimary)
                             }.onFailure {
                                 livePreview.text = "⚠ Invalid Base32 seed"
-                                livePreview.setTextColor(style.danger)
+                                livePreview.setTextColor(style.colors.labelsDestructive)
                             }
                         })
 
@@ -541,20 +514,11 @@ internal object VaultEditorSheet {
                     VaultKind.IDENTITY to "Identity",
                 )
                 choices.forEach { (kind, label) ->
-                    val active = selectedKind == kind
-                    catRow.addView(style.pill(
-                        label = label,
-                        bgColor = if (active) style.ink else style.card,
-                        textColor = if (active) Color.WHITE else style.muted,
-                        strokeColor = if (active) null else style.border,
-                        textSizeSp = 12.5f,
-                        padH = 14,
-                        padV = 8,
-                    ).apply {
+                    catRow.addView(style.chip(label, selectedKind == kind).apply {
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { marginEnd = style.dp(8) }
+                        ).apply { marginEnd = style.dp(TakuSpace.SMALL) }
                         setOnClickListener {
                             if (selectedKind != kind) {
                                 selectedKind = kind
@@ -576,44 +540,52 @@ internal object VaultEditorSheet {
         }
     }
 
-    private fun sectionHeading(activity: Activity, style: VaultStyle, text: String): TextView = TextView(activity).apply {
-        this.text = text
-        setTextColor(style.ink)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = style.headingFont
-        setPadding(0, style.dp(4), 0, style.dp(8))
-    }
-
-    private fun fieldBlock(activity: Activity, style: VaultStyle, label: String, input: View): LinearLayout =
-        LinearLayout(activity).apply {
+    /**
+     * A labelled field. A [TakuTextField] carries its own caption label; the app-local secret field
+     * gets the same caption style above it.
+     */
+    private fun fieldBlock(activity: Activity, style: VaultStyle, label: String, input: View): View {
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = style.dp(TakuSpace.STANDARD) }
+        textFieldOf(input)?.let { field ->
+            field.setLabel(label)
+            field.layoutParams = params
+            return field
+        }
+        return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = style.dp(10) }
-            addView(TextView(activity).apply {
-                text = label
-                setTextColor(style.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                typeface = style.mediumFont
-                setPadding(style.dp(2), 0, 0, style.dp(4))
+            layoutParams = params
+            addView(style.text(label, TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary).apply {
+                setPadding(0, 0, 0, style.dp(TakuSpace.SMALL))
             })
             addView(input)
         }
+    }
 
+    private fun textFieldOf(view: View): TakuTextField? {
+        var current: ViewParent? = view.parent
+        while (current != null) {
+            if (current is TakuTextField) return current
+            current = current.parent
+        }
+        return null
+    }
+
+    /** A design-system text field; callers read and edit its [EditText]. */
     private fun styledField(activity: Activity, style: VaultStyle, hintText: String, initial: String): EditText =
-        EditText(activity).apply {
+        TakuTextField(activity).editText.apply {
             hint = hintText
             setText(initial)
-            setTextColor(style.ink)
-            setHintTextColor(Color.parseColor("#9B9BA6"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = style.bodyFont
             isSingleLine = true
-            background = style.rounded(style.card, 12f, style.border, 1f)
-            setPadding(style.dp(13), style.dp(11), style.dp(13), style.dp(11))
         }
 
+    /**
+     * A masked secret input with a Show/Hide button. App-local rather than [TakuTextField] with
+     * `secure`, because the Vault's reveal switches the input type (visible-password or digits),
+     * which the library's eye button does not; it is drawn like the library field.
+     */
     private fun secretField(
         activity: Activity,
         style: VaultStyle,
@@ -631,29 +603,31 @@ internal object VaultEditorSheet {
         } else {
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
+        val colors = style.colors
         val wrap = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = style.rounded(style.card, 12f, style.border, 1f)
-            setPadding(style.dp(13), style.dp(4), style.dp(8), style.dp(4))
+            background = TakuShapes.fill(activity, colors.fillsControlBackground, TakuRadius.FULL)
+            setPadding(style.dp(TakuSpace.STANDARD), 0, style.dp(TakuSpace.TIGHT), 0)
+            minimumHeight = style.dp(TakuSize.FIELD_HEIGHT)
         }
         val input = EditText(activity).apply {
             hint = hintText
-            setTextColor(style.ink)
-            setHintTextColor(Color.parseColor("#9B9BA6"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = style.bodyFont
             isSingleLine = true
             background = null
             inputType = hiddenType
             setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
-            setPadding(0, style.dp(7), style.dp(8), style.dp(7))
+            setPadding(0, 0, style.dp(TakuSpace.SMALL), 0)
+            // After the input type, which sets a monospace face for passwords.
+            TakuTheme.text(this, TakuText.BODY_16_24, colors.labelsPrimary)
+            setHintTextColor(colors.labelsPlaceholder)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val toggle = style.pill("Show", style.chipBg, style.ink, textSizeSp = 11f, padH = 9, padV = 5).apply {
+        val toggle = style.button("Show", TakuButtonHierarchy.TERTIARY).apply {
             setOnClickListener {
                 visible = !visible
                 input.inputType = if (visible) plainType else hiddenType
+                TakuTheme.text(input, TakuText.BODY_16_24, colors.labelsPrimary)
                 input.setSelection(input.text.length)
                 text = if (visible) "Hide" else "Show"
             }

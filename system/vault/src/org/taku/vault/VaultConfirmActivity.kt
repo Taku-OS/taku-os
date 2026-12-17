@@ -2,18 +2,21 @@ package org.taku.vault
 
 import android.app.Activity
 import android.app.KeyguardManager
-import android.graphics.Color
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Bundle
 import android.os.CancellationSignal
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
-import android.widget.TextView
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
 
 /**
  * FLAG_SECURE confirmation for requests only the user may approve: fills of items that require
@@ -43,47 +46,49 @@ class VaultConfirmActivity : Activity() {
             return
         }
         val style = VaultStyle(this)
+        val colors = style.colors
 
         val backdrop = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM
-            setPadding(style.dp(16), style.dp(16), style.dp(16), style.dp(24))
+            val margin = style.dp(TakuSpace.STANDARD)
+            setPadding(margin, margin, margin, style.dp(TakuSpace.SECTION))
         }
 
-        val card = style.cardContainer(20)
-        card.addView(TextView(this).apply {
-            text = pending.title
-            setTextColor(style.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            typeface = style.headingFont
-            setPadding(0, 0, 0, style.dp(10))
+        // Drawn like the design system's dialog card (TakuDialog), kept in this activity so the
+        // confirmation's window, overlay and touch protections stay as they are.
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = TakuShapes.fill(
+                this@VaultConfirmActivity,
+                style.overlaySurface(),
+                TakuRadius.SHEETS,
+            )
+            val pad = style.dp(TakuSpace.SECTION)
+            setPadding(pad, pad, pad, pad)
+        }
+        card.addView(style.text(pending.title, TakuText.LABEL_18_TALL).apply {
+            isAccessibilityHeading = true
+            setPadding(0, 0, 0, style.dp(TakuSpace.REGULAR))
         })
         for ((label, value) in pending.lines) {
-            card.addView(TextView(this).apply {
-                text = label
-                setTextColor(style.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = style.mediumFont
-            })
-            card.addView(TextView(this).apply {
-                text = value
-                setTextColor(style.ink)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setPadding(0, style.dp(2), 0, style.dp(8))
+            card.addView(style.text(label, TakuText.CAPTION_12_COMPACT, colors.labelsSecondary))
+            card.addView(style.text(value, TakuText.BODY_16_24).apply {
+                setPadding(0, style.dp(TakuSpace.EXTRA_TIGHT), 0, style.dp(TakuSpace.SMALL))
             })
         }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, style.dp(14), 0, 0)
+            setPadding(0, style.dp(TakuSpace.STANDARD), 0, 0)
         }
-        val deny = style.pill(getString(R.string.vault_confirm_deny), style.chipBg, style.ink, textSizeSp = 14f, padH = 16, padV = 11).apply {
+        val deny = style.button(getString(R.string.vault_confirm_deny), TakuButtonHierarchy.SECONDARY, TakuButtonSize.COMFORTABLE).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = style.dp(10)
+                marginEnd = style.dp(TakuSpace.SMALL)
             }
             setOnClickListener { decide(false) }
         }.also(::refuseObscuredTouches)
-        val approve = style.pill(getString(R.string.vault_confirm_approve), style.accent, Color.WHITE, textSizeSp = 14f, padH = 16, padV = 11).apply {
+        val approve = style.button(getString(R.string.vault_confirm_approve), TakuButtonHierarchy.PRIMARY, TakuButtonSize.COMFORTABLE).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
             setOnClickListener {
                 if (!pending.requireBiometric) {

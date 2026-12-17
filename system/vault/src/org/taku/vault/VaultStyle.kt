@@ -1,78 +1,147 @@
 package org.taku.vault
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.io.File
+import org.agentos.design.TakuButton
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuColor
+import org.agentos.design.TakuColors
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuListGroup
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextStyle
+import org.agentos.design.TakuTheme
 
+/**
+ * The Vault's view helpers on the shared design system (system/design-system): colors follow the
+ * system light or dark appearance through [TakuTheme], text uses [TakuText] styles and every
+ * size comes from the tokens. Only the pieces the library has no component for live here: the
+ * status tag and the stat tile.
+ */
 internal class VaultStyle(private val context: Context) {
-    val wall = Color.parseColor("#F1F1F3")
-    val card = Color.parseColor("#FFFFFF")
-    val ink = Color.parseColor("#1B1B1B")
-    val muted = Color.parseColor("#686870")
-    val accent = Color.parseColor("#FF5A1F")
-    val accentSoft = Color.parseColor("#FFF0EA")
-    val border = Color.parseColor("#E3E3E7")
-    val chipBg = Color.parseColor("#ECECEF")
-    val success = Color.parseColor("#1D7A46")
-    val successSoft = Color.parseColor("#E8F5EE")
-    val danger = Color.parseColor("#C62828")
-    val dangerSoft = Color.parseColor("#FDECEC")
-    val warn = Color.parseColor("#B45309")
-    val warnSoft = Color.parseColor("#FEF3C7")
+    val colors: TakuColors = TakuTheme.colors(context)
 
-    val headingFont: Typeface = loadFont("/product/fonts/taku/SpaceGrotesk-Regular.ttf") ?: Typeface.DEFAULT_BOLD
-    val bodyFont: Typeface = loadFont("/product/fonts/taku/HankenGrotesk-Regular.ttf") ?: Typeface.DEFAULT
-    val mediumFont: Typeface = loadFont("/product/fonts/taku/HankenGrotesk-Medium.ttf") ?: Typeface.DEFAULT_BOLD
+    /** Status tones for [tag]; the colors are design-system accents. */
+    enum class Tone { NEUTRAL, BRAND, POSITIVE, WARNING, CRITICAL }
 
-    fun dp(value: Float): Int = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics
-    ).toInt()
+    fun dp(value: Float): Int = TakuTheme.dpInt(context, value)
 
     fun dp(value: Int): Int = dp(value.toFloat())
 
-    fun rounded(fill: Int, radiusDp: Float, strokeColor: Int? = null, strokeWidthDp: Float = 1f): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(fill)
-            cornerRadius = dp(radiusDp).toFloat()
-            if (strokeColor != null) setStroke(dp(strokeWidthDp).coerceAtLeast(1), strokeColor)
+    fun toneColor(tone: Tone): Int = when (tone) {
+        Tone.NEUTRAL -> colors.labelsTertiary
+        Tone.BRAND -> colors.accentsBrand
+        Tone.POSITIVE -> colors.accentsGreen
+        Tone.WARNING -> colors.accentsYellow
+        Tone.CRITICAL -> colors.accentsRed
+    }
+
+    fun text(value: CharSequence, style: TakuTextStyle, color: Int = colors.labelsPrimary): TextView =
+        TextView(context).apply {
+            text = value
+            TakuTheme.text(this, style, color)
         }
 
-    fun pill(
-        label: String,
-        bgColor: Int = chipBg,
-        textColor: Int = ink,
-        strokeColor: Int? = null,
-        textSizeSp: Float = 12f,
-        padH: Int = 12,
-        padV: Int = 6,
-    ): TextView = TextView(context).apply {
+    fun button(
+        label: CharSequence,
+        hierarchy: TakuButtonHierarchy,
+        size: TakuButtonSize = TakuButtonSize.COMPACT,
+        icon: TakuIcon? = null,
+    ): TakuButton = TakuButton(context).apply {
         text = label
-        setTextColor(textColor)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
-        typeface = mediumFont
-        gravity = Gravity.CENTER
-        background = rounded(bgColor, 999f, strokeColor)
-        setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
+        this.hierarchy = hierarchy
+        this.size = size
+        this.icon = icon
     }
 
-    fun cardContainer(padDp: Int = 16): LinearLayout = LinearLayout(context).apply {
+    /** A filter or choice chip: the selected one is a Primary button, the others Secondary. */
+    fun chip(label: CharSequence, selected: Boolean): TakuButton =
+        button(label, if (selected) TakuButtonHierarchy.PRIMARY else TakuButtonHierarchy.SECONDARY).apply {
+            isSelected = selected
+        }
+
+    fun group(title: CharSequence? = null): TakuListGroup = TakuListGroup(context).apply { setTitle(title) }
+
+    /** A group's section title with a trailing action, for groups whose header holds a button. */
+    fun groupHeader(title: CharSequence, action: View?): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, 0, 0, dp(TakuSpace.STANDARD))
+        addView(text(title, TakuText.LABEL_16).apply {
+            isAccessibilityHeading = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        if (action != null) addView(action)
+    }
+
+    /** A custom row inside a [TakuListGroup]: the list row's vertical padding, any content. */
+    fun row(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        val vertical = dp(TakuSpace.REGULAR)
+        setPadding(0, vertical, 0, vertical)
+        minimumHeight = dp(TakuSize.BUTTON_COMFORTABLE)
+    }
+
+    /**
+     * A status tag: a tone dot and a label on the tag fill. App-local: the design system has no
+     * tag or badge component (spec/chat-settings.md, "Generic tag / badge component: Not
+     * present"); this is the status indicator's dot and caption placed on Fills/Tag Background.
+     */
+    fun tag(label: CharSequence, tone: Tone): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = TakuShapes.fill(context, colors.fillsTagBackground, TakuRadius.FULL)
+        val side = dp(TakuSpace.SMALL)
+        val vertical = dp(TakuSpace.TIGHT)
+        setPadding(side, vertical, side, vertical)
+        val size = dp(TakuSize.STATUS_DOT)
+        addView(View(context).apply {
+            background = TakuShapes.fill(context, toneColor(tone), TakuRadius.FULL)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(TakuSpace.COMPACT) })
+        addView(text(label, TakuText.LABEL_12, colors.labelsSecondary).apply { isSingleLine = true })
+    }
+
+    /**
+     * A count with a caption on the control fill (the dashboard and audit summaries). App-local:
+     * the design system has no stat or metric tile.
+     */
+    fun statTile(count: String, label: String, countColor: Int = colors.labelsPrimary): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.COMPACT_CARDS)
+            val pad = dp(TakuSpace.REGULAR)
+            setPadding(pad, pad, pad, pad)
+            addView(text(count, TakuText.EMPHASIS_24, countColor))
+            addView(text(label, TakuText.LABEL_12, colors.labelsSecondary).apply {
+                setPadding(0, dp(TakuSpace.TIGHT), 0, 0)
+            })
+        }
+
+    /** A rounded surface on the tag fill, for content that is not a list of rows. */
+    fun card(padDp: Float = TakuSpace.STANDARD): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(card, 18f, border, 1f)
-        setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+        background = TakuShapes.fill(context, colors.fillsTagBackground, TakuRadius.CARDS_AND_MENUS)
+        val pad = dp(padDp)
+        setPadding(pad, pad, pad, pad)
     }
 
-    fun divider(): View = View(context).apply {
-        setBackgroundColor(border)
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
-    }
+    /**
+     * The opaque surface of the Vault's sheets and confirmation: the design system's dialog fill
+     * (popup surface over the control fill) over the primary background, since these windows have
+     * no frosted backdrop behind them.
+     */
+    fun overlaySurface(): Int =
+        TakuColor.over(colors.overlaysPopupSurface, TakuColor.over(colors.fillsControlBackground, colors.backgroundsPrimary))
 
     fun policyLabel(mode: String): String = when (mode) {
         VaultPolicyMode.NEVER_AGENT -> context.getString(R.string.vault_policy_never)
@@ -90,28 +159,22 @@ internal class VaultStyle(private val context: Context) {
         else -> ""
     }
 
-    fun policyColors(mode: String): Pair<Int, Int> = when (mode) {
-        VaultPolicyMode.NEVER_AGENT -> chipBg to muted
-        VaultPolicyMode.CONFIRM_ALWAYS -> accentSoft to accent
-        VaultPolicyMode.CONFIRM_PER_ORIGIN -> warnSoft to warn
-        VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN -> successSoft to success
-        else -> chipBg to muted
+    fun policyTone(mode: String): Tone = when (mode) {
+        VaultPolicyMode.CONFIRM_ALWAYS -> Tone.BRAND
+        VaultPolicyMode.CONFIRM_PER_ORIGIN -> Tone.WARNING
+        VaultPolicyMode.AUTO_FOR_BOUND_ORIGIN -> Tone.POSITIVE
+        else -> Tone.NEUTRAL
     }
 
-    fun kindBadge(kind: String): Pair<String, Int> = when (kind) {
-        VaultKind.LOGIN -> "KEY" to ink
-        VaultKind.CARD -> "CARD" to accent
-        VaultKind.TOTP -> "2FA" to success
-        VaultKind.API_KEY -> "API" to Color.parseColor("#3949AB")
-        VaultKind.IDENTITY -> "ID" to warn
-        VaultKind.EPHEMERAL_OTP -> "OTP" to accent
-        else -> "SEC" to ink
-    }
+    fun policyTag(mode: String): LinearLayout = tag(policyLabel(mode), policyTone(mode))
 
-    private fun loadFont(path: String): Typeface? = try {
-        val file = File(path)
-        if (file.isFile) Typeface.createFromFile(file) else null
-    } catch (_: Exception) {
-        null
+    fun kindBadge(kind: String): String = when (kind) {
+        VaultKind.LOGIN -> "KEY"
+        VaultKind.CARD -> "CARD"
+        VaultKind.TOTP -> "2FA"
+        VaultKind.API_KEY -> "API"
+        VaultKind.IDENTITY -> "ID"
+        VaultKind.EPHEMERAL_OTP -> "OTP"
+        else -> "SEC"
     }
 }

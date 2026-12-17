@@ -1,16 +1,20 @@
 package org.taku.vault
 
 import android.app.Activity
-import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuListRow
+import org.agentos.design.TakuListRowType
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,6 +40,7 @@ internal object VaultDetailSheet {
             title = meta.label,
             subtitle = meta.maskedHint,
         ) { dialog ->
+            val colors = style.colors
             val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             var renderContent: (() -> Unit)? = null
 
@@ -47,10 +52,7 @@ internal object VaultDetailSheet {
                 // 1. Hero Visual for Card or Live TOTP
                 if (meta.kind == VaultKind.CARD) {
                     val cardVisual = TakuCardVisualView(activity, style).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = style.dp(12) }
+                        layoutParams = sectionParams(style)
                     }
                     val pan = revealedSecrets?.get("number")
                     val cvv = revealedSecrets?.get("cvv")
@@ -66,35 +68,19 @@ internal object VaultDetailSheet {
                     )
                     root.addView(cardVisual)
                 } else if (meta.kind == VaultKind.TOTP) {
-                    val totpCard = LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        background = style.rounded(style.ink, 18f)
-                        setPadding(style.dp(18), style.dp(16), style.dp(18), style.dp(16))
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = style.dp(12) }
-                    }
-                    val codeText = TextView(activity).apply {
-                        text = "••• •••"
-                        setTextColor(Color.WHITE)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
-                        typeface = style.headingFont
-                        letterSpacing = 0.14f
+                    val totpCard = style.card().apply { layoutParams = sectionParams(style) }
+                    val codeText = style.text("••• •••", TakuText.EMPHASIS_32).apply {
                         setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
                     }
-                    val timerText = TextView(activity).apply {
-                        text = "Tap Reveal to view live 2FA code"
-                        setTextColor(Color.parseColor("#A5A5B2"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        setPadding(0, style.dp(4), 0, style.dp(10))
+                    val timerText = style.text("Tap Reveal to view live 2FA code", TakuText.CAPTION_12_COMPACT, colors.labelsSecondary).apply {
+                        setPadding(0, style.dp(TakuSpace.TIGHT), 0, style.dp(TakuSpace.REGULAR))
                     }
                     val progressBg = LinearLayout(activity).apply {
-                        background = style.rounded(Color.parseColor("#2E2E35"), 999f)
-                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, style.dp(6))
+                        background = TakuShapes.fill(activity, colors.separatorsDefault, TakuRadius.FULL)
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, style.dp(TakuSpace.COMPACT))
                     }
                     val progressFill = View(activity).apply {
-                        background = style.rounded(style.accent, 999f)
+                        background = TakuShapes.fill(activity, colors.accentsBrand, TakuRadius.FULL)
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
                     }
                     val progressRest = View(activity).apply {
@@ -121,9 +107,10 @@ internal object VaultDetailSheet {
                                     val frac = (live.remainingSec.toFloat() / live.periodSec.toFloat()).coerceIn(0.02f, 1f)
                                     (progressFill.layoutParams as LinearLayout.LayoutParams).weight = frac
                                     (progressRest.layoutParams as LinearLayout.LayoutParams).weight = 1f - frac
-                                    progressFill.background = style.rounded(
-                                        if (live.remainingSec <= 5) style.accent else style.success,
-                                        999f,
+                                    progressFill.background = TakuShapes.fill(
+                                        activity,
+                                        if (live.remainingSec <= 5) colors.accentsBrand else colors.accentsGreen,
+                                        TakuRadius.FULL,
                                     )
                                     progressBg.requestLayout()
                                     codeText.setOnClickListener { copySensitive("2FA Code", live.code) }
@@ -137,34 +124,8 @@ internal object VaultDetailSheet {
                     root.addView(totpCard)
                 }
 
-                // 2. Quick Policy Switcher Card
-                val (polBg, polFg) = style.policyColors(meta.policy.mode)
-                val policyCard = style.cardContainer(14).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = style.dp(12) }
-                }
-                val polHeader = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                polHeader.addView(TextView(activity).apply {
-                    text = "Agent Policy"
-                    setTextColor(style.ink)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    typeface = style.headingFont
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                polHeader.addView(style.pill(style.policyLabel(meta.policy.mode), polBg, polFg, textSizeSp = 11f, padH = 9, padV = 4))
-                policyCard.addView(polHeader)
-                policyCard.addView(TextView(activity).apply {
-                    text = style.policyDescription(meta.policy.mode)
-                    setTextColor(style.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(0, style.dp(6), 0, style.dp(10))
-                })
-
+                // 2. Quick Policy Switcher: one select row per mode.
+                val policyGroup = style.group("Agent Policy").apply { layoutParams = sectionParams(style) }
                 if (VaultKind.isPersistent(meta.kind)) {
                     val modes = if (meta.kind == VaultKind.CARD) {
                         listOf(VaultPolicyMode.CONFIRM_ALWAYS, VaultPolicyMode.NEVER_AGENT)
@@ -176,23 +137,13 @@ internal object VaultDetailSheet {
                             VaultPolicyMode.NEVER_AGENT,
                         )
                     }
-                    val chipScroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
-                    val chipRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                     modes.forEach { m ->
                         val active = m == meta.policy.mode
-                        chipRow.addView(style.pill(
-                            label = style.policyLabel(m),
-                            bgColor = if (active) style.ink else style.wall,
-                            textColor = if (active) Color.WHITE else style.muted,
-                            strokeColor = if (active) null else style.border,
-                            textSizeSp = 11.5f,
-                            padH = 11,
-                            padV = 6,
-                        ).apply {
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                            ).apply { marginEnd = style.dp(6) }
+                        policyGroup.addRow(TakuListRow(activity).apply {
+                            type = TakuListRowType.SELECT
+                            setLabel(style.policyLabel(m))
+                            setNote(style.policyDescription(m))
+                            checked = active
                             setOnClickListener {
                                 if (!active) {
                                     runCatching {
@@ -207,39 +158,23 @@ internal object VaultDetailSheet {
                             }
                         })
                     }
-                    chipScroll.addView(chipRow)
-                    policyCard.addView(chipScroll)
+                } else {
+                    policyGroup.addRow(TakuListRow(activity).apply {
+                        type = TakuListRowType.INFO
+                        setLabel(style.policyLabel(meta.policy.mode))
+                        setNote(style.policyDescription(meta.policy.mode))
+                        isClickable = false
+                    })
                 }
-                root.addView(policyCard)
+                root.addView(policyGroup)
 
-                // 3. Fields & Secret Reveal Card
-                val fieldsCard = style.cardContainer(14).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = style.dp(12) }
-                }
-                val fHeader = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, 0, 0, style.dp(8))
-                }
-                fHeader.addView(TextView(activity).apply {
-                    text = "Fields"
-                    setTextColor(style.ink)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    typeface = style.headingFont
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                if (VaultKind.isPersistent(meta.kind)) {
+                // 3. Fields & Secret Reveal
+                val revealButton = if (VaultKind.isPersistent(meta.kind)) {
                     val isRevealed = revealedSecrets != null
-                    fHeader.addView(style.pill(
-                        label = if (isRevealed) "Hide Secrets" else "Reveal Secrets",
-                        bgColor = if (isRevealed) style.chipBg else style.accent,
-                        textColor = if (isRevealed) style.ink else Color.WHITE,
-                        textSizeSp = 11.5f,
-                        padH = 11,
-                        padV = 6,
+                    style.button(
+                        if (isRevealed) "Hide Secrets" else "Reveal Secrets",
+                        if (isRevealed) TakuButtonHierarchy.SECONDARY else TakuButtonHierarchy.ATTENTION,
+                        icon = if (isRevealed) TakuIcon.EYE_OFF else TakuIcon.EYE_ON,
                     ).apply {
                         setOnClickListener {
                             if (revealedSecrets != null) {
@@ -254,26 +189,26 @@ internal object VaultDetailSheet {
                                 }
                             }
                         }
-                    })
-                }
-                fieldsCard.addView(fHeader)
+                    }
+                } else null
+                root.addView(style.groupHeader("Fields", revealButton))
+                val fieldsGroup = style.group().apply { layoutParams = sectionParams(style) }
 
                 // Public metadata rows
                 meta.publicFields.forEach { (k, v) ->
-                    fieldsCard.addView(fieldRow(activity, style, prettyFieldName(k), v, isSecret = false) {
+                    fieldsGroup.addRow(fieldRow(activity, style, prettyFieldName(k), v, isSecret = false) {
                         copySensitive(k, v)
                     })
-                    fieldsCard.addView(style.divider())
                 }
 
                 // Secret rows
                 val secretSpecs = meta.fields.filter { it.sensitivity == "secret" }
-                secretSpecs.forEachIndexed { idx, spec ->
+                secretSpecs.forEach { spec ->
                     val secretVal = revealedSecrets?.get(spec.name)
                     val shown = if (!secretVal.isNullOrEmpty()) {
                         if (spec.name == "number") formatCardNumberGrouped(secretVal) else secretVal
                     } else "••••••••••••"
-                    fieldsCard.addView(fieldRow(activity, style, prettyFieldName(spec.name), shown, isSecret = true) {
+                    fieldsGroup.addRow(fieldRow(activity, style, prettyFieldName(spec.name), shown, isSecret = true) {
                         if (!secretVal.isNullOrEmpty()) {
                             copySensitive(spec.name, secretVal)
                         } else {
@@ -286,138 +221,85 @@ internal object VaultDetailSheet {
                             }
                         }
                     })
-                    if (idx < secretSpecs.lastIndex) fieldsCard.addView(style.divider())
                 }
-                root.addView(fieldsCard)
+                root.addView(fieldsGroup)
 
                 // 4. Shortcut Engine v2 Template Helper (for API Keys)
                 if (meta.kind == VaultKind.API_KEY) {
                     val snippet = "{{vault:${meta.vaultId}.token}}"
-                    val apiCard = style.cardContainer(14).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = style.dp(12) }
-                    }
-                    apiCard.addView(TextView(activity).apply {
-                        text = "Shortcut Engine v2 Template"
-                        setTextColor(style.ink)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        typeface = style.headingFont
+                    val apiGroup = style.group("Shortcut Engine v2 Template").apply { layoutParams = sectionParams(style) }
+                    val snipRow = style.row()
+                    snipRow.addView(style.text(snippet, TakuText.BODY_14).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = style.dp(TakuSpace.SMALL)
+                        }
                     })
-                    val snipRow = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, style.dp(8), 0, 0)
-                    }
-                    snipRow.addView(TextView(activity).apply {
-                        text = snippet
-                        setTextColor(style.accent)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                        typeface = style.mediumFont
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    snipRow.addView(style.pill("Copy", style.ink, Color.WHITE, textSizeSp = 11f, padH = 10, padV = 5).apply {
+                    snipRow.addView(style.button("Copy", TakuButtonHierarchy.PRIMARY, icon = TakuIcon.COPY).apply {
                         setOnClickListener { copySensitive("Vault template", snippet) }
                     })
-                    apiCard.addView(snipRow)
-                    root.addView(apiCard)
+                    apiGroup.addRow(snipRow)
+                    root.addView(apiGroup)
                 }
 
                 // 5. Bound & Approved Sites/Apps (with 1-tap Revoke!)
                 val hasBindings = meta.bindings.origins.isNotEmpty() || meta.bindings.packages.isNotEmpty() ||
                     meta.bindings.allowedHttpHosts.isNotEmpty() || meta.bindings.approvedOrigins.isNotEmpty()
                 if (hasBindings) {
-                    val bindCard = style.cardContainer(14).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = style.dp(12) }
-                    }
-                    bindCard.addView(TextView(activity).apply {
-                        text = "Bound & Approved Destinations"
-                        setTextColor(style.ink)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        typeface = style.headingFont
-                        setPadding(0, 0, 0, style.dp(6))
-                    })
+                    val bindGroup = style.group("Bound & Approved Destinations").apply { layoutParams = sectionParams(style) }
                     (meta.bindings.origins + meta.bindings.packages + meta.bindings.allowedHttpHosts).forEach { dest ->
-                        bindCard.addView(TextView(activity).apply {
-                            text = "• $dest"
-                            setTextColor(style.muted)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                            setPadding(0, style.dp(2), 0, style.dp(2))
+                        bindGroup.addRow(style.row().apply {
+                            addView(style.text("• $dest", TakuText.BODY_14, colors.labelsSecondary))
                         })
                     }
                     meta.bindings.approvedOrigins.forEach { app ->
-                        val row = LinearLayout(activity).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, style.dp(6), 0, style.dp(2))
-                        }
-                        row.addView(TextView(activity).apply {
-                            text = "✓ Always allowed: ${app.origin}"
-                            setTextColor(style.success)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        val row = style.row()
+                        row.addView(style.text("✓ Always allowed: ${app.origin}", TakuText.BODY_14).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = style.dp(TakuSpace.SMALL)
+                            }
                         })
-                        row.addView(style.pill("Revoke", style.dangerSoft, style.danger, textSizeSp = 11f, padH = 9, padV = 4).apply {
+                        row.addView(style.button("Revoke", TakuButtonHierarchy.DESTRUCTIVE).apply {
                             setOnClickListener {
                                 meta = store.revokeApprovedOrigin(meta.vaultId, app.origin, "gui")
                                 Toast.makeText(activity, "Revoked ${app.origin}", Toast.LENGTH_SHORT).show()
                                 renderContent?.invoke()
                             }
                         })
-                        bindCard.addView(row)
+                        bindGroup.addRow(row)
                     }
-                    root.addView(bindCard)
+                    root.addView(bindGroup)
                 }
 
                 // 6. Per-item Recent Activity
                 val recent = store.listAudit(meta.vaultId, limit = 4)
                 if (recent.isNotEmpty()) {
-                    val actCard = style.cardContainer(14).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = style.dp(12) }
-                    }
-                    actCard.addView(TextView(activity).apply {
-                        text = "Recent Activity"
-                        setTextColor(style.ink)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        typeface = style.headingFont
-                        setPadding(0, 0, 0, style.dp(6))
-                    })
+                    val actGroup = style.group("Recent Activity").apply { layoutParams = sectionParams(style) }
                     val fmt = SimpleDateFormat("MMM d · HH:mm", Locale.getDefault())
                     recent.forEach { ev ->
                         val dest = ev.targetOriginOrPkg.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
-                        actCard.addView(TextView(activity).apply {
-                            text = "${fmt.format(Date(ev.timestampMs))} · ${ev.action} (${ev.outcome})$dest"
-                            setTextColor(style.muted)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                            setPadding(0, style.dp(3), 0, style.dp(3))
+                        actGroup.addRow(style.row().apply {
+                            addView(style.text("${fmt.format(Date(ev.timestampMs))} · ${ev.action} (${ev.outcome})$dest", TakuText.BODY_14, colors.labelsSecondary))
                         })
                     }
-                    root.addView(actCard)
+                    root.addView(actGroup)
                 }
 
                 // 7. Bottom Actions Row
                 if (VaultKind.isPersistent(meta.kind)) {
                     val actions = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
-                        setPadding(0, style.dp(4), 0, style.dp(4))
+                        setPadding(0, 0, 0, style.dp(TakuSpace.TIGHT))
                     }
-                    actions.addView(style.pill("Edit Item", style.ink, Color.WHITE, textSizeSp = 13.5f, padH = 16, padV = 12).apply {
+                    actions.addView(style.button("Edit Item", TakuButtonHierarchy.PRIMARY, TakuButtonSize.COMFORTABLE, TakuIcon.EDIT).apply {
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
-                            marginEnd = style.dp(10)
+                            marginEnd = style.dp(TakuSpace.SMALL)
                         }
                         setOnClickListener {
                             dialog.dismiss()
                             VaultEditorSheet.show(activity, style, store, existing = meta)
                         }
                     })
-                    actions.addView(style.pill("Delete", style.dangerSoft, style.danger, textSizeSp = 13.5f, padH = 16, padV = 12).apply {
+                    actions.addView(style.button("Delete", TakuButtonHierarchy.DESTRUCTIVE, TakuButtonSize.COMFORTABLE, TakuIcon.TRASH).apply {
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         setOnClickListener {
                             store.deleteItem(meta.vaultId, "gui")
@@ -439,6 +321,11 @@ internal object VaultDetailSheet {
         }
     }
 
+    private fun sectionParams(style: VaultStyle): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+    ).apply { bottomMargin = style.dp(TakuSpace.SECTION) }
+
     private fun fieldRow(
         activity: Activity,
         style: VaultStyle,
@@ -446,34 +333,23 @@ internal object VaultDetailSheet {
         value: String,
         isSecret: Boolean,
         onCopy: () -> Unit,
-    ): LinearLayout = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, style.dp(9), 0, style.dp(9))
+    ): LinearLayout = style.row().apply {
+        val colors = style.colors
         val col = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = style.dp(10)
+                marginEnd = style.dp(TakuSpace.SMALL)
             }
         }
-        col.addView(TextView(activity).apply {
-            text = label
-            setTextColor(style.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = style.mediumFont
-        })
-        col.addView(TextView(activity).apply {
-            text = value
-            setTextColor(if (isSecret && value.startsWith("••")) style.muted else style.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = if (isSecret) style.mediumFont else style.bodyFont
-            setPadding(0, style.dp(2), 0, 0)
+        col.addView(style.text(label, TakuText.CAPTION_12_COMPACT, colors.labelsSecondary))
+        col.addView(style.text(value, TakuText.BODY_16_24, if (isSecret && value.startsWith("••")) colors.labelsTertiary else colors.labelsPrimary).apply {
+            setPadding(0, style.dp(TakuSpace.EXTRA_TIGHT), 0, 0)
             if (isSecret) {
                 setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
             }
         })
         addView(col)
-        addView(style.pill("Copy", style.chipBg, style.ink, textSizeSp = 11.5f, padH = 11, padV = 6).apply {
+        addView(style.button("Copy", TakuButtonHierarchy.SECONDARY, icon = TakuIcon.COPY).apply {
             setOnClickListener { onCopy() }
         })
     }

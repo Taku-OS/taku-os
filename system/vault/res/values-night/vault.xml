@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark appearance of the Vault themes: the same design-system colors resolve to their dark
+     values here; only the framework parent and the system bar icons change. -->
+<resources>
+    <style name="VaultTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/taku_ds_backgrounds_primary</item>
+        <item name="android:colorBackground">@color/taku_ds_backgrounds_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">@color/taku_ds_accents_brand</item>
+        <item name="android:textColorPrimary">@color/taku_ds_labels_primary</item>
+        <item name="android:textColorSecondary">@color/taku_ds_labels_secondary</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+
+    <style name="VaultDialogTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/taku_ds_accents_brand</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
