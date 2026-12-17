@@ -78,6 +78,25 @@ Once Taku OS boots, sign in with your own API key (BYOK) or ChatGPT subscription
 
 From there, explore [your first SDK change](docs/first-change.md), build a [Skill/MCP plugin](https://docs.taku.ai/os/extensions/first-plugin/), write a [system God Mode plugin](docs/plugins/README.md), or modify OS components using [docs/getting-started.md](docs/getting-started.md).
 
+### Nightly builds
+
+Nightly builds are made from `main`, so they pick up fixes and new features before a stable release does. They are published without being booted on a phone or emulator first, so expect breakage. Stay on the stable release unless you want to try unreleased changes.
+
+If `main` has changed since the last Nightly, a build starts at 18:00 UTC (02:00 Beijing time) and covers the Pixel 9 (`tokay`) and the ARM64 emulator. The x86_64 emulator and the generic system image (GSI) are built only when a maintainer starts a build by hand. Each build ID ends with the `main` commit it was built from, such as `20261216180700-36a10c9`. Targets can come from different builds, because a build started by hand may cover only one of them. To see whether a fix is in the file you want, check the build ID in its download link or its `sourceCommit` in `latest.json`.
+
+[Nightly pre-release](https://github.com/Taku-OS/taku-os/releases/tag/nightly) · [Nightly manifest (`latest.json`)](https://nightly.taku.ai/latest.json)
+
+`latest.json` updates as soon as a build is published. The pre-release page is synced from it at 20:00 and 21:30 UTC, so it can fall behind. Get the full OTA and the recovery boot stack from the same build.
+
+Before you install a Nightly:
+
+- The Pixel 9 Nightly is a `userdebug` build signed with a separate Nightly key, while stable releases use the public AOSP test keys. You can't update between them in place. Switching in either direction means flashing that build's recovery boot stack and formatting data, as in a first install. Never re-lock the bootloader.
+- **System updates** on the phone doesn't offer Nightly builds, so you install each new one by hand. Whether data survives sideloading a newer Nightly over an older one isn't verified yet, so back up first.
+- Follow the [Mobile quickstart](https://docs.taku.ai/quickstart/mobile/) or the [Emulator guide](https://docs.taku.ai/os/install/emulator/) with the Nightly files, and check each download against its SHA-256 in `latest.json`. The Nightly emulator image has no Google apps.
+- `nightly.taku.ai` keeps only the seven newest builds. Links to older builds stop working.
+
+The pipeline is defined in [`.github/workflows/taku-nightly.yml`](.github/workflows/taku-nightly.yml) and [`scripts/nightly_pipeline.py`](scripts/nightly_pipeline.py).
+
 ---
 
 ## Generative UI & On-Device Apps

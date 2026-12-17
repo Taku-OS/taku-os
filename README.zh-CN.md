@@ -78,6 +78,25 @@ Taku OS 启动后，使用自己的 API Key（BYOK）或 ChatGPT 订阅登录。
 
 体验之后，可以从[第一次 SDK 改动](docs/first-change.md)（英文）、[Skill/MCP 插件教程](https://docs.taku.ai/zh/os/extensions/first-plugin/)、[系统级 God Mode 插件](docs/plugins/README.md)（英文）或[从源码构建指南](docs/getting-started.md)（英文）开始深入。
 
+### Nightly 构建
+
+Nightly 直接从 `main` 构建，新的修复和功能会比稳定版更早出现在这里。构建发布前不会在手机或模拟器上验证能否开机，随时可能出问题。除非想试用尚未发布的改动，否则请继续使用稳定版。
+
+如果 `main` 在上一次 Nightly 之后有新提交，每天北京时间 02:00（UTC 18:00）会自动开始构建，产物包括 Pixel 9（`tokay`）和 ARM64 模拟器。x86_64 模拟器和通用系统镜像（GSI）只在维护者手动触发时构建。构建 ID 的末尾是它所基于的 `main` 提交，例如 `20261216180700-36a10c9`。手动触发的构建可能只更新其中一个目标，所以各目标的文件可能来自不同构建。想确认某个修复是否已包含在你要下载的文件里，请看该文件下载链接中的构建 ID，或 `latest.json` 里该目标的 `sourceCommit`。
+
+[Nightly 预发布页](https://github.com/Taku-OS/taku-os/releases/tag/nightly) · [Nightly 元数据（`latest.json`）](https://nightly.taku.ai/latest.json)
+
+构建一发布，`latest.json` 就会更新。GitHub 预发布页在 UTC 20:00 和 21:30 从它同步，可能会滞后。完整 OTA 包和 Recovery 引导包请从同一个构建下载。
+
+安装 Nightly 前请注意：
+
+- Pixel 9 的 Nightly 是 `userdebug` 构建，使用单独的 Nightly 密钥签名；稳定版使用公开的 AOSP 测试密钥。两者之间不能直接升级。无论从稳定版换到 Nightly 还是反过来，都要像首次安装一样刷入该构建的 Recovery 引导包并清除数据。切勿回锁 Bootloader。
+- 手机上的“系统更新”不会推送 Nightly，每个新构建都要手动安装。在旧 Nightly 上直接 sideload 新 Nightly 能否保留数据尚未验证，请先备份。
+- 安装步骤参照[手机安装指南](https://docs.taku.ai/zh/quickstart/mobile/)或[模拟器指南](https://docs.taku.ai/zh/os/install/emulator/)，把文件换成 Nightly 的即可；每个下载的文件都要对照 `latest.json` 里的 SHA-256 校验。Nightly 模拟器镜像不含 Google 应用。
+- `nightly.taku.ai` 只保留最近 7 个构建，更早构建的下载链接会失效。
+
+构建流程定义在 [`.github/workflows/taku-nightly.yml`](.github/workflows/taku-nightly.yml) 和 [`scripts/nightly_pipeline.py`](scripts/nightly_pipeline.py)。
+
 ---
 
 ## 生成式界面与端侧应用创建
