@@ -99,6 +99,8 @@ final class TakuServices {
     static final long DEFAULT_CALL_DEADLINE_MS = 180_000L;
     private static final long MIN_CALL_DEADLINE_MS = 1_000L;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
+    // A DNS lookup cannot watch the turn's cancel flag itself, so its waiter polls at this interval.
+    private static final long LOOKUP_CANCEL_POLL_MS = 100L;
     private static final int READ_TIMEOUT_MS = 150_000;
     private static final int DOCS_TIMEOUT_MS = 30_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -2439,31 +2441,12 @@ final class TakuServices {
         } catch (IOException invalid) {
             throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
-        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
         // Behind FlClash, local DNS answers are synthetic 198.18.0.0/15 addresses. The broker then
-        // resolves through the proxy itself and tunnels to the exact address it validated.
-        ProxyTunnel tunnel = proxy == null ? null : new ProxyTunnel((InetSocketAddress) proxy.address(), remainingMs);
+        // resolves through the proxy itself and asks the proxy to tunnel to the address it validated.
+        ProxyTunnel tunnel = proxy == null ? null : new ProxyTunnel((InetSocketAddress) proxy.address(), deadlineNanos);
         DnsResolver resolver = tunnel == null ? dnsResolver : tunnel::resolve;
-        InetAddress[] resolved;
-        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> resolver.resolve(host));
-        try {
-            resolved = dnsFuture.get(remainingMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeout) {
-            dnsFuture.cancel(true);
-            throw new Failure("TIMEOUT", "Artifact DNS lookup timed out");
-        } catch (InterruptedException interrupted) {
-            dnsFuture.cancel(true);
-            Thread.currentThread().interrupt();
-            throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped during DNS lookup");
-        } catch (ExecutionException exec) {
-            Throwable cause = exec.getCause();
-            if (cause instanceof UnknownHostException) {
-                throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
-            }
-            throw new Failure("DOWNLOAD_BLOCKED", cause instanceof IOException
-                    ? "Artifact DNS resolution failed: " + safeMessage((IOException) cause)
-                    : "Artifact DNS resolution failed");
-        }
+        InetAddress[] resolved = awaitLookup(
+                DNS_EXECUTOR.submit(() -> resolver.resolve(host)), tunnel, deadlineNanos, cancelled);
         if (resolved == null || resolved.length == 0) {
             throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
         }
@@ -2479,6 +2462,45 @@ final class TakuServices {
         }
         checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
         return downloadConnector.open(uri, addresses, tunnel == null ? SocketFactory.getDefault() : tunnel);
+    }
+
+    /** Waits for a lookup until the deadline or cancellation, then frees its executor thread. */
+    private static InetAddress[] awaitLookup(
+            Future<InetAddress[]> lookup, ProxyTunnel tunnel, long deadlineNanos, BooleanSupplier cancelled)
+            throws Failure {
+        try {
+            while (true) {
+                checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact DNS lookup timed out");
+                long waitMs = Math.min(LOOKUP_CANCEL_POLL_MS,
+                        requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out"));
+                try {
+                    return lookup.get(waitMs, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException stillRunning) {
+                    // Loop to re-check the deadline and the cancel flag.
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped during DNS lookup");
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof UnknownHostException) {
+                throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            }
+            if (cause instanceof Failure) throw (Failure) cause;
+            if (cause instanceof SocketTimeoutException) {
+                throw new Failure("TIMEOUT", "Artifact DNS lookup timed out");
+            }
+            throw new Failure("DOWNLOAD_FAILED", cause instanceof IOException
+                    ? "Artifact DNS resolution failed: " + safeMessage((IOException) cause)
+                    : "Artifact DNS resolution failed");
+        } finally {
+            if (!lookup.isDone()) {
+                lookup.cancel(true);
+                // System DNS cannot be interrupted; a DNS-over-HTTPS lookup closes its connection.
+                if (tunnel != null) tunnel.abort();
+            }
+        }
     }
 
     private static HttpURLConnection openPinnedHttps(
@@ -4323,10 +4345,10 @@ final class TakuServices {
     }
 
     /**
-     * Reaches artifact hosts through the loopback HTTP proxy at addresses the broker validated.
-     * The proxy only forwards bytes: it receives {@code CONNECT <IP literal>:443}, never a name it
-     * could resolve to another address, while TLS still sends and verifies the artifact host name.
-     * Any HTTP CONNECT proxy that tunnels to the literal address it is given satisfies this.
+     * Asks the loopback HTTP proxy for tunnels to addresses the broker validated: it sends
+     * {@code CONNECT <IP literal>:443}, never a name, while TLS still sends and verifies the
+     * artifact host name. The proxy is trusted; a proxy configured to rewrite destinations (such as
+     * sniffing with override-destination) decides the final address itself.
      */
     private static final class ProxyTunnel extends SocketFactory {
         // An IP-literal resolver needs no lookup of its own, and its certificate covers that address.
@@ -4338,18 +4360,30 @@ final class TakuServices {
         private static final int DNS_NXDOMAIN = 3;
         private static final int DNS_TYPE_A = 1;
         private final InetSocketAddress proxy;
-        private final int timeoutMs;
+        private final long deadlineNanos;
+        private volatile HttpURLConnection lookup;
+        private volatile boolean aborted;
 
-        ProxyTunnel(InetSocketAddress proxy, int timeoutMs) {
+        ProxyTunnel(InetSocketAddress proxy, long deadlineNanos) {
             this.proxy = proxy;
-            this.timeoutMs = timeoutMs;
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        /** Closes a running lookup so its executor thread returns at once. */
+        void abort() {
+            aborted = true;
+            HttpURLConnection running = lookup;
+            if (running != null) running.disconnect();
         }
 
         /** Looks up IPv4 addresses over DNS-over-HTTPS, sent through the same proxy. */
         InetAddress[] resolve(String host) throws IOException {
+            int timeoutMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
             URL query = new URL(RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
             HttpURLConnection conn = PhoneNetwork.openConnection(query, new Proxy(Proxy.Type.HTTP, proxy));
+            lookup = conn;
             try {
+                if (aborted) throw new SocketException("DNS-over-HTTPS lookup was abandoned");
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);
                 conn.setInstanceFollowRedirects(false);
@@ -4397,7 +4431,7 @@ final class TakuServices {
         @Override
         public Socket createSocket(InetAddress address, int port) throws IOException {
             Socket socket = createSocket();
-            socket.connect(new InetSocketAddress(address, port), timeoutMs);
+            socket.connect(new InetSocketAddress(address, port));
             return socket;
         }
 
@@ -4406,7 +4440,7 @@ final class TakuServices {
                 throws IOException {
             Socket socket = createSocket();
             socket.bind(new InetSocketAddress(localAddress, localPort));
-            socket.connect(new InetSocketAddress(address, port), timeoutMs);
+            socket.connect(new InetSocketAddress(address, port));
             return socket;
         }
 
@@ -4431,7 +4465,8 @@ final class TakuServices {
                 String literal = target.getAddress().getHostAddress();
                 String authority = (target.getAddress() instanceof Inet6Address ? "[" + literal + "]" : literal)
                         + ":" + target.getPort();
-                int budgetMs = timeout > 0 ? Math.min(timeout, timeoutMs) : timeoutMs;
+                int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
+                int budgetMs = timeout > 0 ? Math.min(timeout, remainingMs) : remainingMs;
                 super.connect(proxy, budgetMs);
                 int readTimeout = getSoTimeout();
                 setSoTimeout(budgetMs);

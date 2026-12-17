@@ -700,6 +700,9 @@ public final class TakuServicesTest {
         final Map<String, String> dns = new ConcurrentHashMap<>();
         final Map<String, String> origins = new ConcurrentHashMap<>();
         final Set<String> refused = ConcurrentHashMap.newKeySet();
+        /** null, or how the resolver misbehaves: "503", "tls" (no TLS after CONNECT) or "hang". */
+        volatile String dnsFault;
+        volatile Runnable onDnsHang;
 
         TunnelProxy(ExecutorService executor) throws IOException {
             executor.submit(() -> {
@@ -728,6 +731,12 @@ public final class TakuServicesTest {
                     return null;
                 }
                 socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                boolean resolver = "1.1.1.1:443".equals(target);
+                if (resolver && "tls".equals(dnsFault)) {
+                    log.add(target + " broken tls");
+                    socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    return null;
+                }
                 SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
                 try (SSLSocket tls = (SSLSocket) factory.createSocket(socket, "localhost", socket.getPort(), false)) {
                     tls.setUseClientMode(false);
@@ -735,8 +744,24 @@ public final class TakuServicesTest {
                     List<SNIServerName> names = ((ExtendedSSLSession) tls.getSession()).getRequestedServerNames();
                     String sni = names.isEmpty() ? "-" : ((SNIHostName) names.get(0)).getAsciiName();
                     log.add(target + " " + sni + " " + request);
+                    if (resolver && "hang".equals(dnsFault)) {
+                        Runnable hook = onDnsHang;
+                        if (hook != null) hook.run();
+                        tls.setSoTimeout(5000);
+                        try {
+                            tls.getInputStream().read();
+                            log.add(target + " closed by client");
+                        } catch (java.net.SocketTimeoutException open) {
+                            log.add(target + " still open");
+                        } catch (IOException closed) {
+                            log.add(target + " closed by client");
+                        }
+                        return null;
+                    }
                     String path = request.split(" ")[1];
-                    String response = "1.1.1.1:443".equals(target)
+                    String response = resolver && "503".equals(dnsFault)
+                            ? "503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            : resolver
                             ? dnsAnswer(path.substring(path.indexOf("name=") + 5))
                             : origins.getOrDefault(sni + " " + path, "404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     tls.getOutputStream().write(("HTTP/1.1 " + response).getBytes(StandardCharsets.UTF_8));
@@ -754,6 +779,16 @@ public final class TakuServicesTest {
             byte[] body = answer.toString().getBytes(StandardCharsets.UTF_8);
             return "200 OK\r\nConnection: close\r\nContent-Type: application/dns-json\r\nContent-Length: "
                     + body.length + "\r\n\r\n" + answer;
+        }
+
+        /** Waits briefly for the client to close a hanging resolver connection. */
+        boolean resolverClosedWithin(long millis) throws InterruptedException {
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            while (System.nanoTime() < until) {
+                if (log.contains("1.1.1.1:443 closed by client")) return true;
+                Thread.sleep(20);
+            }
+            return false;
         }
 
         @Override
@@ -910,6 +945,41 @@ public final class TakuServicesTest {
             check(refused.getMessage().contains("Proxy refused the tunnel to validated artifact address 93.184.216.34:443"),
                     "the refusal names the validated address: " + refused.getMessage());
             proxy.refused.clear();
+
+            proxy.refused.add("1.1.1.1:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a proxy refusing the resolver fails the download");
+            proxy.refused.clear();
+            proxy.dnsFault = "503";
+            TakuServices.Failure unavailable = expectFailure(() -> local.control(request), "DOWNLOAD_FAILED",
+                    "a resolver HTTP error fails the download");
+            check(unavailable.getMessage().contains("HTTP 503"), "the resolver error names its status: " + unavailable.getMessage());
+            proxy.dnsFault = "tls";
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a resolver TLS failure fails the download");
+
+            proxy.dnsFault = "hang";
+            proxy.log.clear();
+            JSONObject shortDeadline = new JSONObject(request.toString()).put("deadlineMs", 1000);
+            long slowStart = System.nanoTime();
+            expectFailure(() -> local.control(shortDeadline), "TIMEOUT", "a hanging resolver ends at deadlineMs");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - slowStart) < 1800,
+                    "the resolver timeout returns promptly");
+            check(proxy.resolverClosedWithin(1000), "the timed-out resolver connection is closed: " + proxy.log);
+
+            proxy.log.clear();
+            AtomicBoolean stopTurn = new AtomicBoolean(false);
+            proxy.onDnsHang = () -> stopTurn.set(true);
+            long cancelStart = System.nanoTime();
+            expectFailure(() -> local.control(request, stopTurn::get), "TURN_NOT_ACTIVE",
+                    "cancelling the turn stops a hanging resolver");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStart) < 1500,
+                    "cancellation returns well before the 5s deadline");
+            check(proxy.resolverClosedWithin(1000), "the cancelled resolver connection is closed: " + proxy.log);
+            proxy.onDnsHang = null;
+            proxy.dnsFault = null;
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            JSONObject afterCancel = local.control(new JSONObject(request.toString())
+                    .put("saveDir", output.resolve("after-cancel").toString()));
+            check(afterCancel.getJSONArray("saved").length() == 1, "the next download after a cancelled lookup succeeds");
 
             for (String url : List.of("http://cdn.example.com", "https://user@cdn.example.com",
                     "https://cdn.example.com:8443", "https://127.0.0.1", "https://198.18.0.7", "https://[::1]",
