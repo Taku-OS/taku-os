@@ -53,4 +53,23 @@ class IslandTextTest {
     assertEquals(LocalAppReceipt(LocalAppKind.Figurine, pkg), done.localApp)
   }
 
+  /** An answer that is only a receipt has its app as the result, not the progress said before it. */
+  @Test fun aReceiptOnlyAnswerIsNotReplacedByProgress() {
+    val thread = "11111111-1111-4111-8111-111111111111"
+    var seq = 0L
+    fun event(method: String, params: String) = JSONObject().put("schema", SessionStreamState.SCHEMA).put("brokerEpoch", "e1")
+      .put("threadId", thread).put("seq", seq++).put("method", method).put("params", JSONObject(params))
+    val pkg = "org.agentos.localapp.menu.m" + "cd".repeat(16)
+    val st = SessionStreamState(thread)
+    st.apply(event("session/snapshot", """{"thread":{"id":"$thread","turns":[]}}"""))
+    st.apply(event("turn/started", """{"turnId":"t1","turn":{"id":"t1","status":"inProgress"}}"""))
+    st.apply(event("item/completed", """{"turnId":"t1","item":{"id":"c1","type":"agentMessage","phase":"commentary","text":"Building the menu app"}}"""))
+    st.apply(event("item/completed", """{"turnId":"t1","item":{"id":"m1","type":"agentMessage","phase":"final_answer","text":"taku-menu-app:$pkg"}}"""))
+    st.apply(event("turn/completed", """{"turnId":"t1","turn":{"id":"t1","status":"completed"}}"""))
+    val done = ThreadProjection.latest(st, emptySet())!!
+    assertNull(done.reply)
+    assertNull(done.headline)
+    assertEquals(LocalAppReceipt(LocalAppKind.Menu, pkg), done.localApp)
+  }
+
 }
