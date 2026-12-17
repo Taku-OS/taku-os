@@ -16,6 +16,8 @@ final class BackgroundQuestion {
     /** The longest surface id and largest revision SurfaceSpec accepts: the card fits whichever surface shows it. */
     private static final String WIDEST_ID="x".repeat(80);
     private static final long LARGEST_REVISION=9007199254740991L;
+    /** SurfaceSpec's title limit, which ask_user's question also states. */
+    private static final int TITLE_LIMIT=160;
     private final String method,title,summary;
     private final List<SurfaceSpec.Action> actions;
     private final List<SurfaceSpec.Block> blocks;
@@ -35,7 +37,6 @@ final class BackgroundQuestion {
             }
             String reason=params.optString("reason");
             if(reason.isBlank())reason=chinese?"允许这次后台操作吗？":"Allow this background action?";
-            if(reason.length()>160)reason=reason.substring(0,159)+"…";
             args=new JSONObject().put("question",reason).put("options",new JSONArray()
                 .put(chinese?"允许这一次":"Allow once").put(chinese?"不允许":"Don't allow"));
             JSONArray details=params.optJSONArray("approvalDetails");
@@ -54,7 +55,7 @@ final class BackgroundQuestion {
         JSONArray fieldsArr=vault.optJSONArray("fields");
         List<String> fields=new ArrayList<>();
         if(fieldsArr!=null)for(int i=0;i<fieldsArr.length();i++){String f=fieldsArr.optString(i,"");if(!f.isEmpty())fields.add(f);}
-        this.title=chinese?"批准 Taku Vault 盲填":"Approve Taku Vault Fill";
+        String nextTitle=chinese?"批准 Taku Vault 盲填":"Approve Taku Vault Fill";
         this.summary=chinese?"明文将由系统直接注入，Agent 全程不可见":"Injected directly by Taku OS — never visible to the agent";
         List<SurfaceSpec.Block> nextBlocks=new ArrayList<>();
         nextBlocks.add(new SurfaceSpec.Block("field",chinese?"目标站点 / 应用":"Destination",dest));
@@ -70,7 +71,8 @@ final class BackgroundQuestion {
             nextActions.add(new SurfaceSpec.Action("answer-2",chinese?"始终允许此站点":"Always allow site",false));
         }
         nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"拒绝":"Deny",false));
-        Published published=published(method,title,summary,nextActions,nextBlocks,chinese);
+        Published published=published(method,nextTitle,summary,nextActions,nextBlocks,chinese);
+        this.title=published.title();
         this.actions=published.actions();
         this.blocks=published.blocks();
     }
@@ -79,8 +81,9 @@ final class BackgroundQuestion {
         this.method=method;
         List<SurfaceSpec.Action> nextActions=new ArrayList<>();
         List<SurfaceSpec.Block> nextBlocks=new ArrayList<>();
+        String nextTitle;
         if(method.equals("phone/confirmAction")) {
-            title=text(args,"title",120);summary=text(args,"summary",300);
+            nextTitle=text(args,"title",120);summary=text(args,"summary",300);
             String confirmLabel=text(args,"confirmLabel",40);
             JSONArray fields=args.getJSONArray("fields");
             // PhoneConfirmation.Origin.TAKU_SERVICE: as many facts as the surface's blocks can show in full.
@@ -97,7 +100,8 @@ final class BackgroundQuestion {
             nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"修改信息":"Edit details",false));
             nextActions.add(new SurfaceSpec.Action("answer-2",chinese?"暂不操作":"Not now",false));
         } else {
-            title=text(args,"question",160);summary=chinese?"选择后继续在后台处理":"Choose an option to continue in the background";
+            // ask_user states its question limit; an approval's reason comes from the broker and is fitted below.
+            nextTitle=text(args,"question",method.equals("phone/askUser")?TITLE_LIMIT:Integer.MAX_VALUE);summary=chinese?"选择后继续在后台处理":"Choose an option to continue in the background";
             JSONArray options=args.getJSONArray("options");
             if(options.length()<1 || options.length()>3)throw new IllegalArgumentException("Invalid question options");
             for(int i=0;i<options.length();i++) {
@@ -115,8 +119,8 @@ final class BackgroundQuestion {
                 }
             }
         }
-        Published published=published(method,title,summary,nextActions,nextBlocks,chinese);
-        actions=published.actions();blocks=published.blocks();
+        Published published=published(method,nextTitle,summary,nextActions,nextBlocks,chinese);
+        title=published.title();actions=published.actions();blocks=published.blocks();
     }
 
     /**
@@ -150,19 +154,28 @@ final class BackgroundQuestion {
         return SurfaceSpec.choice(id,revision,title,summary,actions).withPlacement("bottom").withInitialState("expanded");
     }
 
-    private record Published(List<SurfaceSpec.Action> actions,List<SurfaceSpec.Block> blocks) {}
+    private record Published(String title,List<SurfaceSpec.Action> actions,List<SurfaceSpec.Block> blocks) {}
 
     /**
-     * The card as every surface shows it. A cut card does not show everything approving it would
-     * authorize, so it offers no action that approves: the user approves on the full card in the app.
+     * The card as every surface shows it: a title within SurfaceSpec's limit, and blocks within the
+     * payload limit. A card cut anywhere does not show everything approving it would authorize, so it
+     * offers no action that approves: the user approves on the full card in the app.
      */
     private static Published published(String method,String title,String summary,List<SurfaceSpec.Action> actions,
             List<SurfaceSpec.Block> blocks,boolean chinese) {
-        List<SurfaceSpec.Block> fitted=fitted(bare(WIDEST_ID,LARGEST_REVISION,title,summary,actions),blocks,
-            chinese?"…（已截断）":"… (truncated)");
-        List<SurfaceSpec.Action> offered=fitted.equals(blocks)?actions:actions.stream()
+        String mark=chinese?"…（已截断）":"… (truncated)";
+        String shownTitle=title.length()<=TITLE_LIMIT?title:prefix(title,TITLE_LIMIT-mark.length())+mark;
+        List<SurfaceSpec.Block> fitted=fitted(bare(WIDEST_ID,LARGEST_REVISION,shownTitle,summary,actions),blocks,mark);
+        boolean cut=!shownTitle.equals(title) || !fitted.equals(blocks);
+        List<SurfaceSpec.Action> offered=!cut?actions:actions.stream()
             .filter(action->!APPROVALS.contains(decision(method,index(action.id())))).toList();
-        return new Published(List.copyOf(offered),List.copyOf(fitted));
+        return new Published(shownTitle,List.copyOf(offered),List.copyOf(fitted));
+    }
+
+    /** The first [length] characters, without splitting a surrogate pair. */
+    private static String prefix(String text,int length) {
+        if(Character.isHighSurrogate(text.charAt(length-1)))length--;
+        return text.substring(0,length);
     }
 
     /** Decisions that let the agent carry out the action the card describes. */
