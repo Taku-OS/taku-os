@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import org.agentos.surfaces.SurfaceCodec;
 import org.agentos.surfaces.SurfaceSpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -12,7 +13,7 @@ import org.json.JSONObject;
 final class BackgroundQuestion {
     /** SurfaceSpec's block limit; a block's 2,000 characters hold 3 facts of the longest size. */
     private static final int SURFACE_BLOCKS=8,FACTS_PER_BLOCK=3;
-    private final String method,title,summary;
+    private final String method,title,summary,truncated;
     private final List<SurfaceSpec.Action> actions;
     private final List<SurfaceSpec.Block> blocks;
 
@@ -42,6 +43,7 @@ final class BackgroundQuestion {
 
     private BackgroundQuestion(JSONObject vault,boolean chinese) {
         this.method="phone/action/requestApproval";
+        this.truncated=truncationMark(chinese);
         String label=vault.optString("label","Vault item");
         String hint=vault.optString("maskedHint","");
         String dest=vault.optString("destination","");
@@ -72,6 +74,7 @@ final class BackgroundQuestion {
 
     private BackgroundQuestion(String method,JSONObject args,boolean chinese) throws Exception {
         this.method=method;
+        this.truncated=truncationMark(chinese);
         List<SurfaceSpec.Action> nextActions=new ArrayList<>();
         List<SurfaceSpec.Block> nextBlocks=new ArrayList<>();
         if(method.equals("phone/confirmAction")) {
@@ -137,9 +140,59 @@ final class BackgroundQuestion {
     }
 
     SurfaceSpec surface(String id,long revision) {
-        return SurfaceSpec.choice(id,revision,title,summary,actions).withBlocks(blocks)
-            .withPlacement("bottom").withInitialState("expanded");
+        SurfaceSpec bare=SurfaceSpec.choice(id,revision,title,summary,actions).withPlacement("bottom").withInitialState("expanded");
+        return bare.withBlocks(fitted(bare,blocks,truncated));
     }
+
+    private static String truncationMark(boolean chinese) { return chinese?"…（已截断）":"… (truncated)"; }
+
+    /**
+     * The blocks as published. A surface payload holds at most SurfaceCodec.MAX_CHARS once encoded,
+     * and escaping can make a text six times longer, so blocks that do not fit are shortened evenly,
+     * longest first, and end with the truncation mark. The app shows the whole card.
+     */
+    private static List<SurfaceSpec.Block> fitted(SurfaceSpec bare,List<SurfaceSpec.Block> blocks,String mark) {
+        // Blocks need text: measure the rest of the payload with one character per block.
+        List<SurfaceSpec.Block> placeholders=new ArrayList<>();
+        for(SurfaceSpec.Block block:blocks)placeholders.add(new SurfaceSpec.Block(block.type(),block.label(),"x"));
+        int budget=SurfaceCodec.MAX_CHARS-SurfaceCodec.encode(bare.withBlocks(placeholders)).length()+blocks.size();
+        int[] sizes=new int[blocks.size()];
+        int total=0;
+        for(int i=0;i<sizes.length;i++){sizes[i]=encoded(blocks.get(i).text());total+=sizes[i];}
+        if(total<=budget)return blocks;
+        int cap=evenCap(sizes,budget);
+        List<SurfaceSpec.Block> fitted=new ArrayList<>();
+        for(int i=0;i<sizes.length;i++) {
+            SurfaceSpec.Block block=blocks.get(i);
+            fitted.add(sizes[i]<=cap?block:new SurfaceSpec.Block(block.type(),block.label(),shortened(block.text(),cap,mark)));
+        }
+        return fitted;
+    }
+
+    /** The largest per-block size whose capped sum stays within the budget. */
+    private static int evenCap(int[] sizes,int budget) {
+        int low=0,high=java.util.Arrays.stream(sizes).max().orElse(0);
+        while(low<high) {
+            int middle=(low+high+1)>>>1;
+            long sum=0;
+            for(int size:sizes)sum+=Math.min(size,middle);
+            if(sum<=budget)low=middle;else high=middle-1;
+        }
+        return low;
+    }
+
+    /** The longest prefix that, with the mark, encodes within [limit] and is no longer than the text. */
+    private static String shortened(String text,int limit,String mark) {
+        int low=0,high=text.length()-1;
+        while(low<high) {
+            int middle=(low+high+1)>>>1;
+            if(middle+mark.length()<=text.length() && encoded(text.substring(0,middle)+mark)<=limit)low=middle;else high=middle-1;
+        }
+        if(low>0 && Character.isHighSurrogate(text.charAt(low-1)))low--;
+        return text.substring(0,low)+mark;
+    }
+
+    private static int encoded(String text) { return JSONObject.quote(text).length()-2; }
 
     JSONObject response(String actionId,long eventRevision,long shownRevision) throws Exception {
         if(eventRevision!=shownRevision || actionId==null || !actionId.matches("answer-[0-2]"))return null;

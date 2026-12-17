@@ -10,11 +10,13 @@ import org.json.JSONObject;
 
 /** Shared v1/v2 wire codec, used by the host and the Android client SDK. */
 public final class SurfaceCodec {
+    /** The longest payload, in characters of its JSON encoding, that the host accepts. */
+    public static final int MAX_CHARS=24000;
     private static final Set<String> V1_KEYS=Set.of("version","id","revision","kind","placement","title","summary","blocks","actions","ttlMs");
     private static final Set<String> V2_KEYS=Set.of("version","id","revision","kind","placement","title","summary","blocks","actions","ttlMs","initialState","tapActionId","artifact");
     private SurfaceCodec() {}
     public static SurfaceSpec parse(String source) throws JSONException {
-        if (source == null || source.length() > 24000) throw new IllegalArgumentException("Payload limit exceeded");
+        if (source == null || source.length() > MAX_CHARS) throw new IllegalArgumentException("Payload limit exceeded");
         JSONObject value = new JSONObject(source);
         long version=integer(value,"version");
         if (version!=1 && version!=2) throw new IllegalArgumentException("Unsupported protocol version");
@@ -56,7 +58,7 @@ public final class SurfaceCodec {
             SurfaceSpec.ArtifactRef item=spec.artifact();
             value.put("artifact",item==null?JSONObject.NULL:new JSONObject().put("ref",item.ref()).put("mediaType",item.mediaType()).put("title",item.title()));
             String encoded=value.toString();
-            if (encoded.length()>24000) throw new IllegalArgumentException("Payload limit exceeded");
+            if (encoded.length()>MAX_CHARS) throw new IllegalArgumentException("Payload limit exceeded");
             return encoded;
         } catch (JSONException impossible) { throw new IllegalStateException("Cannot encode surface",impossible); }
     }
