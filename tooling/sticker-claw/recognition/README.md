@@ -22,7 +22,7 @@ claw_runtime StickerRecents
 ## 版本与边界
 
 - Assistant 需要向受信调用者提供 `workspaces/list`、`workspaces/inspectUi` 和 `workspaces/frame`，并在每次读取时验证工作屏权限。不支持 frame 的旧版系统 会返回 `UNKNOWN_WORKSPACE_ACTION` 并停止。识别器不会改用原始镜像套接字、前台截屏或其他会话。只接收同一线程、屏幕分配、代次、控制版本及 WhatsApp 窗口。超过 256 KiB 的工作屏响应仅允许跟随同一 Provider 生成的一次性 result URI。
-- 媒体授权 APK 版本码 3 和对应的 Assistant Provider 支持 `kind=stickers&recent=32`。读取最新 32 个文件，不受一小时窗口限制。仅旧 Provider 显式报告不支持时兼容 `latest=32`，后者受一小时限制。权限失败不会触发兼容回退。每个原件最多 8 MiB，合计最多 24 MiB。WebP、GIF 和 .was 动画在设备上离线解码，通过多个面板帧与稳定代表帧比对。
+- 版本码 3 及以上的媒体授权 APK 配合对应的 Assistant Provider 支持 `kind=stickers&recent=32`。读取最新 32 个文件，不受一小时窗口限制。仅旧 Provider 显式报告不支持时兼容 `latest=32`，后者受一小时限制。权限失败不会触发兼容回退。每个原件最多 8 MiB，合计最多 24 MiB。WebP、GIF 和 .was 动画在设备上离线解码，通过多个面板帧与稳定代表帧比对。
 - 识别时先按内容摘要去重，按透明区域和前景颜色把面板格子同原件比对。若无障碍节点超出工作屏上限，只在 720 × 1280、240 dpi 的已知工作屏上用时钟和绿色创建按钮定位网格。匹配不确定时拒绝输出，不用候选文件顺序填补。
 - 最近面板可能含很久以前下载或尚未保存到授权目录的原图。超过 32 个候选、动画相位无法对齐、版本布局变化、工作屏被接管等情况都可能导致无法确认。此时说明原因，保留用户当前授权和已生成的结果，不要发起付费任务。
 
@@ -36,6 +36,26 @@ claw_runtime StickerRecents
 | NO_CONFIDENT_MATCH_N、AMBIGUOUS_MATCH_N | 第 N 格没有可靠对应的授权原件。停止选择并说明未能自动核对。 |
 | SOURCES_CHANGED、GRID_CHANGED | 等待面板和原件稳定后重新核对，不能复用失败选择。 |
 
+## 版本码 4 的媒体授权接口
+
+手机技能仍通过 `content://org.agentos.assistant.stickers` 获取原来的五列元数据和完整 PNG。新版 Assistant 也能读取版本码 2、3 的媒体授权应用，旧应用没有下述异步取消能力。升级时先更新 Assistant，再安装同签名的版本码 4 媒体授权应用。旧 Assistant 无法解析新版任务编号。
+
+以下命令仅供受信调用者直接核对授权应用。首次查询返回一行 `job=<UUID>`，将 UUID 赋给 `JOB` 再查询进度。执行中仍返回同一个编号，完成后只可领取一次 `handle, modified_ms, source_bytes, source_sha256, extension`。用同一 UID 读取对应的 `HANDLE`，完成前可用 `cancel` 放弃任务。任务和素材句柄都不能跨调用者复用。
+
+```sh
+M=content://ai.taku.lab.stickermedia
+content query --user 0 --uri "$M/grant"
+content query --user 0 --uri "$M/media?kind=stickers&recent=32"
+content query --user 0 --uri "$M/jobs/$JOB"
+content read --user 0 --uri "$M/png/$HANDLE" > "$PRIVATE_OUTPUT"
+# 仅在放弃尚未领取的任务时调用
+content call --user 0 --uri "$M" --method cancel --arg "$JOB"
+```
+
+直读 PNG 返回只读管道，读取失败时丢弃不完整的输出。Assistant 不接收该文件描述符。它以系统 UID 调用 `pngPart`，首次传入素材句柄和 `offset=0` 获取任务编号，后续请求携带同一 `job`，并将 `offset` 设为已接收的字节数。完成后按顺序每次最多读取 32 KiB，并校验 PNG 大小、尺寸和各数据块的 CRC。
+
+同一时刻最多各有一次目录扫描和一次解码。每个任务从受理起限时 25 秒，超时返回 `MEDIA_TIMEOUT`。取消、超时或撤销授权会通知文件提供方、关闭正在读取的资源并中断解码。迟到结果不再可用。已完成结果最多保留 30 秒，过期、取消、已领取或归属不符会返回 `MEDIA_JOB_EXPIRED`。若文件提供方持续不响应取消，线程达到上限后会返回 `QUERY_BUSY` 或 `RENDER_BUSY`，等存储恢复后重新查询。
+
 ## 构建与测试
 
 在本目录执行下列命令。需要 JDK 17 或更高、Android SDK 36、build-tools 36.0.0、Node.js 和本地 Chromium。测试用的 org.json 可通过 TAKU_TEST_JSON_JAR 指定已缓存的 20240303 版本，脚本校验 SHA。运行时无需电脑或预建索引。
@@ -46,4 +66,4 @@ bash build.sh /path/to/output
 bash media/build.sh /path/to/output
 ```
 
-test.sh 检查静态与动态贴纸、面板顺序、右到左语言、截断布局、模糊候选、授权范围、跨日候选、兼容回退和 Android API。build.sh 输出测试专用 recognize.jar 与按摘要绑定该文件的 recognize.sh。测试与预装版本共用 [Assistant 源码](../../../system/assistant/src/org/agentos/assistant/)，技能通过 runtime.sh 加载。在新设备上应安装与系统证书固定值匹配的媒体授权 APK。media/build.sh 默认只输出未签名 APK，签名版本由拥有原签名材料的构建环境输出。更新保留相同包名和签名，不卸载旧版。
+test.sh 检查静态与动态贴纸、面板顺序、右到左语言、截断布局、模糊候选、授权范围、跨日候选、兼容回退和 Android API。主机测试还会在目录查询、游标翻页、打开文件及流读取时模拟阻塞，校验取消和超时后能继续查询、旧结果不会重新生效，以及线程满载时的拒绝与恢复。build.sh 输出测试专用 recognize.jar 与按摘要绑定该文件的 recognize.sh。测试与预装版本共用 [Assistant 源码](../../../system/assistant/src/org/agentos/assistant/)，技能通过 runtime.sh 加载。在新设备上应安装与系统证书固定值匹配的媒体授权 APK。media/build.sh 默认只输出未签名 APK，签名版本由拥有原签名材料的构建环境输出。更新保留相同包名和签名，不卸载旧版。

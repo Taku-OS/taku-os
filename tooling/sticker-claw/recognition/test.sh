@@ -18,6 +18,7 @@ javac --release 17 -cp "$json:$android" -d "$temp/classes" ../../../system/assis
 java -cp "$temp/classes" org.agentos.assistant.MediaBrokerTest
 java -Djava.awt.headless=true -cp "$temp/classes:$json:$android" org.agentos.assistant.RecentsTest
 java -cp "$temp/classes:$json:$android" ai.taku.lab.stickermedia.ScopeTest
+java -cp "$temp/classes:$json:$android" ai.taku.lab.stickermedia.MediaJobsTest
 cp -R media/webview "$temp/media/"
 cp tests/*.mjs "$temp/tests/"
 cp media/webview/package*.json "$temp"

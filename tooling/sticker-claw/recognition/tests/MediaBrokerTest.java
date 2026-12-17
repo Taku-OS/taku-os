@@ -16,7 +16,14 @@ public final class MediaBrokerTest {
     private static void add(StickerMediaScope scope,long timestamp) {
         scope.accept(UUID.randomUUID().toString(),timestamp,4096,"b".repeat(64),"webp");
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        String id=UUID.randomUUID().toString();
+        check(StickerMediaScope.job(id,null).equals(id));
+        check(StickerMediaScope.job(id,id).equals(id));
+        for(String invalid:new String[]{null,"",id+"/extra","../media",UUID.randomUUID().toString()}) {
+            try { StickerMediaScope.job(invalid,id); throw new AssertionError("invalid job accepted"); }
+            catch(java.io.FileNotFoundException expected) { check("STICKER_BAD_JOB".equals(expected.getMessage())); }
+        }
         long now=1_780_000_000_000L;
         if(args.length==1 && args[0].equals("legacy")) {
             denied("STICKER_BAD_FILTERS",()->new StickerMediaScope("kind=stickers&recent=32"));

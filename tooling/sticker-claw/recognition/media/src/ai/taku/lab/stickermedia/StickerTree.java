@@ -3,6 +3,8 @@ package ai.taku.lab.stickermedia;
 import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.*;
@@ -37,16 +39,43 @@ final class StickerTree {
     static void require(Context c,String kind) {
         if(!granted(c,kind))throw new SecurityException("STICKER_GRANT_REQUIRED");
     }
+    // A single cancellation signal follows the entire request through query and open.
+    interface Documents {
+        void require(String kind);
+        Cursor children(String kind,String parent) throws IOException;
+        InputStream open(String kind,String docId) throws IOException;
+        void cancel();
+    }
+
+    static Documents documents(Context context) {
+        return new Documents() {
+            private final CancellationSignal signal=new CancellationSignal();
+            public void require(String kind){StickerTree.require(context,kind);}
+            public Cursor children(String kind,String parent) {
+                Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree(kind),parent);
+                return context.getContentResolver().query(children,FIELDS,null,null,null,signal);
+            }
+            public InputStream open(String kind,String docId) throws IOException {
+                Uri file=DocumentsContract.buildDocumentUriUsingTree(tree(kind),docId);
+                ParcelFileDescriptor fd=context.getContentResolver().openFileDescriptor(file,"r",signal);
+                if(fd==null)throw new IOException("SOURCE_UNAVAILABLE");
+                return new ParcelFileDescriptor.AutoCloseInputStream(fd);
+            }
+            public void cancel(){signal.cancel();}
+        };
+    }
+
     static final class Ref {
         final String kind, docId;
         final long modified, size;
         String hash;
         Ref(String k,String id,long m,long s){kind=k;docId=id;modified=m;size=s;}
-        byte[] data(Context c) throws IOException {
-            require(c,kind);
-            Uri file=DocumentsContract.buildDocumentUriUsingTree(tree(kind),docId);
-            try(InputStream stream=c.getContentResolver().openInputStream(file)) {
-                byte[] data=MediaScope.read(stream,size);
+        byte[] data(Documents docs,MediaJobs.Deadline deadline) throws IOException {
+            deadline.check();
+            docs.require(kind);
+            deadline.check();
+            try(InputStream stream=docs.open(kind,docId)) {
+                byte[] data=MediaScope.read(stream,size,deadline);
                 if(hash!=null && !hash.equals(MediaScope.sha(data)))throw new IOException("SOURCE_CHANGED");
                 return data;
             }
@@ -66,8 +95,8 @@ final class StickerTree {
         while(upper-rows.get(rows.size()-1).modified>=3600000L)rows.remove(rows.size()-1);
     }
 
-    static List<Ref> list(Context c, MediaScope q) throws IOException {
-        require(c,q.kind);
+    static List<Ref> list(Documents docs,MediaScope q,MediaJobs.Deadline deadline) throws IOException {
+        docs.require(q.kind);
         String folder=root(q.kind);
         List<String> folders=new ArrayList<>();
         folders.add(folder);
@@ -75,10 +104,14 @@ final class StickerTree {
         long total=0;
         for(int i=0;i<folders.size();i++){
             String parent=folders.get(i);
-            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree(q.kind),parent);
-            try(Cursor cur=c.getContentResolver().query(children,FIELDS,null,null,null)) {
+            deadline.check();
+            try(Cursor cur=docs.children(q.kind,parent)) {
                 if(cur==null)throw new IOException("FOLDER_UNAVAILABLE");
-                while(cur.moveToNext()){
+                deadline.watch(cur);
+                while(true){
+                    deadline.check();
+                    if(!cur.moveToNext())break;
+                    deadline.check();
                     String id=cur.getString(0);
                     if(Document.MIME_TYPE_DIR.equals(cur.getString(3))){
                         if(i==0 && (folder+"/Sent").equals(id) && folders.size()==1)folders.add(id);
@@ -93,11 +126,13 @@ final class StickerTree {
                         rows.add(ref);
                     }
                 }
-            }
+            } finally { deadline.unwatch(); }
         }
         if(q.latest>0)for(Ref ref:rows)MediaScope.budget(total+=ref.size,rows.size());
         else rows.sort(Comparator.comparingLong((Ref r)->r.modified).reversed().thenComparing(r->r.docId));
-        for(Ref ref:rows)ref.hash=MediaScope.sha(ref.data(c));
+        for(Ref ref:rows)ref.hash=MediaScope.sha(ref.data(docs,deadline));
+        deadline.check();
+        docs.require(q.kind);
         return rows;
     }
 }

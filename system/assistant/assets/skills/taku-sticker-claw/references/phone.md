@@ -3,6 +3,7 @@
 系统服务仅对受信调用者开放，脚本不联网。WhatsApp 目录授权可随时在「贴纸素材授权」撤销。每个查询最多 32 个文件，单个原文件 8 MiB，合计 24 MiB，最近模式与显式时间模式二选一。
 
     P=content://org.agentos.assistant.stickers
+    content query --user 0 --uri "$P/media?kind=stickers&recent=32"
     content query --user 0 --uri "$P/media?kind=stickers&latest=12"
     content query --user 0 --uri "$P/media?kind=images&from=$FROM_MS&before=$BEFORE_MS"
     content read --user 0 --uri "$P/png/$HANDLE" > "$PRIVATE_OUTPUT"
@@ -11,6 +12,7 @@
 
 - NO_MATCH 表示本窗口无项。NARROW_TIME_RANGE 表示范围太大，需要缩小查询。
 - USER_FOLDER_GRANT_REQUIRED 需要用户授予指定目录权限。STICKER_APP_UNAVAILABLE、PROVIDER_UNAVAILABLE、PROVIDER_CALL_DENIED、PROVIDER_TRANSACTION_FAILED 表示系统调用受阻。不要让用户重复授权或改用调试权限，可以接收用户明确选择的附件。
+- 贴纸素材授权应用从版本码 4 起在后台读取和解码，单次任务限时 25 秒。仍通过上述系统接口取结果。QUERY_BUSY、RENDER_BUSY 或 MEDIA_TIMEOUT 时保留当前选择，等原任务结束后再查同一范围。用户取消或撤销授权后停止读取。
 - HANDLE_EXPIRED 表示句柄失效。DECODE_FAILED、NOT_PNG、TRUNCATED_PNG 或 IMAGE_CHANGED 时停止使用该候选。不能把截图当成原图。
 - BAD_RECEIPT_MAP、INCOMPLETE_RECEIPTS、RECEIPT_CONFLICT 要求核对真实回执。MODEL_NOT_READY 或 AMBIGUOUS_MODEL 需要核实下载目录和实际下载结果。不能随意改名、跳过缺失项或再次付费。
 

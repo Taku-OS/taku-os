@@ -68,6 +68,12 @@ final class StickerMediaScope {
         return encodedPath.substring(5);
     }
 
+    static String job(String id, String expected) throws FileNotFoundException {
+        if (id == null || !id.matches(UUID_PATTERN) || expected != null && !expected.equals(id))
+            throw new FileNotFoundException("STICKER_BAD_JOB");
+        return id;
+    }
+
     static boolean pinned(String authority, String pkg, String component, int signerCount, byte[] sha256) {
         return TARGET.equals(authority) && TARGET.equals(pkg) && (TARGET + ".StickerProvider").equals(component)
                 && signerCount == 1 && sha256 != null && CERT.equals(HexFormat.of().formatHex(sha256));

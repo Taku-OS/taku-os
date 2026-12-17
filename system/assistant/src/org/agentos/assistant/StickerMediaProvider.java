@@ -12,6 +12,7 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.SystemClock;
@@ -95,60 +96,127 @@ public final class StickerMediaProvider extends ContentProvider {
 
     @Override public Cursor query(Uri uri, String[] columns, String sql, String[] args, String order) {
         int uid = caller(uri);
+        return queryMedia(uid, uri, columns, sql, args, order, null);
+    }
+
+    @Override public Cursor query(Uri uri, String[] columns, String sql, String[] args, String order,
+            CancellationSignal signal) {
+        return queryMedia(caller(uri), uri, columns, sql, args, order, signal);
+    }
+
+    private Cursor queryMedia(int uid, Uri uri, String[] columns, String sql, String[] args, String order,
+            CancellationSignal signal) {
         if (!"/media".equals(uri.getEncodedPath()) || columns != null || sql != null || args != null || order != null)
             throw new IllegalArgumentException("STICKER_USE_URI_FILTERS");
         var scope = new StickerMediaScope(uri.getEncodedQuery());
         // Use fresh workers so the downstream service always sees the assistant's own identity.
         try {
-            return workers.read(request(uid), TIMEOUT, deadline -> list(uid, scope, deadline));
+            return workers.read(request(uid), TIMEOUT, deadline -> list(uid, scope, cancellable(deadline, signal)));
         } catch (FileNotFoundException error) {
             throw new IllegalStateException(error.getMessage());
         }
+    }
+
+    private static PhotoLibraryProvider.ReadDeadline cancellable(PhotoLibraryProvider.ReadDeadline deadline,
+            CancellationSignal signal) {
+        return () -> {
+            deadline.check();
+            if (signal != null && signal.isCanceled()) throw new FileNotFoundException("STICKER_CANCELLED");
+        };
+    }
+
+    private static void pause(PhotoLibraryProvider.ReadDeadline deadline) throws FileNotFoundException {
+        deadline.check();
+        try { Thread.sleep(50); }
+        catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new FileNotFoundException("STICKER_CANCELLED");
+        }
+        deadline.check();
+    }
+
+    private static void cancel(ContentProviderClient client, String job) {
+        if (job == null) return;
+        try { client.call("cancel", job, null); }
+        catch (RemoteException | RuntimeException ignored) { } // The companion enforces its own deadline.
     }
 
     private MatrixCursor list(int uid, StickerMediaScope scope, PhotoLibraryProvider.ReadDeadline deadline)
             throws FileNotFoundException {
         Uri source = Uri.parse(BASE + "/media?" + scope.canonical);
         try (ContentProviderClient client = connect()) {
-            if (checkTarget().getLongVersionCode() < 3 && scope.canonical.contains("&recent="))
+            long version = checkTarget().getLongVersionCode();
+            if (version < 3 && scope.canonical.contains("&recent="))
                 throw new FileNotFoundException("STICKER_HELPER_UPDATE_REQUIRED");
-            deadline.check();
-            try (Cursor rows = client.query(source, null, null, null, null)) {
-                if (rows == null || !Arrays.equals(StickerMediaScope.COLUMNS, rows.getColumnNames()))
-                    throw new FileNotFoundException("STICKER_BAD_CURSOR");
-                MatrixCursor out = new MatrixCursor(StickerMediaScope.COLUMNS);
-                while (rows.moveToNext()) {
+            String job = null;
+            try {
+                while (true) {
                     deadline.check();
-                    String original = rows.getString(0);
-                    long time = rows.getLong(1), bytes = rows.getLong(2);
-                    String digest = rows.getString(3), ext = rows.getString(4);
-                    scope.accept(original, time, bytes, digest, ext);
-                    String handle = handles.issue(uid, SystemClock.elapsedRealtime(), original);
-                    out.addRow(new Object[]{handle, time, bytes, digest, ext});
+                    try (Cursor rows = client.query(source, null, null, null, null)) {
+                        if (rows == null) throw new FileNotFoundException("STICKER_BAD_CURSOR");
+                        if (version >= 4 && Arrays.equals(new String[]{"job"}, rows.getColumnNames())) {
+                            if (!rows.moveToFirst()) throw new FileNotFoundException("STICKER_BAD_JOB");
+                            job = StickerMediaScope.job(rows.getString(0), job);
+                            if (rows.moveToNext()) throw new FileNotFoundException("STICKER_BAD_JOB");
+                            source = Uri.parse(BASE + "/jobs/" + job);
+                        } else {
+                            if (version >= 4 && job == null || !Arrays.equals(StickerMediaScope.COLUMNS, rows.getColumnNames()))
+                                throw new FileNotFoundException("STICKER_BAD_CURSOR");
+                            job = null; // A completed list is consumed exactly once.
+                            return collect(uid, scope, rows, deadline);
+                        }
+                    }
+                    pause(deadline);
                 }
-                deadline.check();
-                return out;
-            }
+            } finally { cancel(client, job); }
         } catch (RemoteException | RuntimeException error) {
             throw failed(error);
         }
     }
 
+    private MatrixCursor collect(int uid, StickerMediaScope scope, Cursor rows,
+            PhotoLibraryProvider.ReadDeadline deadline) throws FileNotFoundException {
+        MatrixCursor out = new MatrixCursor(StickerMediaScope.COLUMNS);
+        while (rows.moveToNext()) {
+            deadline.check();
+            String original = rows.getString(0);
+            long time = rows.getLong(1), bytes = rows.getLong(2);
+            String digest = rows.getString(3), ext = rows.getString(4);
+            scope.accept(original, time, bytes, digest, ext);
+            String handle = handles.issue(uid, SystemClock.elapsedRealtime(), original);
+            out.addRow(new Object[]{handle, time, bytes, digest, ext});
+        }
+        deadline.check();
+        return out;
+    }
+
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         int uid = caller(uri);
         if (!"r".equals(mode) || uri.getEncodedQuery() != null) throw new FileNotFoundException("STICKER_READ_ONLY");
+        return openPng(uid, uri, null);
+    }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode, CancellationSignal signal)
+            throws FileNotFoundException {
+        int uid = caller(uri);
+        if (!"r".equals(mode) || uri.getEncodedQuery() != null) throw new FileNotFoundException("STICKER_READ_ONLY");
+        return openPng(uid, uri, signal);
+    }
+
+    private ParcelFileDescriptor openPng(int uid, Uri uri, CancellationSignal signal) throws FileNotFoundException {
         String handle = StickerMediaScope.token(uri.getEncodedPath());
-        return workers.read(request(uid), TIMEOUT, deadline -> copy(uid, handle, deadline));
+        return workers.read(request(uid), TIMEOUT, deadline -> copy(uid, handle, cancellable(deadline, signal)));
     }
 
     private ParcelFileDescriptor copy(int uid, String handle, PhotoLibraryProvider.ReadDeadline deadline)
             throws IOException {
         String original = handles.original(uid, SystemClock.elapsedRealtime(), handle);
         try (ContentProviderClient client = connect()) {
-            if (checkTarget().getLongVersionCode() < 2) throw new FileNotFoundException("STICKER_HELPER_UPDATE_REQUIRED");
+            long version = checkTarget().getLongVersionCode();
+            if (version < 2) throw new FileNotFoundException("STICKER_HELPER_UPDATE_REQUIRED");
             deadline.check();
             // No app-private FDs enter the trusted process.
-            byte[] png = readParts(client, original, deadline);
+            byte[] png = readParts(client, original, version >= 4, deadline);
             deadline.check();
             StickerMediaScope.checkPng(png);
             handles.original(uid, SystemClock.elapsedRealtime(), handle);
@@ -158,26 +226,39 @@ public final class StickerMediaProvider extends ContentProvider {
         }
     }
 
-    private static byte[] readParts(ContentProviderClient client, String handle,
+    private static byte[] readParts(ContentProviderClient client, String handle, boolean async,
             PhotoLibraryProvider.ReadDeadline deadline) throws IOException, RemoteException {
         byte[] output = null;
         int at = 0;
-        do {
-            deadline.check();
-            Bundle request = new Bundle();
-            request.putInt("offset", at);
-            Bundle reply = client.call("pngPart", handle, request);
-            if (reply == null) throw new FileNotFoundException("STICKER_EMPTY");
-            int size = reply.getInt("size", -1);
-            byte[] part = reply.getByteArray("part");
-            if (size < 57 || size > StickerMediaScope.MAX_PNG || output != null && output.length != size
-                    || reply.getInt("offset", -1) != at || part == null || part.length != Math.min(32_768, size - at))
-                throw new FileNotFoundException("STICKER_BAD_PART");
-            if (output == null) output = new byte[size];
-            System.arraycopy(part, 0, output, at, part.length);
-            at += part.length;
-        } while (at < output.length);
-        return output;
+        String job = null;
+        try {
+            while (true) {
+                deadline.check();
+                Bundle request = new Bundle();
+                request.putInt("offset", at);
+                if (job != null) request.putString("job", job);
+                Bundle reply = client.call("pngPart", handle, request);
+                if (reply == null) throw new FileNotFoundException("STICKER_EMPTY");
+                if (async && at == 0 && reply.size() == 1 && reply.containsKey("job")) {
+                    job = StickerMediaScope.job(reply.getString("job"), job);
+                    pause(deadline);
+                    continue;
+                }
+                int size = reply.getInt("size", -1);
+                byte[] part = reply.getByteArray("part");
+                if (async && job == null || size < 57 || size > StickerMediaScope.MAX_PNG
+                        || output != null && output.length != size || reply.getInt("offset", -1) != at
+                        || part == null || part.length != Math.min(32_768, size - at))
+                    throw new FileNotFoundException("STICKER_BAD_PART");
+                if (output == null) output = new byte[size];
+                System.arraycopy(part, 0, output, at, part.length);
+                at += part.length;
+                if (at == size) {
+                    job = null; // The final part releases the companion's transfer.
+                    return output;
+                }
+            }
+        } finally { cancel(client, job); }
     }
 
     // Match PhotoLibraryProvider's agent-readable file type and ownership, never pass the helper FD through.

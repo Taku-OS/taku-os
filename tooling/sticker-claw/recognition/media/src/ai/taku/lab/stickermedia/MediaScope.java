@@ -53,12 +53,22 @@ final class MediaScope {
         int dot=name.lastIndexOf('.');
         return dot>0 && Set.of("jpg","jpeg","png","webp","gif","was").contains(name.substring(dot+1).toLowerCase(Locale.ROOT));
     }
-    static byte[] read(InputStream input,long len) throws IOException {
+    static byte[] read(InputStream input,long len,MediaJobs.Deadline deadline) throws IOException {
         if (input==null || len<14 || len>MAX_FILE) throw new IOException("BAD_SIZE");
-        byte[] bytes=new byte[(int)len];
-        new DataInputStream(input).readFully(bytes);
-        if(input.read()!=-1)throw new IOException("CHANGED_SIZE");
-        return bytes;
+        try {
+            deadline.watch(input);
+            byte[] bytes=new byte[(int)len];
+            for (int at=0;at<bytes.length;) {
+                deadline.check();
+                int n=input.read(bytes,at,Math.min(32768,bytes.length-at));
+                if(n<=0)throw new IOException("CHANGED_SIZE");
+                at+=n;
+            }
+            deadline.check();
+            if(input.read()!=-1)throw new IOException("CHANGED_SIZE");
+            deadline.check();
+            return bytes;
+        } finally { deadline.unwatch(); }
     }
     static String sha(byte[] data) {
         try {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));}
