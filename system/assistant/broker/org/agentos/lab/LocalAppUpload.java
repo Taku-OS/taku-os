@@ -28,13 +28,17 @@ public final class LocalAppUpload {
 
     public record Result(boolean installed, String packageName) {}
 
-    /** Installed or cancelled by the user; a rejected, failed or unanswered request throws. */
-    public static Result submit(Installer installer, File file, String owner, Waiting waiting) throws Exception {
+    /**
+     * Installed or cancelled by the user; a rejected, failed or unanswered request throws. With a
+     * [packageName] the installer rejects an APK that declares any other package.
+     */
+    public static Result submit(Installer installer, File file, String owner, String packageName, Waiting waiting) throws Exception {
         try (FileInputStream apk = new FileInputStream(file)) {
             long size = apk.getChannel().size();
             if (size <= 0 || size > MAX_BYTES) throw new IOException("APK exceeds the size limit");
             Bundle request = new Bundle();
             if (owner != null && !owner.isBlank()) request.putString("owner", owner);
+            if (packageName != null) request.putString("package", packageName);
             String id = installer.call("begin", null, request).getString("id");
             byte[] buffer = new byte[CHUNK_BYTES];
             int offset = 0, count;

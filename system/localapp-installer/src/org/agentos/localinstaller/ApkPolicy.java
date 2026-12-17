@@ -48,6 +48,10 @@ final class ApkPolicy {
         require(name != null && name.length() <= 223 && NAME.matcher(name).matches(), "Package outside the local app namespace");
     }
 
+    static void checkRequested(String requested, String declared) {
+        require(requested == null || requested.equals(declared), "APK is not the requested package");
+    }
+
     static void checkPermission(String permission) {
         require(PERMISSIONS.contains(permission), "Permission outside the local app allowlist");
     }

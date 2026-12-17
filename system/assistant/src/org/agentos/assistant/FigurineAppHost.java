@@ -16,7 +16,6 @@ import android.util.Base64;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.agentos.lab.LocalAppUpload;
 import org.json.JSONObject;
@@ -30,42 +29,41 @@ final class FigurineAppHost implements FigurineApp.Host {
     private static final String EXTRA_PACKAGE = "package";
     private static final Uri INSTALLER = Uri.parse("content://org.agentos.localinstaller");
     private static final int COVER_PX = 144;
-    // One install at a time, as the installer itself accepts; a View returns at once.
-    private static final ExecutorService INSTALLS = Executors.newSingleThreadExecutor();
+    // Installs take turns on one thread, so a View returns at once.
+    private static final FigurineApp.Views VIEWS = new FigurineApp.Views(Executors.newSingleThreadExecutor());
     private final Context context;
 
     FigurineAppHost(Context context) {
         this.context = context.getApplicationContext();
     }
 
+    // Kept in the Assistant's own storage, which no Agent worker can write.
+    private static FigurineApp.Storage storage(Context context) {
+        return new FigurineApp.Storage(FigurineApp.READY, new File(context.getNoBackupFilesDir(), "figurine"));
+    }
+
     static JSONObject remind(Context context, JSONObject request) throws Exception {
-        return FigurineApp.remind(new FigurineAppHost(context), FigurineApp.READY, request);
+        return FigurineApp.remind(new FigurineAppHost(context), storage(context), request);
     }
 
     static JSONObject read(Context context, JSONObject request) throws Exception {
-        return FigurineApp.read(new FigurineAppHost(context), FigurineApp.READY, request);
+        return FigurineApp.read(new FigurineAppHost(context), storage(context), VIEWS, request);
     }
 
-    /** The chat card's View: queued once there is an app to open, else FIGURINE_APP_MISSING. */
+    /** The chat card's View: {package} once it has started or joined the app's View, else FIGURINE_APP_MISSING. */
     static JSONObject view(Context context, JSONObject request) throws Exception {
-        FigurineAppHost host = new FigurineAppHost(context);
         String packageName = FigurineApp.packageName(request);
-        FigurineApp.requireAvailable(host, FigurineApp.READY, packageName);
-        view(host, packageName);
+        VIEWS.view(new FigurineAppHost(context), storage(context), packageName);
         return new JSONObject().put("package", packageName);
     }
 
     /** The island's View. */
     static void view(Context context, Intent intent) {
         try {
-            view(new FigurineAppHost(context), FigurineApp.packageName(intent.getStringExtra(EXTRA_PACKAGE)));
-        } catch (IOException invalid) {
-            Log.w(TAG, "Ignored an invalid figurine View", invalid);
+            VIEWS.view(new FigurineAppHost(context), storage(context), FigurineApp.packageName(intent.getStringExtra(EXTRA_PACKAGE)));
+        } catch (IOException unavailable) {
+            Log.w(TAG, "Ignored a figurine View with nothing to open", unavailable);
         }
-    }
-
-    private static void view(FigurineAppHost host, String packageName) {
-        INSTALLS.execute(() -> FigurineApp.view(host, FigurineApp.READY, packageName));
     }
 
     /** The island's Dismiss closes the reminder only; the app stays available to View. */
@@ -77,6 +75,11 @@ final class FigurineAppHost implements FigurineApp.Host {
             Log.w(TAG, "Ignored an invalid figurine dismissal", invalid);
         }
         return true;
+    }
+
+    @Override public String packageOf(File apk) {
+        PackageInfo info = context.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+        return info == null ? null : info.packageName;
     }
 
     @Override public String label(String packageName, File apk) throws IOException {
@@ -156,9 +159,9 @@ final class FigurineAppHost implements FigurineApp.Host {
         }
     }
 
-    @Override public LocalAppUpload.Result install(File apk, String owner) throws Exception {
+    @Override public LocalAppUpload.Result install(File apk, String owner, String packageName) throws Exception {
         return LocalAppUpload.submit((method, arg, extras) -> context.getContentResolver().call(INSTALLER, method, arg, extras),
-                apk, owner, name -> Log.i(TAG, "Waiting for the user to approve " + name));
+                apk, owner, packageName, name -> Log.i(TAG, "Waiting for the user to approve " + name));
     }
 
     @Override public void open(String packageName) {

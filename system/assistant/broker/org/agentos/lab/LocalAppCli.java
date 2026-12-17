@@ -68,7 +68,7 @@ public final class LocalAppCli {
     }
 
     private static int upload(Provider client, File file) throws Exception {
-        LocalAppUpload.Result result = LocalAppUpload.submit(client::call, file, System.getenv("CODEX_THREAD_ID"),
+        LocalAppUpload.Result result = LocalAppUpload.submit(client::call, file, System.getenv("CODEX_THREAD_ID"), null,
                 name -> System.err.println("INSTALL_STATUS=waiting_for_user PACKAGE=" + name));
         if (!result.installed()) {
             System.err.println("INSTALL_STATUS=cancelled PACKAGE=" + result.packageName());
