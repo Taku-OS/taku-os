@@ -148,7 +148,7 @@ final class NativeBridge {
   * bound before the runtime can dispatch a deferred tool, and the input of a steer it accepted.
   */
  static void imagesSubmitted(String thread,String turn,JSONArray input){
-  turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia()).submitted(input);
+  turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia(GeneratedFiles.DEVICE)).submitted(input);
  }
  static TurnMedia media(JSONObject params)throws IOException {
   TurnMedia media=turnMedia.get(params.optString("threadId")+"\n"+params.optString("turnId"));
@@ -618,7 +618,7 @@ final class NativeBridge {
     enqueue(new Call("turn/interrupt", new JSONObject().put("threadId", thread).put("turnId", turn)));
     tellParentIfClosed(thread);
    } else {
-    turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia());
+    turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia(GeneratedFiles.DEVICE));
     PhoneNativeTools.bookingTurnStarted(thread, turn);
     if (start == WorkspaceAdmissions.TurnStart.HANDBACK) s.put("workspaceCloseSuppressedTurn", turn);
     DedicatedScreensOnDevice.shared().nativeTurnStarted(thread, turn, start == WorkspaceAdmissions.TurnStart.HANDBACK);

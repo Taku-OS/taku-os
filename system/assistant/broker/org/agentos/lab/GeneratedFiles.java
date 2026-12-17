@@ -8,6 +8,7 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -17,7 +18,7 @@ import static java.nio.file.StandardOpenOption.*;
 /** Path and file identity checks for the pictures a turn submits and the subject crops it saves. */
 final class GeneratedFiles {
     static final GeneratedFiles DEVICE = new GeneratedFiles(Paths.get("/data/local/agentos"));
-    private static final long IMAGE_LIMIT = 16L << 20;
+    private static final long IMAGE_LIMIT = 16L << 20, SOURCE_LIMIT = 24L << 20;
     private final Path root, work, generated, input, attachments;
 
     GeneratedFiles(Path root) {
@@ -36,23 +37,46 @@ final class GeneratedFiles {
         return path;
     }
 
+    /** A picture a turn submitted, and its file as it was then: null unless it was a readable attachment. */
+    record Submitted(String path, FileRef file) {}
+
+    List<Submitted> submitted(List<String> paths) {
+        List<Submitted> pictures = new ArrayList<>();
+        for (String raw : paths) {
+            FileRef file;
+            try { file = attachment(raw); } catch (IOException notAttachment) { file = null; }
+            pictures.add(new Submitted(raw, file));
+        }
+        return List.copyOf(pictures);
+    }
+
+    // New tasks freeze the invocation as context.png. Steers use the composer file directly.
+    private FileRef attachment(String raw) throws IOException {
+        Path source = path(raw);
+        boolean attached = attachments.equals(source.getParent())
+                || root.relativize(source).toString().matches("runtime/tasks/[0-9]{1,20}/context[.]png");
+        if (!attached) throw new IOException("PATH_NOT_ALLOWED");
+        return inspect(source, SOURCE_LIMIT);
+    }
+
     /**
      * The picture a subject crop reads: only one the user chose for this turn. Files under work/ or
-     * tmp/ may belong to earlier tasks, so a path is accepted only when this turn submitted it.
+     * tmp/ may belong to earlier tasks, so a path is accepted only when this turn submitted it, and
+     * reading it later fails if the file is no longer the one submitted.
      */
-    FileRef source(String raw, List<String> submitted) throws IOException {
+    FileRef source(String raw, List<Submitted> submitted) throws IOException {
         if (submitted.isEmpty()) throw new IOException("IMAGE_NOT_ATTACHED");
+        Submitted picture;
         if (raw.matches("image:[1-9]")) {
             int index = raw.charAt(6) - '1';
             if (index >= submitted.size()) throw new IOException("IMAGE_NOT_ATTACHED");
-            raw = submitted.get(index);
+            picture = submitted.get(index);
+        } else {
+            picture = submitted.stream().filter(candidate -> candidate.path().equals(raw)).findFirst()
+                    .orElseThrow(() -> new IOException("PATH_NOT_ALLOWED"));
         }
-        Path source = path(raw);
-        // New tasks freeze the invocation as context.png. Steers use the composer file directly.
-        boolean attached = submitted.contains(raw) && (attachments.equals(source.getParent())
-                || root.relativize(source).toString().matches("runtime/tasks/[0-9]{1,20}/context[.]png"));
-        if (!attached) throw new IOException("PATH_NOT_ALLOWED");
-        return inspect(source, 24L << 20);
+        if (picture.file() == null) throw new IOException("PATH_NOT_ALLOWED");
+        return picture.file();
     }
 
     record FileRef(Path path, Object key, long size, FileTime modified) {}

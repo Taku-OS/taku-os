@@ -383,7 +383,7 @@ final class PhoneNativeTools {
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("crop_subject_image"))
-   return text(CardMedia.cropSubject(GeneratedFiles.DEVICE,args.getString("path"),NativeBridge.media(p).images(),args.optJSONArray("box")).toString());
+   return text(CardMedia.cropSubject(GeneratedFiles.DEVICE,GeneratedFiles.DEVICE.source(args.getString("path"),NativeBridge.media(p).pictures()),args.optJSONArray("box")).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
   if(name.equals("payment_split"))return text(PhoneVenmo.execute(p).toString());
   if(name.equals("vault_list")){

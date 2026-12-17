@@ -15,7 +15,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -37,9 +36,9 @@ final class CardMedia {
     /** `settings put secure taku_card_image_fetch 0` turns fetching off; it is on by default. */
     static final String FETCH_SETTING = "taku_card_image_fetch";
 
-    static JSONObject cropSubject(GeneratedFiles files, String path, List<String> submitted, JSONArray box) throws Exception {
+    static JSONObject cropSubject(GeneratedFiles files, GeneratedFiles.FileRef source, JSONArray box) throws Exception {
         if (box == null) throw new IOException("INVALID_IMAGE_BOX");
-        Bitmap piece = region(files.image(files.source(path, submitted)), box, SUBJECT_PX);
+        Bitmap piece = region(files.image(source), box, SUBJECT_PX);
         try {
             int[] size = CardMediaPolicy.fit(piece.getWidth(), piece.getHeight(), SUBJECT_PX);
             return new JSONObject().put("path", files.saveInput(encode(piece, SUBJECT_PX, 95)).toString())
