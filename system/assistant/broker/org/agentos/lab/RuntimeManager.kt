@@ -56,12 +56,38 @@ internal object RuntimeManager {
         CodexAppServer.shared != null || acpInstances.values.any { it.isReady }
 
     @JvmStatic
-    fun isBusy(): Boolean = activeAcpTurn != null
+    fun isBusy(): Boolean = reservedRuntime != null
+
+    @Volatile private var reservedRuntime: String? = null
+    private var refreshAfterTurn = false
+
+    // Reserve before acquiring the transport, including handshake and session setup.
+    // Never hold the monitor across the prompt or the queue's control callbacks.
+    internal fun <T> usingRuntime(id: String, work: () -> T): T {
+        synchronized(this) {
+            if (reservedRuntime != null) throw IOException("TASKS_RUNNING")
+            reservedRuntime = id
+        }
+        try {
+            return work()
+        } finally {
+            synchronized(this) {
+                reservedRuntime = null
+                if (refreshAfterTurn) {
+                    refreshAfterTurn = false
+                    closeInstance(id)
+                }
+            }
+        }
+    }
 
     @JvmStatic
     @Throws(Exception::class)
+    @Synchronized
     fun control(input: JSONObject): JSONObject {
         val action = input.optString("action", "list")
+        if ((action == "configure" || action == "remove" || action.startsWith("account") && action != "accountRead")
+                && reservedRuntime == input.optString("id").trim()) throw IOException("TASKS_RUNNING")
         return when (action) {
             "list" -> listRuntimes()
             "read" -> readRuntime(input.getString("id"))
@@ -75,8 +101,8 @@ internal object RuntimeManager {
             "test" -> testRuntime(input.getString("id"))
             "remove" -> {
                 val id = input.getString("id")
-                closeInstance(id)
                 registry.remove(id)
+                closeInstance(id)
                 listRuntimes()
             }
             "accountRead" -> {
@@ -192,8 +218,9 @@ internal object RuntimeManager {
 
     @JvmStatic
     @Throws(Exception::class)
+    @Synchronized
     fun selectRuntime(id: String): JSONObject {
-        if (ModelConnection.busy() || activeAcpTurn != null) {
+        if (ModelConnection.busy() || isBusy()) {
             throw IOException("TASKS_RUNNING")
         }
         val previous = registry.activeRuntimeId()
@@ -249,6 +276,7 @@ internal object RuntimeManager {
 
     @JvmStatic
     @Throws(Exception::class)
+    @Synchronized
     fun createAcpThread(): JSONObject {
         val runtimeId = registry.activeRuntimeId()
         acquireAcp(runtimeId)
@@ -297,6 +325,13 @@ internal object RuntimeManager {
     fun runAcpTask(directory: File, request: JSONObject) {
         val requestedThread = request.optString("conversationId")
         val runtimeId = if (requestedThread.isNotEmpty()) registry.threadRuntimeId(requestedThread) else registry.activeRuntimeId()
+        usingRuntime(runtimeId) {
+            if (requestedThread.isEmpty() && registry.activeRuntimeId() != runtimeId) throw IOException("RUNTIME_CHANGED")
+            runReserved(directory, request, requestedThread, runtimeId)
+        }
+    }
+
+    private fun runReserved(directory: File, request: JSONObject, requestedThread: String, runtimeId: String) {
         val runtime = acquireAcp(runtimeId)
         val threadId: String
         var remoteSessionId: String
@@ -324,20 +359,20 @@ internal object RuntimeManager {
         if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
         NativeBridge.setPhonePermission(threadId, mode)
         mcpBridge.ensureStarted()
-        val turnToken = mcpBridge.mintToken(threadId, turnId, runtimeId)
-        val mcpServer = mcpBridge.serverDescriptor(turnToken)
-        try {
-            if (remoteSessionId.isEmpty()) {
-                remoteSessionId = runtime.createSession(threadId, "/data/local/agentos/work", mcpServer)
-                registry.saveThreadMeta(threadId, runtimeId, remoteSessionId)
-            } else {
-                try {
-                    runtime.loadSession(threadId, remoteSessionId, "/data/local/agentos/work", mcpServer)
-                } catch (_: Exception) {
-                    finish(directory, request, "failed", "The runtime could not resume this conversation. Retry or start a new chat.")
-                    return
-                }
+        val attachment = try {
+            attach(runtime, mcpBridge, threadId, turnId, remoteSessionId) {
+                registry.saveThreadMeta(threadId, runtimeId, it)
             }
+        } catch (error: IOException) {
+            if (remoteSessionId.isEmpty()) throw error
+            val message = if (error.message == "SESSION_LOAD_UNSUPPORTED")
+                "This runtime cannot restore a saved conversation. Start a new chat."
+            else "The runtime could not resume this conversation. Retry or start a new chat."
+            finish(directory, request, "failed", message)
+            return
+        }
+        remoteSessionId = attachment.session
+        try {
             if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
             activeAcpTurn = ActiveAcpTurn(runtimeId, threadId, remoteSessionId, turnId)
             TaskBroker.write(
@@ -363,7 +398,7 @@ internal object RuntimeManager {
             finish(directory, request, reply.outcome.task, reply.outcome.message)
         } finally {
             activeAcpTurn = null
-            mcpBridge.revokeToken(turnToken)
+            mcpBridge.revokeToken(attachment.binding)
             PhoneGestures.endTurn(threadId, turnId)
         }
     }
@@ -391,6 +426,33 @@ internal object RuntimeManager {
         return runtime.steer(thread, active.remoteSessionId, turnId, blocks)
     }
 
+    internal fun attach(runtime: AcpAgentRuntime, bridge: TakuMcpBridge, thread: String, turn: String,
+                        saved: String, persist: (String) -> Unit): AcpAgentRuntime.Attachment {
+        if (!runtime.isReady) throw IOException("RUNTIME_UNAVAILABLE")
+        val current = runtime.attached[thread]
+        if (current != null && current.session == saved) {
+            bridge.activate(current.binding, thread, turn, runtime.runtimeId)
+            return current
+        }
+        if (saved.isNotEmpty() && !runtime.canLoad) throw IOException("SESSION_LOAD_UNSUPPORTED")
+        val binding = bridge.mintToken(thread, turn, runtime.runtimeId)
+        try {
+            val descriptor = bridge.serverDescriptor(binding)
+            val cwd = "/data/local/agentos/work"
+            val session = if (saved.isEmpty()) {
+                runtime.createSession(thread, cwd, descriptor).also(persist)
+            } else {
+                runtime.loadSession(thread, saved, cwd, descriptor)
+                saved
+            }
+            return AcpAgentRuntime.Attachment(session, binding).also { runtime.attached[thread] = it }
+        } catch (error: Exception) {
+            bridge.revokeToken(binding)
+            throw error
+        }
+    }
+
+    @Synchronized
     private fun acquireAcp(runtimeId: String): AcpAgentRuntime {
         val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
         if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
@@ -398,6 +460,7 @@ internal object RuntimeManager {
         if (existing != null && existing.isReady) return existing
         val created = AcpAgentRuntime(
             profile = profile,
+            serviceControls = { TaskBroker.controls() },
             token = registry.readToken(runtimeId),
             events = RuntimeEvents { event ->
                 try { AgentViews.event(event) }
@@ -413,7 +476,12 @@ internal object RuntimeManager {
         return created
     }
 
+    @Synchronized
     private fun closeInstance(id: String) {
+        if (reservedRuntime == id) {
+            refreshAfterTurn = true
+            return
+        }
         acpInstances.remove(id)?.close()
     }
 

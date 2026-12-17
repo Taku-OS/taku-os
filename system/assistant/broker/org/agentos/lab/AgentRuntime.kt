@@ -76,16 +76,19 @@ internal data class RuntimeProfile(
         const val TRANSPORT_ACP_STDIO = "acp_stdio"
         const val TRANSPORT_ACP_TCP = "acp_tcp"
 
-        fun fromJson(json: JSONObject, builtIn: Boolean = false): RuntimeProfile {
-            val argsJson = json.optJSONArray("args")
-            val args = buildList {
-                if (argsJson != null) {
-                    for (i in 0 until argsJson.length()) {
-                        val value = argsJson.optString(i)
-                        if (value.isNotEmpty()) add(value)
-                    }
-                }
+        fun arguments(json: JSONObject, fallback: List<String> = emptyList()): List<String> {
+            if (!json.has("args")) return fallback
+            val items = json.optJSONArray("args") ?: throw java.io.IOException("INVALID_RUNTIME_CONFIG")
+            if (items.length() > 16) throw java.io.IOException("INVALID_RUNTIME_CONFIG")
+            return List(items.length()) { index ->
+                val arg = items.opt(index) as? String ?: throw java.io.IOException("INVALID_RUNTIME_CONFIG")
+                if (arg.length > 256 || arg.any(Char::isISOControl)) throw java.io.IOException("INVALID_RUNTIME_CONFIG")
+                arg
             }
+        }
+
+        fun fromJson(json: JSONObject, builtIn: Boolean = false): RuntimeProfile {
+            val args = arguments(json)
             return RuntimeProfile(
                 id = json.getString("id"),
                 name = json.optString("name", json.getString("id")),

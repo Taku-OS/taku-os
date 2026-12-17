@@ -74,6 +74,12 @@ object MultiRuntimeHostTest {
         try {
             val registry = RuntimeRegistry(root, secrets)
             check(registry.activeRuntimeId() == RuntimeRegistry.CODEX_ID) { "default must be codex" }
+            val args = listOf("--serve", "", "two words")
+            val override = JSONObject().put("id", "dsh").put("transport", "acp_tcp")
+                .put("endpoint", "127.0.0.1:31992").put("args", JSONArray(args))
+            check(registry.configure(override, null).args == args)
+            check(RuntimeRegistry(root, secrets).profile("dsh")?.args == args)
+            check(runCatching { registry.configure(override.put("args", JSONArray().put(42)), null) }.isFailure)
             val names = registry.profiles().map { it.id }
             check(names.containsAll(listOf("codex", "claude", "dsh"))) { "built-in runtimes missing: $names" }
 
@@ -257,10 +263,13 @@ object MultiRuntimeHostTest {
     }
 
     private fun testAcpRuntimeWithMcpCallback() {
+        val callbackTurns = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val queued = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
         val bridge = TakuMcpBridge(
             listenPort = 0,
             toolDefinitionsProvider = { JSONArray() },
             toolExecutor = { call ->
+                callbackTurns.add(call.getString("turnId"))
                 JSONObject()
                     .put("success", true)
                     .put("contentItems", JSONArray().put(JSONObject().put("type", "inputText").put("text", "android-17-ok")))
@@ -404,6 +413,7 @@ object MultiRuntimeHostTest {
         )
         var approvals = 0
         val runtime = AcpAgentRuntime(profile, "bridge-tok", RuntimeEvents { events.add(it) },
+            serviceControls = { queued.poll()?.invoke() },
             permissionHandler = { _, _, _, _ -> java.util.concurrent.CompletableFuture.completedFuture(++approvals == 1) })
         try {
             runtime.initialize()
@@ -412,8 +422,19 @@ object MultiRuntimeHostTest {
             check(runtime.capabilities.steerInFlight)
             check(runtime.capabilities.compaction)
 
-            val turnToken = bridge.mintToken("thread-acp", "turn-acp", "acp:mock")
-            val sessionId = runtime.createSession("thread-acp", "/tmp", bridge.serverDescriptor(turnToken))
+            var saved = ""
+            val first = RuntimeManager.attach(runtime, bridge, "thread-acp", "first", saved) { saved = it }
+            val sessionId = first.session
+            val text = ComposerInput.text("Check device")
+            check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text), "full").outcome == TurnOutcome.DONE)
+            bridge.revokeToken(first.binding)
+            check(callbackTurns.remove() == "first")
+            check(runCatching {
+                RuntimeManager.attach(runtime, bridge, "cold", "turn", saved) { error("must not replace history") }
+            }.exceptionOrNull()?.message == "SESSION_LOAD_UNSUPPORTED")
+            val next = RuntimeManager.attach(runtime, bridge, "thread-acp", "turn-acp", saved) { error("duplicate session") }
+            check(next === first)
+            val turnToken = next.binding
             check(sessionId == "acp-sess-1")
 
             fun run(text: String, mode: String = "full"): RuntimeReply {
@@ -423,6 +444,7 @@ object MultiRuntimeHostTest {
             val reply = run("Check device")
             check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }
 
+            check(callbackTurns.remove() == "turn-acp")
             val methods = events.map { it.getString("method") }
             check("turn/started" in methods)
             check("item/reasoning/summaryTextDelta" in methods)
@@ -439,8 +461,24 @@ object MultiRuntimeHostTest {
             check(run("mode-read","readOnly").text == "denied")
             check(run("mode-ask","ask").text == "once")
             check(run("mode-ask","ask").text == "denied" && approvals == 2)
-            val waiting = java.util.concurrent.CompletableFuture.supplyAsync { run("wait") }
+            val waiting = java.util.concurrent.CompletableFuture.supplyAsync {
+                RuntimeManager.usingRuntime(profile.id) { run("wait") }
+            }
             check(inFlight.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            val serviced = java.util.concurrent.CountDownLatch(2)
+            val base = Files.createTempDirectory("acp-controls").toFile()
+            try {
+                val registry = RuntimeRegistry(base, File(base, "empty"))
+                val id = java.util.UUID.randomUUID().toString()
+                registry.saveThreadMeta(id, profile.id, sessionId)
+                queued.add { check(registry.savedAcpThreads() == listOf(id)); serviced.countDown() }
+                queued.add { check(registry.threadRemoteSessionId(id) == sessionId); serviced.countDown() }
+                check(serviced.await(3, java.util.concurrent.TimeUnit.SECONDS) && !waiting.isDone)
+                for (action in listOf("remove", "configure", "accountClear")) {
+                    val input = JSONObject().put("action", action).put("id", profile.id)
+                    check(runCatching { RuntimeManager.control(input) }.exceptionOrNull()?.message == "TASKS_RUNNING")
+                }
+            } finally { base.deleteRecursively() }
             check(runCatching { runtime.cancel("thread-acp", sessionId, "old-turn") }.isFailure)
             val extra = ComposerInput.text("extra instruction")
             check(runCatching { runtime.steer("thread-acp", sessionId, "old-turn", extra) }.isFailure)

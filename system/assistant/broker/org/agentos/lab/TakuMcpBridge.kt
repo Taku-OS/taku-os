@@ -20,8 +20,8 @@ import org.json.JSONObject
  * Per-turn authenticated loopback MCP server exposing Taku's [PhoneNativeTools] to any
  * ACP-compatible runtime (`claude`, `dsh`, custom ACP bridges).
  *
- * Every active turn receives a freshly minted 256-bit bearer token bound strictly to
- * `(threadId, turnId, runtimeId)`. Tokens are revoked immediately when the turn finishes.
+ * Each live session gets an independent random binding. Only a running turn has a
+ * lease, scoped to its thread, turn and runtime. No binding is saved to disk.
  */
 internal class TakuMcpBridge(
     private val listenPort: Int = DEFAULT_PORT,
@@ -67,6 +67,13 @@ internal class TakuMcpBridge(
         val token = bytes.joinToString("") { "%02x".format(it) }
         leases[token] = TurnLease(threadId, turnId, runtimeId)
         return token
+    }
+
+    // ACP fixes the HTTP descriptor at session creation. Between prompts it
+    // authorizes nothing. Each activation installs a fresh, immutable turn lease.
+    fun activate(binding: String, threadId: String, turnId: String, runtimeId: String) {
+        if (leases.putIfAbsent(binding, TurnLease(threadId, turnId, runtimeId)) != null)
+            throw IOException("THREAD_BUSY")
     }
 
     fun revokeToken(token: String?) {
@@ -190,6 +197,7 @@ internal class TakuMcpBridge(
             .put("turnId", lease.turnId)
             .put("tool", name)
             .put("arguments", arguments)
+        if (leases.values.none { it === lease }) throw IOException("TURN_CHANGED")
         val raw = toolExecutor(call)
         val content = JSONArray()
         val items = raw.optJSONArray("contentItems")

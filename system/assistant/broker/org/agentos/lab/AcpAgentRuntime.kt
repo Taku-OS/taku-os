@@ -37,6 +37,7 @@ internal class AcpAgentRuntime(
     private val events: RuntimeEvents,
     private val runtimeHome: File = File("/data/local/agentos/runtimes", profile.id.replace(':', '_')),
     private val accountEnv: Map<String, String> = emptyMap(),
+    private val serviceControls: (() -> Unit)? = null,
     private val permissionHandler: ((threadId: String, turnId: String, params: JSONObject, mode: String) -> CompletableFuture<Boolean>)? = null,
 ) : AgentRuntime {
 
@@ -56,6 +57,12 @@ internal class AcpAgentRuntime(
     private lateinit var writer: BufferedWriter
     private lateinit var reader: BufferedReader
     private var readerThread: Thread? = null
+
+    // Remote session IDs are persisted, live bindings belong to this connection only.
+    class Attachment(val session: String, val binding: String)
+    val attached = ConcurrentHashMap<String, Attachment>()
+    @Volatile var canLoad = false
+        private set
 
     private val writeLock = Any()
     private val nextId = AtomicInteger(1)
@@ -83,6 +90,7 @@ internal class AcpAgentRuntime(
     @Throws(Exception::class)
     override fun initialize() {
         if (ready && isTransportAlive()) return
+        attached.clear()
         closed = false
         connectTransport()
 
@@ -101,6 +109,7 @@ internal class AcpAgentRuntime(
         runtimeVersion = agentInfo?.optString("version").orEmpty().ifEmpty {
             agentInfo?.optString("name").orEmpty().ifEmpty { "acp-v1" }
         }
+        canLoad = result.optJSONObject("agentCapabilities")?.optBoolean("loadSession", false) == true
         capabilities = parseCapabilities(result)
         parseModelsFrom(result.optJSONArray("models"))
         parseAuthMethodsFrom(result.optJSONArray("authMethods"))
@@ -142,7 +151,7 @@ internal class AcpAgentRuntime(
         prompt: AcpPrompt,
         permissionMode: String,
     ): RuntimeReply {
-        ensureReady()
+        if (!isReady) throw IOException("RUNTIME_UNAVAILABLE")
         val ctx = ActiveTurnContext(threadId, remoteSessionId, turnId, permissionMode)
         if (activeTurns.putIfAbsent(remoteSessionId, ctx) != null) throw IOException("THREAD_BUSY")
         try {
@@ -640,7 +649,21 @@ internal class AcpAgentRuntime(
                 beforeWrite()
                 sendRaw(JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", method).put("params", params))
             }
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            // Only the broker queue owner waits for session/prompt. Let that same
+            // thread drain controls, never the socket reader or another poller.
+            val pump = serviceControls
+            if (method != "session/prompt" || pump == null) return future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            val interval = TimeUnit.MILLISECONDS.toNanos(100)
+            while (true) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) throw java.util.concurrent.TimeoutException()
+                try {
+                    return future.get(minOf(remaining, interval), TimeUnit.NANOSECONDS)
+                } catch (_: java.util.concurrent.TimeoutException) {
+                    if (!future.isDone) pump()
+                }
+            }
         } catch (e: Exception) {
             val cause = e.cause ?: e
             throw if (cause is IOException) cause else IOException(cause.message ?: "RUNTIME_UNAVAILABLE", cause)

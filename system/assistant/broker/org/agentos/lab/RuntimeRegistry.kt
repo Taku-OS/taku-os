@@ -37,6 +37,7 @@ internal class RuntimeRegistry(
                     base.copy(
                         transport = ov.optString("transport", base.transport),
                         command = ov.optString("command", base.command),
+                        args = RuntimeProfile.arguments(ov, base.args),
                         endpoint = ov.optString("endpoint", base.endpoint),
                         useMagpie = ov.optBoolean("useMagpie", base.useMagpie),
                         tlsPin = ov.optString("tlsPin", base.tlsPin),
@@ -97,16 +98,7 @@ internal class RuntimeRegistry(
         val endpoint = input.optString("endpoint").trim()
         val tlsPin = input.optString("tlsPin").trim()
         val useMagpie = input.optBoolean("useMagpie", false)
-        val args = ArrayList<String>()
-        val argsArr = input.optJSONArray("args")
-        if (argsArr != null) {
-            if (argsArr.length() > 16) throw IOException("INVALID_RUNTIME_CONFIG")
-            for (i in 0 until argsArr.length()) {
-                val arg = argsArr.opt(i) as? String ?: throw IOException("INVALID_RUNTIME_CONFIG")
-                if (arg.length > 256 || arg.any(Char::isISOControl)) throw IOException("INVALID_RUNTIME_CONFIG")
-                args.add(arg)
-            }
-        }
+        val args = RuntimeProfile.arguments(input)
 
         if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO) {
             if (!ALLOWED_BINARY_PREFIXES.any { command.startsWith(it) } || command.contains("..") || command.any(Char::isWhitespace)) {
