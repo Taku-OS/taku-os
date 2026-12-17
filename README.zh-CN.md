@@ -248,6 +248,15 @@ flowchart TD
 - **[Discord](https://discord.gg/NYK47Ngucm)** — 与维护者和其他开发者实时交流、展示你的扩展与案例。
 - **[GitHub Discussions](https://github.com/Taku-OS/taku-os/discussions)** — 提问、讨论设计与提出新能力建议。
 - **[GitHub Issues](https://github.com/Taku-OS/taku-os/issues)** — 报告缺陷与跟踪功能需求。
+- **微信群** — 用微信扫描下方任一二维码，加入 Taku OS 中文社区群（二维码 12 月 24 日前有效）。
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/media/community/wechat-group-1.png" alt="Taku OS 中文社区群 1 微信二维码" width="180"><br><sub>中文社区群 1</sub></td>
+    <td align="center"><img src="docs/media/community/wechat-group-2.png" alt="Taku OS 中文社区群 2 微信二维码" width="180"><br><sub>中文社区群 2</sub></td>
+    <td align="center"><img src="docs/media/community/wechat-group-3.png" alt="Taku OS 中文社区群 3 微信二维码" width="180"><br><sub>中文社区群 3</sub></td>
+  </tr>
+</table>
 
 排障帮助见 [SUPPORT.md](SUPPORT.md)（英文）；安全漏洞请通过 [SECURITY.md](SECURITY.md)（英文）私下报告；所有参与者均需遵守 [社区行为准则](CODE_OF_CONDUCT.md)（英文）。
 
