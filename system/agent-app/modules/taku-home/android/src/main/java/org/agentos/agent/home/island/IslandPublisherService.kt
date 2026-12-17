@@ -16,6 +16,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
@@ -26,11 +27,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.AssistantState
@@ -134,6 +137,9 @@ class IslandPublisherService : Service() {
   }
 
   private var liveFingerprint: String? = null
+  /** The wake call whose Live card was asked to expand, and the watch that folds its overlay with the card. */
+  private var wakeCardSession: String? = null
+  private var wakeCardWatch: Job? = null
   private var botAvatarIcon: Icon? = null
 
   /**
@@ -175,8 +181,44 @@ class IslandPublisherService : Service() {
     if (live == null || !live.open) {
       if (liveFingerprint != null) runCatching { manager.cancel(LiveIslandCard.TAG, ID) }
       liveFingerprint = null
+      wakeCardWatch?.cancel(); wakeCardWatch = null
+      wakeCardSession = null
       return
     }
+    postLive(live)
+    if (liveFingerprint != null) presentWakeCard(live.sessionId)
+  }
+
+  /**
+   * A Hey Taku call over an unlocked app opens its Live card expanded at the top of the screen. When
+   * SystemUI folds the card (the user, the keyguard, the shade, another card) or cannot show it,
+   * the call's edge glow and light field fade with it; the call keeps running in the capsule.
+   *
+   * The watch alone decides when the overlay folds: it does not rely on the expand request's result
+   * (a newer island request supersedes it without one) nor on a snapshot catching a brief expansion.
+   * A card not seen expanded within [WAKE_CARD_WAIT_MS] folds the overlay at once.
+   */
+  private fun presentWakeCard(sessionId: String) {
+    val session = AssistantSession.get(this)
+    if (session.liveWake.value != sessionId || wakeCardSession == sessionId) return
+    wakeCardSession = sessionId
+    wakeCardWatch?.cancel()
+    val watch = scope.launch {
+      val expanded = SystemIslandBridge.snapshots.map { SystemIslandBridge.liveCardExpanded(this@IslandPublisherService, it) }
+      if (withTimeoutOrNull(WAKE_CARD_WAIT_MS) { expanded.first { it } } != null) expanded.first { !it }
+      if (wakeCardSession == sessionId) session.liveWakeFolded(sessionId)
+    }
+    wakeCardWatch = watch
+    SystemIslandBridge.expandLive(this) { accepted ->
+      if (!accepted) scope.launch {
+        if (wakeCardSession != sessionId || wakeCardWatch !== watch) return@launch
+        watch.cancel()
+        session.liveWakeFolded(sessionId)
+      }
+    }
+  }
+
+  private fun postLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot) {
     val labels = LiveIslandCard.Labels(
       title = getString(org.agentos.agent.home.R.string.live_island_title),
       open = getString(org.agentos.agent.home.R.string.live_island_open),
@@ -551,5 +593,7 @@ class IslandPublisherService : Service() {
   companion object {
     const val CHANNEL = "taku_island"; const val TAG = "taku-island"; const val ID = 2801
     private const val REVEAL_RETRY_MS = 3_000L
+    /** The expand request retries for about 1.5 s while the card's notification lands; then SystemUI reports it. */
+    private const val WAKE_CARD_WAIT_MS = 4_000L
   }
 }

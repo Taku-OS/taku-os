@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.List;
 
 public final class ApkPolicyTest {
@@ -43,6 +44,14 @@ public final class ApkPolicyTest {
                 "org.agentos.localapp.a.", "org.agentos.localapp./a", "org.agentos.localapp.1a",
                 "org.agentos.localapp.a\nb", "org.agentos.localapp." + "a".repeat(224))) {
             rejected(() -> ApkPolicy.checkName(name));
+        }
+        if (ApkPolicy.requestedPackage(false, null) != null) throw new AssertionError("No package key names a package");
+        if (!"org.agentos.localapp.menu.order".equals(ApkPolicy.requestedPackage(true, "org.agentos.localapp.menu.order"))) {
+            throw new AssertionError("A valid package key was not kept");
+        }
+        // Bundle.getString yields null for an explicit null and for a value of another type.
+        for (String value : Arrays.asList(null, "", "com.example.todo", "org.agentos.localapp.A")) {
+            rejected(() -> ApkPolicy.requestedPackage(true, value));
         }
         ApkPolicy.checkRequested(null, "org.agentos.localapp.menu.order");
         ApkPolicy.checkRequested("org.agentos.localapp.menu.order", "org.agentos.localapp.menu.order");

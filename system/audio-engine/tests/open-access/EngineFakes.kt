@@ -12,10 +12,17 @@ class EngineConfig {
         @Volatile var provider = AudioProfiles.LIVE_MOSS
         /** Like the Broker: unset until configureLiveTalk stores it; the snapshot then publishes the default, true. */
         @Volatile var allowLockedReads: Boolean? = null
+        /** The broker's `wake` setting, defaults off and allowed when locked. */
+        @Volatile var wakeEnabled = false
+        @Volatile var wakeWhenLocked = true
         @Synchronized fun control(request: JSONObject): JSONObject {
             requests.add(JSONObject(request.toString()))
             if (request.optString("action") == "selectLiveProvider") provider = request.getString("profileId")
             if (request.optString("action") == "configureLiveTalk") allowLockedReads = request.getBoolean("allowLockedReads")
+            if (request.optString("action") == "configureWake") {
+                if (request.has("enabled")) wakeEnabled = request.getBoolean("enabled")
+                if (request.has("allowWhenLocked")) wakeWhenLocked = request.getBoolean("allowWhenLocked")
+            }
             return JSONObject().put("enabled", true).put("audioEnabled", true).put("systemRevision", 1).put("audioRevision", requests.size)
                 .put("reading", JSONObject()).put("dictation", JSONObject())
                 .put("fal", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("model", "m")
@@ -23,6 +30,7 @@ class EngineConfig {
                 .put("live", JSONObject().put("profileId", provider).put("configured", true)
                     .put("gemini", JSONObject().put("configured", false).put("masked", JSONObject.NULL).put("error", JSONObject.NULL))
                     .put("allowLockedReads", allowLockedReads ?: true))
+                .put("wake", JSONObject().put("enabled", wakeEnabled).put("allowWhenLocked", wakeWhenLocked))
         }
     }
 }
@@ -36,4 +44,20 @@ internal fun DictationSettingsView.toJson(): JSONObject = JSONObject().put("isDe
 internal object AudioSocket { fun isCallerAuthorized(uid: Int) = false }
 internal object AudioCliHost {
     fun attachPipe(context: Context, uid: Int): android.os.ParcelFileDescriptor = error("CLI attach not under test")
+}
+/**
+ * The engine's runtime side of "Hey Taku" needs the service, the microphone and device-protected storage;
+ * this host test covers the settings boundary: what reaches it and the state it reports.
+ */
+internal object WakeRuntime {
+    val controls: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
+    @Volatile var stopped = false
+    @Volatile var paused = false
+    fun status(context: Context, setting: WakeSetting): WakeStatus =
+        WakePolicy.status(WakeConditions(setting.enabled, setting.allowWhenLocked, stopped, paused, voiceEnabled = setting.voiceEnabled, armed = true))
+    fun control(context: Context, mode: String) {
+        controls.add(mode)
+        when (mode) { "pause" -> paused = true; "resume" -> paused = false; "stop" -> { stopped = true; paused = false } }
+    }
+    fun configured(context: Context, enabled: Boolean?, setting: WakeSetting?) { if (enabled == true) { stopped = false; paused = false } }
 }

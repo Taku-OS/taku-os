@@ -9,7 +9,14 @@ data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATI
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
     val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
     /** Live Talk only: the video source the user chose earlier in this conversation (`none` or `screen`), or null for the default. */
-    val video: String? = null)
+    val video: String? = null,
+    /**
+     * Live Talk only: the `wakeId` of a "Hey Taku" hit. The session uses the words spoken after the
+     * keyword as its first user input, or greets when there were none (or the id is unknown or expired).
+     */
+    val wake: String? = null,
+    /** Live Talk only: the model speaks first, once at the start of the session (never after a reconnect). */
+    val greet: Boolean = false)
 
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
     val text: String = "", val segment: Long = 0, val final: Boolean = false,

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_home_wake_section">Hey Taku</string>
+    <string name="audio_home_wake_enabled">聆听“Hey Taku”</string>
+    <string name="audio_home_wake_enabled_summary">说“Hey Taku”或“嘿 Taku”即可用你选择的实时语音服务开始 Live 通话。手机只在本机识别唤醒词，听到之前不会发送任何内容。聆听时会显示通知。</string>
+    <string name="audio_home_wake_locked">锁屏时也聆听</string>
+    <string name="audio_home_wake_locked_summary">手机锁屏时继续聆听。附近任何人都能开始通话；锁屏时 Live Talk 能读取的内容遵循“锁屏时读取结果”。</string>
+    <string name="audio_home_wake_permissions">请允许麦克风和通知权限，以聆听“Hey Taku”。</string>
+    <string name="audio_home_wake_pending">打开 Taku Agent 主屏幕后开始聆听。</string>
+    <string name="audio_wake_title">Hey Taku</string>
+    <string name="audio_wake_channel">Hey Taku 聆听</string>
+    <string name="audio_wake_pause">暂停</string>
+    <string name="audio_wake_resume">继续</string>
+    <string name="audio_wake_stop">停止</string>
+    <string name="audio_wake_state_off">未在聆听</string>
+    <string name="audio_wake_state_listening">正在本机聆听“Hey Taku”</string>
+    <string name="audio_wake_state_paused">已暂停</string>
+    <string name="audio_wake_state_stopped">已停止，重新打开开关或重启手机后恢复</string>
+    <string name="audio_wake_blocked_permission">需要麦克风和通知权限</string>
+    <string name="audio_wake_blocked_models_unavailable">缺少本机唤醒模型</string>
+    <string name="audio_wake_blocked_call">通话期间暂停</string>
+    <string name="audio_wake_blocked_recording">其他应用录音时暂停</string>
+    <string name="audio_wake_blocked_live">Taku 使用音频时暂停</string>
+    <string name="audio_wake_blocked_locked">锁屏期间暂停</string>
+    <string name="audio_wake_blocked_unsupported">语音功能关闭时暂停</string>
+</resources>

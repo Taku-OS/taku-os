@@ -2,13 +2,26 @@
 
 The userdebug/eng Taku product includes the platform-signed Audio Engine, its
 eight privileged permissions for audio and protected screen sharing, the assistant's existing
-`MODIFY_AUDIO_ROUTING` request, the CLI bridge, and English/Chinese Zipformer
-and multilingual Kokoro resources. Runtime microphone/notification permission
+`MODIFY_AUDIO_ROUTING` request, the CLI bridge, English/Chinese Zipformer
+and multilingual Kokoro resources, and the Silero VAD model (`vad/silero_vad.onnx`,
+MIT) and bilingual Zipformer keyword spotter (`kws/`, Apache-2.0) that recognise
+"Hey Taku" on the device. Runtime microphone/notification permission
 prompts are unchanged. No credentials or cloud subscription are bundled.
 The eight privileges are exactly those in `permissions/org.agentos.audio.xml`
 (`verify-rom.py` checks the list). The tokay framework marks
 `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE` as privileged. Its allowlist entry lets Live
-Talk mask the shared screen when the keyguard appears. The engine writes no secure settings: Live Talk's locked-reads
+Talk mask the shared screen when the keyguard appears.
+
+"Hey Taku" adds no privileged permission, no pre-granted runtime permission
+(`RECORD_AUDIO` and `POST_NOTIFICATIONS` keep the installer and runtime-prompt
+path) and no Doze allowlist. The listener reads the platform's recording
+configurations through the existing `MODIFY_AUDIO_ROUTING` grant and keyguard
+changes through the same `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE` grant. The keyword spotter's
+license is recorded in `models/KWS-NOTICE.md` (copied to the APK's
+`assets/licenses/`), which cites the ModelScope model metadata and the
+sherpa-onnx maintainers' confirmation in k2-fsa/sherpa-onnx#3802; the Apache
+2.0 text and Silero VAD's MIT license are pinned in `models/notices.lock.json`.
+The engine writes no secure settings: Live Talk's locked-reads
 choice is stored by the root Broker in `audio-settings.json`.
 
 ## Prepare the frozen inputs

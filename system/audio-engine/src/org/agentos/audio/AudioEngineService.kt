@@ -8,12 +8,18 @@ import android.os.*
 import org.json.JSONObject
 import java.util.UUID
 
-/** Bound audio host. Messenger provides Binder caller UID and client-death tracking. */
+/**
+ * Bound audio host. Messenger provides Binder caller UID and client-death tracking. It is also the
+ * "Hey Taku" listener's microphone foreground service ([WakeController]) while that is armed.
+ */
 class AudioEngineService : Service(), LiveVideoHost {
     private companion object {
         const val LIVE_LISTENING="Listening · speak to continue, or end here"
         /** How long a Live Talk foreground promotion waits for its session to open before it is released. */
         const val PROMOTION_GRACE_MS=30_000L
+        const val WAKE_CHANNEL="audio-wake"
+        /** Microphone for listening; media playback too, so a Live call's foreground and this one never add a type mid-run. */
+        const val WAKE_TYPES=android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
     }
     private val main = Handler(Looper.getMainLooper())
     private val clients = mutableMapOf<IBinder, Pair<String,IBinder.DeathRecipient>>()
@@ -42,6 +48,11 @@ class AudioEngineService : Service(), LiveVideoHost {
         }
     }
     private val dictationResolver by lazy { DictationResolver(this) }
+    /** The armed wake listener (main thread writes; the wake thread reads it for notification updates). */
+    @Volatile private var wake: WakeController?=null
+    /** Engine sessions that have not closed yet: any of them makes the wake listener yield the microphone. */
+    private val openSessions=mutableSetOf<String>()
+    private var destroying=false
     private class PendingRead(val operation: EngineConfig.Control,var failure: AudioFailure?=null)
     /** Connections that asked for the bilingual voice to stay loaded. */
     private val voiceHolders=mutableSetOf<IBinder>()
@@ -55,6 +66,9 @@ class AudioEngineService : Service(), LiveVideoHost {
     private val endpoint = Messenger(Handler(Looper.getMainLooper()) { message -> receive(message); true })
     override fun onCreate() {
         super.onCreate()
+        // Process start: read the exit history once (a force stop keeps wake listening off in this boot).
+        // Creating the service never arms listening; only ENSURE_WAKE does.
+        WakeRuntime.store(this)
         registerReceiver(hostClosed,android.content.IntentFilter("org.agentos.audio.HOST_CLOSED").apply{addAction("org.agentos.audio.STOP_PLAYBACK")},RECEIVER_NOT_EXPORTED)
         configuration = EngineConfig({ next -> main.post { updateConfiguration(next) } }, { main.post {
             config = null
@@ -69,12 +83,17 @@ class AudioEngineService : Service(), LiveVideoHost {
         val next=if(updatePolicy)snapshot else JSONObject().apply{snapshot.keys().forEach{key->put(key,snapshot.get(key))}}
         val current=config
         if(current!=null && current.optLong("audioRevision")>next.optLong("audioRevision")) {
-            for(key in listOf("audioRevision","reading","dictation","fal","live"))next.put(key,current.opt(key) ?: JSONObject.NULL)
+            // Every audio-settings.json value the newer snapshot carries, so an older read never brings one back.
+            for(key in listOf("audioRevision","reading","dictation","fal","live","wake"))next.put(key,current.opt(key) ?: JSONObject.NULL)
         }
         if(!updatePolicy && current!=null) {
             for(key in listOf("systemRevision","enabled","audioEnabled","apps","textTranslationConfigured"))next.put(key,current.opt(key) ?: JSONObject.NULL)
         }
         config=next
+        WakeSetting.from(next)?.let { setting ->
+            WakeRuntime.store(this).seen(setting.enabled,setting.allowWhenLocked,setting.voiceEnabled)
+            wake?.settings(setting)
+        }
         if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled"))runtime.revoke("POLICY_REVOKED")
         if(next.optJSONObject("fal")?.optBoolean("configured")!=true)runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED")
         if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
@@ -110,8 +129,115 @@ class AudioEngineService : Service(), LiveVideoHost {
     }
     fun closeHostSessions() { for((_, value) in clients) if(value.first.startsWith("0:") || value.first.startsWith("2000:")) runtime.disconnect(value.first) }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if(intent?.action == AudioClient.ACTION_PROMOTE_LIVE) promoteLiveForeground(intent.getStringExtra(AudioClient.EXTRA_PROMOTION))
+        when(intent?.action) {
+            AudioClient.ACTION_PROMOTE_LIVE -> promoteLiveForeground(intent.getStringExtra(AudioClient.EXTRA_PROMOTION))
+            WakeRuntime.ACTION_ENSURE -> ensureWake()
+            // The notification's buttons: the same operation as the `wakeControl` setting action.
+            WakeRuntime.ACTION_PAUSE -> wakeControl("pause")
+            WakeRuntime.ACTION_RESUME -> wakeControl("resume")
+            WakeRuntime.ACTION_STOP -> wakeControl("stop")
+        }
+        // Never restarted by Android: after a process kill, listening returns with the next ENSURE_WAKE.
         return START_NOT_STICKY
+    }
+
+    /**
+     * `ENSURE_WAKE` (Taku Agent's home screen resumed, or the Taku Audio page is shown): start listening
+     * if the setting is on, listening is not paused or stopped, the permissions and models are there and
+     * it is not already armed. Otherwise satisfy `startForegroundService` and stop at once, leaving no
+     * notification behind.
+     */
+    private fun ensureWake() {
+        if(wake!=null) { satisfyForegroundStart(); return }
+        val store=WakeRuntime.store(this)
+        val setting=WakeSetting.from(config) ?: WakeSetting(store.enabled,store.allowWhenLocked,store.voiceEnabled)
+        // Off (the default) decides without reading permissions or model files.
+        if(!setting.enabled) { satisfyForegroundStart(); return }
+        val conditions=WakeConditions(setting.enabled,setting.allowWhenLocked,store.stopped,store.paused,WakeRuntime.permitted(this),
+            WakeRuntime.modelsReady(this),setting.voiceEnabled)
+        if(!WakePolicy.arm(conditions)) { satisfyForegroundStart(); return }
+        val controller=WakeController(this,wakeHost)
+        wake=controller;WakeRuntime.controller=controller
+        if(foreground==null && !showWakeForeground(WakeStatus(WakeStatus.LISTENING,null))) {
+            // Android refused a microphone foreground service (started without a visible app): nothing listens.
+            wake=null;WakeRuntime.controller=null
+            controller.disarm()
+            satisfyForegroundStart()
+            return
+        }
+        // Fields first; arm() reads the platform's yields and makes the first decision (nothing listens before it).
+        controller.settings(setting)
+        controller.sessionsChanged(openSessions.isNotEmpty())
+        controller.arm()
+    }
+
+    private fun wakeControl(mode: String) {
+        WakeRuntime.control(this,mode)
+        // A button of a notification whose service has gone meanwhile: nothing else keeps this start.
+        if(wake==null && foreground==null && speechSession==null && promotions.isEmpty)stopSelf()
+    }
+
+    /** `startForegroundService` obliges one `startForeground`; when nothing else is in the foreground it is ended at once. */
+    private fun satisfyForegroundStart() {
+        synchronized(foregroundLock) {
+            if(foreground!=null || wake!=null)return
+            val notifications=getSystemService(android.app.NotificationManager::class.java)
+            notifications.createNotificationChannel(android.app.NotificationChannel(WAKE_CHANNEL,text("audio_wake_channel"),android.app.NotificationManager.IMPORTANCE_LOW))
+            // No actions and no media type: Android defers showing it, and it is removed before that.
+            val notification=android.app.Notification.Builder(this,WAKE_CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle(text("audio_wake_title")).build()
+            if(runCatching { startForeground(100,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }.isFailure)
+                runCatching { startForeground(100,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        if(speechSession==null && promotions.isEmpty)stopSelf()
+    }
+
+    /** Shows the listening notification as this service's foreground. Returns false when Android refused it. */
+    private fun showWakeForeground(status: WakeStatus): Boolean = synchronized(foregroundLock) {
+        runCatching { startForeground(100,wakeNotification(status),WAKE_TYPES) }
+            .onFailure { android.util.Log.w("AudioWake","foreground refused ${it.javaClass.simpleName}") }.isSuccess
+    }
+
+    private val wakeHost=object : WakeController.Host {
+        override fun wakeStatus(status: WakeStatus) {
+            synchronized(foregroundLock) {
+                if(foreground!=null || wake==null || destroying)return
+                runCatching { getSystemService(android.app.NotificationManager::class.java).notify(100,wakeNotification(status)) }
+            }
+        }
+        override fun wakeEnded() { main.post { disarmWake() } }
+    }
+
+    /** Ends listening; the service leaves the foreground unless a session or promotion still needs it. */
+    private fun disarmWake() {
+        val controller=wake ?: return
+        wake=null;WakeRuntime.controller=null
+        controller.disarm()
+        if(foreground==null && speechSession==null && promotions.isEmpty && !destroying)endForeground()
+    }
+
+    private fun text(name: String): String = getString(resources.getIdentifier(name,"string",packageName))
+
+    private fun wakeLabel(status: WakeStatus): String =
+        text(if(status.state==WakeStatus.BLOCKED)"audio_wake_blocked_${status.blockedReason ?: "unsupported"}" else "audio_wake_state_${status.state}")
+
+    /** Public on the lock screen: state only. Every PendingIntent is explicit and immutable, to this app's own components. */
+    private fun wakeNotification(status: WakeStatus): android.app.Notification {
+        val notifications=getSystemService(android.app.NotificationManager::class.java)
+        notifications.createNotificationChannel(android.app.NotificationChannel(WAKE_CHANNEL,text("audio_wake_channel"),android.app.NotificationManager.IMPORTANCE_LOW))
+        fun service(action: String,code: Int)=android.app.PendingIntent.getService(this,code,
+            Intent(this,AudioEngineService::class.java).setAction(action),android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        val open=android.app.PendingIntent.getActivity(this,4,Intent(this,AudioHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        val paused=status.state==WakeStatus.PAUSED
+        return android.app.Notification.Builder(this,WAKE_CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(text("audio_wake_title")).setContentText(wakeLabel(status))
+            .setOngoing(true).setOnlyAlertOnce(true).setVisibility(android.app.Notification.VISIBILITY_PUBLIC).setContentIntent(open)
+            .addAction(android.app.Notification.Action.Builder(null,text(if(paused)"audio_wake_resume" else "audio_wake_pause"),
+                service(if(paused)WakeRuntime.ACTION_RESUME else WakeRuntime.ACTION_PAUSE,2)).build())
+            .addAction(android.app.Notification.Action.Builder(null,text("audio_wake_stop"),service(WakeRuntime.ACTION_STOP,3)).build())
+            .build()
     }
     override fun onBind(intent: Intent): IBinder = endpoint.binder
     private fun trusted(uid: Int): Boolean = uid == 0 || uid == 2000 || uid == 1000 || packageManager.checkSignatures(uid,applicationInfo.uid) == PackageManager.SIGNATURE_MATCH
@@ -209,7 +335,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     val request=resolved?.request ?: AudioRequest(purpose,language,selectedProfile,voice,speed,targetLanguage,params.optString("targetPackage",""),params.optString("output","CAPTIONS"),params.optString("originalAudio","KEEP"),outgoingProfile,
                         params.optString("outgoingVoiceId",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optString("voiceId") ?: "" else ""),
                         params.optDouble("outgoingSpeed",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optDouble("speed",1.0) ?: 1.0 else 1.0).toFloat(),params.optBoolean("interruptible",false),params.optBoolean("muted",false),
-                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList(),params.opt("video") as? String)
+                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList(),params.opt("video") as? String,
+                        params.opt("wake") as? String,params.optBoolean("greet",false))
                     if(purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId)
                     if(request.interruptible || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
@@ -218,7 +345,8 @@ class AudioEngineService : Service(), LiveVideoHost {
                     }
                     val requestKey=params.optString("requestKey")
                     val cue=LiveConnectCuePolicy.startCueOnOpen(purpose,muted=request.muted,
-                        clientCued=!params.optBoolean("startCue",true),repeated=requestKey.isNotEmpty() && runtime.findRequest(owner,requestKey)!=null)
+                        clientCued=!params.optBoolean("startCue",true),repeated=requestKey.isNotEmpty() && runtime.findRequest(owner,requestKey)!=null,
+                        wake=request.wake!=null)
                     val id=openSession(owner,request,requestKey,resolved?.metadata,cue) { event -> send(reply,event.json()) }
                     // The session that opened owns the foreground now; its own promotion is claimed.
                     claimPromotion(params.opt("promotion") as? String)
@@ -280,11 +408,15 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
         val id=try {runtime.open(owner,request,{ event -> main.post {
             deliver(event)
+            if(event.type=="Closed" && openSessions.remove(event.sessionId))wake?.sessionsChanged(openSessions.isNotEmpty())
             // Another client's pending promotion keeps the foreground until it is claimed, refused or times out.
             if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;if(promotions.isEmpty)endForeground()}
             else if(speechSession==event.sessionId)event.live?.let(::liveNotification)
         } },requestKey,metadata)}catch(e: Exception){if(speechSession==null && promotions.isEmpty)endForeground();throw e}
         if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
+        // Any engine session (Live, dictation, reading, translation) takes the microphone from wake listening.
+        // A Live call that claimed the wake capture keeps that recorder until its own microphone starts.
+        if(runtime.status(owner,id).phase!=AudioPhase.Closed && openSessions.add(id))wake?.sessionsChanged(true)
         return id
     }
 
@@ -422,13 +554,26 @@ class AudioEngineService : Service(), LiveVideoHost {
     private var foregroundMicrophone=false
     private var foregroundProjection=false
     private var liveVideoText: String?=null
+    /**
+     * While wake listening is armed the microphone type stays, also during a reading or translation that
+     * needs none: dropping it would make [endForeground] add it back, often from the background, where
+     * Android refuses it and listening would stop.
+     */
     private fun foregroundTypes()=android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
-        (if(foregroundMicrophone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+        (if(foregroundMicrophone || wake!=null)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
         (if(foregroundProjection)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
-    /** Leaves the foreground; afterwards no late video callback can bring the notification back. */
+    /**
+     * Leaves the foreground; afterwards no late video callback can bring the notification back. While
+     * wake listening is armed the listening notification takes its place instead and the service stays.
+     */
     private fun endForeground() {
         synchronized(foregroundLock) {
             foreground=null;foregroundProjection=false;liveVideoText=null
+            val controller=wake
+            if(controller!=null && !destroying) {
+                if(showWakeForeground(controller.status))return
+                wake=null;WakeRuntime.controller=null;controller.disarm()
+            }
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         stopSelf()
@@ -585,7 +730,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         releaseVoice(binder)
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
-    override fun onDestroy() { promotions.clear();endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect)
+    override fun onDestroy() { destroying=true;wake?.let { wake=null;WakeRuntime.controller=null;it.disarm() };promotions.clear();endForeground();unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect)
         if(liveHttpCreated) { liveHttp.dispatcher.executorService.shutdown(); liveHttp.connectionPool.evictAll() }
         super.onDestroy() }
 }
