@@ -15,6 +15,8 @@ public final class MemoryProvider extends ContentProvider {
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
    switch(method){
     case "status":r=s.status().put("explicitSharing",s.explicit.shared());break;
+    case "context":if(!root&&!own)throw new SecurityException("Only the Broker may assemble turn context");
+     r=s.agentQuery(method,p);break;
     case "explicitList":r=s.agentQuery(method,p);break;
     case "search":case "get":case "board":case "profile":case "agenda":case "nudges":
      r=root?s.agentQuery(method,p):s.query(method,p,!own,own);break;

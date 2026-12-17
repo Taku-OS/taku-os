@@ -132,9 +132,15 @@ final class HarnessEnvironment {
     }
 }
 final class MemoryBridge {
-    static JSONObject provider(String method, JSONObject params) { return new JSONObject(); }
+    static JSONObject context;
+    static String prompt;
+    static JSONObject provider(String method, JSONObject params) {
+        if (!method.equals("context")) throw new AssertionError(method);
+        prompt = params.optString("text");
+        return context;
+    }
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class TakuChatMemory { static boolean userWords(JSONObject request) { return request.optBoolean("userWords"); } static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }

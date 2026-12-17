@@ -320,6 +320,51 @@ public final class NativeTurnSkillsTest {
             check(rig.requests("thread/inject_items").isEmpty(), "failed discovery injects no stale background");
         }
     }
+    private static void immediateMemory() throws Exception {
+        try (Rig rig = new Rig(true, "")) {
+            JSONObject request = new JSONObject().put("conversationId", rig.thread)
+                    .put("userWords", true).put("prompt", "Dinner suggestions?");
+            JSONObject fact = new JSONObject().put("id", "m-fixture").put("revision", 2)
+                    .put("body", "I prefer a quiet table");
+            JSONObject card = new JSONObject().put("updated", 1L).put("text", "previous profile");
+            MemoryBridge.context = new JSONObject().put("state", "matched").put("recallMs", 7)
+                    .put("items", new JSONArray().put(fact)).put("profile", card).put("board", card);
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            check(MemoryBridge.prompt.equals("Dinner suggestions?"), "actual prompt reaches Memory");
+            JSONObject state = HarnessContext.read(rig.thread);
+            JSONObject evidence = state.getJSONObject("current").getJSONObject("memoryEvidence");
+            check(evidence.getJSONArray("items").getJSONObject(0).getInt("revision")==2, "active revision injected");
+            JSONObject metrics = state.getJSONObject("state").getJSONObject("memorySelection");
+            check(metrics.getLong("recallMs")==7 && metrics.getJSONArray("provided").length()==1
+                    && !metrics.toString().contains("quiet"), "audit includes IDs without body");
+            int n = rig.requests("thread/inject_items").size();
+            MemoryBridge.context.put("recallMs", 13);
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            check(rig.requests("thread/inject_items").size()==n,"timing must not cause a second injection");
+            MemoryBridge.context = new JSONObject().put("state","disabled").put("items", new JSONArray())
+                    .put("revokedAt",System.currentTimeMillis());
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            JSONObject sent = rig.requests("thread/inject_items").get(n);
+            String message = sent.getJSONObject("params").getJSONArray("items").getJSONObject(0)
+                    .getJSONArray("content").getJSONObject(0).getString("text");
+            JSONObject patch = new JSONObject(message.substring(message.indexOf('{'), message.lastIndexOf('}') + 1));
+            for (String key : List.of("memoryBoard","memoryProfile"))
+                check(patch.has(key) && patch.isNull(key), "clear removed module " + key);
+            check(patch.has("memoryRevoked") && patch.getJSONObject("memoryEvidence").getJSONArray("items").length()==0
+                    && !message.contains("quiet"), "revocation removes previous evidence");
+            request.put("userWords", false);
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            check(MemoryBridge.prompt.isEmpty(), "a background prompt cannot trigger personalization");
+            MemoryBridge.context = null;
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            JSONObject now = HarnessContext.read(rig.thread).getJSONObject("current");
+            check(now.getJSONObject("memoryEvidence").getString("state").equals("unavailable")
+                    && !now.has("memoryProfile"), "provider outage clears stale data");
+        } finally {
+            MemoryBridge.context = null;
+        }
+    }
+
     private static void concurrentPreparation() throws Exception {
         try (Rig rig = new Rig(true, "")) {
             String active = UUID.randomUUID().toString(), peer = UUID.randomUUID().toString();
@@ -584,6 +629,7 @@ public final class NativeTurnSkillsTest {
             confirmedPhotoTurn("readOnly", "ask", true);
             composerKeepsBuildDisplay();
             legacyDisplayStillRequired();
+            immediateMemory();
             concurrentPreparation();
             legacyEntrypoints();
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");
