@@ -10,7 +10,7 @@
 
 ## 组成与来源
 
-- 本目录是系统组件的 Kotlin 源码与单测，包名 `org.agentos.live`，没有独立的 Application、桌面图标、安装包或应用悬浮窗权限。画笔、文字标注和手势反馈接入本机已授权的屏幕服务（[TakuLiveScreenService](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveScreenService.kt)），边缘光环由系统助手的 WorkingGlowOverlay 显示。部分源码 Copyright (c) 2026 Ivan Malison，按 [MIT 许可](src/main/assets/THIRD-PARTY-LICENSE.txt)随系统组件分发。
+- 本目录是系统组件的 Kotlin 源码与单测，包名 `org.agentos.live`，没有独立的 Application、桌面图标、安装包或应用悬浮窗权限。画笔、文字标注和手势反馈接入本机已授权的屏幕服务（[TakuLiveScreenService](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveScreenService.kt)），边缘光环由系统助手的 WorkingGlowOverlay 显示。
 - [taku-home](../agent-app/modules/taku-home/android/build.gradle) 将本目录源码编入 `org.agentos.agent`。入口、锁屏、会话仲裁、屏幕授权和执行由系统助手模块管理。WebRTC SDK Android 150.7871.10 与声明见 [SDK 许可](src/main/assets/webrtc-sdk-LICENSE.txt)和 [WebRTC 声明](src/main/assets/webrtc-NOTICES.md)。保留 R8 所需 JNI 名称。
 - 此模式是非官方客户端，未获得 OpenAI 官方 Android Skydive SDK 支持。没有将 Mac 或其他客户端上的身份迁入系统组件，系统面板需单独登录。实时服务可用性及额度取决于账户和服务端，不能从构建成功推断。
 - UI 和 Agent 共用 [SystemTakuLive](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/SystemTakuLive.kt)。[系统接口](../assistant/assets/skills/taku-open-access/SKILL.md#taku-live-real-time-screen-and-voice-control)仅在权限中心允许后开放。入口只带出用户面板，不代替用户确认，不提供原始屏幕、文本、远程指令或登录数据。

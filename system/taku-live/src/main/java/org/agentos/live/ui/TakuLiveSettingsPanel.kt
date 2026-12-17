@@ -61,7 +61,6 @@ internal fun longPressNotice(backend: LiveBackend) =
     "长按后立即把主屏画面和${backend.voice}发送给${backend.spacedRecipient}，${backend.cost.removeSuffix("。")}，不再逐次确认，也不再打开助手浮层（手势导航下双击底部导航条仍可打开）。" +
         "要关闭时，从 Android 无障碍设置的「Taku Live」或会话通知回到这里。"
 
-private const val CLIENT_NOTICE = "非官方客户端，非 OpenAI 或阿里云出品。"
 private val EFFORT_LABELS = mapOf("none" to "关闭", "xlow" to "极低", "low" to "低", "medium" to "中", "high" to "高")
 private val THEME_LABELS = mapOf(ThemeMode.SYSTEM to "跟随系统", ThemeMode.LIGHT to "浅色", ThemeMode.DARK to "深色")
 
@@ -117,7 +116,6 @@ internal fun TakuLiveSettingsPanel(
                         PanelRow("退出登录", ink = TakuTheme.colors.accentDestructive, onClick = actions::signOut)
                     }
                 }
-                Licence()
             }
         }
     }
@@ -373,32 +371,3 @@ private fun fishProblemText(code: String): String =
         "PLAYBACK_FAILED" -> "手机无法播放声音"
         else -> "Fish Audio 出错（$code）"
     }
-
-@Composable
-private fun Licence() {
-    var open by rememberSaveable { mutableStateOf(false) }
-    Group("关于", footnote = "$CLIENT_NOTICE\nMIT License · Copyright (c) 2026 Ivan Malison") {
-        PanelRow("开源许可", onClick = { open = !open }) { Disclosure(open) }
-        if (open) {
-            val assets = LocalContext.current.assets
-            val text by produceState("正在读取…", assets) {
-                value =
-                    withContext(Dispatchers.IO) {
-                        try {
-                            assets.open("THIRD-PARTY-LICENSE.txt").bufferedReader().use { it.readText() }
-                        } catch (_: IOException) {
-                            "暂时无法读取开源许可。"
-                        }
-                    }
-            }
-            SelectionContainer {
-                PanelText(
-                    text,
-                    TakuTheme.type.bodySm,
-                    Modifier.padding(start = TakuSpacing.lg, end = TakuSpacing.lg, bottom = TakuSpacing.lg),
-                    TakuTheme.colors.textTertiary,
-                )
-            }
-        }
-    }
-}
