@@ -18,6 +18,7 @@ import {languageFor, textFor, type Language, type TextKey} from '../i18n';
 import {list, projectWorkspaces, record, sentImageId, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
+import {serviceConfirm, type ServiceConfirm} from '../model/serviceConfirm';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -406,6 +407,48 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
     {questions.length > 0 && <Pressable accessibilityRole="button" disabled={busy || questions.some(q => !answers[string(q.id)]?.trim())} onPress={submitAnswers}
       style={[styles.answerButton, styles.primaryButton, (busy || questions.some(q => !answers[string(q.id)]?.trim())) && {opacity: 0.4}]}><Label role="meta" style={{color: colors.white}}>{t('submit')}</Label></Pressable>}
     {!supported && <><Label role="meta" style={styles.questionDescription}>{t('unsupportedRequest')}</Label><Pressable accessibilityRole="button" onPress={onOpenRequest} style={styles.answerButton}><Label role="meta">{t('nativeControls')}</Label></Pressable></>}
+  </View>;
+}
+
+/**
+ * A taku_service confirmation, as a bill: the service and what the call sends and saves, its
+ * Details folded under them, then the estimate right above Confirm. Every row the broker showed is
+ * in Details, with Edit details at their end.
+ */
+function ServiceConfirmCard({question, card, language, busy, onAnswer}: {question: PendingQuestion; card: ServiceConfirm; language: Language; busy: boolean; onAnswer: AgentChatScreenProps['onAnswer']}) {
+  const t = textFor(language), [open, setOpen] = useState(false);
+  const answer = (decision: 'confirm' | 'modify' | 'cancel') => onAnswer(question.key, {decision});
+  return <View style={styles.question}>
+    <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><Label role="caption" style={styles.secondary}>{t('needsYou')}</Label></View>
+    <Label role="label">{card.service}{!!card.tier && <Label role="meta" style={styles.muted}>{`  ${card.tier}`}</Label>}</Label>
+    {!!card.effects && <Label role="meta" style={styles.secondary}>{card.effects}</Label>}
+    <View>
+      <Pressable accessibilityRole="button" accessibilityLabel={t(open ? 'hideDetails' : 'showDetails')} accessibilityState={{expanded: open}}
+        hitSlop={{top: 8, bottom: 8}} onPress={() => setOpen(!open)} style={styles.detailsToggle}>
+        <Label role="caption" style={styles.muted}>{t('details')}</Label>
+        <View style={!open && styles.chevronFolded}><Icon name="chevron_down" size={16} color={colors.muted}/></View>
+      </Pressable>
+      {open && <View style={styles.serviceDetails}>
+        <Label role="meta" style={[styles.secondary, styles.serviceLead]}>{card.summary}</Label>
+        {card.details.map((row, i) => <Text key={i} style={styles.serviceRow}>
+          <Text style={styles.serviceKey}>{row.label}</Text>{' '}<Text style={styles.serviceValue}>{row.value}</Text>
+        </Text>)}
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => answer('modify')}
+          style={({pressed}) => [styles.answerButton, busy && {opacity: 0.4}, pressed && {opacity: 0.7}]}><Label role="meta">{t('editDetails')}</Label></Pressable>
+      </View>}
+    </View>
+    <View style={styles.settlement}>
+      <Label role="caption" style={styles.secondary}>{card.estimate.label}</Label>
+      <Label role="label" style={styles.tabular}>{card.estimate.credits}{!!card.estimate.usd && <Label role="meta" style={[styles.muted, styles.tabular]}>{`  ${card.estimate.usd}`}</Label>}</Label>
+      <View style={styles.serviceActions}>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => answer('confirm')}
+          style={({pressed}) => [styles.answerButton, styles.primaryButton, styles.serviceAction, busy && {opacity: 0.4}, pressed && {opacity: 0.7}]}>
+          <Label role="meta" style={{color: colors.white}}>{card.confirmLabel || t('confirm')}</Label>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => answer('cancel')}
+          style={({pressed}) => [styles.answerButton, styles.serviceAction, busy && {opacity: 0.4}, pressed && {opacity: 0.7}]}><Label role="meta">{t('cancel')}</Label></Pressable>
+      </View>
+    </View>
   </View>;
 }
 
@@ -1139,7 +1182,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onView={own || !thread ? undefined : () => selectTaskThread(view.threadId)}
           onManage={() => router.push('/proactive-events')}/>;
       })}
-      {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>)}
+      {props.session?.questions.map(question => {
+        const service = serviceConfirm(question);
+        return service ? <ServiceConfirmCard key={question.key} question={question} card={service} language={language} busy={props.busy} onAnswer={props.onAnswer}/>
+          : <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>;
+      })}
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
@@ -1378,7 +1425,16 @@ const styles = themedStyles(() => StyleSheet.create({
   fact: {gap: 4, paddingVertical: 8, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
   notice: {paddingHorizontal: 10, backgroundColor: colors.subtle, borderRadius: 8}, selectedOption: {borderColor: colors.brand, backgroundColor: colors.subtle},
   answerButton: {minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, justifyContent: 'center', alignItems: 'center', borderRadius: 6, backgroundColor: colors.control, marginTop: 4},
-  primaryButton: {backgroundColor: chatColors.inverse}, questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
+  primaryButton: {backgroundColor: chatColors.inverse},
+  // The taku_service card: a 32 dp Details row (48 dp with its hit slop), one Text per detail
+  // (caption key, monospace value), and the estimate over Confirm and Cancel side by side.
+  detailsToggle: {minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 4}, chevronFolded: {transform: [{rotate: '-90deg'}]},
+  serviceDetails: {gap: 4, paddingBottom: 4}, serviceLead: {marginBottom: 4},
+  serviceRow: {fontSize: 12, lineHeight: 15.6}, serviceKey: {...typography('caption'), color: colors.muted},
+  serviceValue: {...typography('caption'), fontFamily: 'TakuCode', letterSpacing: 0, color: colors.ink},
+  settlement: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: 12},
+  serviceActions: {flexDirection: 'row', gap: 8, marginTop: 4}, serviceAction: {flex: 1}, muted: {color: colors.muted}, tabular: {fontVariant: ['tabular-nums']},
+  questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
   answerInput: {color: chatColors.textPrimary, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6},
   error: {flexDirection: 'row', minHeight: 56, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
   errorToggle: {width: 32, height: 48, alignItems: 'center', justifyContent: 'center'},
