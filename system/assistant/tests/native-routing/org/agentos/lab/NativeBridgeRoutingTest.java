@@ -865,6 +865,9 @@ public final class NativeBridgeRoutingTest {
         String payload = java.util.Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("{\"sub\":\"sub-u1\",\"email\":\"u@taku.ai\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String jwt = header + "." + payload + ".sig";
+        String noEmailJwt = header + "." + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"sub\":\"sub-u1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".sig";
+        java.util.concurrent.atomic.AtomicReference<String> token = new java.util.concurrent.atomic.AtomicReference<>(jwt);
 
         java.util.concurrent.atomic.AtomicInteger upstreamHits = new java.util.concurrent.atomic.AtomicInteger();
         java.net.ServerSocket mockHttp = new java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"));
@@ -909,7 +912,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.UiVoucherVerifier prevVerifier = NativeBridge.uiVoucherVerifier;
         TakuServices svc = new TakuServices(
                 "http://127.0.0.1:" + mockHttp.getLocalPort(),
-                force -> { tokenFetches.incrementAndGet(); return TakuProxyRelay.TokenResult.ok(jwt); },
+                force -> { tokenFetches.incrementAndGet(); return TakuProxyRelay.TokenResult.ok(token.get()); },
                 java.util.Collections.singletonList(work.toFile()),
                 stage.toFile(),
                 true,
@@ -1253,12 +1256,39 @@ public final class NativeBridgeRoutingTest {
                 if (reqs.length() > 0) widePending = reqs.getJSONObject(0);
                 else Thread.sleep(15);
             }
-            check(widePending != null && widePending.getJSONObject("params").getJSONObject("arguments").getJSONArray("fields").length() == 10,
-                    "a taku_service card holds all ten of its facts");
+            JSONArray wideFacts = widePending == null ? new JSONArray() : widePending.getJSONObject("params").getJSONObject("arguments").getJSONArray("fields");
+            check(wideFacts.length() == 11 && wideFacts.getJSONObject(2).getString("label").equals("Account")
+                    && wideFacts.getJSONObject(2).getString("value").equals("u@taku.ai"),
+                    "a taku_service card holds all eleven of its facts, the paying account third");
             NativeBridge.respond(widePending.getString("key"), new JSONObject().put("decision", "cancel"));
             awaitReply(server, 713);
             check(!server.replies.get(713).getBoolean("success") && upstreamHits.get() == 3 && NativeBridge.state(th).getJSONArray("requests").length() == 0,
-                    "a ten-fact taku_service card is answered and its cancel spends nothing");
+                    "an eleven-fact taku_service card is answered and its cancel spends nothing");
+
+            // A paid call that cannot be shown in full, or whose paying account cannot be named, gets no card and sends nothing.
+            String tuLarge = "turn-svc-too-large";
+            start(th, tuLarge);
+            NativeBridge.request(server, new JSONObject().put("id", 715).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuLarge)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", new JSONObject()
+                                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("json_body", "")
+                                    .put("fields_json", new JSONObject().put("prompt", "a".repeat(12_000)).toString()).put("files_json", "")
+                                    .put("query_json", "").put("save_dir", "").put("request_id", ""))));
+            awaitReply(server, 715);
+            check(!server.replies.get(715).getBoolean("success") && server.replies.get(715).getString("text").startsWith("TOO_LARGE_TO_CONFIRM")
+                    && NativeBridge.state(th).getJSONArray("requests").length() == 0 && upstreamHits.get() == 3,
+                    "an oversized paid call is refused with TOO_LARGE_TO_CONFIRM, without a card or an upstream request");
+            token.set(noEmailJwt);
+            String tuNoAccount = "turn-svc-no-account";
+            start(th, tuNoAccount);
+            NativeBridge.request(server, new JSONObject().put("id", 717).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuNoAccount)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", offLockArgs)));
+            awaitReply(server, 717);
+            token.set(jwt);
+            check(!server.replies.get(717).getBoolean("success") && server.replies.get(717).getString("text").startsWith("ACCOUNT_UNIDENTIFIED")
+                    && NativeBridge.state(th).getJSONArray("requests").length() == 0 && upstreamHits.get() == 3,
+                    "a paid call whose account has no email is refused with ACCOUNT_UNIDENTIFIED, without a card or an upstream request");
         } finally {
             NativeBridge.uiVoucherVerifier = prevVerifier;
             TakuServices.setSharedForTest(null);

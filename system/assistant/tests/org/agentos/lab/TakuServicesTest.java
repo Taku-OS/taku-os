@@ -24,9 +24,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.Locale;
 import org.agentos.assistant.AgentOpenAccessPolicy;
+import org.agentos.assistant.PendingCardProjection;
 import org.agentos.assistant.TakuServiceRequest;
 import org.agentos.assistant.UiConfirmationVouchers;
+import org.agentos.surfaces.SurfaceSpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -927,10 +930,12 @@ public final class TakuServicesTest {
             JSONArray caseRows = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(casePrep)).getJSONArray("fields");
             List<String> caseLabels = new ArrayList<>();
             for (int i = 0; i < caseRows.length(); i++) caseLabels.add(caseRows.getJSONObject(i).getString("label"));
-            check(caseLabels.size() == 9 && caseLabels.subList(0, 2).equals(List.of("Estimated cost", "Endpoint"))
+            check(caseLabels.size() == 10 && caseLabels.subList(0, 3).equals(List.of("Estimated cost", "Endpoint", "Account"))
+                    && caseRows.getJSONObject(2).getString("value").equals("jacky@taku.ai")
                     && caseLabels.containsAll(List.of("Field.tier", "Field.geometry_file_format", "Field.material",
                             "Field.mesh_mode", "Field.prompt", "Files", "Save to"))
-                    && !caseLabels.contains("Other details"), "seven request details each have their own card row: " + caseLabels);
+                    && !caseLabels.contains("Other details"),
+                    "the paying account and seven request details each have their own card row: " + caseLabels);
             // The collapsed card's glance and estimate come from the same prepared call.
             JSONObject caseGlance = TakuServiceTools.glance(casePrep);
             check(caseGlance.getString("service").equals("Hyper3D") && caseGlance.getString("tier").equals("Gen-2.5-High")
@@ -942,6 +947,40 @@ public final class TakuServicesTest {
             check(caseRows.getJSONObject(0).getString("value").equals("108 credits (~$0.30)")
                     && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
             services.releaseStage(casePrep.stageId);
+
+            // The paying account keeps a full row of its own beside the longest endpoint, through the bottom surface.
+            String longEmail = "billing." + "a".repeat(280) + "@taku.ai";
+            String longEndpoint = "/rodin-" + "x".repeat(193);
+            currentToken.set(fakeJwt("user-sub-1", longEmail));
+            TakuServices.PreparedCall longAccountPrep = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", longEndpoint)
+                    .put("fields", new JSONObject().put("prompt", "lamp")));
+            JSONObject longAccountCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(longAccountPrep));
+            check(longEndpoint.length() == 200 && !longAccountCard.getString("summary").contains(longEmail),
+                    "the capped summary no longer carries the account");
+            PendingCardProjection projection = PendingCardProjection.of("phone/confirmAction", new JSONObject()
+                    .put("threadId", "thread-long-account").put("takuService", new JSONObject().put("confirmedByBroker", true))
+                    .put("arguments", longAccountCard), Locale.ENGLISH);
+            SurfaceSpec longAccountSurface = projection.surface("ask-long-account", 1);
+            check(longAccountSurface.blocks().stream().anyMatch(block -> block.label().equals("Account") && block.text().equals(longEmail))
+                    && longAccountSurface.blocks().stream().anyMatch(block -> block.text().equals("POST /service/hyper3d" + longEndpoint)),
+                    "the bottom surface shows the full paying account and the full endpoint");
+            check(longAccountSurface.actions().get(0).id().equals("answer-0")
+                    && projection.response("answer-0", 1, 1).getString("decision").equals("confirm"),
+                    "a card showing the whole account can be confirmed");
+
+            // An account too long for the rows the request leaves is refused before any card, as an oversized request is.
+            String prompt21Rows = "a".repeat(10_400); // quoted, 10,402 characters: 21 rows of 500
+            JSONObject fullRequest = new JSONObject().put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", prompt21Rows));
+            currentToken.set(jwt1);
+            check(PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(services.prepareCall(fullRequest)))
+                    .getJSONArray("fields").length() == 24, "a one-row account and a 21-row prompt fill the 24-row card");
+            currentToken.set(fakeJwt("user-sub-1", "b".repeat(600) + "@taku.ai"));
+            TakuServices.PreparedCall twoRowAccount = services.prepareCall(fullRequest);
+            expectFailure(() -> TakuServiceTools.card(twoRowAccount), "TOO_LARGE_TO_CONFIRM",
+                    "an account needing a second row counts against the same budget");
+            currentToken.set(jwt1);
 
             // The glance names uploads by their staged bytes: an image name or a declared image type is not an image.
             JSONObject realPng = new JSONObject().put("field", "images").put("path", samplePng.toString());

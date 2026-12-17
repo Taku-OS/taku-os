@@ -41,7 +41,11 @@ compile_jvm "$OUTPUT/classes" "$ANDROID_JAR:$JSON_JAR" \
   system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
   system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
   system/assistant/src/org/agentos/assistant/UiConfirmationVouchers.java \
-  system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt
+  system/assistant/src/org/agentos/assistant/TakuServiceRequest.kt \
+  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
+  system/surfaces/wire/org/agentos/surfaces/SurfaceCodec.java \
+  system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
+  system/assistant/tests/org/agentos/assistant/PendingCardProjection.java
 
 "$JDK/bin/javac" --release 17 --add-modules jdk.httpserver \
   -cp "$OUTPUT/classes:$ANDROID_JAR:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
