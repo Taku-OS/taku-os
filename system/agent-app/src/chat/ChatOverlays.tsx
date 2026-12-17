@@ -14,7 +14,8 @@ import {containsChinese} from '../theme';
 
 type Language = 'en' | 'zh';
 
-export type MenuItem = {key: string; label: string; icon?: ChromeIconName; destructive?: boolean; dividerBefore?: boolean; disabled?: boolean; onPress: () => void};
+/** [selected] marks the choice in force in a menu of choices (stated to accessibility; give that row the check icon). */
+export type MenuItem = {key: string; label: string; icon?: ChromeIconName; destructive?: boolean; dividerBefore?: boolean; disabled?: boolean; selected?: boolean; onPress: () => void};
 
 /** The glass menu's corners (Rounded/3xl); its backdrop blur follows them. */
 const MENU_RADIUS = 24;
@@ -30,7 +31,7 @@ export function GlassMenu({items, style, testID}: {items: readonly MenuItem[]; s
     <GlassRim radius={MENU_RADIUS}/>
     {items.map(item => <React.Fragment key={item.key}>
       {item.dividerBefore && <View style={styles.divider}/>}
-      <Pressable testID={`menu-${item.key}`} accessibilityRole="menuitem" accessibilityState={{disabled: !!item.disabled}} disabled={item.disabled}
+      <Pressable testID={`menu-${item.key}`} accessibilityRole="menuitem" accessibilityState={{disabled: !!item.disabled, ...(item.selected === undefined ? {} : {selected: item.selected})}} disabled={item.disabled}
         onPress={item.onPress} style={({pressed}) => [styles.menuRow, pressed && styles.pressed, item.disabled && styles.disabled]}>
         {item.icon ? <ChromeIcon name={item.icon} size={20}/> : <View style={styles.iconSpace}/>}
         <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(item.label)), item.destructive ? styles.destructive : styles.primary]}>{item.label}</Text>

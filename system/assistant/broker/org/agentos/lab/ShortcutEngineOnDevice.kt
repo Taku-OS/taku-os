@@ -434,6 +434,10 @@ internal object ShortcutEngineOnDevice {
             }
         }
 
+        override fun resolveVaultHttpSecret(url: String, vaultId: String, field: String): PhoneVault.ResolvedHttpSecret =
+            // Shortcut runs belong to the owner user (requireOwnerUnlocked), so its Vault is the one used.
+            PhoneVault.resolveHttpSecret(OWNER_USER, url, vaultId, field, "shortcut")
+
         override fun httpFetch(
             method: String,
             url: String,
@@ -441,14 +445,30 @@ internal object ShortcutEngineOnDevice {
             body: String?,
             timeoutMs: Int,
             deadlineNanos: Long,
+        ): JSONObject = httpFetchWithAllowedHosts(method, url, headers, body, timeoutMs, deadlineNanos, null)
+
+        override fun httpFetchWithAllowedHosts(
+            method: String,
+            url: String,
+            headers: Map<String, String>,
+            body: String?,
+            timeoutMs: Int,
+            deadlineNanos: Long,
+            allowedRedirectHosts: Set<String>?,
         ): JSONObject {
             // Redirects are followed here, GET only and at most 5 hops, so that every hop passes the
-            // same URL allowlist as the original request. Other methods return the 3xx response.
+            // same URL allowlist (and Vault allowedHttpHosts) as the original request.
             var currentUrl = url
             var hops = 0
             var conn: java.net.HttpURLConnection
             while (true) {
                 if (!ShortcutFlow.isAllowedHttpUrl(currentUrl)) throw IOException("INVALID_ARGUMENT")
+                // Resolve and check every address before each hop; Vault requests never go to loopback.
+                ShortcutNetGuard.check(currentUrl, allowLoopback = allowedRedirectHosts == null)
+                if (allowedRedirectHosts != null) {
+                    val hopHost = try { java.net.URI(currentUrl.trim()).host?.lowercase(java.util.Locale.US) } catch (_: Exception) { null }
+                    if (hopHost == null || hopHost !in allowedRedirectHosts) throw IOException("HOST_NOT_ALLOWED")
+                }
                 conn = try {
                     java.net.URI(currentUrl.trim()).toURL().openConnection() as java.net.HttpURLConnection
                 } catch (_: Exception) {
@@ -476,7 +496,7 @@ internal object ShortcutEngineOnDevice {
                     currentUrl = java.net.URI(currentUrl.trim()).resolve(location.trim()).toString()
                 } catch (e: IOException) {
                     conn.disconnect()
-                    throw if (e.message == "INVALID_ARGUMENT") e else IOException("HTTP_FAILED", e)
+                    throw if (e.message == "INVALID_ARGUMENT" || e.message == "HOST_NOT_ALLOWED" || e.message == "HTTPS_REQUIRED" || e.message == "ADDRESS_NOT_ALLOWED") e else IOException("HTTP_FAILED", e)
                 } catch (e: Exception) {
                     conn.disconnect()
                     throw IOException("HTTP_FAILED", e)

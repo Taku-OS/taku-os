@@ -17,11 +17,13 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
   const nativeLink = path.startsWith(scheme);
   const local = nativeLink ? path.slice(scheme.length) : path;
   if (nativeLink && (local === '' || local === '/')) return '/';
-  const match = /^\/?(task-detail|system-ai|workspaces|plugin-market|proactive-events|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
+  const match = /^\/?(task-detail|system-ai|workspaces|plugin-market|connectors|proactive-events|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
   if (!match) return path;
   const [, name, query] = match;
   const route = `/${name}`;
   if (name === 'plugin-market') return route;
+  // The browser returns to the Connector page after an app's sign-in; only a failed one is passed on.
+  if (name === 'connectors') return query === 'status=failed' ? `${route}?status=failed` : route;
   if (name === 'task-detail') {
     const taskId = /^taskId=([0-9]{1,20})$/.exec(query ?? '')?.[1];
     return taskId ? `${route}?taskId=${taskId}` : route;

@@ -4,6 +4,7 @@
     <string name="chat_collapse_activity">Collapse activity</string>
     <string name="chat_tool_device_info">Read device information</string>
     <string name="chat_tool_observe_background">View background screen</string>
+    <string name="chat_tool_inspect_ui">Read background screen controls</string>
     <string name="chat_tool_open_app">Open app</string>
     <string name="chat_tool_tap">Tap background screen</string>
     <string name="chat_tool_type_text">Enter text</string>

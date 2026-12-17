@@ -6,12 +6,17 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
@@ -22,11 +27,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.AssistantState
@@ -122,6 +129,173 @@ class IslandPublisherService : Service() {
         }
       }
     }
+    scope.launch {
+      // Screen off and unlock re-post the capsule at once, with or without its transcript.
+      combine(session.liveState, session.liveIsland, session.screenUsable) { live, shown, _ -> live.takeIf { shown } }
+        .sample(250).collect(::publishLive)
+    }
+  }
+
+  private var liveFingerprint: String? = null
+  /** The wake call whose Live card was asked to expand, and the watch that folds its overlay with the card. */
+  private var wakeCardSession: String? = null
+  private var wakeCardWatch: Job? = null
+  private var botAvatarIcon: Icon? = null
+
+  /**
+   * Renders the Taku Bot face (Figma 1725:3040, identical to `TakuBotAvatar.tsx`) so the compact
+   * island capsule, expanded island call card, and lock-screen call card share the exact same Bot
+   * avatar as the in-chat floating call card instead of the app launcher logo.
+   */
+  private fun liveBotAvatarIcon(): Icon = botAvatarIcon ?: run {
+    val size = 192
+    val scale = size / 80f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val facePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFFF1F1F3.toInt()
+      style = Paint.Style.FILL
+    }
+    val faceRadius = 24f * scale
+    canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), faceRadius, faceRadius, facePaint)
+    val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFF1B1B1B.toInt()
+      style = Paint.Style.FILL
+    }
+    // Looking up-right gaze (+11, -8) with two 10x24 pill eyes separated by 8 dp on an 80x80 face.
+    val cx = (40f + 11f) * scale
+    val cy = (40f - 8f) * scale
+    val eyeW = 10f * scale
+    val eyeH = 24f * scale
+    val gap = 8f * scale
+    val radius = 5f * scale
+    val left = RectF(cx - gap / 2f - eyeW, cy - eyeH / 2f, cx - gap / 2f, cy + eyeH / 2f)
+    val right = RectF(cx + gap / 2f, cy - eyeH / 2f, cx + gap / 2f + eyeW, cy + eyeH / 2f)
+    canvas.drawRoundRect(left, radius, radius, eyePaint)
+    canvas.drawRoundRect(right, radius, radius, eyePaint)
+    Icon.createWithBitmap(bitmap).also { botAvatarIcon = it }
+  }
+
+  /** The Live call card: its own notification, posted while Live Talk runs outside chat or locked (Spec B 2.4/2.5). */
+  private fun publishLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot?) {
+    if (live == null || !live.open) {
+      if (liveFingerprint != null) runCatching { manager.cancel(LiveIslandCard.TAG, ID) }
+      liveFingerprint = null
+      wakeCardWatch?.cancel(); wakeCardWatch = null
+      wakeCardSession = null
+      return
+    }
+    postLive(live)
+    if (liveFingerprint != null) presentWakeCard(live.sessionId)
+  }
+
+  /**
+   * A Hey Taku call over an unlocked app opens its Live card expanded at the top of the screen. When
+   * SystemUI folds the card (the user, the keyguard, the shade, another card) or cannot show it,
+   * the call's edge glow and light field fade with it; the call keeps running in the capsule.
+   *
+   * The watch alone decides when the overlay folds: it does not rely on the expand request's result
+   * (a newer island request supersedes it without one) nor on a snapshot catching a brief expansion.
+   * A card not seen expanded within [WAKE_CARD_WAIT_MS] folds the overlay at once.
+   */
+  private fun presentWakeCard(sessionId: String) {
+    val session = AssistantSession.get(this)
+    if (session.liveWake.value != sessionId || wakeCardSession == sessionId) return
+    wakeCardSession = sessionId
+    wakeCardWatch?.cancel()
+    val watch = scope.launch {
+      val expanded = SystemIslandBridge.snapshots.map { SystemIslandBridge.liveCardExpanded(this@IslandPublisherService, it) }
+      if (withTimeoutOrNull(WAKE_CARD_WAIT_MS) { expanded.first { it } } != null) expanded.first { !it }
+      if (wakeCardSession == sessionId) session.liveWakeFolded(sessionId)
+    }
+    wakeCardWatch = watch
+    SystemIslandBridge.expandLive(this) { accepted ->
+      if (!accepted) scope.launch {
+        if (wakeCardSession != sessionId || wakeCardWatch !== watch) return@launch
+        watch.cancel()
+        session.liveWakeFolded(sessionId)
+      }
+    }
+  }
+
+  private fun postLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot) {
+    val labels = LiveIslandCard.Labels(
+      title = getString(org.agentos.agent.home.R.string.live_island_title),
+      open = getString(org.agentos.agent.home.R.string.live_island_open),
+      share = getString(org.agentos.agent.home.R.string.live_island_share),
+      stopShare = getString(org.agentos.agent.home.R.string.live_island_stop_share),
+      mute = getString(org.agentos.agent.home.R.string.live_island_mute),
+      unmute = getString(org.agentos.agent.home.R.string.live_island_unmute),
+      stop = getString(org.agentos.agent.home.R.string.live_island_stop),
+    )
+    val level = (live.levels.lastOrNull() ?: 0f).coerceIn(0f, 1f)
+    val view = LiveIslandCard.View(
+      sessionId = live.sessionId,
+      lifecycle = live.lifecycle,
+      connectedAt = live.connectedAt,
+      muted = live.muted,
+      speech = live.speech,
+      playback = live.playback,
+      level = level,
+      videoSource = live.video.source,
+      videoActive = live.video.active || live.video.phase == "switching",
+      screenShareSupported = live.capabilities.screenShare,
+      // The lock as the system reports it now: Live Talk's own flag follows it only on its next check, and
+      // a card posted in between must not offer screen sharing on the lock screen.
+      locked = live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
+      canOpen = live.threadId != null,
+      labels = labels,
+    )
+    val payload = LiveIslandCard.payload(view)
+    val actionIds = LiveIslandCard.actions(view)
+    val value = payload.toString() + "|" + live.sessionId + "|" + live.threadId
+    if (value == liveFingerprint) return
+    val open = PendingIntent.getActivity(this, ID + 10, Intent().setClassName(packageName, "org.agentos.agent.MainActivity")
+      .putExtra("threadId", live.threadId)
+      .putExtra("openLive", true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    // Bound to this session; Mute carries the state its label offers, so a tap never toggles a newer state.
+    fun broadcast(kind: String, code: Int) = PendingIntent.getBroadcast(this, ID + code,
+      Intent(this, IslandActionReceiver::class.java)
+        .setAction(kind)
+        .putExtra(LiveIslandCard.EXTRA_SESSION, live.sessionId)
+        .apply {
+          // Mute and Share carry the state their button shows the user, so a late tap never toggles a newer state.
+          if (kind == LiveIslandCard.MUTE) putExtra(LiveIslandCard.EXTRA_MUTED, !live.muted)
+          if (kind == LiveIslandCard.SHARE) putExtra(LiveIslandCard.EXTRA_SHARING, !view.sharing)
+        }
+        .setData(Uri.parse("taku-island://$kind/${live.sessionId}")),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val intents = mapOf(
+      LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
+      LiveIslandCard.SHARE to (LiveIslandCard.actionLabel(view, LiveIslandCard.SHARE) to broadcast(LiveIslandCard.SHARE, 13)),
+      LiveIslandCard.MUTE to (LiveIslandCard.actionLabel(view, LiveIslandCard.MUTE) to broadcast(LiveIslandCard.MUTE, 11)),
+      LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)),
+    )
+    val actions = Bundle()
+    val smallIcon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
+    val avatarIcon = liveBotAvatarIcon()
+    val notification = Notification.Builder(this, CHANNEL).setSmallIcon(smallIcon)
+      .setContentTitle(labels.title)
+      .apply { if (LiveIslandCard.canOpen(view)) setContentIntent(open) }
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL).setOngoing(true)
+      .setRequestPromotedOngoing(true)
+    // Exactly the keys the payload declares: one missing action makes SystemUI reject the card.
+    for (id in actionIds) intents.getValue(id).let { (label, intent) ->
+      val action = Notification.Action.Builder(null as Icon?, label, intent).build()
+      actions.putParcelable(id, action)
+      notification.addAction(action)
+    }
+    notification.addExtras(Bundle().apply {
+      putString("taku.island.v2", payload.toString())
+      putBundle("taku.island.pics", Bundle().apply { putParcelable("taku", avatarIcon) })
+      putBundle("taku.island.actions", actions)
+    })
+    runCatching { manager.notify(LiveIslandCard.TAG, ID, notification.build()) }
+      .onSuccess { liveFingerprint = value }
+      .onFailure { android.util.Log.w("TakuIsland", "Live capsule unavailable", it) }
   }
 
   private fun publish(snapshot: Presentation) {
@@ -143,7 +317,8 @@ class IslandPublisherService : Service() {
     }
     lastExpandedCharacter = null
     if (candidateOwnsResultPresentation(state, overlayIdentity)) {
-      manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true }
+      // A candidate overlay replaces assistant cards only; a detached Live capsule keeps running beside it.
+      manager.activeNotifications.filter { it.id == ID && LiveIslandCard.assistantCardCancellable(it.tag) }
         .forEach { manager.cancel(it.tag, ID) }
       hiddenApplied = false
       fingerprint = null
@@ -157,7 +332,7 @@ class IslandPublisherService : Service() {
       // handoff itself changed (its awaited turn, or it ended).
       if (hiddenApplied && hiddenHandoff == state.handoff) return
       hiddenApplied = true; hiddenHandoff = state.handoff
-      manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true }.forEach { manager.cancel(it.tag, ID) }
+      manager.activeNotifications.filter { it.id == ID && LiveIslandCard.assistantCardCancellable(it.tag) }.forEach { manager.cancel(it.tag, ID) }
       val created = prefs.getLong("handoffCreated", 0).takeIf { it > 0 && prefs.getString("handoffThread", null) == state.handoff?.threadId }
       prefs.edit().clear().apply()
       // A handed-off turn draws nothing yet, but must still open its card if this process restarts.
@@ -172,7 +347,7 @@ class IslandPublisherService : Service() {
     val thread = state.threadId ?: "entry"
     val tag = "$TAG:${state.activityId ?: thread}"
     if (postedTag != null && postedTag != tag) manager.cancel(postedTag, ID)
-    if (postedTag == null) manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true && it.tag != tag }.forEach { manager.cancel(it.tag, ID) }
+    if (postedTag == null) manager.activeNotifications.filter { it.id == ID && LiveIslandCard.assistantCardCancellable(it.tag, keep = tag) }.forEach { manager.cancel(it.tag, ID) }
     postedTag = tag
     val token = IslandIdentity.token(state.threadId, state.activityId)
     if (prefs.getString("activity", null) != state.activityId) prefs.edit().putLong("created", System.currentTimeMillis()).apply()
@@ -418,5 +593,7 @@ class IslandPublisherService : Service() {
   companion object {
     const val CHANNEL = "taku_island"; const val TAG = "taku-island"; const val ID = 2801
     private const val REVEAL_RETRY_MS = 3_000L
+    /** The expand request retries for about 1.5 s while the card's notification lands; then SystemUI reports it. */
+    private const val WAKE_CARD_WAIT_MS = 4_000L
   }
 }

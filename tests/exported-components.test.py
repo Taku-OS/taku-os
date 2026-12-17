@@ -31,9 +31,99 @@ FAIL_OPEN_PROVIDER_PATTERNS = (
     re.compile(r'\bif\s*\(\s*(?:app|appCtx|ctx|context)\s*!=\s*null\s*&&\s*!'),
 )
 
+# Both providers check the actual caller before passing work to the assistant.
+TRUSTED_CLAW_CALLER = (
+    'int uid = Binder.getCallingUid();'
+    'if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID'
+    ' && (!UserHandle.getUserHandleForUid(uid).equals(android.os.Process.myUserHandle())'
+    ' || getContext().getPackageManager().checkSignatures(android.os.Process.SYSTEM_UID, uid)'
+    ' != PackageManager.SIGNATURE_MATCH)) throw new SecurityException('
+)
+
 # Exact reviewed inventory of android:exported="true" components without android:permission.
 # Adding any new permissionless exported component requires an explicit security audit entry here.
 AUDITED_PERMISSIONLESS_EXPORTS = {
+    # Preview is a separate application. Only its own receipt lookup bypasses the trusted UID gate.
+    ('system/web-preview/AndroidManifest.xml', 'provider', '.PreviewProvider'): {
+        'kind': 'provider',
+        'source': 'system/web-preview/src/org/agentos/webpreview/PreviewProvider.java',
+        'authorities': 'org.agentos.webpreview',
+        'guards': (
+            'Bundle call(String method, String project, Bundle extras) { int uid = Binder.getCallingUid();'
+            'boolean ownReceipt = uid == android.os.Process.myUid() && "receipt".equals(method);'
+            'if (!ownReceipt && uid != 0 && uid != 1000 && uid != 2000 && getContext().getPackageManager()'
+            '.checkSignatures(1000, uid) != PackageManager.SIGNATURE_MATCH) {'
+            'throw new SecurityException("TRUSTED_WEB_CALLER_REQUIRED"); } long token = Binder.clearCallingIdentity();',
+            'if (upload == null || upload.uid != uid || !project.equals(upload.project)) throw new IOException(',
+            'if (!receipts.getBoolean("checked:" + key, false)) throw new IOException("TOUCH_PREVIEW_REQUIRED");',
+            'if (!files.blobs().isEmpty()) { Bundle access = getContext().getContentResolver().call('
+            'Uri.parse("content://org.agentos.assistant.claw"), "webAccess", key, null);'
+            'if (access == null || !"BOUND".equals(access.getString("preview"))) throw new IOException("ACCOUNT_CHANGED");',
+        ),
+    },
+    # Caller-owned sticker handles and pinned helper, with read-only snapshots.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.StickerMediaProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/StickerMediaProvider.java',
+        'authorities': 'org.agentos.assistant.stickers',
+        'guards': (
+            'private int caller(Uri uri) {' + TRUSTED_CLAW_CALLER,
+            'String order) { int uid = caller(uri);',
+            'String mode) throws FileNotFoundException { int uid = caller(uri); if (!"r".equals(mode)',
+            'String original = handles.original(uid, SystemClock.elapsedRealtime(), handle);',
+            'connect() throws FileNotFoundException { checkTarget();',
+            'signers.length != 1 || !StickerMediaScope.pinned(',
+        ),
+    },
+    # Trusted export and UID-scoped status. Only the owner digest has a separate taku.control path.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.ClawExportProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/ClawExportProvider.java',
+        'authorities': 'org.agentos.assistant.claw;org.agentos.assistant.claw.owner',
+        'guards': (
+            'private int caller() {' + TRUSTED_CLAW_CALLER,
+            'Bundle call(String method, String id, Bundle extras) { if ("siteProgress".equals(method)) return siteProgress(id, extras);'
+            'if ("shareWeb".equals(method)) return shareWeb(id, extras);'
+            'if ("webAccess".equals(method)) return webAccess(id, null); int uid = caller(); if ("bindWeb".equals(method)) {',
+            'if (requestedOwner == null) requirePreview(uid);',
+            'private Bundle shareWeb(String key, Bundle extras) { int uid = Binder.getCallingUid();'
+            'long token = Binder.clearCallingIdentity(); try { requirePreview(uid);',
+            'if (provider == null || provider.applicationInfo.uid != uid',
+            'if ("ACCOUNT_CHANGED".equals(result.getString("error"))) throw new IOException("ACCOUNT_CHANGED");',
+            'if (!owner.equals(previewOwner())) return previewResult("ACCOUNT_CHANGED");',
+            'return project.equals(json.getString("project")) && rev.equals(json.getString("revision")) && json.getBoolean("claw");',
+            'if (review && (!web || info.getLongVersionCode() < 6)) return previewResult("UNTRUSTED");',
+            'getApplicationInfo("org.agentos.webpreview", PackageManager.MATCH_SYSTEM_ONLY);'
+            'if (uid != app.uid || !UserHandle.getUserHandleForUid(uid).equals(android.os.Process.myUserHandle()))'
+            'throw new SecurityException("TRUSTED_WEB_HOST_REQUIRED");',
+            'if (!owner.equals(requestedOwner) || bound != null && !owner.equals(bound)) return previewResult("ACCOUNT_CHANGED");',
+            'if ("preview".equals(method)) return preview(id, extras, false);'
+            'if ("previewWeb".equals(method)) return preview(id, extras, true);',
+            'uid != info.applicationInfo.uid || signers == null || signers.length != 1 || !PREVIEW_CERT.equals(',
+            'throw new SecurityException("UNTRUSTED_CLAW_APP");',
+            'if (!AppPermissionProvider.isAllowedLocal(getContext(),uid,AppPermissionCatalog.SCOPE_TAKU_CONTROL))'
+            'return previewResult("PERMISSION_REQUIRED");',
+            '!target.exported || !target.enabled || !"android.permission.DUMP".equals(target.permission)'
+            '|| target.applicationInfo.uid != info.applicationInfo.uid || info.getLongVersionCode() < (web ? 5 : 2))'
+            'return previewResult("UNTRUSTED");',
+            'new Intent(app + (web ? ".IMPORT_WEB" : ".IMPORT")).setComponent(component)',
+            'if (signers == null || signers.length != 1 || !PREVIEW_CERT.equals(HexFormat.of().formatHex('
+            'ClawDocument.sha256().digest(signers[0].toByteArray())))',
+            'if (!AppPermissionProvider.isAllowedLocal(getContext(), target.applicationInfo.uid,'
+            'AppPermissionCatalog.SCOPE_TAKU_CONTROL)) return previewResult("PERMISSION_REQUIRED");',
+            'new ComponentName(app, app + ".ImportActivity")',
+            'int caller = Binder.getCallingUid();'
+            'if (!AppPermissionProvider.isAllowedLocal(getContext(), caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL))'
+            ' throw new SecurityException("CLAW_OWNER_PERMISSION_REQUIRED");',
+            'return result; } int uid = caller();',
+            'if (job != null && job.uid == uid &&',
+            'bytes = ClawDocument.copy(source, template, out, job.sha, job::check);',
+        ),
+    },
+    ('system/localapp-installer/AndroidManifest.xml', 'provider', '.InstallProvider'): {
+        'kind': 'provider',
+        'source': 'system/localapp-installer/src/org/agentos/localinstaller/InstallProvider.java',
+    },
     ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'provider', 'org.agentos.agent.home.menuscan.MenuCaptureProvider'): {
         'kind': 'taku_home_provider',
         'source': 'system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/menuscan/MenuCaptureProvider.kt',
@@ -66,6 +156,23 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
     },
+    # No generic resolver or mutations: fixed image scope, trusted UID/signature
+    # enforcement before identity clearing, bounded snapshots and read-only fds.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.PhotoLibraryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java',
+    },
+    # Device-account data and operations require trusted system/shell or platform-signed callers.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.CalendarProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/CalendarProvider.java',
+    },
+    # Media delivery enforces taku.control by Binder UID. The native submit/cancel
+    # aliases additionally require root, system, or shell before accepting an internal thread/ID.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.MediaDeliveryProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/MediaDeliveryProvider.java',
+    },
     ('system/assistant/AndroidManifest.xml', 'provider', '.EventSourceProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/EventSourceProvider.java',
@@ -86,10 +193,6 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt',
     },
-    ('system/audio-engine/AndroidManifest.xml', 'service', '.AudioEngineService'): {
-        'kind': 'messenger_service',
-        'source': 'system/audio-engine/src/org/agentos/audio/AudioEngineService.kt',
-    },
     ('system/desktop-widgets/clock/AndroidManifest.xml', 'provider', '.DataProvider'): {
         'kind': 'provider',
         'source': 'system/desktop-widgets/clock/src/org/taku/widgets/DataProvider.java',
@@ -107,6 +210,9 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'appwidget_receiver',
     },
     ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicWidget'): {
+        'kind': 'appwidget_receiver',
+    },
+    ('system/desktop-widgets/clock/AndroidManifest.xml', 'receiver', '.MusicShelfWidget'): {
         'kind': 'appwidget_receiver',
     },
     ('system/desktop-widgets/weather/AndroidManifest.xml', 'provider', '.DataProvider'): {
@@ -150,6 +256,10 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
     ('system/tryon/app/AndroidManifest.xml', 'provider', '.api.TryOnApiProvider'): {
         'kind': 'provider',
         'source': 'system/tryon/app/src/org/taku/tryon/api/TryOnApiProvider.java',
+    },
+    ('system/vault/AndroidManifest.xml', 'provider', '.VaultProvider'): {
+        'kind': 'provider',
+        'source': 'system/vault/src/org/taku/vault/VaultProvider.kt',
     },
 }
 
@@ -195,6 +305,9 @@ def collect_permissionless_exports(root: pathlib.Path):
                     raise AssertionError(f'Duplicate exported component entry: {key}')
                 found[key] = {
                     'actions': actions,
+                    'authorities': element.get(f'{ANDROID_NS}authorities'),
+                    'grants': (element.get(f'{ANDROID_NS}grantUriPermissions', 'false') != 'false'
+                               or element.find('grant-uri-permission') is not None),
                     'categories': categories,
                     'target': element.attrib.get(f'{ANDROID_NS}targetActivity'),
                 }
@@ -222,6 +335,16 @@ def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSION
             text = source_path.read_text(encoding='utf-8')
             if not re.search(r'(?:Binder\.)?getCallingUid\s*\(\s*\)', text):
                 raise AssertionError(f'Permissionless exported provider {source_rel} lacks getCallingUid() check')
+            if 'guards' in spec:
+                if info['authorities'] != spec['authorities'] or info['grants']:
+                    raise AssertionError(f'Unexpected provider URI scope for {key}')
+                # A UID read elsewhere in the class is insufficient. Pin each sensitive
+                # entry's caller check, before it clears identity or queues privileged work.
+                code = re.sub(r'(?m)^\s*//.*$', '', text)
+                compact = re.sub(r'\s+', '', code)
+                for guard in spec['guards']:
+                    if re.sub(r'\s+', '', guard) not in compact:
+                        raise AssertionError(f'{key[2]} missing audited guard: {guard}')
             if kind == 'taku_home_provider':
                 if 'TakuCallerAccess.' not in text and 'HomeAssistantAccess.' not in text:
                     raise AssertionError(f'{source_rel} must delegate caller enforcement to TakuCallerAccess')
@@ -270,8 +393,61 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 30)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 38)
         validate_exported_components(ROOT)
+
+    def test_rejects_weakened_provider_permissions(self):
+        for provider, before, after in (
+            ('PreviewProvider', '&& "receipt".equals(method)', ''),
+            ('PreviewProvider', 'upload.uid != uid ||', ''),
+            ('PreviewProvider', '!= PackageManager.SIGNATURE_MATCH', '== PackageManager.SIGNATURE_MATCH'),
+            ('StickerMediaProvider', 'int uid = caller(uri);', 'int uid = Binder.getCallingUid();'),
+            ('StickerMediaProvider', '!"r".equals(mode)', '"r".equals(mode)'),
+            ('StickerMediaProvider', '!StickerMediaScope.pinned(', 'StickerMediaScope.pinned('),
+            ('StickerMediaProvider', 'String original = handles.original(uid,', 'String original = handles.original(0,'),
+            ('ClawExportProvider', '!= PackageManager.SIGNATURE_MATCH', '== PackageManager.SIGNATURE_MATCH'),
+            ('ClawExportProvider', 'int uid = caller();', 'int uid = Binder.getCallingUid();'),
+            ('ClawExportProvider', '!AppPermissionProvider.isAllowedLocal(', 'AppPermissionProvider.isAllowedLocal('),
+            ('ClawExportProvider', 'job.uid == uid &&', ''),
+            ('ClawExportProvider', 'uid != app.uid ||', ''),
+            ('ClawExportProvider', 'requirePreview(uid);', ''),
+            ('ClawExportProvider', 'provider.applicationInfo.uid != uid', 'false'),
+            ('ClawExportProvider', 'if ("ACCOUNT_CHANGED".equals(result.getString("error")))', 'if (false)'),
+            ('ClawExportProvider', '!owner.equals(previewOwner())', 'false'),
+            ('ClawExportProvider', 'json.getBoolean("claw")', 'true'),
+            ('ClawExportProvider', 'info.getLongVersionCode() < 6', 'false'),
+            ('PreviewProvider', '!"BOUND".equals(', '"BOUND".equals('),
+            ('ClawExportProvider', 'uid != info.applicationInfo.uid ||', ''),
+            ('ClawExportProvider', '(web ? 5 : 2)', '2'),
+            ('ClawExportProvider', 'preview(id, extras, true)', 'preview(id, extras, false)'),
+        ):
+            with self.subTest(provider=provider, guard=before), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                spec = next(v for (_, _, name), v in AUDITED_PERMISSIONLESS_EXPORTS.items() if name == '.' + provider)
+                source = tmp / spec['source']
+                text = source.read_text(encoding='utf-8')
+                self.assertIn(before, text)
+                source.write_text(text.replace(before, after, 1), encoding='utf-8')
+                with self.assertRaisesRegex(AssertionError, re.escape(provider) + ' missing audited guard'):
+                    validate_exported_components(tmp)
+
+    def test_rejects_changed_provider_uri_scope(self):
+        for change in ('authority', 'grant'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                copy_audited_tree(tmp)
+                manifest = tmp / 'system/assistant/AndroidManifest.xml'
+                tree = ET.parse(manifest)
+                provider = next(p for p in tree.findall('application/provider')
+                                if p.get(f'{ANDROID_NS}name') == '.ClawExportProvider')
+                if change == 'authority':
+                    provider.set(f'{ANDROID_NS}authorities', 'org.agentos.assistant.claw')
+                else:
+                    provider.set(f'{ANDROID_NS}grantUriPermissions', 'true')
+                tree.write(manifest, encoding='utf-8')
+                with self.assertRaisesRegex(AssertionError, 'Unexpected provider URI scope'):
+                    validate_exported_components(tmp)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
         with tempfile.TemporaryDirectory(prefix='taku-exported-test-') as tmpdir:

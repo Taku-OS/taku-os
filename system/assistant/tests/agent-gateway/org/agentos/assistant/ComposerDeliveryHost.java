@@ -22,7 +22,7 @@ final class SourceAdapters {
 }
 
 final class AssistantInvocationCapture {
-    static void reserve(Context context, String id, JSONObject options, String invocationId) { }
+    static void reserve(Context context, String id, JSONObject options, String invocationId, String prompt) { }
     static void discard(Context context, String id) { }
     static void settle(Context context, JSONObject request, JSONObject receipt) { }
     static void append(Context context, JSONObject request, JSONArray input) { }

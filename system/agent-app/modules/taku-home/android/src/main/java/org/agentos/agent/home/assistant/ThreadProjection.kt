@@ -173,12 +173,14 @@ data class TurnView(
 )
 
 object ThreadProjection {
+  private val webReceipt = Regex("taku-web-app:[a-z][a-z0-9-]{0,47}@[a-f0-9]{64}")
   private val toolTypes = setOf("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "collabToolCall")
   private val terminal = setOf("completed", "failed", "errored", "cancelled", "canceled", "interrupted")
 
-  /** The newest turn not present in [baseline] (turns that existed before this home session). */
+  /** A consumed latest turn must not expose an older reply on a replay or reconnect. */
   fun latest(state: SessionStreamState, baseline: Set<String>): TurnView? {
-    val turn = state.turns.values.lastOrNull { it.id !in baseline } ?: return null
+    val turn = state.turns.values.lastOrNull() ?: return null
+    if (turn.id in baseline) return null
     return view(turn, state.thread)
   }
 
@@ -282,10 +284,12 @@ object ThreadProjection {
   fun plainText(markdown: String): String {
     val out = StringBuilder()
     var fenced = false
-    for (raw in markdown.lines()) {
+    val lines = markdown.trimEnd().lines()
+    for ((index, raw) in lines.withIndex()) {
       if (raw.trimStart().startsWith("```")) { fenced = !fenced; continue }
       var line = raw
       if (!fenced) {
+        if (index == lines.lastIndex && webReceipt.matches(raw)) continue
         // Tables (issue #32 G1): a separator row goes, a cell row reads "a · b".
         val row = line.trim()
         if (row.startsWith("|") && row.endsWith("|") && row.length > 1) {

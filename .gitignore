@@ -25,6 +25,7 @@ credentials*
 userdata*
 *.log
 *.zip
+!image/bootanimation/bootanimation.zip
 *.tar.gz
 *.tgz
 *.mp4
@@ -40,6 +41,7 @@ userdata*
 /tooling/app-kit/runtime/esbuild
 /adapters/codex-runtime/downloads/
 /adapters/magpie-runtime/downloads/
+/adapters/multi-runtime/downloads/
 /adapters/network-client/downloads/
 /adapters/network-client/prebuilt/
 /system/call-translation/downloads/
@@ -52,3 +54,6 @@ evidence/**/*.jsonl
 /system/taku-surf/downloads/
 # Local UI review screenshots; never synced by Git.
 /screenshots/
+
+/system/localapp-installer/prebuilt/
+/system/web-preview/assets/three.*.min.js

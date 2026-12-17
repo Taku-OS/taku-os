@@ -56,6 +56,10 @@ final class SurfaceWindow implements SurfaceRenderer {
                         | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
+        if (entry.spec.isInstallApproval()) {
+            card.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES);
+            hideNonSystemOverlays(params);
+        }
         params.gravity=Gravity.TOP | Gravity.LEFT;
         params.setFitInsetsTypes(0); // We clamp against system bars, cutout and IME in one coordinate space.
         params.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -73,6 +77,18 @@ final class SurfaceWindow implements SurfaceRenderer {
         card.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if (v==root) updatePosition(); });
         try { manager.addView(root,params); } catch (RuntimeException error) { root=null; throw error; }
     }
+    private static void hideNonSystemOverlays(WindowManager.LayoutParams params) {
+        // The platform-signed host also builds against the public SDK, which hides these fields.
+        try {
+            var type = WindowManager.LayoutParams.class;
+            var flags = type.getField("privateFlags");
+            int hide = type.getField("SYSTEM_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS").getInt(null);
+            flags.setInt(params, flags.getInt(params) | hide);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Approval window protection unavailable", failure);
+        }
+    }
+
     private LinearLayout capsule(SurfaceStore.Entry entry) {
         LinearLayout pill=dragHandle(); pill.setPadding(style.dp(12),0,style.dp(4),0);
         pill.setMinimumHeight(style.dp(SurfaceStyle.CAPSULE_HEIGHT)); pill.setBackground(style.material(28)); pill.setClickable(true); pill.setFocusable(true);
@@ -102,7 +118,7 @@ final class SurfaceWindow implements SurfaceRenderer {
         }
         ImageButton shrink=style.icon(R.drawable.surface_collapse,context.getString(R.string.collapse_surface)); shrink.setOnClickListener(v -> { expanded=false; redraw(); }); header.addView(shrink,controlSize());
         ImageButton close=style.icon(R.drawable.surface_close,context.getString(R.string.close_surface)); close.setOnClickListener(v -> listener.onDismiss(entry.key)); header.addView(close,controlSize()); card.addView(header);
-        boolean structured=entry.spec.kind().equals("choice") && !entry.spec.blocks().isEmpty();
+        boolean structured=entry.spec.isChoice() && !entry.spec.blocks().isEmpty();
         LinearLayout body=column(); TextView title=style.readableText(entry.spec.title(),structured?22:20,SurfaceStyle.TEXT,true);
         body.addView(title,withTopSpace(8));
         if (!entry.spec.summary().isBlank()) {
@@ -148,11 +164,11 @@ final class SurfaceWindow implements SurfaceRenderer {
         }
         LinearLayout actions=column();
         if (entry.selected) {
-            TextView selected=style.text(entry.spec.kind().equals("choice")?context.getString(R.string.selected_full):context.getString(R.string.responded_full),12,SurfaceStyle.ORANGE,true); selected.setPadding(0,style.dp(8),0,style.dp(4)); body.addView(selected);
+            TextView selected=style.text(entry.spec.isChoice()?context.getString(R.string.selected_full):context.getString(R.string.responded_full),12,SurfaceStyle.ORANGE,true); selected.setPadding(0,style.dp(8),0,style.dp(4)); body.addView(selected);
         } else if (!entry.spec.actions().isEmpty()) {
             SurfaceFlow secondary=new SurfaceFlow(context,style.dp(8),style.dp(88));
             for (SurfaceSpec.Action action:entry.spec.actions()) {
-                Button button=style.cardAction(action.label(),action.primary(),structured);
+                Button button=style.cardAction(action.label(),action.primary(),structured,entry.spec.isInstallApproval());
                 button.setOnClickListener(v -> listener.onAction(entry.key,entry.spec.revision(),action.id()));
                 if (action.primary()) actions.addView(button,new LinearLayout.LayoutParams(-1,-2));
                 else secondary.addView(button);
@@ -174,8 +190,8 @@ final class SurfaceWindow implements SurfaceRenderer {
         return !SurfaceLayout.longFact(Layout.getDesiredWidth(block.text(),value.getPaint()),available,block.text().contains("\n"));
     }
     private String kind(SurfaceStore.Entry entry) {
-        if (entry.selected) return entry.spec.kind().equals("choice")?context.getString(R.string.selected):context.getString(R.string.responded);
-        return entry.spec.kind().equals("choice")?context.getString(R.string.awaiting_choice):entry.spec.kind().equals("result")?context.getString(R.string.ready):context.getString(R.string.new_content);
+        if (entry.selected) return entry.spec.isChoice()?context.getString(R.string.selected):context.getString(R.string.responded);
+        return entry.spec.isChoice()?context.getString(R.string.awaiting_choice):entry.spec.kind().equals("result")?context.getString(R.string.ready):context.getString(R.string.new_content);
     }
     private ImageView brand() { ImageView view=new ImageView(context); view.setImageResource(R.drawable.taku_brand_mark); view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); return view; }
     private View divider() { View view=new View(context); view.setBackgroundColor(SurfaceStyle.LINE); return view; }

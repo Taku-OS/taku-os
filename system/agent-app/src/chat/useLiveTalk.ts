@@ -2,22 +2,65 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {requireOptionalNativeModule} from 'expo';
 
 type Caption = {text: string; final: boolean};
+export type LiveTranscriptEntry = {
+  id: string;
+  role: 'assistant' | 'user';
+  text: string;
+  final: boolean;
+  at: number;
+};
+export type LiveCapabilities = {
+  screenShare: boolean;
+};
+export type LiveVideoState = {
+  source: 'none' | 'screen';
+  active: boolean;
+  masked: boolean;
+  reason: string | null;
+  phase?: 'off' | 'switching' | 'active' | 'paused' | 'masked' | 'error';
+};
+export type LiveConnectionState = {
+  phase: 'idle' | 'connecting' | 'handshaking' | 'connected' | 'reconnecting' | 'disconnected' | 'failed';
+  attempt: number;
+  maxAttempts: number;
+  rttMs: number | null;
+  quality: 'good' | 'fair' | 'poor' | 'unknown';
+  uploadQueueBytes: number;
+};
 export type LiveTalkState = {
   sessionId: string;
   sequence: number;
   generation: number;
   threadId: string | null;
-  lifecycle: 'connecting' | 'active' | 'disconnected' | 'closed' | 'failed';
+  lifecycle: 'connecting' | 'active' | 'closed';
   provider: string | null;
+  /** Wall-clock epoch ms when this call first connected (0 while connecting); persists across reconnects. */
+  connectedAt?: number;
+  /** Single provider capability declaration (Spec B 2.1). */
+  capabilities?: LiveCapabilities;
+  /** Reason the call ended: user_hangup, model_stop, idle_timeout, call_interrupted, connect_failed. */
+  endReason?: string | null;
   muted: boolean;
   capturing: boolean;
   speech: boolean;
   playback: {state: 'speaking' | 'stopped' | 'interrupted'; responseId: string | null};
   input: (Caption & {itemId: string}) | null;
   output: (Caption & {responseId: string; source: 'generated'}) | null;
+  /** Ordered voice-call transcript (agent + user), used by the fullscreen Live UI (Spec B 2.2). */
+  transcript?: LiveTranscriptEntry[];
   levels: number[];
-  task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null} | null;
+  task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null} | null;
+  /** All tasks this session tracks (older ones keep running beside the newest, at most 8). */
+  tasks?: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null; progress?: string | null}[];
+  /** Shared screen; `masked` means frames are withheld for privacy. */
+  video?: LiveVideoState;
+  /** Connection phase, auto-reconnect attempts, RTT and signal quality. */
+  connection?: LiveConnectionState;
+  /** The phone is locked: phone actions and private details wait until it is unlocked. */
+  lockScreenMode?: boolean;
   error: string | null;
+  /** Last failure code observed in this session; retained across close. */
+  lastError?: string | null;
   /** The setup page that fixes `error`: `fal` when Live Talk needs a fal key. */
   setup?: 'fal' | null;
   /** `turn-taking` when the device has no working echo cancellation: the mic listens only between replies. */
@@ -34,12 +77,20 @@ const native = requireOptionalNativeModule<Bridge>('TakuVoice');
 
 export function useLiveTalk(threadId: string, loading: boolean, selectThread: (id: string) => void) {
   const [state, setState] = useState<LiveTalkState | null>(null);
+  const [minimized, setMinimized] = useState(false);
   const latest = useRef<LiveTalkState | null>(null);
-  const previousThread = useRef(threadId);
+  const lastSessionId = useRef<string | null>(null);
   const accept = useCallback((snapshot: Snapshot) => {
     const next = snapshot?.liveTalk;
     if (!next || (latest.current && next.sequence <= latest.current.sequence)) return;
     latest.current = next;
+    // A brand new open session starts fullscreen; closing resets minimized state.
+    if (next.lifecycle === 'closed') {
+      setMinimized(false);
+    } else if (lastSessionId.current !== next.sessionId) {
+      lastSessionId.current = next.sessionId;
+      setMinimized(false);
+    }
     setState(next);
   }, []);
   const action = useCallback(async (method: string, params: object) => {
@@ -59,20 +110,41 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
     return () => { mounted = false; subscription.remove(); };
   }, [accept]);
   const open = !!state && state.lifecycle !== 'closed';
+  // The session this empty chat hosts: seen here before it had a conversation. Only its lazily created
+  // conversation is adopted; a detached session already running for another conversation never is.
+  // Kept in state (adjusted during render) because `active` below reads it while rendering.
+  const [hosted, setHosted] = useState<string | null>(null);
+  const sessionId = state?.sessionId;
+  const sessionThread = state?.threadId;
+  // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
+  if (threadId) {
+    if (hosted !== null) setHosted(null);
+  } else if (open && sessionId && !sessionThread && hosted !== sessionId) {
+    setHosted(sessionId);
+  }
   useEffect(() => {
-    if (!loading && !threadId && open && state?.threadId) selectThread(state.threadId);
-  }, [loading, open, state?.threadId, threadId, selectThread]);
-  useEffect(() => {
-    const previous = previousThread.current;
-    previousThread.current = threadId;
-    if (open && previous !== threadId && state && (state.threadId ?? '') === previous) stopSession(state.sessionId);
-  }, [threadId, open, state, stopSession]);
-  const active = open && (!threadId || state?.threadId === threadId);
+    if (!loading && !threadId && sessionThread && hosted && hosted === sessionId) selectThread(sessionThread);
+  }, [loading, sessionId, sessionThread, threadId, hosted, selectThread]);
+  // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
+  // An empty chat owns only a session that has no conversation yet or that it started itself, never a
+  // detached session running for another conversation. Elsewhere the call shows as the floating card.
+  const active = open && (threadId ? state?.threadId === threadId : !sessionThread || hosted === sessionId);
+  const fullscreen = active && !minimized;
+  const floating = open && (!active || minimized);
+  const minimize = useCallback(() => { if (open) setMinimized(true); }, [open]);
+  const expand = useCallback(() => {
+    if (!open || !state) return;
+    if (state.threadId && state.threadId !== threadId) selectThread(state.threadId);
+    setMinimized(false);
+  }, [open, state, threadId, selectThread]);
   return {
-    state, active,
-    start: () => action('assistant/live-start', {threadId}),
-    stop: () => { if (active && state) stopSession(state.sessionId); },
-    toggleMic: () => state && active
+    state, open, active, minimized, fullscreen, floating,
+    minimize, expand,
+    start: () => { setMinimized(false); return action('assistant/live-start', {threadId}); },
+    stop: () => { if (open && state) stopSession(state.sessionId); },
+    setVideo: (source: 'none' | 'screen') => state && open
+      ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),
+    toggleMic: () => state && open
       ? action('assistant/live-set-mic', {sessionId: state.sessionId, muted: !state.muted}) : Promise.resolve(),
   };
 }

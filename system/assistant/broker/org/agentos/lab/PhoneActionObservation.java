@@ -143,8 +143,14 @@ final class PhoneActionObservation {
         }
         JSONObject result = receipt(action, frame == null ? "no_new_frame" : "fresh_frame");
         if (frame == null) return PhoneNativeTools.text(result.toString());
-        result.put("frameSequence", frame.metadata().getLong("frameSequence")).put("frame", frame.metadata());
-        return PhoneNativeTools.image(result, frame.metadata().getString("mime"), frame.image());
+        JSONObject metadata = frame.metadata();
+        try {
+            return PhoneNativeTools.screenImage(screen.displayId, new JSONObject(result.toString())
+                    .put("frameSequence", metadata.getLong("frameSequence")).put("frame", metadata), metadata.getString("mime"), frame.image());
+        } catch (IOException error) {
+            // The input already happened: a picture that cannot be masked is withheld, never the receipt.
+            return PhoneNativeTools.text(receipt(action, "unavailable").put("error", NativeBridge.publicError(error)).toString());
+        }
     }
 
     JSONObject failed(String message) throws Exception {

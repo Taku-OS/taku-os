@@ -50,11 +50,13 @@ rm -rf "$perm_out"
 mkdir -p "$perm_out"
 compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/*.java \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/assistant/broker/org/agentos/lab/*.kt \
  system/ai/client/org/agentos/ai/AiClient.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
+ system/assistant/src/org/agentos/assistant/VaultOpenAccess.java \
  system/assistant/src/org/agentos/assistant/AgentActionPolicy.java \
  system/assistant/tests/org/agentos/lab/AppPermissionPolicyTest.java \
  system/assistant/tests/org/agentos/lab/AgentInvokeScopeTest.java \

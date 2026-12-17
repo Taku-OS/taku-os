@@ -14,9 +14,10 @@ public final class MemoryProvider extends ContentProvider {
    boolean own=Binder.getCallingUid()==android.os.Process.myUid(),root=Binder.getCallingUid()==0;
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
    switch(method){
-    case "status":r=s.status();break;
+    case "status":r=s.status().put("explicitSharing",s.explicit.shared());break;
+    case "explicitList":r=s.agentQuery(method,p);break;
     case "search":case "get":case "board":case "profile":case "agenda":case "nudges":
-     r=s.query(method,p,!own,own||root);break;
+     r=root?s.agentQuery(method,p):s.query(method,p,!own,own);break;
     default:
      if(!own&&!root)throw new SecurityException("Memory management is limited to this app");
      switch(method){
@@ -28,14 +29,34 @@ public final class MemoryProvider extends ContentProvider {
       case "proactive":{   // Replay evaluation: evaluate a bedtime brief or message trigger at a given time, optionally calling the model; debug builds and root only.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");long at=p.optLong("now",s.now());
        r=p.optString("kind").equals("evening")?Proactive.evening(s,at,p.optBoolean("run",false)):Proactive.message(s,p.optString("title",""),p.getString("text"),at,p.optBoolean("run",false));
-       if(p.optBoolean("deliver",false)){JSONObject o=r.optJSONObject("result");if(o!=null&&(o.optBoolean("say")||o.optBoolean("speak"))&&(r.optJSONObject("check")==null||!r.getJSONObject("check").optBoolean("mistake")))ProactiveNotice.deliver(getContext(),s,p.optString("kind").equals("evening")?"evening":"message",p.optString("kind").equals("evening")?o.optString("title"):p.optString("title",""),p.optString("kind").equals("evening")?String.join("\n",Proactive.strings(o.optJSONArray("items"))):o.optString("text"),r.optString("anchor"),r.optString("input"),at,new JSONObject().put("message",p.optString("text")).put("conflict",r.optBoolean("conflict")).put("package",p.optString("package")));}
-       if(p.optBoolean("card",false)){JSONObject o=r.optJSONObject("result");   // Replay evaluation: include the Home card this result would produce, without publishing it.
-        if(o!=null&&o.optBoolean("say"))r.put("card",FeedCards.evening(getContext(),"memory.brief.preview",o.optString("title"),Proactive.strings(o.optJSONArray("items")),at));
-        else if(o!=null&&o.optBoolean("speak")&&!o.optString("text").isBlank())r.put("card",FeedCards.message(getContext(),"memory.nudge.preview",p.optString("title",""),p.optString("text"),o.getString("text"),r.optBoolean("conflict"),p.optString("package"),at));}
+       JSONObject output = r.optJSONObject("result");
+       boolean brief = output != null && output.optBoolean("say");
+       boolean speak = output != null && output.optBoolean("speak") && !output.optString("text").isBlank();
+       if (!brief && !speak) break;
+       String title = brief ? output.optString("title") : p.optString("title");
+       String text = p.optString("text"), pkg = p.optString("package");
+       boolean conflict = r.optBoolean("conflict"), request = r.optBoolean("request");
+       if (p.optBoolean("deliver") && (r.optJSONObject("check") == null || !r.getJSONObject("check").optBoolean("mistake"))) {
+           String body = brief ? String.join("\n", Proactive.strings(output.optJSONArray("items"))) : output.getString("text");
+           ProactiveNotice.deliver(getContext(), s, brief ? "evening" : "message", title, body,
+                   r.optString("anchor"), r.optString("input"), at, new JSONObject()
+                           .put("message", text).put("conflict", conflict).put("request", request).put("package", pkg));
+       }
+       if (p.optBoolean("card")) {
+           r.put("card", brief
+                   ? FeedCards.evening(getContext(), "memory.brief.preview", title, Proactive.strings(output.optJSONArray("items")), at)
+                   : FeedCards.message(getContext(), "memory.nudge.preview", title, text, output.getString("text"),
+                           FeedCards.MessageKind.of(conflict, request), pkg, at));
+       }
        break;}
       case "deliverNudge":{   // Debug: publish supplied reminder content through the real notification/Home paths without a model call, for end-to-end card checks.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");long at=p.optLong("now",s.now());String kind=p.optString("kind").equals("evening")?"evening":"message";
-       long id=ProactiveNotice.deliver(getContext(),s,kind,p.optString("title"),kind.equals("evening")?String.join("\n",Proactive.strings(p.optJSONArray("items"))):p.getString("say"),"","",at,new JSONObject().put("message",p.optString("text")).put("conflict",p.optBoolean("conflict")).put("package",p.optString("package")));
+       String title = p.optString("title"), text = p.optString("text");
+       boolean evening = kind.equals("evening");
+       JSONObject extra = new JSONObject().put("message", text).put("conflict", p.optBoolean("conflict"))
+               .put("request", !evening && Proactive.request(s.intents, title, text)).put("package", p.optString("package"));
+       String body = evening ? String.join("\n", Proactive.strings(p.optJSONArray("items"))) : p.getString("say");
+       long id = ProactiveNotice.deliver(getContext(), s, kind, title, body, "", "", at, extra);
        r=new JSONObject().put("id",id).put("nudge",s.nudge(id));break;}
       case "benchSearch":{   // Debug: read-only timing of each search stage (median ms); changes no data; the first call includes the cold start.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");JSONArray qs=p.optJSONArray("queries");int reps=Math.max(1,Math.min(20,p.optInt("repeat",5))),lim=Math.max(1,Math.min(50,p.optInt("limit",10)));
@@ -52,10 +73,21 @@ public final class MemoryProvider extends ContentProvider {
        r=out;break;}
       case "feedPreview":{   // Debug: construct a Home card or its AI description from supplied reminder content, without model calls/publication, to compare Home validation.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");long at=p.optLong("now",s.now());boolean evening=p.optString("kind").equals("evening");
-       if(p.optBoolean("describe")){r=(evening?FeedCards.describeEvening(getContext(),p.optString("title"),Proactive.strings(p.optJSONArray("items")),at)
-        :FeedCards.describeMessage(getContext(),p.optString("title"),p.optString("text"),p.getString("say"),p.optBoolean("conflict"),p.optString("package"),at)).json();break;}
-       r=new JSONObject().put("card",evening?FeedCards.evening(getContext(),p.optString("id","memory.brief.preview"),p.optString("title"),Proactive.strings(p.optJSONArray("items")),at)
-        :FeedCards.message(getContext(),p.optString("id","memory.nudge.preview"),p.optString("title"),p.optString("text"),p.getString("say"),p.optBoolean("conflict"),p.optString("package"),at));break;}
+       String title = p.optString("title"), text = p.optString("text"), pkg = p.optString("package");
+       FeedCards.MessageKind kind = FeedCards.MessageKind.of(p.optBoolean("conflict"),
+               !evening && Proactive.request(s.intents, title, text));
+       if (p.optBoolean("describe")) {
+           r = (evening
+                   ? FeedCards.describeEvening(getContext(), title, Proactive.strings(p.optJSONArray("items")), at)
+                   : FeedCards.describeMessage(getContext(), title, text, p.getString("say"), kind, pkg, at)).json();
+       } else {
+           r = new JSONObject().put("card", evening
+                   ? FeedCards.evening(getContext(), p.optString("id", "memory.brief.preview"), title,
+                           Proactive.strings(p.optJSONArray("items")), at)
+                   : FeedCards.message(getContext(), p.optString("id", "memory.nudge.preview"), title,
+                           text, p.getString("say"), kind, pkg, at));
+       }
+       break;}
       case "proactiveReplay":{   // Replay evaluation: process each record chronologically as "Just received" through local trigger checks, without models, writing lines to an app-private file.
        if(!BuildFlags.DEBUG||!root)throw new SecurityException("Available only in debug builds");
        java.io.File f=new java.io.File(getContext().getFilesDir(),"proactive-replay.jsonl");if(p.optInt("offset")==0)f.delete();int n=0,w=0;
@@ -65,6 +97,16 @@ public final class MemoryProvider extends ContentProvider {
          out.write(x.put("row",c.getLong(0)).put("at",c.getLong(1)).put("title",c.getString(3)).put("text",text.length()>400?text.substring(0,400):text).toString());out.write("\n");}
        }
        r=new JSONObject().put("checked",n).put("woke",w);break;}
+      case "manageExplicit":
+       if(!root)throw new SecurityException("Only TaskBroker may confirm changes from a conversation");
+       r=s.explicitAction(method,p,false);break;
+      case "remember":{
+       if(!root)throw new SecurityException("Only TaskBroker may bind a saved chat turn");
+       r=s.explicitAction(method,p,false);
+       int label=r.getBoolean("allowUse")?R.string.explicit_saved_shared:R.string.explicit_saved_private;
+       new Handler(Looper.getMainLooper()).post(()->android.widget.Toast.makeText(getContext(),label,android.widget.Toast.LENGTH_SHORT).show());
+       break;
+      }
       case "chat":if(!root)throw new SecurityException("Only TaskBroker may record Taku conversations");r=s.chat(p);break;
       case "nudge":if(!root)throw new SecurityException("Only TaskBroker may read reminders");r=s.nudge(p.getLong("id"));break;
       case "nudgeTask":if(!root)throw new SecurityException("Only TaskBroker may record reminder tasks");s.nudgeTask(p.getLong("id"),p.getString("taskId"));ProactiveNotice.handedOff(getContext(),s,p.getLong("id"));r=new JSONObject();break;

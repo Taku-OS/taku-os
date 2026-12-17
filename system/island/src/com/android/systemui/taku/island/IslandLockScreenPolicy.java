@@ -22,6 +22,12 @@ public final class IslandLockScreenPolicy {
 
     /** Field [IslandActivity#category] of a Now Playing activity. */
     public static final String MEDIA = "media";
+    /** Notification tag of Taku Agent's Live Talk capsule (`LiveIslandCard.TAG`). */
+    public static final String LIVE_TAG = "taku-island:live";
+    /** Action ID that mutes/unmutes an active Live Talk session (`LiveIslandCard.MUTE`). */
+    public static final String LIVE_MUTE_ACTION = "live_mute";
+    /** Action ID that ends an active Live Talk session (`LiveIslandCard.STOP`). */
+    public static final String LIVE_STOP_ACTION = "live_stop";
 
     private IslandLockScreenPolicy() {}
 
@@ -75,8 +81,43 @@ public final class IslandLockScreenPolicy {
      * call, alarm or Now Playing card, as the stock shade's buttons do.
      */
     public static boolean actionWhileLocked(int tier, boolean nativeAction, String category, boolean authenticationRequired) {
+        return actionWhileLocked(tier, nativeAction, category, authenticationRequired, false);
+    }
+
+    /**
+     * As above, also permitting Taku Agent's trusted Live Talk End action ({@link #trustedLiveStopWhileLocked})
+     * to stop Live Talk immediately while the keyguard is locked (matching voice stop while locked).
+     * Every other custom action and every activity-launching or auth-required action still waits for
+     * authentication.
+     */
+    public static boolean actionWhileLocked(int tier, boolean nativeAction, String category,
+            boolean authenticationRequired, boolean trustedLiveStop) {
         if (authenticationRequired) return false;
-        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
+        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category) || trustedLiveStop;
+    }
+
+    /**
+     * Narrow contract for Taku Agent's Live Talk call controls while locked (Spec B 2.5):
+     * Mic mute/unmute (`live_mute`) and Hangup (`live_stop`) act directly without unlocking,
+     * while screen share and opening chat never bypass lock. All identity inputs come from
+     * Android (`takuPublisher`, `notificationTag`, `activityIntent`), never from payload JSON.
+     */
+    public static boolean trustedLiveCallActionWhileLocked(boolean takuPublisher, String source,
+            String notificationTag, String actionId, boolean activityIntent, boolean authenticationRequired) {
+        boolean allowedAction = LIVE_STOP_ACTION.equals(actionId) || LIVE_MUTE_ACTION.equals(actionId);
+        return takuPublisher
+                && "custom".equals(source)
+                && LIVE_TAG.equals(notificationTag)
+                && allowedAction
+                && !activityIntent
+                && !authenticationRequired;
+    }
+
+    /** Backwards-compatible alias for tests targeting `live_stop` while locked. */
+    public static boolean trustedLiveStopWhileLocked(boolean takuPublisher, String source,
+            String notificationTag, String actionId, boolean activityIntent, boolean authenticationRequired) {
+        return LIVE_STOP_ACTION.equals(actionId) && trustedLiveCallActionWhileLocked(
+                takuPublisher, source, notificationTag, actionId, activityIntent, authenticationRequired);
     }
 
     /**

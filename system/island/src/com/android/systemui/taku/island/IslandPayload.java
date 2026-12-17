@@ -24,6 +24,8 @@ public final class IslandPayload {
     public static final int MAX_LIFETIME_S = 43200;
     public static final int MAX_ACTIONS = 32;
     public static final String TAKU_PACKAGE = "org.agentos.agent";
+    /** Notification tag of Taku's transitional onboarding progress card (`OnboardingIsland.TAG`). */
+    public static final String ONBOARDING_TAG = "TakuOnboardingIsland";
     /** Card background the accent colour must contrast with (IslandStyle card, opaque fallback). */
     private static final int CARD_RGB = 0x121212;
     private static final Set<String> AI_ANIMATIONS = new HashSet<>(Arrays.asList("ai-working", "ai-listening"));
@@ -150,8 +152,8 @@ public final class IslandPayload {
     }
 
     private static void expanded(JSONObject value, Publisher publisher) throws JSONException {
-        keys(value, "template title body pic steps progress highlight actions primaryAction tapAction accentColor backgroundColor assistant content");
-        choice(value, "template", "basic progress highlight assistant", true);
+        keys(value, "template title body pic steps progress highlight actions primaryAction tapAction accentColor backgroundColor assistant call content");
+        choice(value, "template", "basic progress highlight assistant call", true);
         String template = value.getString("template");
         text(value, "title", 1, 80, true);
         text(value, "body", 0, 2000, false);
@@ -200,6 +202,11 @@ public final class IslandPayload {
             require(template.equals("assistant") && value.has("assistant") && !value.has("content"), "native_assistant_only");
             assistant(object(value, "assistant"), actions);
         }
+        if (template.equals("call") || value.has("call")) {
+            require(publisher.taku, "reserved_template");
+            require(template.equals("call") && value.has("call") && !value.has("content"), "native_call_only");
+            call(object(value, "call"));
+        }
         if (value.has("content")) {
             require(publisher.platform, "reserved_content");
             content(object(value, "content"), publisher.packageName);
@@ -241,6 +248,16 @@ public final class IslandPayload {
             text(step, "text", 1, 120, true);
             bool(step, "running");
         }
+    }
+
+    private static void call(JSONObject call) throws JSONException {
+        keys(call, "connectedAt muted sharing screenShareSupported speaking level");
+        integer(call, "connectedAt", 0, 9007199254740991L, false);
+        bool(call, "muted");
+        bool(call, "sharing");
+        bool(call, "screenShareSupported");
+        bool(call, "speaking");
+        number(call, "level", 0, 1);
     }
 
     private static void assistant(JSONObject assistant, Set<String> actions) throws JSONException {
@@ -380,6 +397,37 @@ public final class IslandPayload {
                 return parsed;
             default: throw new IllegalArgumentException("invalid_json_token");
         }
+    }
+
+    /**
+     * Whether an extracted activity should render with Taku onboarding's transitional progress chrome
+     * ({@code IslandProgressCard}, which adds a local Close button beside the onboarding action).
+     * Narrowed strictly to Taku onboarding ({@link #TAKU_PACKAGE}, {@link #ONBOARDING_TAG} when
+     * notification-backed, unstyled {@code basic} template with the single onboarding {@code open}
+     * primary action) so Live Talk and other Taku {@code basic} cards always use {@code IslandTemplateCard}.
+     */
+    public static boolean isOnboardingProgressCard(String packageName, JSONObject payload, String notificationTag) {
+        if (!TAKU_PACKAGE.equals(packageName) || payload == null) return false;
+        if (notificationTag != null && !ONBOARDING_TAG.equals(notificationTag)) return false;
+        JSONObject expanded = payload.optJSONObject("expanded");
+        if (expanded == null || !"basic".equals(expanded.optString("template"))) return false;
+        if (expanded.has("content") || expanded.has("pic") || expanded.has("steps") || expanded.has("progress")) return false;
+        if (hasHexColor(expanded, "backgroundColor") || hasHexColor(expanded, "accentColor")) return false;
+        JSONArray actions = expanded.optJSONArray("actions");
+        return actions != null && actions.length() == 1
+                && "open".equals(actions.optString(0))
+                && "open".equals(expanded.optString("primaryAction"));
+    }
+
+    private static boolean hasHexColor(JSONObject expanded, String field) {
+        String value = expanded.optString(field);
+        if (value.length() != 7 || value.charAt(0) != '#') return false;
+        for (int i = 1; i < 7; i++) {
+            char c = value.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     private IslandPayload() {}

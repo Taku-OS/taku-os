@@ -11,6 +11,21 @@ import org.json.JSONObject;
 public final class ComposerInput {
     private ComposerInput() {}
 
+    /** The claw workflow uses authorized sticker files, never the invoking conversation.
+     * "Current app" is the system's fallback when the foreground component is missing. */
+    public static boolean omitStickerClawScreenshot(String foreground, String prompt) {
+        int slash = foreground.indexOf('/');
+        String source = (slash < 0 ? foreground : foreground.substring(0, slash)).trim();
+        if (!source.equals("com.whatsapp") && !source.equals("com.whatsapp.w4b")
+                && !source.equals("Current app") && !source.isEmpty()) return false;
+        String text = prompt.replaceAll("[\\s\\p{Z}\\p{Cf}]+", "").toLowerCase(java.util.Locale.ROOT);
+        return (text.contains("贴纸") || text.contains("貼紙") || text.contains("表情")
+                || text.contains("贴图") || text.contains("貼圖") || text.contains("sticker") || text.contains("meme"))
+                && (text.contains("娃娃机") || text.contains("娃娃機") || text.contains("抓娃娃")
+                || text.contains("夹娃娃") || text.contains("夾娃娃") || text.contains("clawmachine")
+                || text.contains("claw-machine") || text.contains("clawgame") || text.contains("cranegame"));
+    }
+
     /** Longest card JSON a panel note carries before it is cut with {@link #PANEL_TRUNCATED}. */
     public static final int PANEL_CONTENT_LIMIT = 24_000;
     /** Longest whole panel note (first line plus content) a task request may carry. */
@@ -216,7 +231,7 @@ public final class ComposerInput {
         if (context.length() > 0) {
             String guidance = "The user spoke while viewing the attached menu. Use the photo and scan for the current request. "
                     + "For an app request without another purpose, follow the Menu Scan ordering workflow in the built-in "
-                    + "taku-app-development skill and return its installer receipt. Handle other requests as stated. "
+                    + "taku-app-development skill. Return its installer receipt only after installing a native APK. Handle other requests as stated. "
                     + "If the speech is incomplete, clarify before starting a build.";
             Matcher speech = ORDERING_SPEECH.matcher(text);
             if (speech.matches() && !(speech.group(1).equalsIgnoreCase("build") && speech.group(2).equalsIgnoreCase("an")

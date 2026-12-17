@@ -100,7 +100,32 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.request("mainReply", protectedRead.toString()).getString("replyId").equals("reply-1"));
         rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("mainReply", new JSONObject(protectedRead.toString()).put("action", "write").toString()));
     }
+    private static void cachedAndStreamedMailPrivacy() throws Exception {
+        JSONObject mail = new JSONObject().put("id", "mail").put("type", "dynamicToolCall").put("tool", "mail")
+                .put("arguments", new JSONObject().put("subject", "synthetic subject").put("text", "synthetic body"));
+        JSONObject unrelated = new JSONObject(mail.toString()).put("id", "plugin-mail").put("namespace", "other");
+        JSONObject thread = new JSONObject().put("id", THREAD).put("turns", new JSONArray().put(
+                new JSONObject().put("id", "turn").put("items", new JSONArray().put(mail).put(unrelated))));
+        JSONArray visible = AgentGatewayProtocol.threadView(thread).getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        check(!visible.getJSONObject(0).has("arguments") && visible.getJSONObject(1).has("arguments") && mail.has("arguments"));
+        JSONObject event = new JSONObject().put("schema", "taku.session-events/1").put("brokerEpoch", KEY).put("threadId", THREAD)
+                .put("method", "item/started").put("seq", 1)
+                .put("params", new JSONObject().put("turnId", "turn").put("item", mail));
+        JSONObject shown = AgentGatewayProtocol.sessionEvent(event, THREAD).getJSONObject("params").getJSONObject("item");
+        check(shown.getString("id").equals("mail") && !shown.has("arguments") && mail.has("arguments"));
+    }
+
     public static void main(String[] args) throws Exception {
+        cachedAndStreamedMailPrivacy();
+        JSONArray speech = new JSONArray();
+        for (int i = 0; i < 400; i++) speech.put(new JSONObject().put("role", i % 2 == 0 ? "user" : "assistant")
+                .put("text", "a".repeat(150)).put("at", i));
+        JSONObject callRecord = new JSONObject().put("threadId", THREAD).put("callId", KEY).put("transcript", speech);
+        check(callRecord.toString().length() > 48000);
+        check(AgentGatewayProtocol.request("live/saveCall", callRecord.toString()).getJSONArray("transcript").length() == 400);
+        rejects(() -> AgentGatewayProtocol.request("live/calls", callRecord.toString()));
+        speech.put(speech.get(0));
+        rejects(() -> AgentGatewayProtocol.request("live/saveCall", callRecord.toString()));
         // BUG-0063: TAKU's conversation is one shared record; "" (no thread yet) is a value, not a missing ID.
         check(AgentGatewayProtocol.request("readMainThread", "{}").length() == 0);
         check(AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"\"}").getString("threadId").isEmpty());
@@ -193,6 +218,11 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
         rejects(() -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
                 .put("expectedTurnId", "turn-1").put("text", "extra").toString()));
+        // CON-518: sameTurn (optional boolean) limits a steer to its expected turn, with no publish-after-turn fallback.
+        check(AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD).put("expectedTurnId", "turn-1")
+                .put("text", "extra").put("requestId", THREAD).put("sameTurn", true).toString()).getBoolean("sameTurn"));
+        rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
+                .put("expectedTurnId", "turn-1").put("text", "extra").put("requestId", THREAD).put("sameTurn", "yes").toString()));
         rejects(() -> AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)
                 .put("taskId", "../ready").toString()));
         check(AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)
@@ -263,6 +293,12 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.request("unsubscribeSession", new JSONObject().put("subscriptionId", KEY).toString()).getString("subscriptionId").equals(KEY));
         check(AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("statusOnly", true).toString()).getBoolean("statusOnly"));
         rejects(() -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("statusOnly", true).put("refresh", true).toString()));
+        // `live:true` marks Live Talk's reads (locked-reads setting); only a boolean is accepted.
+        check(AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("refresh", true).put("live", true).toString()).getBoolean("live"));
+        check(AgentGatewayProtocol.request("readTaskDetail", new JSONObject().put("taskId", "42").put("live", true).toString()).getBoolean("live"));
+        rejects(() -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("live", "true").toString()));
+        rejects(() -> AgentGatewayProtocol.request("readTaskDetail", new JSONObject().put("taskId", "42").put("live", 1).toString()));
+        rejects(() -> AgentGatewayProtocol.request("readTaskDetail", new JSONObject().put("taskId", "42").put("locked", true).toString()));
         JSONObject delta = new JSONObject().put("schema", "taku.session-events/1").put("brokerEpoch", KEY).put("threadId", THREAD)
                 .put("seq", 1).put("method", "item/agentMessage/delta").put("params", new JSONObject().put("turnId", "turn")
                         .put("itemId", "item").put("delta", "中文🙂").put("authorization", "secret").put("extra", "private"));

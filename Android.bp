@@ -74,6 +74,11 @@ android_app {
         "system/assistant/src/**/*.java",
         "system/assistant/src/**/*.kt",
     ],
+    // The broker supplies the shared claw planner and owner lookup to the APK.
+    exclude_srcs: [
+        "system/assistant/src/org/agentos/assistant/ClawJobs.java",
+        "system/assistant/src/org/agentos/assistant/ClawIdentity.java",
+    ],
     static_libs: ["taku-surfaces-client", "agentos-task-broker", "taku-audio-client"],
     static_kotlin_stdlib: true,
     resource_dirs: ["system/assistant/res"],
@@ -100,6 +105,11 @@ prebuilt_etc {
 }
 
 filegroup {
+    name: "taku-ai-client-sources",
+    srcs: ["system/ai/client/org/agentos/ai/AiClient.java"],
+}
+
+filegroup {
     name: "taku-notebook-ai-sources",
     srcs: [
         "system/ai/client/org/agentos/ai/AiClient.java",
@@ -112,6 +122,8 @@ java_library {
     srcs: [
         "system/assistant/broker/**/*.java",
         "system/assistant/broker/**/*.kt",
+        "system/assistant/src/org/agentos/assistant/ClawJobs.java",
+        "system/assistant/src/org/agentos/assistant/ClawIdentity.java",
         "system/ai/client/org/agentos/ai/NotebookSocialSource.java",
         "tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java",
     ],
@@ -242,6 +254,18 @@ sh_binary {
 }
 
 sh_binary {
+    name: "taku-display-host",
+    src: "image/runtime/taku-display-host",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-ui-inspect",
+    src: "image/runtime/taku-ui-inspect",
+    system_ext_specific: true,
+}
+
+sh_binary {
     name: "taku-runtime-start",
     src: "image/runtime/start",
     system_ext_specific: true,
@@ -257,6 +281,12 @@ sh_binary {
 sh_binary {
     name: "taku-data-owner",
     src: "image/runtime/taku-data-owner",
+    system_ext_specific: true,
+}
+
+cc_binary {
+    name: "taku-web-input",
+    srcs: ["system/assistant/web-input.c"],
     system_ext_specific: true,
 }
 

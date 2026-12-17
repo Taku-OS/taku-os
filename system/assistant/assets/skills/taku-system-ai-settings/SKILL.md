@@ -162,7 +162,7 @@ Limitations and upstream boundary:
 ## Taku Audio settings
 
 Open `org.agentos.audio/.AudioHomeActivity` for the Taku Audio app. It owns the
-voice switch, Live Talk provider and keys, default fal translation model,
+voice switch, Live Talk provider and keys, "Hey Taku", default fal translation model,
 local reading preferences, and links to video translation, call translation,
 and audio status. Opening it starts no recording or inference. OpenRouter
 keys and global AI remain in Taku AI.
@@ -170,10 +170,14 @@ keys and global AI remain in Taku AI.
 Use the same root settings owner as the Audio GUI through standard device-local
 content calls. No assistant permission or private socket access is needed.
 
-The provider is exported without a caller permission. Any installed device-local
-app can use these settings commands, including replacing or removing a fal or
-Gemini key, selecting the Live Talk provider, and changing voice policy. Public
-reads return only masked key status. The runtime credential channel stays private.
+Root, the system Agent, ADB shell and platform-signed callers use every command
+directly. An ordinary app needs the App Permission Center grant `taku.control`
+for the non-credential commands (reads, provider and model selection, voice policy,
+reading, dictation, `configureLiveTalk`, and switching "Hey Taku" off, tightening it,
+pausing or stopping it); saving or removing a fal, Gemini or MOSS-Live key, and turning
+"Hey Taku" on, allowing it while locked or resuming it, stay with those trusted callers
+even with the grant (`PERMISSION_DENIED`). Public reads return only masked key status. The runtime
+credential channel stays private.
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'
@@ -183,8 +187,17 @@ content call --uri content://org.agentos.audio.open-access --method settings --a
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureDictation","scope":"assistant-entry","primaryProfileId":"zipformer","fallbackProfileId":null,"language":"system"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"resetDictation","scope":"assistant-entry"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"selectLiveProvider","profileId":"gemini-live"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLiveTalk","allowLockedReads":false}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureWake","enabled":true}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureWake","allowWhenLocked":false}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureWake","enabled":false,"allowWhenLocked":true}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"wakeControl","mode":"pause"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"wakeControl","mode":"resume"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"wakeControl","mode":"stop"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveLiveKey","key":"GEMINI_API_KEY"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeLiveKey"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveMossKey","key":"MOSS_API_KEY"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeMossKey"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeFalKey"}'
 ```
 
@@ -196,9 +209,14 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `saveFalKey` | `key`, one string containing a complete fal API Key. |
 | `removeFalKey` | None. |
 | `selectFalModel` | `model`, a string ID from the latest returned `fal.models`. |
-| `selectLiveProvider` | `profileId`, either `fal-grok` or `gemini-live`. |
+| `selectLiveProvider` | `profileId`: `moss-live`, `fal-grok`, or `gemini-live`. |
+| `configureLiveTalk` | `allowLockedReads`, a JSON boolean: whether Live Talk may read task status, results and this conversation's history to the voice provider while the phone is locked. A missing, non-boolean or extra field is `INVALID_ARGUMENT`. |
+| `configureWake` | At least one of `enabled` and `allowWhenLocked`, each a JSON boolean, and nothing else: "Listen for 'Hey Taku'" and "Also when locked". A missing (both absent), non-boolean or extra field is `INVALID_ARGUMENT`. |
+| `wakeControl` | `mode`: `pause`, `resume` or `stop`, the listening notification's buttons. |
 | `saveLiveKey` | `key`, one string containing a Google Gemini API key. |
 | `removeLiveKey` | None. Removes only the Gemini key. |
+| `saveMossKey` | `key`, one string containing a MOSS-Live API key. |
+| `removeMossKey` | None. Removes only the MOSS-Live key. |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, plus `voiceId`, `speed`, or both. Fields left out keep their saved values. |
 | `resetReading` | `language`. |
@@ -215,7 +233,7 @@ The API cannot select arbitrary operations, providers, files, or runtime session
 
 `Bundle.result` contains `{ok:true,result:Snapshot}` on success. The snapshot has
 `enabled`, `audioEnabled`, `systemRevision`, `audioRevision`, `reading`, `fal`, `live`,
-and `dictation`.
+`dictation`, and `wake`.
 `reading` maps language IDs to `{voiceId,speed}`. `fal` contains `configured`,
 `masked`, `model`, `models` with `{id,name}` entries, `realtimeAvailable:false`, and
 `error`, which is null, `KEY_UNREADABLE`, or `MODEL_UNREADABLE`. `masked` is null
@@ -225,18 +243,85 @@ characters, and commas. Reading or saving settings makes no provider validation
 call and does not require OpenRouter or a model catalog refresh. Key replacement
 and removal retain the selected model. Model selection requires a readable fal key.
 
-`live.profileId` is the selected Live Talk provider. The default is `fal-grok`
-(Grok Voice via fal). The other profile is `gemini-live` (Google Gemini Live).
-`live.gemini` reports `configured`, `masked`, and `error` for the separate Gemini
-key. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
+`live.profileId` is the selected Live Talk provider: `moss-live` (MOSS-Live by MOSI),
+`fal-grok` (Grok Voice via fal), or `gemini-live` (Google Gemini Live). Until the user selects one, the provider follows the saved keys on every read: a MOSS key → `moss-live`, else a fal key → `fal-grok`, else a Gemini key → `gemini-live`, else `fal-grok` (Taku Audio then asks for a fal key). Saving or removing a key never stores a provider; only `selectLiveProvider` does. `live.gemini` and `live.moss` report
+`configured`, `masked`, and `error` for the separate Gemini and MOSS-Live keys. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
 `live.configured` reports whether the selected provider has a saved, readable key.
+`live.allowLockedReads` is a boolean and is `true` until `configureLiveTalk` saves
+`false` (stored by the broker as `liveTalk.allowLockedReads` in `audio-settings.json`).
+It is the Taku Audio page's "Read results while locked" toggle. An app granted
+`taku.control` may only turn it off (`allowLockedReads:false`); turning it on, and
+`selectLiveProvider` (which cloud hears the user's audio and can see a shared screen),
+are refused with `PERMISSION_DENIED` unless the caller is trusted (UID 0/1000/2000 or
+platform-signed). Credentials (`save*Key`, `remove*Key`) are trusted-only too. With it off, a
+locked phone answers Live Talk's `status`/`history` reads only with
+`UNLOCK_REQUIRED`; phone actions and screen sharing always need unlocking. The old
+`LivePrivacy` helper, its `Settings.Secure` key `taku_live_privacy` and the
+"share screen by default" option are gone: every Live Talk call starts without
+screen sharing, only the user turns it on (`audio.live.video {source:"screen"}`,
+refused with `SCREENSHOTS_OFF` while `assist_screenshot_enabled` is `0`; turn it
+on with `setAssistScreenshots` `true`),
+and the voice model can only turn it off.
 The Audio Engine checks provider authorization and applies voice policy at session open.
+`audio.capabilities` reports `CAPTURE_VIDEO_OUTPUT` alongside
+microphone permissions. `saveFalKey`, `saveLiveKey` and `saveMossKey` work through
+`content call` as shown, the same path the GUI uses. A key passed on a command line
+can stay in shell history, `adb` logs or terminal scrollback: on a shared or
+recorded machine, run the command from an `adb shell` session with history turned
+off (for example `unset HISTFILE`), clear the history afterwards, or enter the key
+in Taku Audio settings (`org.agentos.audio/.AudioHomeActivity`). The reply only
+ever shows the masked key.
 
-You can select either provider before saving its key. The selection applies to
+You can select any provider before saving its key. The selection applies to
 the next Live Talk open, including reconnect. Live Talk has no automatic provider
 fallback. Grok uses the fal key shared by translation and cloud dictation.
 `fal.model` applies to translation. Removing a key ends sessions that depend
 on that key. Saving and removing keys preserve the Live Talk provider selection.
+
+### Hey Taku
+
+"Hey Taku" starts a Live Talk call by voice with the selected Live provider. The
+phone recognises "Hey Taku" and "嘿 Taku" on the device (Silero VAD and a keyword
+model; there is no wake-word choice) and sends nothing before it hears one. While
+it listens, the Audio Engine runs a microphone foreground service with a
+notification offering Pause/Resume and Stop. Anyone nearby can wake it, also when
+locked if allowed; what a locked call may read follows `live.allowLockedReads`.
+
+`wake` in the snapshot is `{enabled, allowWhenLocked, state, blockedReason}`.
+`enabled` ("Listen for 'Hey Taku'", default `false`) and `allowWhenLocked` ("Also when
+locked", default `true`) are saved by the broker as `wake` in `audio-settings.json`;
+`audioRevision` advances only when one of them changes, and a damaged saved value
+reads as `false`. `state` is the engine's live runtime state:
+
+| `state` | Meaning |
+| --- | --- |
+| `off` | Not listening. With `enabled:false` the setting is off. With `enabled:true` listening has not started in this boot yet: it starts when Taku Agent's home screen or the Taku Audio page is next shown, because Android grants a microphone foreground service only to a start from a visible app. Turning it on from the background therefore saves at once and starts listening at that point. |
+| `listening` | The microphone is open for the keyword. |
+| `paused` | Paused by Pause or `wakeControl` `pause` until `resume`. A reboot clears it. |
+| `stopped` | Stopped by Stop, `wakeControl` `stop`, or a force stop of Taku Audio in this boot. It stays stopped until `configureWake` `{"enabled":true}` (also when `enabled` is already true) or a reboot; `resume` does not end it. The Taku Audio page shows the switch off. |
+| `blocked` | On, but `blockedReason` keeps the microphone closed for now. |
+
+`blockedReason` is null unless `state` is `blocked`, then one of: `permission`
+(Taku Audio lacks microphone or notification permission; grant them in the Taku
+Audio page or Android settings), `models_unavailable` (the on-device VAD or keyword
+model is missing), `call` (a phone or VoIP call is ringing or active), `recording`
+(another app is recording), `live` (a Taku audio session such as Live Talk or
+dictation is running), `locked` (the phone is locked and `allowWhenLocked` is
+false), or `unsupported` (System AI or the Taku Audio voice switch is off).
+Listening resumes by itself once a `call`, `recording`, `live` or `locked` reason ends.
+
+Root, the system Agent, ADB shell, platform-signed callers and the Taku Audio page
+can turn it on (`"enabled":true`), allow it while locked (`"allowWhenLocked":true`)
+and `resume`. An ordinary app with the `taku.control` grant may only send
+`"enabled":false`, `"allowWhenLocked":false`, `pause` or `stop`; anything else is
+`PERMISSION_DENIED`, and nothing is saved. Turning it on needs microphone and
+notification permission (otherwise `state` is `blocked` with `permission`).
+After a hit the engine plays its start cue and Taku Agent opens a Live call; its
+new conversation is created at the user's first words. The words said after
+"Hey Taku" are its first input, otherwise the assistant greets first. Pausing the
+microphone before the call connects discards them, and the assistant greets after
+resuming. After a reboot, listening resumes when Taku Agent's
+home screen is first shown after unlocking.
 
 `dictation.assistant-entry` contains the saved desktop recognition preference and
 its Engine-derived status. `primaryProfileId` is `zipformer` or `fal-whisper`.
@@ -291,11 +376,12 @@ Turning voice or global AI off revokes managed voice sessions and refuses new
 ones. A globally paused system can retain `audioEnabled:true`. A direct
 `settings put global taku_ai_*` takes effect at once while the assistant's Settings
 observer runs. If its process is gone, new reads still see the value within two
-seconds; running voice sessions receive it when the broker restarts the observer,
-within about a minute, or when another voice client connects.
+seconds; running voice sessions receive it when the broker
+restarts the observer, within about a minute, or when another voice client connects.
 
 Failures contain `{ok:false,code,message}`. Codes include `INVALID_ARGUMENT`,
-`UNSUPPORTED_OPERATION`, `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
+`UNSUPPORTED_OPERATION`, `PERMISSION_DENIED` (an ungranted app, a credential change,
+or turning on, allowing while locked or resuming "Hey Taku" from an app), `PROVIDER_NOT_CONFIGURED`, `SETTINGS_UNREADABLE`,
 `SETTINGS_NOT_SAVED`, and `CONFIG_UNAVAILABLE`. A failed or interrupted save can have an unknown outcome.
 Read the current state before trying a mutation again. Report the failure and
 keep the last observed state separate from a confirmed save.
@@ -318,6 +404,13 @@ requires Audio Engine for recognition and reports an unavailable Engine instead
 of accepting injected transcripts. Manual text entry remains available. Older
 native assistant inputs retain their separate platform-recognizer behavior.
 Audio features require the separate package and their corresponding resources.
+
+TakuAgent and the native assistant must share the engine's signing certificate and
+request `org.agentos.audio.USE_AUDIO` for direct service binding/Live foreground
+promotion. Update TakuAgent together with the engine when installing this permission
+change. Android rejects an unauthorized direct start/stop/bind with `SecurityException`;
+App Permission Center consent does not grant this signature permission. Shell/root
+continue through the existing DUMP-protected bootstrap and peer-UID-checked audio CLI.
 
 
 ROM audio delivery can be inspected without starting recording:

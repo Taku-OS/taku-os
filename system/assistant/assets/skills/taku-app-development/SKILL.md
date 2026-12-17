@@ -1,9 +1,20 @@
 ---
 name: taku-app-development
-description: Develop or modify applications on Taku Android, including an ordering app from a scanned or attached menu photo. Choose a route from the actual device tools and the requested app experience.
+description: Create, play-test, fix or update local web apps, interactive tools, games and 3D experiences from a request in Taku Chat. Also handles native Android apps and ordering apps from a scanned or attached menu photo.
 ---
 
 Use the current Taku conversation and existing execution tools. Inspect the Harness environment and actual paths before choosing a route. Do not start another model process.
+
+For WhatsApp sticker claw machines and follow-ups, follow the installed `taku-sticker-claw` skill.
+Default to the built-in classic Claw Club. Generate fresh figures and models for each new machine.
+Honor specific sticker requests. Without a specific selection or count, use up to eight distinct frequent stickers.
+Resume interrupted work in its original job. Reopening or sharing a game does not trigger generation.
+Use from-chat.sh finish for classic delivery. Skip generic Web development and preview.
+
+Only author a new game if the user explicitly requests a game from scratch or no template.
+For that route and edits of existing custom games, use the skill's web.sh and
+[local Web preview](references/web.md#sticker-projects). Preserve the original project for
+reopen, edits or sharing. Do not switch routes on failure or use ordinary taku-web save.
 
 Before starting app development, mark the current active turn as an app-build workflow using
 `content://org.agentos.agent.home-assistant`. Read `assistant/get` for `threadId` and
@@ -16,19 +27,38 @@ interruption, approval waiting and changing turns also suppress the capsule auto
 The marker affects presentation only; it never starts a build or changes task execution.
 If the current UI session is unavailable, continue the actual work without inventing a status.
 
-When the user asks to build an ordering app from a menu, follow
-[the Menu Scan workflow](references/menu-scan.md). A request such as "Build an app for me"
-also qualifies when the current turn supplies a readable menu as its source and the user gives
-no other purpose. Use the ROM menu template for both Menu Scan and manually attached menu photos.
-The on-device compiler and signing tools must be provisioned separately. Use the photo and any
-available OCR rows for content and estimate serving nutrition.
-After the toolchain preflight, start the source lookup as soon as the branch and dish names
-are confirmed. Prepare the dish details while the lookup is running if the tool returns a session.
+For other interactive experiences or edits to ordinary local Web projects, first run
+`/system_ext/bin/taku-web check`. When available, follow [local web development](references/web.md).
+Write the actual HTML, CSS and JavaScript in this turn. Use the isolated preview, inspect its
+screenshots, exercise the requested interactions, fix failures, repeat and return the exact
+tested version's Chat receipt. This route needs no Node, React, network, compiler or APK install.
+Use the original project on follow-ups. Never substitute a fixed template for generated logic.
+For a menu attachment or an explicitly native request, follow the respective workflow below.
 
-For requests outside the Menu Scan workflow, choose based on the task:
-- Lightweight utility or interactive page: when the React app-kit host, esbuild and API service are actually installed, write real JSX and business code. Read the kit's generation-contract.txt and relevant seed interfaces before using them. UI and Agent calls share the business API.
-- Native Android components or standalone native APK: use the prepared on-device Java toolchain. Read [native.md](references/native.md) for its invocation and acceptance boundary.
-- Doric and HapJS are historical alternatives. Use them only when the required host/toolchain is present and they suit the user request; do not imply that they ship with every Taku image.
+When the local Web route is unavailable, consider an installed lightweight Web or Mini-App shell.
+A content update can appear in seconds without recompiling Java. For the React app-kit host,
+check that the host, esbuild and API service are installed, then use the generation contract
+and seed interfaces. Keep UI and Agent calls on the same business API.
+
+For a scanned or manually attached menu photo, follow [the Menu Scan workflow](references/menu-scan.md).
+A request such as "Build an app for me" qualifies when the turn includes a readable menu and
+the user gives no other purpose. Use the photo and any OCR rows. Choose the fixed native
+template when the requested experience needs a standalone APK or the native Chat launch action.
+If no lightweight shell is available, use the native menu template when the user has not
+ruled out a native app and on-device compilation and signing are ready. If either condition
+fails, show the menu in Chat and update the total as the user chooses dishes.
+Check `capabilities.nativeCompilerPrepared` and run the template's preflight in the build
+shell before native source lookup or input preparation. The worker uses verified compiler jars and executes native tools from the ROM. Use the available shell or Chat route when native setup is unavailable.
+After preflight succeeds, start source lookup once the branch and dishes are confirmed
+and prepare dish details in parallel.
+
+To turn a generated 3D model into its own viewer app, or to read, change or export an installed
+figurine's settings, read [figurine.md](references/figurine.md).
+
+For other native Android components and platform APIs, read [native.md](references/native.md).
+Its first-use installer provisions the compiler. The system installer signs with the device key and presents an approval card.
+Doric and HapJS are historical alternatives. Use them only when their host is installed
+and suits the request.
 
 Keep source, app data and build artifacts in the selected application's directory. Generate
 project-specific business logic for general app development. Preserve existing application data

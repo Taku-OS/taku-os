@@ -27,6 +27,17 @@ final class HarnessEnvironment {
             return "1".equals(value)?"Enforcing":"0".equals(value)?"Permissive":"unknown";
         } catch(Exception unavailable) { return "unknown"; }
     }
+    private static boolean nativeCompilerPrepared() throws InterruptedException {
+        try {
+            String status = TaskBroker.command("/system/bin/sh", "/system_ext/etc/taku/app-kit/build-native.sh", "--check-env");
+            return status.trim().endsWith("APP_KIT_STATUS=ready");
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw cancelled;
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
     private static ZoneId deviceTimeZone() throws Exception {
         String id=property("persist.sys.timezone");
         if(!id.isEmpty())try { return ZoneId.of(id); } catch(DateTimeException invalid) { /* Use Android's default below. */ }
@@ -39,11 +50,11 @@ final class HarnessEnvironment {
                 .put("abi",property("ro.product.cpu.abi")).put("model",property("ro.product.model"))
                 .put("device",property("ro.product.device")).put("buildType",property("ro.build.type"))
                 .put("imageChannel",property("ro.taku.image.channel")).put("emulator","1".equals(property("ro.kernel.qemu")));
+        String enforcement=enforcement();
         JSONObject capabilities=new JSONObject().put("runtimeUid",android.os.Process.myUid())
-                .put("globalSelinux",enforcement())
+                .put("globalSelinux",enforcement)
                 .put("backgroundDisplayTool",new File("/system_ext/bin/phone-display").canExecute())
-                .put("nativeCompilerPrepared",new File("/data/local/agentos/light-app-lab/toolchain/ecj.jar").isFile()
-                        &&new File("/system_ext/etc/taku/app-kit/build-native.sh").isFile())
+                .put("nativeCompilerPrepared",nativeCompilerPrepared())
                 .put("lightAppKitPrepared",new File("/data/local/agentos/light-app-lab/free-app-kit/runtime/esbuild").canExecute())
                 .put("productionIsolationVerified",false);
         JSONObject current=HarnessTime.current(Instant.now(),deviceTimeZone(),request.optLong("createdAt",0))

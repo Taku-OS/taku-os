@@ -21,8 +21,11 @@ final class TaskBroker {
         if (Arrays.equals(args, new String[]{"/system_ext/bin/phone-display", "id"})) return "fixture-display";
         throw new AssertionError("Unexpected device command");
     }
-    static void state(File directory, JSONObject request, String status, String message) {}
-    /** Production also publishes a `subagent` event; the bus is outside this test. */
+    static void notifyUser(String id) {}
+    static void state(File directory, JSONObject request, String status, String message) throws Exception {
+        write(new File(directory, "state.json"), new JSONObject().put("state", status).put("message", message).toString());
+    }
+    /** Event wakes suppress subagent publication; other tasks do not need that adapter here. */
     static void finish(File directory, String outcome) throws Exception { write(new File(directory, "done"), outcome); }
     static void controls() {} // The fixture has no queued control tasks.
 }
@@ -64,7 +67,7 @@ final class NativeBridge {
         final CompletableFuture<JSONObject> result = new CompletableFuture<>();
         WorkspaceAdmissions.Ticket admission = new WorkspaceAdmissions.Ticket();
         Guard workspaceGuard;
-        boolean nativeSent, cleanup, fromClient;
+        boolean nativeSent, cleanup, userWords;
         Call(String method, JSONObject params) { this.method = method; this.params = params; }
     }
     static final WorkspaceAdmissions admissions = new WorkspaceAdmissions();
@@ -87,10 +90,12 @@ final class NativeBridge {
         call.result.complete(response.getJSONObject("result"));
         return true;
     }
+    static List<GeneratedFiles.Submitted> pictures(JSONArray input) { return List.of(); }
+    static void imagesSubmitted(String thread, String turn, List<GeneratedFiles.Submitted> pictures) {}
     static void event(JSONObject event) {}
     static void request(CodexAppServer server, JSONObject request) { throw new AssertionError("Unexpected server request"); }
     static void cancellation(String thread, JSONObject cleanup) {}
-    static void setPhonePermission(String thread, String permission) {}
+    static void setPhonePermission(String thread, String permission) { phonePermissions.put(thread, permission); }
     static void stopPhoneTurn(String thread, String turn) {}
     static JSONObject state(String thread) { return state.get(thread); }
     static JSONArray toolDefinitions() { return new JSONArray(); }
@@ -108,8 +113,8 @@ final class SessionRemovalRuntime {
 }
 final class HarnessCatalog {
     static String apk() { return new File(TaskBroker.ROOT, "assistant.apk").getPath(); }
-    static String asset(String path) throws Exception {
-        try (ZipFile zip = new ZipFile(apk()); InputStream input = zip.getInputStream(zip.getEntry(path))) {
+    static String asset(ZipFile zip, String path) throws Exception {
+        try (InputStream input = zip.getInputStream(zip.getEntry(path))) {
             return new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
     }
@@ -122,13 +127,14 @@ final class HarnessCatalog {
 }
 final class HarnessEnvironment {
     static JSONObject collect(JSONObject request) {
-        return new JSONObject().put("os", new JSONObject()).put("capabilities", new JSONObject());
+        return new JSONObject().put("os", new JSONObject()).put("capabilities", new JSONObject())
+                .put("current", new JSONObject().put("backgroundDisplayId", request.optString("displayId")));
     }
 }
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { return new JSONObject(); }
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
+final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }
@@ -177,7 +183,11 @@ final class SkillVersion {
 }
 final class SkillUninstall {
     static void recover(CodexAppServer server) {}
-    static void deleteTree(java.nio.file.Path path) {}
+    static void deleteTree(java.nio.file.Path path) throws IOException {
+        try (var paths = Files.walk(path)) {
+            for (var entry : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(entry);
+        }
+    }
     static void remove(CodexAppServer server, JSONObject skill) { throw new AssertionError("Unexpected uninstall"); }
 }
 final class SkillCommunity {
@@ -191,5 +201,19 @@ final class SkillCommunity {
 final class ThreadActivity {
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
+    }
+}
+
+final class RuntimeManager {
+    static boolean hasAcpHistory() { return false; }
+    static void restoreAcpThreads() {}
+    static JSONObject readAcpThread(String id) { throw new AssertionError("Unexpected ACP read"); }
+    static boolean isActiveCodex() { return true; }
+    static boolean isCodexThread(String threadId) { return true; }
+    static JSONObject createAcpThread() throws Exception {
+        throw new AssertionError("ACP runtime is outside this fixture");
+    }
+    static void runAcpTask(File directory, JSONObject request) throws Exception {
+        throw new AssertionError("ACP runtime is outside this fixture");
     }
 }

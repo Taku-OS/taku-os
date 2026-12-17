@@ -81,7 +81,7 @@ public final class AudioConfigFieldWriteTest {
   }
 
   static void dictationPages() throws Exception {
-    ByokProviders.falConfigured = true;
+    NativeBridge.byok.keys.add("fal.json");
     JSONObject reading = send(settings("read")).getJSONObject("reading");
 
     // Nothing saved: a language-only change keeps the default backends.
@@ -111,7 +111,7 @@ public final class AudioConfigFieldWriteTest {
       "INVALID_ARGUMENT", "fallback equal to the saved primary");
 
     // Without a fal key, a change that leaves fal selected is refused as before.
-    ByokProviders.falConfigured = false;
+    NativeBridge.byok.keys.remove("fal.json");
     reject(settings("configureDictation").put("scope", "assistant-entry").put("language", "zh-CN"), "PROVIDER_NOT_CONFIGURED", "fal still selected");
     view = dictation(send(settings("configureDictation").put("scope", "assistant-entry").put("primaryProfileId", "zipformer")));
     check(view.getString("primaryProfileId").equals("zipformer") && view.getString("language").equals("en-US"), "switching away from fal is allowed");

@@ -20,14 +20,21 @@ export function GlassBackdropHost({children, style, ...props}: Omit<EdgeBlurProp
   const [frames, setFrames] = useState<readonly [string, Frame][]>([]);
   const [origin, setOrigin] = useState({x: 0, y: 0});
   const host = useRef<React.ComponentRef<typeof View>>(null);
-  const report = useCallback<Report>((key, frame) => setFrames(current => {
-    const rest = current.filter(([other]) => other !== key);
-    return frame ? [...rest, [key, frame]] : rest.length === current.length ? current : rest;
-  }), []);
+  const locate = useCallback(() => {
+    host.current?.measureInWindow((x, y) => setOrigin(current => current.x === x && current.y === y ? current : {x, y}));
+  }, []);
+  const report = useCallback<Report>((key, frame) => {
+    // A host can move without a new layout (a sheet that slides into place): find it again when a card appears.
+    if (frame) locate();
+    setFrames(current => {
+      const rest = current.filter(([other]) => other !== key);
+      return frame ? [...rest, [key, frame]] : rest.length === current.length ? current : rest;
+    });
+  }, [locate]);
   const card = frames.at(-1)?.[1];
   const onLayout = (event: LayoutChangeEvent) => {
     props.onLayout?.(event);
-    host.current?.measureInWindow((x, y) => setOrigin(current => current.x === x && current.y === y ? current : {x, y}));
+    locate();
   };
   return <GlassBackdropContext.Provider value={report}>
     {/* Expo's native-view adapter is not a React Native View measurement handle. */}

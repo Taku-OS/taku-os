@@ -46,6 +46,18 @@ final class TakuProxyRelay {
 
     interface TokenSupplier {
         TokenResult getAccessToken(boolean forceRefresh) throws IOException;
+
+        default TokenResult getAccessToken(boolean forceRefresh, int timeoutMs) throws IOException {
+            return getAccessToken(forceRefresh);
+        }
+
+        /**
+         * Returns the signed-in account's local subject ID ({@code sub}) without triggering a
+         * network token refresh, or {@code null} if this supplier only supports JWT access tokens.
+         */
+        default TokenResult getLocalAccountSubject(int timeoutMs) throws IOException {
+            return null;
+        }
     }
 
     static final class TokenResult {
@@ -149,6 +161,11 @@ final class TakuProxyRelay {
         } catch (Exception e) {
             System.err.println("Taku Credits restore: " + e.getMessage());
         }
+    }
+
+    /** Access tokens of the signed-in Taku account, from the assistant's UID-restricted token socket. */
+    static TokenSupplier socketTokens() {
+        return new SocketTokenSupplier();
     }
 
     static JSONObject control(JSONObject input) throws Exception {
@@ -723,25 +740,104 @@ final class TakuProxyRelay {
 
     private static final class BodyTooLargeException extends IOException {}
 
+    /**
+     * Atomically verifies and consumes a one-time UI confirmation voucher from {@code taku_system_app}
+     * over the SELinux-protected {@code taku-account-token} socket. Fails closed on any error.
+     */
+    static boolean consumeUiVoucher(String key, String threadId, String turnId, String decision, String voucher) {
+        if (key == null || key.isEmpty() || decision == null || decision.isEmpty()
+                || voucher == null || voucher.isEmpty()) {
+            return false;
+        }
+        try (LocalSocket socket = new LocalSocket()) {
+            socket.connect(new LocalSocketAddress(TOKEN_SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
+            int uid = socket.getPeerCredentials().getUid();
+            if (uid != 0 && uid != 1000) return false;
+            socket.setSoTimeout(5_000);
+            JSONObject req = new JSONObject()
+                    .put("action", "consumeUiVoucher")
+                    .put("key", key)
+                    .put("threadId", threadId == null ? "" : threadId)
+                    .put("turnId", turnId == null ? "" : turnId)
+                    .put("decision", decision)
+                    .put("voucher", voucher);
+            socket.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
+            socket.shutdownOutput();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = socket.getInputStream().read(buf)) != -1) {
+                out.write(buf, 0, n);
+                if (out.size() > 4096) return false;
+            }
+            JSONObject resp = new JSONObject(out.toString(StandardCharsets.UTF_8));
+            return resp.optBoolean("ok") && resp.optBoolean("valid");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static final class SocketTokenSupplier implements TokenSupplier {
+        private static final java.util.concurrent.ScheduledExecutorService TIMEOUT_WATCHER =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "taku-token-timeout");
+                    t.setDaemon(true);
+                    return t;
+                });
+
         @Override
         public TokenResult getAccessToken(boolean forceRefresh) throws IOException {
-            try (LocalSocket socket = new LocalSocket()) {
-                socket.connect(new LocalSocketAddress(TOKEN_SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
-                int uid = socket.getPeerCredentials().getUid();
-                if (uid != 0 && uid != 1000) {
-                    return TokenResult.error("ERR_INVALID_RUNTIME_IDENTITY");
-                }
-                socket.setSoTimeout(TOKEN_TIMEOUT_MS);
+            return getAccessToken(forceRefresh, TOKEN_TIMEOUT_MS);
+        }
+
+        @Override
+        public TokenResult getAccessToken(boolean forceRefresh, int timeoutMs) throws IOException {
+            try {
                 JSONObject req = new JSONObject()
                         .put("action", "getAccessToken")
                         .put("forceRefresh", forceRefresh);
-                socket.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
-                socket.shutdownOutput();
+                return sendSocketRequest(req, "accessToken", timeoutMs);
+            } catch (Exception e) {
+                return TokenResult.error("ERR_TRANSIENT_OFFLINE");
+            }
+        }
+
+        @Override
+        public TokenResult getLocalAccountSubject(int timeoutMs) throws IOException {
+            try {
+                JSONObject req = new JSONObject().put("action", "getAccountSubject");
+                TokenResult res = sendSocketRequest(req, "accountSub", timeoutMs);
+                if (res.accessToken == null && "UNKNOWN_ACTION".equals(res.errorCode)) {
+                    return null;
+                }
+                return res;
+            } catch (Exception e) {
+                return TokenResult.error("ERR_TRANSIENT_OFFLINE");
+            }
+        }
+
+        private TokenResult sendSocketRequest(JSONObject req, String responseField, int timeoutMs) {
+            int effectiveMs = Math.max(1, Math.min(TOKEN_TIMEOUT_MS, timeoutMs));
+            LocalSocket socket = new LocalSocket();
+            java.util.concurrent.ScheduledFuture<?> abort = TIMEOUT_WATCHER.schedule(() -> {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+            }, effectiveMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            try (LocalSocket s = socket) {
+                s.connect(new LocalSocketAddress(TOKEN_SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
+                int uid = s.getPeerCredentials().getUid();
+                if (uid != 0 && uid != 1000) {
+                    return TokenResult.error("ERR_INVALID_RUNTIME_IDENTITY");
+                }
+                s.setSoTimeout(effectiveMs);
+                s.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
+                s.shutdownOutput();
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[1024];
                 int n;
-                while ((n = socket.getInputStream().read(buf)) != -1) {
+                while ((n = s.getInputStream().read(buf)) != -1) {
                     out.write(buf, 0, n);
                     if (out.size() > 64 * 1024) {
                         return TokenResult.error("ERR_TRANSIENT_OFFLINE");
@@ -751,12 +847,14 @@ final class TakuProxyRelay {
                 if (!resp.optBoolean("ok")) {
                     return TokenResult.error(resp.optString("code", "ERR_TRANSIENT_OFFLINE"));
                 }
-                String token = resp.optString("accessToken", "").trim();
-                return token.isEmpty()
+                String value = resp.optString(responseField, "").trim();
+                return value.isEmpty()
                         ? TokenResult.error("ERR_TRANSIENT_OFFLINE")
-                        : TokenResult.ok(token);
+                        : TokenResult.ok(value);
             } catch (Exception e) {
                 return TokenResult.error("ERR_TRANSIENT_OFFLINE");
+            } finally {
+                abort.cancel(false);
             }
         }
     }

@@ -48,6 +48,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Panel rebuild spec](panel-rebuild-spec.md): implemented Panel contract, cutover requirements, and acceptance evidence
 - [Generative UI composition state spec](generative-ui-composition-state-spec.md): compositional state machine for generated UI surfaces
 - [Audio engine spec](audio-engine-spec.md) & [progress](audio-engine-progress.md): on-device speech, TTS, and `audio.*` sessions
+- [Audio Live promotion security](audio-live-promotion-security.md): security review of the Live foreground-service entry point
 - [Dynamic Island architecture](dynamic-island-architecture.md), [developer guide](dynamic-island-developer.md) ([中文](dynamic-island-developer.zh-CN.md)), [v2 spec](dynamic-island-v2-spec.md), [handoff](dynamic-island-handoff.md), [chat handoff spec](dynamic-island-chat-handoff-spec.md), [lock screen spec](dynamic-island-lock-screen-spec.md), and [progress](dynamic-island-progress.md)
 - [Lock screen](lock-screen.md): lock screen integration and notification cards, with the [notifications developer guide](lock-screen-notifications-developer-guide.md) and [notification AI actions](notification-agent-actions.md)
 - [Taku account integration spec](taku-account-integration-spec.md) (中文): account sign-in and credential integration
@@ -85,3 +86,10 @@ These are the engineering docs for this repository. For user-facing installation
 - [PR #139 merged-main review](reviews/live-tryon-pr139-2026-12-10/README.md): CR resolution, LIVE access boundaries, manual tests and isolated emulator evidence
 
 - [PR #140 merged-main verification](reviews/character-tryon-pr140-2026-12-10/README.md): Character CR fixes, Home session ownership, device probes and APK pin
+
+- [Surf and BScreen review](reviews/surf-bscreen-2026-12-11/README.md): favicon clear race fix, isolated Android probes and Surf screenshots
+- [Composio Connector acceptance](reviews/composio-connector-2026-12-10/README.md): real Gmail OAuth, callback boundaries, final list-return regression and deployment limits
+- [PR #170 merged-main review](reviews/calendar-pr170-2026-12-10/README.md): calendar account boundary, isolated emulator checks and APK pin
+- [PR #177 TikTok 与输入法草稿复核](reviews/tiktok-pr177-2026-12-10/README.md)
+- [PR #165 merged-main review](reviews/higgsfield-pr165-2026-12-10/README.md): media delivery ownership, manual checks and isolated emulator receipts
+- [Boot animation emulator acceptance](reviews/boot-animation-2026-12-10/README.md): cloud build, real cold-boot screenshots and remaining setup-wizard issue.

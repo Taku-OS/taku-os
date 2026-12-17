@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE = 'vendor/taku/image/core/taku-core.mk'
 EMU = 'image/devices/emu64a/product.mk'
 EMU_X86_64 = 'image/emulator/lineage_taku_emu_x86_64.mk'
-ARM64_ONLY = ('TakuInputMethod', 'TakuAudioEngine', 'taku-magpie-runtime',
-              'taku-codex-runtime', 'taku-code-mode-host')
+ARM64_ONLY = ('taku-appkit-native-tools', 'TakuInputMethod', 'TakuAudioEngine', 'taku-magpie-runtime',
+              'taku-codex-runtime', 'taku-code-mode-host', 'taku-acp-runtimes')
 ARM64_ONLY_DEBUG = ('taku-codex-runtime-archive', 'taku-code-mode-runtime-archive')
 FIELDS = (
     'PRODUCT_PACKAGES', 'PRODUCT_PACKAGES_DEBUG', 'PRODUCT_COPY_FILES',
@@ -87,16 +87,19 @@ class TakuCoreTest(unittest.TestCase):
     def test_pixel_hardened_default_and_dev_escape_hatch(self):
         pixel = expand((ROOT / 'image/taku.mk').read_text(), PROFILES)
         kit = ROOT / 'tooling/app-kit'
-        runtime_files = {'build-native.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml'}
-        for folder in ('src', 'template'):
-            runtime_files.update(p.relative_to(kit).as_posix() for p in (kit / 'menu-app' / folder).rglob('*')
-                                 if p.is_file() and not p.name.startswith('.'))
+        runtime_files = {'build-environment.sh', 'build-native.sh', 'install-toolchain.sh', 'toolchain.device.lock',
+                         'toolchain.sh', 'native-project.sh', 'menu-app/build.sh', 'menu-app/AndroidManifest.xml',
+                         'figurine-app/build.sh', 'figurine-app/AndroidManifest.xml', 'licenses/three.txt'}
+        for template, folders in (('menu-app', ('src', 'template')), ('figurine-app', ('src', 'template', 'res'))):
+            for folder in folders:
+                runtime_files.update(p.relative_to(kit).as_posix() for p in (kit / template / folder).rglob('*')
+                                     if p.is_file() and not p.name.startswith('.'))
         copies = {f'vendor/taku/tooling/app-kit/{name}:system_ext/etc/taku/app-kit/{name}'
                   for name in runtime_files}
         required_packages = {
             'TakuSurfaces', 'TakuArrival', 'TakuNotebook', 'TakuSurf', 'TakuSurfBrowserOverlay',
-            'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
-            'TakuWeather', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
+            'TakuWebPreview', 'taku-web', 'TakuMemory', 'TakuInputMethod', 'TakuAssistant', 'TakuAgent', 'TakuClock',
+            'TakuWeather', 'TakuMusic', 'TakuAudioEngine', 'taku-netguard', 'taku-data-owner', 'taku-codex-runtime',
             'taku-code-mode-host', 'taku-magpie-gate', 'taku-magpie-runtime',
         }
         forbidden_hardened_debug = {

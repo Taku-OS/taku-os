@@ -1,6 +1,11 @@
 package org.agentos.agent.home.assistant
 
 import android.content.Context
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.util.AtomicFile
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -37,6 +42,79 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   private val pendingKey = "pending-requests"
   @Volatile private var pruned = false
 
+  /**
+   * `taku_agent(action="history")`: reads [scope] from the same gateway as the chat, without changing
+   * the selected conversation, and returns its projected text. Only [threads] (the conversations the
+   * Live Talk involves) and their tasks are read. [allowed] is checked around each read.
+   */
+  suspend fun history(scope: String, threadId: String?, taskId: String?, limit: Int, threads: Set<String>, allowed: () -> Boolean): String =
+    withContext(worker) {
+      LiveHistoryContext.query(scope, threadId, taskId, limit, threads) { method, args ->
+        if (!allowed()) throw GatewayException("INPUT_REVOKED", "History request expired")
+        gateway.call(method, live(args))
+      }
+    }
+
+  /** The recent turns of [threadId] that Live Talk restores when it opens, oldest first. */
+  suspend fun recentHistory(threadId: String): List<Pair<String, String>> = withContext(worker) {
+    LiveHistoryContext.recent(gateway.call("readSession", live(JSONObject().put("threadId", threadId).put("refresh", true))))
+  }
+
+  private val pendingCalls = File(context.noBackupFilesDir, "pending-live-calls")
+
+  // Keep one immutable payload per call across BUSY responses, lost receipts and process restarts.
+  suspend fun saveCall(record: JSONObject): JSONObject = withContext(worker) {
+    synchronized(callLock) {
+      val id = UUID.fromString(record.getString("callId"))
+      val file = File(pendingCalls, "$id.json")
+      val pending = AtomicFile(file)
+      if (!file.exists()) {
+        val out = pending.startWrite()
+        try {
+          out.write(record.toString().toByteArray(Charsets.UTF_8))
+          pending.finishWrite(out)
+        } catch (e: Exception) {
+          pending.failWrite(out)
+          throw e
+        }
+      }
+      deliverCall(file, record.getString("threadId"))
+    }
+  }
+
+  suspend fun recoverCalls() = withContext(worker) {
+    pendingCalls.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
+      synchronized(callLock) {
+        if (file.exists()) try {
+          deliverCall(file, JSONObject(file.readText()).getString("threadId"))
+        } catch (e: Exception) {
+          android.util.Log.w("LiveTalk", "Pending call save failed: " + ((e as? GatewayException)?.code ?: "IO"))
+        }
+      }
+    }
+    Unit
+  }
+
+  private fun deliverCall(file: File, threadId: String): JSONObject {
+    try {
+      val receipt = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        gateway.call("live/saveCall", JSONObject(), Bundle().apply { putParcelable("liveCallFile", fd) })
+      }
+      if (receipt.optString("callId") != file.nameWithoutExtension || receipt.optString("threadId") != threadId)
+        throw IOException("INVALID_CALL_RECEIPT")
+      AtomicFile(file).delete()
+      return receipt
+    } catch (failure: GatewayException) {
+      if (failure.code == "THREAD_DELETED") AtomicFile(file).delete()
+      throw failure
+    }
+  }
+  /**
+   * Marks a `readSession` / `readTaskDetail` as Live Talk's: the gateway then applies Live's locked
+   * policy (it may answer `UNLOCK_REQUIRED` while the phone is locked).
+   */
+  private fun live(args: JSONObject) = args.put("live", true)
+
   suspend fun createThread(): String = withContext(worker) { HomeComposer.createThread(gateway) }
 
   suspend fun reconcileArchived(threadId: String, sessionId: String): LiveRequest? = withContext(worker) {
@@ -45,16 +123,28 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
     }
   }
 
-  suspend fun submit(request: LiveRequest, allowed: () -> Boolean): LiveReceipt = withContext(worker) {
-    if (!allowed()) return@withContext LiveReceipt("notSent", code = "INPUT_REVOKED")
+  /** [screenshot], when present, is a read-only PNG of the shared screen sent through `live/sendMessage`; it is closed here. */
+  suspend fun submit(request: LiveRequest, allowed: () -> Boolean, screenshot: android.os.ParcelFileDescriptor? = null): LiveReceipt = withContext(worker) {
+    screenshot.use { submitNow(request, allowed, it) }
+  }
+
+  private fun submitNow(request: LiveRequest, allowed: () -> Boolean, screenshot: android.os.ParcelFileDescriptor?): LiveReceipt = run {
+    if (!allowed()) return@run LiveReceipt("notSent", code = "INPUT_REVOKED")
     if (unresolved(request.threadId).any { pending ->
         pending.text == request.text && lookup(pending).also { if (!it.pending) persist(pending, it) }.pending
-      }) return@withContext LiveReceipt("notSent", code = "UNKNOWN_DELIVERY")
-    if (!allowed()) return@withContext LiveReceipt("notSent", code = "INPUT_REVOKED")
+      }) return@run LiveReceipt("notSent", code = "UNKNOWN_DELIVERY")
+    if (!allowed()) return@run LiveReceipt("notSent", code = "INPUT_REVOKED")
     persist(request, LiveReceipt("deliveryUnknown"))
-    if (!allowed()) return@withContext LiveReceipt("notSent", code = "INPUT_REVOKED").also { persist(request, it) }
+    if (!allowed()) return@run LiveReceipt("notSent", code = "INPUT_REVOKED").also { persist(request, it) }
     val receipt = try {
-      gateway.call("sendMessage", request.arguments()).receipt(request)
+      if (screenshot == null) gateway.call("sendMessage", request.arguments()).receipt(request)
+      else try {
+        gateway.call("live/sendMessage", request.arguments(), android.os.Bundle().apply { putParcelable("screenshot", screenshot) }).receipt(request)
+      } catch (failure: GatewayException) {
+        if (failure.code != "SCREENSHOT_UNAVAILABLE") throw failure
+        if (!allowed()) LiveReceipt("notSent", code = "INPUT_REVOKED")
+        else gateway.call("sendMessage", request.arguments()).receipt(request)
+      }
     } catch (failure: Exception) {
       if (HomeComposer.deliveryCouldBeUnknown(failure)) LiveReceipt("deliveryUnknown")
       else LiveReceipt("notSent", code = (failure as? GatewayException)?.code)
@@ -73,6 +163,33 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
     gateway.call(method, request.taskArguments(taskId)).also {
       if (it.opt("taskId") != taskId) throw GatewayException("LIVE_TASK_MISMATCH", "The task ownership changed")
     }
+  }
+
+  /**
+   * Steers the exact running turn with the user's spoken change. The gateway persists the receipt
+   * first; a changed turn becomes the thread's next task, and an unknown delivery is never resent.
+   */
+  /** [sameTurn] applies the change to [turnId] only; an ended turn is refused instead of starting a new task. */
+  suspend fun steer(threadId: String, turnId: String, text: String, allowed: () -> Boolean, sameTurn: Boolean = false): JSONObject = withContext(worker) {
+    if (!allowed()) throw GatewayException("INPUT_REVOKED", "The voice request is no longer current")
+    gateway.call("steer", JSONObject().put("threadId", threadId).put("text", text).put("expectedTurnId", turnId)
+      .put("requestId", UUID.randomUUID().toString()).apply { if (sameTurn) put("sameTurn", true) })
+  }
+
+  /** The pending native request (question, confirmation, approval) of [threadId]'s [turnId], if any. */
+  suspend fun pendingRequest(threadId: String, turnId: String): JSONObject? = withContext(worker) {
+    val requests = gateway.call("readSession", live(JSONObject().put("threadId", threadId).put("statusOnly", true)))
+      .optJSONObject("native")?.optJSONArray("requests") ?: return@withContext null
+    (0 until requests.length()).mapNotNull { requests.optJSONObject(it) }.firstOrNull { request ->
+      val params = request.optJSONObject("params")
+      params?.optString("threadId") == threadId && params.optString("turnId") == turnId &&
+        request.optString("key").isNotBlank()
+    }
+  }
+
+  suspend fun answer(threadId: String, key: String, response: JSONObject, allowed: () -> Boolean): JSONObject = withContext(worker) {
+    if (!allowed()) throw GatewayException("INPUT_REVOKED", "The voice request is no longer current")
+    gateway.call("answer", JSONObject().put("threadId", threadId).put("key", key).put("response", response))
   }
 
   private fun lookup(request: LiveRequest): LiveReceipt = try {
@@ -141,6 +258,7 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   }
 
   private companion object {
+    private val callLock = Any()
     const val MAX_PENDING = 32
   }
 }

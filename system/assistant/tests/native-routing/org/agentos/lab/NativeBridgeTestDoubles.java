@@ -13,13 +13,30 @@ import org.json.JSONObject;
 
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
+    static JSONObject tool(String name, String description, JSONObject fields, String... required) {
+        return new JSONObject().put("name", name).put("properties", fields);
+    }
+    static JSONObject string(int max) throws Exception {return new JSONObject().put("type","string").put("maxLength",max); }
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }
     static boolean observedAction(JSONObject call){return false;}
     static JSONObject bindActionTarget(JSONObject call){return call;}
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
-    static Dispatch bindForDispatch(JSONObject call,boolean approved) { return () -> execute(call); }
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
+        return () -> {
+            JSONObject result = execute(call);
+            if (NativeBridge.matchesTool(call.optString("tool"), "spotify")) {
+                return SpotifyApproval.toolReply(new JSONObject().put("ok", result.getBoolean("success")), spotifyHandoff);
+            }
+            return result;
+        };
+    }
+    // Names the pictures the crop was bound to when it arrived, instead of cropping on the host.
+    static Dispatch subjectCrop(JSONObject call) throws Exception {
+        String pinned = NativeBridge.media(call).pictures().stream().map(GeneratedFiles.Submitted::path).toList().toString();
+        return () -> { executions.incrementAndGet(); return text(pinned); };
+    }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
@@ -29,22 +46,43 @@ final class PhoneNativeTools {
     static JSONObject failure(String value) throws Exception { return text(value).put("success",false); }
     static JSONObject execute(JSONObject params) throws Exception {
         executions.incrementAndGet();
+        if (NativeBridge.matchesTool(params.optString("tool"), "payment_split"))
+            return text(PhoneVenmo.execute(params).toString());
         JSONObject args=params.optJSONObject("arguments");
         if(args!=null && args.optBoolean("block")) {
             entered.countDown();
             try { new CountDownLatch(1).await(); }
             catch(InterruptedException stopped) { interrupted.countDown();throw stopped; }
         }
-        return text("executed");
+        if (params.optString("tool").startsWith("memory_")) return text(args.toString());
+        return text(NativeBridge.matchesTool(params.optString("tool"), "notebook_save_note")
+                ? args.toString() : "executed");
     }
     static void nextBlockingCall() { entered=new CountDownLatch(1);interrupted=new CountDownLatch(1); }
 }
+final class WorkspacePolicy {
+    static void requireAppAllowed(String pkg) {
+        throw new AssertionError("Workspace app policy is outside this routing test");
+    }
+}
 final class PhoneSurf {
-    static final class Action { final boolean write = false; }
+    static final String AUTHORITY = "content://org.taku.surf.open-access";
+    static int currentUser() { throw new AssertionError("Surf user lookup requires Android"); }
+    static final class Action {
+        final boolean write;
+        Action(boolean write) { this.write = write; }
+    }
     record Request(Action action) {}
     record Prepared(Request request) {}
-    static Prepared prepare(JSONObject params) { throw new AssertionError("Surf requires Android"); }
-    static JSONObject execute(Prepared prepared, boolean approved) { throw new AssertionError("Surf requires Android"); }
+    static Prepared prepare(JSONObject params) throws Exception {
+        String action = params.getJSONObject("arguments").getString("action");
+        if (!java.util.Set.of("settings_read", "webapp_inspect").contains(action)) throw new AssertionError("unmocked Surf action");
+        return new Prepared(new Request(new Action(action.equals("webapp_inspect"))));
+    }
+    static JSONObject execute(Prepared prepared, boolean approved) throws Exception {
+        PhoneNativeTools.executions.incrementAndGet();
+        return PhoneNativeTools.text("Surf fixture");
+    }
     static JSONObject failure(Exception error) throws Exception { return PhoneNativeTools.failure(error.getMessage()); }
     static JSONObject toolResult(JSONObject result) throws Exception { return PhoneNativeTools.failure(result.getString("message")); }
     static JSONObject error(String code, String message) { return new JSONObject().put("code", code).put("message", message); }
@@ -56,6 +94,7 @@ final class WorkspaceInspection {
     static long deadlineNanos() { return System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5); }
     static ToolResult prepareTool(JSONObject call, long deadline) { throw new AssertionError("Inspection requires Android"); }
     static JSONObject toolFailure(String code) throws Exception { return PhoneNativeTools.failure(code); }
+    static JSONObject toolFailure(String code, String message) throws Exception { return PhoneNativeTools.failure(message == null ? code : message); }
 }
 
 final class ShortcutDefinition {
@@ -117,17 +156,37 @@ final class ModelConnection {
     static JSONArray catalog() { throw new AssertionError("Model catalog is outside this routing test"); }
     static JSONArray publicModels(JSONArray catalog) { throw new AssertionError("Model catalog is outside this routing test"); }
     static boolean local() {return false;}
-    static java.util.List<String> command() {return java.util.List.of(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),"org.agentos.lab.CodexTaskOwnershipTest","runtime");}
+    /** The class whose {@code main("runtime")} plays the app-server. */
+    static String runtime = "org.agentos.lab.CodexTaskOwnershipTest";
+    static java.util.List<String> command() {return java.util.List.of(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),runtime,"runtime");}
     static JSONObject settings() {return new JSONObject().put("model","host-model");}
     static JSONObject read() {return new JSONObject();}
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
-final class MemoryBridge { static JSONObject control(JSONObject input) { return new JSONObject(); } }
+final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class MemoryBridge {
+    static String locationOutput;
+    static Exception locationFailure;
+    static String command(String... args) throws Exception {
+        if (args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) {
+            if (locationFailure != null) throw locationFailure;
+            if (locationOutput != null) return locationOutput;
+        }
+        if (args.length == 10 && args[7].equals("approval_event")) {
+            if (new JSONObject(args[9]).getLong("eventId") != 25) return "{\"ok\":false,\"code\":\"CALENDAR_EVENT_NOT_FOUND\"}";
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("title", "Project check-in").put("startIso", "2026-12-08T08:00:00Z").put("timezone", "UTC")).toString();
+        }
+        throw new UnsupportedOperationException();
+    }
+    static JSONObject contentResult(String output) { return new JSONObject(output); }
+    static JSONObject control(JSONObject input) { return new JSONObject(); }
+}
 final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }
     static boolean owns(String thread) {return false;}
+    static JSONObject run(String kind,String input,String choice) throws Exception {throw new java.io.IOException("No title model on the host");}
 }
 final class ImeReplies { static JSONObject control(JSONObject input,int uid) { return new JSONObject(); } }
 final class AudioConfigBridge { static void start() { throw new AssertionError("Audio service is outside this routing test"); } }
@@ -148,6 +207,9 @@ final class SystemAi {
 }
 final class PhoneExecutionScreens {
     static final class Admission {final long revision;Admission(long revision){this.revision=revision;}}
+    /** Native Vault fills name these; the routing tests never reach a screen. */
+    static final class Screen {final String screenKey="",generation="";final int displayId=0;}
+    interface Action { JSONObject run(Screen screen)throws Exception; }
     interface Ledger {
         boolean agentAdmitted(String thread)throws Exception;
         Admission admission(String thread)throws Exception;
@@ -160,6 +222,14 @@ final class DedicatedScreensOnDevice {
     static DedicatedScreens shared() { return shared; }
 }
 final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
+    JSONObject browserLease(String thread, String turn) { throw new AssertionError("Browser leases require Android"); }
+    enum Use { ACT }
+    JSONObject actionTarget(String thread, String turn) { throw new AssertionError("Screen control requires Android"); }
+    java.util.function.BooleanSupplier requireActionControl(String thread, String turn, PhoneExecutionScreens.Screen screen,
+            JSONObject target) { throw new AssertionError("Screen control requires Android"); }
+    JSONObject withScreen(String thread, String turn, Use use, String pkg, PhoneExecutionScreens.Action action) {
+        throw new AssertionError("Screen input requires Android");
+    }
     java.util.List<String> family=java.util.List.of("parent","child");
     private java.util.function.Predicate<String> fence=thread->false;
     void removalFence(java.util.function.Predicate<String> fence){this.fence=fence;}
@@ -240,7 +310,10 @@ final class WorkspaceLaunch {
 final class WorkspaceJevClose {
     static DedicatedScreens.CloseDecision forTurn(String thread,JSONObject completed){return close -> {};}
 }
-final class PhoneAppCatalog {static JSONObject requireLaunchable(String pkg){return new JSONObject();}}
+final class PhoneAppCatalog {
+    static int currentUser() { return 0; }
+    static JSONObject requireLaunchable(String pkg){return new JSONObject();}
+}
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
 final class MagpieSettings {
@@ -312,5 +385,24 @@ final class ThreadActivity {
     static boolean hasName(JSONObject thread) {return !thread.optString("name").isBlank();}
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
+    }
+}
+
+/** The routing fixtures exercise Codex; ACP runs against the loopback fixture, except acpThreads' steers. */
+final class RuntimeManager {
+    static final java.util.Set<String> acpThreads = ConcurrentHashMap.newKeySet();
+    static boolean isActiveCodex() { return true; }
+    static boolean isCodexThread(String threadId) { return !acpThreads.contains(threadId); }
+    static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
+    static String threadRuntimeId(String threadId) { return "codex"; }
+    static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
+    static JSONObject createAcpThread() { throw new AssertionError("Unexpected ACP thread"); }
+    static boolean hasAcpHistory() { return false; }
+    static void restoreAcpThreads() {}
+    static boolean readyForThread(String threadId) { return isAnyRuntimeReady(); }
+    static JSONObject readAcpThread(String threadId) { throw new AssertionError("Unexpected ACP read"); }
+    static JSONObject controlAcpTurn(String method, JSONObject params) {
+        if (method.equals("turn/steer") && acpThreads.contains(params.optString("threadId"))) return new JSONObject();
+        throw new AssertionError("Unexpected ACP control");
     }
 }

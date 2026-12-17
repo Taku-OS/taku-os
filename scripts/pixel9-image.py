@@ -28,6 +28,7 @@ PER_RUN_OUTPUTS = (
     'pixel-camera-framework.json',
     'carrier-defaults-source.json', 'carrier-defaults-apk.json',
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
+    'ime-signer.json',
     'release-variant.json',
 )
 RUN_EVIDENCE = (
@@ -146,9 +147,18 @@ def snapshot(preinstall_tryon=False):
         if name in GOOGLE_APPS_ADDITIONS:continue
         if name=='Android.bp' or name in additional_files or p.parts[0] in ('system','adapters','core','spec','image'):
             if (ROOT/name).is_file() and not (ROOT/name).is_symlink():files.append(name)
+    files += runpy.run_path(str(ROOT / 'image/app-kit-native.py'))['stage'](ROOT, ROOT)
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
     files+=codex_prebuilts
+    acp_assets = [item for item in asset_lock['assets']
+                  if item['path'].startswith('adapters/multi-runtime/downloads/')]
+    if acp_assets:
+        acp = runpy.run_path(str(ROOT/'adapters/multi-runtime/prepare-rom.py'))
+        try:
+            files += acp['staged_paths'](ROOT, acp_assets)
+        except (OSError, ValueError) as error:
+            raise SystemExit('ACP runtime inputs are missing or stale (run prepare-image-assets.py): ' + str(error)) from error
     camera_runtime = ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'
     if camera_runtime.is_file():
         files += runpy.run_path(str(camera_runtime))['snapshot_paths'](ROOT)
@@ -676,6 +686,23 @@ def pixel_build_variant(snapshot, recorded=None):
     return variant
 
 
+def pixel_ime_signer(recorded=None):
+    recorded_val = recorded.get('imeSignerSha256') if recorded is not None else None
+    env_val = os.environ.get('TAKU_IME_SIGNER_SHA256', '').strip() or None
+    if recorded is not None:
+        if env_val is not None and env_val != recorded_val:
+            raise SystemExit('Resume/verify needs the recorded IME signer SHA-256')
+        selected = recorded_val
+    else:
+        selected = env_val
+    if selected is None:
+        return None
+    try:
+        return runpy.run_path(str(ROOT/'image/ime_signer.py'))['validate_release_cert_sha256'](selected)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+
 def check_camera_variant(snapshot, build_variant, release_hardened, legacy_recorded=False):
     if not has_camera_runtime(snapshot):
         return
@@ -841,6 +868,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     check_camera_variant(precheck_target,build_variant,release_hardened,legacy_recorded=legacy_recorded)
     tryon_preinstall=check_tryon_preinstall(previous_run_input,inherit_variant,build_variant)
     cpus,memory,swap,machine=container_resources(resources)
+    ime_signer=pixel_ime_signer(previous_run_input)
     if subprocess.run(['docker','container','inspect',NAME],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
         raise SystemExit('Builder already exists. Inspect status/logs; do not overwrite its inputs.')
     if not resume and not verify and any((OUT/name).exists() or (OUT/name).is_symlink() for name in PER_RUN_OUTPUTS):
@@ -888,6 +916,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
         inputs['googleApps']={k:v for k,v in apps.items() if k!='path'}
         inputs['distribution']='internal-test-only'
     inputs['buildVariant']=build_variant
+    if ime_signer is not None:inputs['imeSignerSha256']=ime_signer
     inputs['previousSourceVolume']=PREVIOUS
     variant_env=[]
     if release_hardened is not None:
@@ -916,6 +945,7 @@ def start(resume=False,verify=False,incremental=False,snapshot_input=None,resour
     (OUT/'run-input.json').write_text(json.dumps(inputs,indent=2)+'\n')
     (OUT/'status.json').write_text(json.dumps({'phase':'initialize','updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'romBuilt':False,'physicalDeviceVerified':False},indent=2)+'\n')
     host_timing=['--env',f'TAKU_HOST_PREPARE_SECONDS={time.monotonic()-prepare_started}','--env',f'TAKU_BUILD_VARIANT={build_variant}']
+    if ime_signer is not None:host_timing+=['--env',f'TAKU_IME_SIGNER_SHA256={ime_signer}']
     run('docker','run','-d','--name',NAME,'--platform','linux/amd64','--cpus='+str(cpus),'--memory='+str(memory),'--memory-swap='+str(swap),
         '--mount',f'type=volume,source={VOLUME},target=/src',
         '--mount',f'type=volume,source={REFERENCE},target=/reference,readonly',

@@ -26,6 +26,8 @@ type AgentNativeModule = {
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
   collapseToIsland(threadId: string): Promise<void>;
   showKeyboard(): Promise<void>;
+  checkWebApp(project: string, revision: string): Promise<boolean>;
+  openWebApp(project: string, revision: string): Promise<boolean>;
   readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
@@ -69,6 +71,8 @@ export type AgentAction =
   | 'mainReply' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
   | 'audioCapabilities' | 'audioCommand'
   | 'readSystemAi' | 'setSystemAi' | 'bindSystemAi' | 'bindSystemAiModel' | 'reorderSystemAi' | 'restoreSystemAi' | 'deleteSystemAiGroup' | 'openMagpieManagement' | 'pluginManager'
+  // Connector page: `{operation: 'list' | 'connect' | 'disconnect', id?}`, see connectors/repository.
+  | 'connectors'
   | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
@@ -182,6 +186,14 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
   });
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
+
+export async function checkWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().checkWebApp(project, revision);
+}
+
+export async function openWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().openWebApp(project, revision);
+}
 
 export async function readMenuApp(packageName: string): Promise<MenuAppInfo | null> {
   return (await requireAgentNative().readMenuApp(packageName)) ?? null;

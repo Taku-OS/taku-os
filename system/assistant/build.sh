@@ -37,7 +37,9 @@ python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 "$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
- broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \
+ broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/MailArgumentPrivacy.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \
+ broker/org/agentos/lab/{AppBudgetStore,ContentWellbeingPolicy,ContentSignals,AppUsageWindow,AppUsageProbe}.java \
+ broker/org/agentos/lab/LiveTaskProgress.java \
  ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  ../surfaces/contract/org/agentos/surfaces/*.java ../surfaces/wire/org/agentos/surfaces/*.java ../surfaces/client/org/agentos/surfaces/client/*.java
 "$JDK/bin/jar" --create --file out/classes.jar -C out/classes .
@@ -50,6 +52,7 @@ cp out/resources.apk out/unsigned.apk
 JAVA_HOME="$JDK" "$TOOLS/apksigner" sign --key "$SIGNING/platform.pk8" --cert "$SIGNING/platform.x509.pem" --out out/AgentOSAssistant.apk out/aligned.apk
 if [ "${1:-}" = "--apk-only" ]; then exit 0; fi
 compile_jvm out/broker-classes "$ANDROID_JAR" broker/org/agentos/lab/*.java broker/org/agentos/lab/*.kt \
+ src/org/agentos/assistant/ClawJobs.java src/org/agentos/assistant/ClawIdentity.java \
  ../ai/client/org/agentos/ai/NotebookSocialSource.java \
  ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java
 "$JDK/bin/jar" --create --file out/broker-classes.jar -C out/broker-classes .

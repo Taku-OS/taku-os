@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
+import {block, mainReply, replyItems, request} from './mainReplyFixtures.mjs';
 
 // Run with the project's tsx test runner (or Node 22.18+ type stripping).
 
@@ -171,7 +172,7 @@ test('menu context stays out of the user bubble and preview while keeping the ph
 });
 
 test('an installed menu app receipt stays out of reply text and appears only after the answer completes', () => {
-  const packageName = `org.agentos.generated.menu.m${'0123456789abcdef'.repeat(2)}`;
+  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
   const receipt = `taku-menu-app:${packageName}`;
   const input = (text, status) => ({thread: {id: 't', turns: [{id: '1', status, items: [
     {id: 'a', type: 'agentMessage', phase: 'final_answer', text},
@@ -184,16 +185,53 @@ test('an installed menu app receipt stays out of reply text and appears only aft
   const [final] = projectSession(input(`Your menu is ready.\r\n\r\n${receipt}\n`, 'completed')).blocks;
   assert.equal(final.text, 'Your menu is ready.');
   assert.deepEqual(final.parts[0], {id: '1/a', text: 'Your menu is ready.', active: false, menuAppPackage: packageName});
-  for (const unfinished of [receipt, receipt.slice(0, -4)]) {
-    const [interrupted] = projectSession(input(`Your menu is ready.\n${unfinished}`, 'interrupted')).blocks;
-    assert.equal(interrupted.parts[0].menuAppPackage, undefined);
-    assert.equal(interrupted.text, 'Your menu is ready.');
+  const [interrupted] = projectSession(input(`Your menu is ready.\n${receipt}`, 'interrupted')).blocks;
+  assert.equal(interrupted.parts[0].menuAppPackage, undefined);
+  assert.equal(interrupted.text, 'Your menu is ready.');
+  const unfinished = `Your menu is ready.\n${receipt.slice(0, -4)}`;
+  const [cut] = projectSession(input(unfinished, 'interrupted')).blocks;
+  assert.equal(cut.parts[0].menuAppPackage, undefined);
+  assert.equal(cut.text, unfinished, 'an interrupted partial receipt is shown as written');
+});
+
+test('a reply card never shows a menu receipt: what the reply shows binds no hidden text', () => {
+  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
+  const receipt = `taku-menu-app:${packageName}`;
+  // A text reply's card carries the readable text in its blocks, the receipt line included.
+  const project = (tail, phase, status) => {
+    const base = request(`menu-${phase}`);
+    const data = {...base, title: '', summary: '', actions: [], blocks: [block('body', 'text', {text: 'Ready.'}), ...(tail ? [block('tail', 'text', {text: tail})] : [])]};
+    const reply = mainReply('t', `menu-${phase}`, 1, phase, {request: data, readableText: tail ? `Ready.\n${tail}` : 'Ready.',
+      provenance: {...mainReply('t', 'x').provenance, turnId: '1'}});
+    return projectSession({thread: {id: 't', turns: [{id: '1', status, items: replyItems(reply), mainReplies: {[reply.id]: reply}}]}}).blocks[0].parts[0];
+  };
+  // The text the part puts on screen: its card's blocks when it has a card, its text otherwise.
+  const shown = part => part.card ? part.card.reply.card.request.blocks.map(item => item.text) : part.text.split('\n');
+
+  const plain = project('', 'streaming', 'inProgress');
+  assert.equal(plain.card?.kind, 'primary');
+  assert.deepEqual(shown(plain), ['Ready.']);
+  for (let length = 1; length <= receipt.length; length++) {
+    const part = project(receipt.slice(0, length), 'streaming', 'inProgress');
+    assert.ok(!shown(part).includes(receipt.slice(0, length)), `no half receipt while streaming at ${length}`);
+    assert.equal(part.card, undefined, `the card gives way while its text hides a receipt (${length})`);
+    assert.equal(part.text.trimEnd(), 'Ready.');
+  }
+  const done = project(receipt, 'completed', 'completed');
+  assert.equal(done.card, undefined);
+  assert.deepEqual([done.text, done.menuAppPackage], ['Ready.', packageName]);
+
+  for (const [tail, phase, status] of [['t', 'completed', 'completed'], ['taku-', 'interrupted', 'interrupted'], ['taku-', 'interrupted', 'inProgress']]) {
+    const part = project(tail, phase, status);
+    assert.equal(part.card?.kind, 'primary', `an ended reply keeps its card and its text: ${tail} ${phase}/${status}`);
+    assert.deepEqual(shown(part), ['Ready.', tail]);
+    assert.equal(part.menuAppPackage, undefined);
   }
 });
 
 test('ordinary replies, plans, and user text do not create menu app cards', () => {
-  const receipt = `taku-menu-app:org.agentos.generated.menu.m${'ab'.repeat(16)}`;
-  const examples = [`See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
+  const receipt = `taku-menu-app:org.agentos.localapp.menu.m${'ab'.repeat(16)}`;
+  const examples = [receipt.replace('.localapp.', '.generated.'), `See ${receipt}`, `${receipt}\nMore text`, `\`\`\`text\n${receipt}\n\`\`\``, `\`\`\`text\n${receipt}`, `[${receipt}](https://example.com)`,
     `${receipt}/MainActivity`, receipt.toUpperCase(), 'taku-menu-app:https://example.com', 'The menu is ready.'];
   const messages = examples.map((text, index) => ({id: `a${index}`, type: 'agentMessage', phase: 'final_answer', text}));
   const result = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [
@@ -362,7 +400,7 @@ test('a failed menu task exposes the original speech and attachment presence for
 });
 
 test('stream reconciliation discards a stale menu App identity after failure and interruption', () => {
-  const packageName = 'org.agentos.generated.menu.m0123456789abcdef0123456789abcdef';
+  const packageName = 'org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef';
   const make = status => projectSession({thread: {id: 'menu', turns: [{id: '1', status, items: [
     {id: 'a', type: 'agentMessage', text: `Your menu is ready.\n\ntaku-menu-app:${packageName}`},
   ]}]}});

@@ -39,7 +39,13 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
         fun surfaceId(): String = "screen-$id"
     }
 
-    private class Question(val job: Job, val key: String, val presentation: BackgroundQuestion) {
+    private class Question(
+        val job: Job,
+        val key: String,
+        val method: String,
+        val turnId: String,
+        val presentation: BackgroundQuestion,
+    ) {
         var revision = 0L
         var answering = false
         var hidden = false
@@ -116,8 +122,12 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                 val response = question.presentation.response(event.actionId(), event.revision(), question.revision)
                     ?: return
                 question.answering = true
-                NativeClient.async(JSONObject().put("op", "respond").put("key", question.key)
-                    .put("response", response), object : NativeClient.Callback {
+                val msg = JSONObject().put("op", "respond").put("key", question.key).put("response", response)
+                if (question.method == "phone/confirmAction" && response.optString("decision") == "confirm") {
+                    TakuAccountTokenServer.ensureStarted(context)
+                    msg.put("uiVoucher", UiConfirmationVouchers.issue(question.key, question.job.thread, question.turnId, "confirm"))
+                }
+                NativeClient.async(msg, object : NativeClient.Callback {
                     override fun ready(value: JSONObject) {
                         dismiss(question.surfaceId())
                         questions.remove(question.key)
@@ -258,13 +268,14 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                     val request = pending.getJSONObject(i)
                     val params = request.getJSONObject("params")
                     val method = request.optString("method")
+                    if (params.optBoolean("memoryChoice")) continue // Only in the conversation, never over another app.
                     if (!BackgroundQuestion.supports(method) || job.thread != params.optString("threadId")) continue
                     val key = request.getString("key")
                     present.add(key)
                     if (!questions.containsKey(key)) {
                         val locales = context.resources.configuration.locales
                         val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
-                        val question = Question(job, key, BackgroundQuestion.fromPending(method, params, locale))
+                        val question = Question(job, key, method, params.optString("turnId"), BackgroundQuestion.fromPending(method, params, locale))
                         questions[key] = question
                         job.hidden = false
                         progress(job)

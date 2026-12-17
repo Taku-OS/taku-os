@@ -63,7 +63,7 @@ When authorized under an active mode or grant, the following surfaces are expose
 
 | Interface | Read/write surface available to any device-local caller |
 | --- | --- |
-| `org.agentos.audio.open-access` / `settings` | Reads masked credential and configuration state. Can select the Live Talk provider and replace or remove its Gemini key or the fal key shared with translation and cloud dictation. Can choose translation models and change audio and dictation policy with the same validation as the GUI. Only the Audio Engine can retrieve the full keys. A caller can disrupt these features or change which provider or account handles future audio. |
+| `org.agentos.audio.open-access` / `settings` | Reads masked credential and configuration state. Can select the Live Talk provider and turn Live Talk's locked reads on or off (`configureLiveTalk`; key saves and removals are for trusted system callers only). Until a provider is selected, the default follows the saved keys (MOSS, then fal, then Gemini; `fal-grok` with none). Can choose translation models and change audio and dictation policy with the same validation as the GUI. "Hey Taku" (`configureWake`, `wakeControl`, snapshot `wake`): an app with a `taku.control` grant may only turn listening off, set `allowWhenLocked:false`, pause or stop it; turning it on, allowing it while locked and resuming need a trusted caller or the Taku Audio page (`PERMISSION_DENIED` otherwise), because they open the microphone. Only the Audio Engine can retrieve the full keys. A caller can disrupt these features or change which provider or account handles future audio. |
 | `org.agentos.agent.home-feed` | Reads cards and event history, including form `values`, and invokes card management and actions. For dining receipts, `feed/action` with `actionId:"confirm-dining-share"` prompts for the same user attestation as the reservation card. Feed events expose the request and GUI decision. Event values are not anonymized. |
 | `org.agentos.agent.home-layout` | Reads rendered widget text and invokes enabled widget controls; the receiving widget's PendingIntent may have real effects. |
 | `org.agentos.agent.home-assistant` and `AssistantOverlayActivity` | Opens UI, starts/stops voice, reads transcripts and manages the same session as the GUI. Gesture IDs order pointer events; they are not credentials. Recording continues to depend on Audio Engine availability and Android microphone policy. |
@@ -140,6 +140,41 @@ require `taku.root` from ordinary apps before argument parsing. `taku.control` a
 returns `PERMISSION_DENIED`; local agent/root/system/shell and the signed gateway
 retain access. `account/login/start` and `jev/connect` also retain their trusted-caller
 credential restriction. `account/status` remains a redacted `taku.control` read.
+
+## Connectors
+
+Connectors link the signed-in Taku account to outside apps (Gmail, Slack, Notion, Google Calendar and others) through the Composio gateway in Taku Workers. The Connector page, the open-access `connectors/*` methods and the model's `taku_connectors` tools all go through one broker class (`Connectors`), so they read and change the same state. No Composio key is stored on the device: each request carries the account's short-lived access token.
+
+Every `connectors/*` method serves trusted callers only (root, system, shell, platform-signed). They reach the phone owner's mail, files and calendar in other services, so no grant of the Permission Center extends to them: a third-party app gets `PERMISSION_DENIED`.
+
+| Method | Notes |
+| --- | --- |
+| `connectors/list` | Every app and its state: `connected`, `authorizing`, `available` |
+| `connectors/connect`, `connectors/disconnect` | Changes which outside accounts the Agent can act in |
+| `connectors/detail` | One app's tool permissions and, once connected, its tools |
+| `connectors/permit` | Sets whether an app's read, write or high-risk tools run unasked, ask first or are blocked |
+| `connectors/tools`, `connectors/execute` | Runs a tool whose permission is `allow`. No caller can confirm for the user: a tool that asks runs only from a conversation, where the broker shows the confirmation card |
+
+The card is answered by trusted callers only as well (`requests/read` and `requests/respond` give a third-party app `SECURE_INPUT_REQUIRED`), and its confirmation holds for the Taku account and the connection it was shown for. A conversation in ask mode shows the card for every change, whatever the app's permission. A read-only conversation that has run a connector tool can no longer use `fetch_card_image`, which contacts a web address of the model's choosing.
+
+Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Connectors](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors)). Host regression: `bash system/assistant/test-connectors-host.sh`.
+
+## Taku Proxy services
+
+`TakuServices` in `taku_broker` calls `https://worker.taku.ai/service/*` (starting with Hyper3D Rodin v2 and covering any other service registered in Taku Proxy) using the phone owner's short-lived Supabase access token over the UID-restricted `taku-account-token` socket. No vendor API key or Taku JWT ever crosses the SELinux boundary into `taku_agent_worker`.
+
+Gateway calls use the broker's `/data/local/agentos/network-proxy` setting, which accepts only `127.0.0.1`, `[::1]` or `localhost`. For every HTTPS artifact URL and redirect hop, the broker validates the hop host's addresses before connecting. Without a proxy, it resolves the host with system DNS and connects to the pinned public results. With the loopback HTTP proxy, system DNS may return FlClash's synthetic `198.18.0.0/15` answers, so the broker sends a DNS-over-HTTPS A query to `https://1.1.1.1/dns-query` through the proxy, requires every answer to be public, and sends `CONNECT <validated IPv4>:443`; TLS still sends and verifies the artifact host name. The broker guarantees only that the address it sends in `CONNECT` is a public IP validated through DoH. The loopback proxy is a trusted component: if its configuration rewrites destinations (for example sniffing with `override-destination`), binding to that address is up to the proxy configuration and outside this guarantee. A host without a public IPv4 answer fails with `DOWNLOAD_BLOCKED`; a proxy refusal or a network failure reaching the resolver or file server fails with `DOWNLOAD_FAILED`; running out of `deadlineMs` fails with `TIMEOUT`. The fixed Taku gateway host is still tunnelled by name.
+
+Every `taku_service/*` open-access method serves external root/shell CLI callers only (UID 0 / 2000); on-device Agent processes (UID 1000) receive `PERMISSION_DENIED` on OpenAccess and direct socket calls so they must go through their conversation's `taku_service` dynamic tools (`readOnly` refuses all `taku_service.call` and `taku_service.read_docs`, and refuses `taku_service.list_services` after connected-app use; `ask` confirms every `taku_service.call` including free endpoints), and third-party apps receive `PERMISSION_DENIED` regardless of App Permission Center grants. Both OpenAccess `taku_service/*` calls and confirmation cards created by `taku_service.call` require a one-time voucher minted inside `org.agentos.assistant` (`taku_system_app`) and verified by `taku_broker` over the SELinux-protected `taku-account-token` socket; `requests/read`, `requests/submit`, and `requests/respond` over OpenAccess return `UI_CONFIRMATION_REQUIRED` to system/shell callers and `SECURE_INPUT_REQUIRED` to third-party apps. Threads created before this update retain their persisted dynamic tool list; start a new conversation if `taku_service` is absent.
+
+| Method | Notes |
+| --- | --- |
+| `taku_service/catalog` | Searches `/service/catalog/v1` (optional `query`, `limit`); normalizes endpoint paths relative to the service; free, no sign-in required |
+| `taku_service/docs` | Reads `/service/docs.md` or `/service/docs/<service>.md`; free |
+| `taku_service/receipts` | Lists durable broker-local paid call receipts for the signed-in account (optional `requestId` filter) to reconcile `OUTCOME_UNKNOWN` or `PAID_SAVE_FAILED`; free, local only |
+| `taku_service/call` | Invokes a service endpoint with JSON (`body`, max 32 KiB UTF-8) or broker-staged streaming multipart (`fields` + `files` under symlink-free `/data/local/agentos/work` or `/data/local/agentos/tmp`) and optional HTTPS `saveDir` artifact/binary download (broker-staged in private `0700` storage first — all artifacts staged before publish on free batch downloads — then published via non-overwriting `CREATE_NEW \| NOFOLLOW_LINKS` with zero temp files or unlinks inside shared `saveDir`, all URL query strings stripped). Free endpoints enforce strict schemas (`hyper3d` `/status` JSON-only; `/download` requires `saveDir`). Billable endpoints return `CONFIRMATION_REQUIRED` over open access and execute only through a conversation's `taku_service.call` confirmation card showing all arguments and full SHA-256 staged file hashes (`TOO_LARGE_TO_CONFIRM` otherwise) |
+
+Commands, parameters and error codes are in the preinstalled `taku-open-access` skill ([Taku Proxy services](../system/assistant/assets/skills/taku-open-access/SKILL.md#taku-proxy-services)) and [taku-hyper3d](../system/assistant/assets/skills/taku-hyper3d/SKILL.md). Host regression: `bash system/assistant/test-taku-services-host.sh`.
 
 ## Taku Relay
 

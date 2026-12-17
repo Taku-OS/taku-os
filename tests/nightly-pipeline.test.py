@@ -1,0 +1,1037 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/nightly_pipeline.py and .github/workflows/taku-nightly.yml."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import http.server
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+import urllib.parse
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("nightly_pipeline", ROOT / "scripts/nightly_pipeline.py")
+assert SPEC and SPEC.loader
+NP = importlib.util.module_from_spec(SPEC)
+sys.modules["nightly_pipeline"] = NP
+SPEC.loader.exec_module(NP)
+
+COMMIT_A = "a" * 40
+COMMIT_B = "b" * 40
+
+
+class MockR2Server:
+    """In-memory S3/R2 HTTP mock verifying SigV4 headers, multipart lifecycle, and abort."""
+
+    def __init__(self, *, fail_part: int | None = None) -> None:
+        self.objects: dict[str, tuple[bytes, dict[str, str]]] = {}
+        self.multiparts: dict[str, dict[str, object]] = {}
+        self.aborted: list[str] = []
+        self.requests: list[tuple[str, str, dict[str, str]]] = []
+        self.fail_part = fail_part
+        self._next_upload = 1
+
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def _read_body(self) -> bytes:
+                length = int(self.headers.get("Content-Length") or "0")
+                return self.rfile.read(length) if length else b""
+
+            def _respond(self, status: int, body: bytes = b"", headers: dict[str, str] | None = None):
+                self.send_response(status)
+                sent_cl = False
+                for k, v in (headers or {}).items():
+                    if k.lower() == "content-length":
+                        sent_cl = True
+                    self.send_header(k, v)
+                if not sent_cl:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body and self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def do_GET(self):
+                self._handle("GET")
+
+            def do_HEAD(self):
+                self._handle("HEAD")
+
+            def do_PUT(self):
+                self._handle("PUT")
+
+            def do_POST(self):
+                self._handle("POST")
+
+            def do_DELETE(self):
+                self._handle("DELETE")
+
+            def _handle(self, method: str):
+                parsed = urllib.parse.urlsplit(self.path)
+                body = self._read_body()
+                hdrs = {k.lower(): v for k, v in self.headers.items()}
+                outer.requests.append((method, self.path, hdrs))
+
+                # Require SigV4 Authorization + matching x-amz-content-sha256.
+                auth = hdrs.get("authorization", "")
+                if not auth.startswith("AWS4-HMAC-SHA256 ") or "SignedHeaders=host;x-amz-content-sha256;x-amz-date" not in auth:
+                    self._respond(403, b"Missing SigV4")
+                    return
+                if hdrs.get("x-amz-content-sha256") != hashlib.sha256(body).hexdigest():
+                    self._respond(400, b"Bad content sha256")
+                    return
+
+                path_parts = [urllib.parse.unquote(p) for p in parsed.path.lstrip("/").split("/") if p]
+                if not path_parts:
+                    self._respond(404)
+                    return
+                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+                if len(path_parts) == 1 and method == "GET" and qs.get("list-type") == ["2"]:
+                    prefix = qs.get("prefix", [""])[0]
+                    matching = sorted(k for k in outer.objects if k.startswith(prefix))
+                    items = "".join(f"<Contents><Key>{k}</Key></Contents>" for k in matching)
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                        f"<IsTruncated>false</IsTruncated>{items}</ListBucketResult>"
+                    ).encode("utf-8")
+                    self._respond(200, xml, {"Content-Type": "application/xml"})
+                    return
+
+                key = "/".join(path_parts[1:])
+                if method == "POST" and "uploads" in qs:
+                    uid = f"up-{outer._next_upload}"
+                    outer._next_upload += 1
+                    outer.multiparts[uid] = {"key": key, "parts": {}, "headers": hdrs}
+                    xml = f"<InitiateMultipartUploadResult><UploadId>{uid}</UploadId></InitiateMultipartUploadResult>".encode("utf-8")
+                    self._respond(200, xml, {"Content-Type": "application/xml"})
+                    return
+
+                if method == "PUT" and "uploadId" in qs and "partNumber" in qs:
+                    uid = qs["uploadId"][0]
+                    part_no = int(qs["partNumber"][0])
+                    if outer.fail_part == part_no:
+                        self._respond(500, b"Simulated part failure")
+                        return
+                    outer.multiparts[uid]["parts"][part_no] = body  # type: ignore[index]
+                    etag = f'"{hashlib.md5(body).hexdigest()}"'
+                    self._respond(200, b"", {"ETag": etag})
+                    return
+
+                if method == "POST" and "uploadId" in qs:
+                    uid = qs["uploadId"][0]
+                    mp = outer.multiparts.pop(uid)
+                    ordered = b"".join(mp["parts"][i] for i in sorted(mp["parts"]))  # type: ignore[index]
+                    outer.objects[key] = (ordered, dict(mp["headers"]))  # type: ignore[arg-type]
+                    self._respond(200, b"<CompleteMultipartUploadResult/>", {"Content-Type": "application/xml"})
+                    return
+
+                if method == "DELETE" and "uploadId" in qs:
+                    uid = qs["uploadId"][0]
+                    outer.multiparts.pop(uid, None)
+                    outer.aborted.append(uid)
+                    self._respond(204)
+                    return
+
+                if method == "PUT":
+                    outer.objects[key] = (body, hdrs)
+                    self._respond(200, b"", {"ETag": f'"{hashlib.md5(body).hexdigest()}"'})
+                    return
+
+                if method in ("GET", "HEAD"):
+                    if key not in outer.objects:
+                        self._respond(404)
+                        return
+                    data, stored_hdrs = outer.objects[key]
+                    self._respond(
+                        200,
+                        data if method == "GET" else b"",
+                        {
+                            "Content-Length": str(len(data)),
+                            "Content-Type": stored_hdrs.get("content-type", "application/octet-stream"),
+                        },
+                    )
+                    return
+
+                if method == "DELETE":
+                    outer.objects.pop(key, None)
+                    self._respond(204)
+                    return
+
+                self._respond(400)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def endpoint(self) -> str:
+        host, port = self.server.server_address
+        return f"http://{host}:{port}"
+
+    def client(self) -> NP.R2Client:
+        return NP.R2Client(
+            endpoint=self.endpoint,
+            bucket="taku-os-nightly",
+            access_key="AKIA_TEST",
+            secret_key="SECRET_TEST_KEY",
+            timeout=5,
+        )
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class NightlyPipelineTests(unittest.TestCase):
+    def test_target_validation_rejects_invalid(self):
+        self.assertEqual(NP.validate_targets("tokay, emu64a, tokay"), ["tokay", "emu64a"])
+        for bad in ("", "unknown", "../etc/passwd", "tokay,bogus"):
+            with self.subTest(bad=bad), self.assertRaises(NP.NightlyError):
+                NP.validate_targets(bad)
+
+    def test_r2_canonical_query_and_sigv4_headers(self):
+        mock = MockR2Server()
+        try:
+            r2 = mock.client()
+            canon_qs, wire_qs = r2._canonical_query([("uploads", "")])
+            self.assertEqual(canon_qs, "uploads=")
+            self.assertEqual(wire_qs, "uploads")
+
+            r2.put_bytes("control/test.json", b'{"ok":true}\n', content_type="application/json", cache_control="no-store")
+            self.assertEqual(r2.get_bytes("control/test.json"), b'{"ok":true}\n')
+            hdrs = r2.head_object("control/test.json")
+            assert hdrs is not None
+            self.assertEqual(hdrs["content-length"], "12")
+            self.assertIsNone(r2.get_bytes("missing/object.json"))
+        finally:
+            mock.close()
+
+    def test_r2_multipart_upload_and_abort_on_failure(self):
+        orig_thresh = NP.MULTIPART_THRESHOLD_BYTES
+        orig_part = NP.MULTIPART_PART_BYTES
+        NP.MULTIPART_THRESHOLD_BYTES = 100
+        NP.MULTIPART_PART_BYTES = 60
+        try:
+            mock = MockR2Server()
+            try:
+                r2 = mock.client()
+                with tempfile.TemporaryDirectory() as tmp:
+                    big = Path(tmp) / "blob.bin"
+                    payload = b"A" * 60 + b"B" * 60 + b"C" * 35
+                    big.write_bytes(payload)
+                    r2.put_file("builds/20261216180000-aaaaaaa/tokay/full.zip", big)
+                self.assertEqual(mock.objects["builds/20261216180000-aaaaaaa/tokay/full.zip"][0], payload)
+            finally:
+                mock.close()
+
+            failing = MockR2Server(fail_part=2)
+            try:
+                r2 = failing.client()
+                with tempfile.TemporaryDirectory() as tmp:
+                    big = Path(tmp) / "blob.bin"
+                    big.write_bytes(b"X" * 150)
+                    with self.assertRaises(NP.NightlyError):
+                        r2.put_file("builds/20261216180000-aaaaaaa/tokay/full.zip", big)
+                self.assertEqual(failing.aborted, ["up-1"])
+            finally:
+                failing.close()
+        finally:
+            NP.MULTIPART_THRESHOLD_BYTES = orig_thresh
+            NP.MULTIPART_PART_BYTES = orig_part
+
+    def test_trigger_dedup_guard_and_rollback(self):
+        mock = MockR2Server()
+        try:
+            r2 = mock.client()
+            # Existing latest.json for COMMIT_A & tokay,emu64a -> skip when force=False.
+            r2.put_bytes("latest.json", json.dumps({
+                "schema": "taku.nightly-latest/1",
+                "buildId": "20261216180000-aaaaaaa",
+                "sourceCommit": COMMIT_A,
+                "targets": {"tokay": {}, "emu64a": {}},
+            }).encode("utf-8"))
+
+            calls: list[tuple[str, str]] = []
+
+            def fail_if_called(token, method, path, **kw):
+                calls.append((method, path))
+                raise AssertionError("GCP API should not be called on dedup skip")
+
+            res = NP.trigger_build(
+                commit=COMMIT_A, ref="main", targets=["tokay", "emu64a"], force=False,
+                run_id="100-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok", api_call=fail_if_called,
+            )
+            self.assertEqual(res["action"], "skipped-unchanged")
+            self.assertEqual(calls, [])
+
+            # Requesting extra target gsi_arm64 bypasses dedup; RUNNING VM skips cleanly without writing pending-job.json.
+            def vm_running(token, method, path, **kw):
+                calls.append((method, path))
+                return {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "RUNNING"}
+
+            res_busy = NP.trigger_build(
+                commit=COMMIT_A, ref="main", targets=["tokay", "gsi_arm64"], force=False,
+                run_id="101-1", triggered_by="manual", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok", api_call=vm_running,
+            )
+            self.assertEqual(res_busy["action"], "skipped-busy")
+            self.assertIsNone(r2.get_bytes("control/pending-job.json"))
+
+            # TERMINATED VM + force=True writes pending-job.json & status.json then calls POST /start.
+            def vm_start_ok(token, method, path, **kw):
+                calls.append((method, path))
+                if method == "GET":
+                    return {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "TERMINATED"}
+                self.assertIsNotNone(r2.get_bytes("control/pending-job.json"))
+                return {"name": "op-1", "targetId": NP.INSTANCE_ID, "operationType": "start", "status": "PENDING"}
+
+            res_ok = NP.trigger_build(
+                commit=COMMIT_A, ref="main", targets=["tokay", "emu64a"], force=True,
+                run_id="102-1", triggered_by="jacky", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok", api_call=vm_start_ok,
+            )
+            self.assertEqual(res_ok["action"], "started")
+            pending = json.loads(r2.get_bytes("control/pending-job.json").decode("utf-8"))
+            self.assertEqual(pending["commit"], COMMIT_A)
+            self.assertEqual(pending["targets"], ["tokay", "emu64a"])
+
+            # POST /start failure cleans up ONLY when control/pending-job.json still belongs to run_id.
+            def vm_start_fail(token, method, path, **kw):
+                if method == "GET":
+                    return {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "TERMINATED"}
+                raise NP.NightlyError("Compute API returned HTTP 503")
+
+            with self.assertRaises(NP.NightlyError):
+                NP.trigger_build(
+                    commit=COMMIT_B, ref="main", targets=["tokay"], force=False,
+                    run_id="103-1", triggered_by="jacky", public_url="https://nightly.taku.ai",
+                    r2=r2, token="tok", api_call=vm_start_fail,
+                )
+            self.assertIsNone(r2.get_bytes("control/pending-job.json"))
+            status_doc = json.loads(r2.get_bytes("control/status.json").decode("utf-8"))
+            self.assertEqual(status_doc["phase"], "trigger-failed")
+
+            # If another concurrent run took over pending-job.json before rollback, keep its job untouched.
+            def vm_start_fail_hijacked(token, method, path, **kw):
+                if method == "GET":
+                    return {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "TERMINATED"}
+                r2.put_bytes("control/pending-job.json", json.dumps({"runId": "other-run-999"}).encode("utf-8"))
+                r2.put_bytes("control/status.json", json.dumps({"phase": "starting", "runId": "other-run-999"}).encode("utf-8"))
+                raise NP.NightlyError("Compute API returned HTTP 503")
+
+            with self.assertRaises(NP.NightlyError):
+                NP.trigger_build(
+                    commit=COMMIT_B, ref="main", targets=["tokay"], force=False,
+                    run_id="104-1", triggered_by="jacky", public_url="https://nightly.taku.ai",
+                    r2=r2, token="tok", api_call=vm_start_fail_hijacked,
+                )
+            kept = json.loads(r2.get_bytes("control/pending-job.json").decode("utf-8"))
+            self.assertEqual(kept["runId"], "other-run-999")
+
+            # Inline GCE error in HTTP 200 operation response also triggers scoped rollback.
+            def vm_start_inline_error(token, method, path, **kw):
+                if method == "GET":
+                    return {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "TERMINATED"}
+                return {
+                    "name": "op-err",
+                    "targetId": NP.INSTANCE_ID,
+                    "operationType": "start",
+                    "error": {"errors": [{"code": "QUOTA_EXCEEDED"}]},
+                }
+
+            with self.assertRaises(NP.NightlyError):
+                NP.trigger_build(
+                    commit=COMMIT_B, ref="main", targets=["tokay"], force=False,
+                    run_id="105-1", triggered_by="jacky", public_url="https://nightly.taku.ai",
+                    r2=r2, token="tok", api_call=vm_start_inline_error,
+                )
+            self.assertIsNone(r2.get_bytes("control/pending-job.json"))
+            status_doc2 = json.loads(r2.get_bytes("control/status.json").decode("utf-8"))
+            self.assertEqual(status_doc2["phase"], "trigger-failed")
+        finally:
+            mock.close()
+
+    def test_python310_subprocess_env_strips_secrets(self):
+        fake_base = {
+            "PATH": "/usr/bin",
+            "TAKU_NIGHTLY_R2_ACCESS_KEY_ID": "key",
+            "TAKU_NIGHTLY_R2_SECRET_ACCESS_KEY": "secret",
+            "LARK_WEBHOOK_URL": "https://open.larksuite.com/hook/secret",
+            "GOOGLE_ACCESS_TOKEN": "ya29.secret",
+            "HOME": "/root",
+        }
+        with NP.python310_subprocess_env(fake_base) as sub_env:
+            for secret_key in NP.SECRET_ENV_VARS:
+                self.assertNotIn(secret_key, sub_env)
+            self.assertEqual(sub_env["HOME"], "/root")
+            self.assertTrue((Path(sub_env["PYTHONPATH"].split(os.pathsep)[0]) / "sitecustomize.py").is_file())
+
+    def test_seal_tokay_extra_inputs_seals_audio_and_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            snap = root / "snap"
+            for rel, content in (
+                ("system/audio-engine/models/rom-files.mk", b"PRODUCT_COPY_FILES += foo\n"),
+                ("system/audio-engine/prebuilt/Android.bp", b"prebuilt_etc {}\n"),
+                ("system/memory/downloads/onnxruntime-android-1.29.0.aar", b"aar-bytes"),
+                ("system/memory/downloads/assets/embed/model.onnx", b"onnx-bytes"),
+                ("system/memory/downloads/assets/embed/tokenizer.bin", b"tok-bytes"),
+            ):
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(content)
+            (repo / "system/memory/vector-dependencies.json").write_text(
+                json.dumps({"assets": [{"path": "system/memory/downloads/onnxruntime-android-1.29.0.aar"}]}),
+                encoding="utf-8",
+            )
+            snap.mkdir(parents=True, exist_ok=True)
+            (snap / "Android.bp").write_text("// root\n", encoding="utf-8")
+            initial = [{"path": "Android.bp", "sha256": NP.sha256_file(snap / "Android.bp")}]
+            (snap / "input-manifest.json").write_text(
+                json.dumps({"digest": NP.sha256_bytes(json.dumps(initial, sort_keys=True).encode()), "files": initial}),
+                encoding="utf-8",
+            )
+
+            new_digest = NP.seal_tokay_extra_inputs(repo, snap)
+            manifest = json.loads((snap / "input-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["digest"], new_digest)
+            paths = {item["path"] for item in manifest["files"]}
+            self.assertIn("system/audio-engine/models/rom-files.mk", paths)
+            self.assertIn("system/audio-engine/prebuilt/Android.bp", paths)
+            self.assertIn("system/memory/downloads/onnxruntime-android-1.29.0.aar", paths)
+            self.assertIn("system/memory/downloads/assets/embed/model.onnx", paths)
+            self.assertIn("system/memory/downloads/assets/embed/tokenizer.bin", paths)
+            for item in manifest["files"]:
+                self.assertEqual(NP.sha256_file(snap / item["path"]), item["sha256"])
+
+    def test_verify_abi_accepts_taku_appkit_omission(self):
+        import runpy
+        import zipfile
+        abi_mod = runpy.run_path(str(ROOT / "image/emulator/verify-abi.py"))
+        self.assertIn("taku-appkit-native-tools", abi_mod["ARM64_ONLY"])
+        with tempfile.TemporaryDirectory() as tmp:
+            prod = Path(tmp) / "prod"
+            apk = prod / abi_mod["AGENT"]
+            apk.parent.mkdir(parents=True)
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("lib/x86_64/libhermes.so", b"\x7fELF\x02\x01\x01" + bytes(11) + (0x3E).to_bytes(2, "little"))
+            res = abi_mod["verify"](prod, "x86_64", list(abi_mod["ARM64_ONLY"]))
+            self.assertIn("taku-appkit-native-tools", res["omittedArm64OnlyModules"])
+            appkit_dir = prod / abi_mod["ARM64_ONLY"]["taku-appkit-native-tools"]
+            appkit_dir.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                abi_mod["verify"](prod, "x86_64", ["taku-appkit-native-tools"])
+
+    def test_prune_r2_builds_and_ota_feed(self):
+        mock = MockR2Server()
+        try:
+            r2 = mock.client()
+            builds = [f"2026120{d}180000-aaaaaaa" for d in range(1, 10)]  # 9 builds
+            for bid in builds:
+                r2.put_bytes(f"builds/{bid}/manifest.json", b"{}")
+                r2.put_bytes(f"builds/{bid}/tokay/full.zip", b"zip")
+            r2.put_bytes("logs/20261201180000-aaaaaaa.log", b"log")
+
+            deleted = NP.prune_r2_builds(r2, keep_count=7, retain_id=builds[-1])
+            self.assertEqual(
+                set(deleted),
+                {
+                    "builds/20261201180000-aaaaaaa/manifest.json",
+                    "builds/20261201180000-aaaaaaa/tokay/full.zip",
+                    "builds/20261202180000-aaaaaaa/manifest.json",
+                    "builds/20261202180000-aaaaaaa/tokay/full.zip",
+                },
+            )
+            self.assertIsNotNone(r2.get_bytes("logs/20261201180000-aaaaaaa.log"))
+
+            active = {f"2026120{d}180000-aaaaaaa" for d in range(3, 10)}
+            feed = NP.build_tokay_ota_feed(
+                existing_feed={
+                    "response": [
+                        {"id": "old-pruned", "url": "https://nightly.taku.ai/builds/20261201180000-aaaaaaa/tokay/full.zip"},
+                        {"id": "old-kept", "url": "https://nightly.taku.ai/builds/20261208180000-aaaaaaa/tokay/full.zip"},
+                    ]
+                },
+                tokay_target={
+                    "version": "1.4.4",
+                    "postTimestamp": 1797400000,
+                    "fullOta": {
+                        "filename": "TakuOS-nightly-tokay-20261209180000-full.zip",
+                        "sha256": "c" * 64,
+                        "bytes": 2700000000,
+                        "url": "https://nightly.taku.ai/builds/20261209180000-aaaaaaa/tokay/full.zip",
+                    },
+                },
+                active_build_ids=active,
+            )
+            ids = [entry["id"] for entry in feed["response"]]
+            self.assertEqual(ids, ["c" * 64, "old-kept"])
+        finally:
+            mock.close()
+
+    def test_sync_release_enforces_prerelease_and_sha256(self):
+        rec_bytes = b"dummy-recovery-zip"
+        rec_sha = hashlib.sha256(rec_bytes).hexdigest()
+        build_id = "20261216180000-aaaaaaa"
+        manifest = {
+            "schema": "taku.nightly-latest/1",
+            "buildId": build_id,
+            "buildNumber": "20261216180000",
+            "publishedAt": "2026-12-16T19:00:00+00:00",
+            "sourceCommit": COMMIT_A,
+            "manifestUrl": f"https://nightly.taku.ai/builds/{build_id}/manifest.json",
+            "sha256SumsUrl": f"https://nightly.taku.ai/builds/{build_id}/SHA256SUMS.txt",
+            "logUrl": f"https://nightly.taku.ai/logs/{build_id}.log",
+            "targets": {
+                "tokay": {
+                    "fullOta": {
+                        "filename": "TakuOS-nightly-tokay-20261216180000-full.zip",
+                        "url": "",
+                        "bytes": 123,
+                        "sha256": "0" * 64,
+                    },
+                    "recovery": {
+                        "filename": "TakuOS-nightly-tokay-20261216180000-recovery.zip",
+                        "url": "",
+                        "bytes": len(rec_bytes),
+                        "sha256": rec_sha,
+                    },
+                }
+            },
+        }
+
+        class PublicHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                path = self.path.split("?", 1)[0]
+                if path == "/latest.json" or path == f"/builds/{build_id}/manifest.json":
+                    data = json.dumps(manifest).encode("utf-8")
+                elif path == f"/builds/{build_id}/SHA256SUMS.txt":
+                    data = f"{rec_sha}  tokay/recovery.zip\n".encode("utf-8")
+                elif path == f"/builds/{build_id}/tokay/recovery.zip":
+                    data = rec_bytes if not corrupt else b"CORRUPTED"
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        corrupt = False
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PublicHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            pub_url = f"http://127.0.0.1:{server.server_address[1]}"
+            manifest["targets"]["tokay"]["fullOta"]["url"] = f"{pub_url}/builds/{build_id}/tokay/full.zip"
+            manifest["targets"]["tokay"]["recovery"]["url"] = f"{pub_url}/builds/{build_id}/tokay/recovery.zip"
+
+            gh_cmds: list[list[str]] = []
+
+            def fake_runner_update(cmd, **kw):
+                gh_cmds.append(cmd)
+                if cmd[:4] == ["gh", "release", "view", "nightly"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
+                        "body": "<!-- nightly-build-id: 20261215180000-bbbbbbb -->",
+                        "isPrerelease": True,
+                        "assets": [{"name": "old.zip"}, {"name": "manifest.json"}],
+                    }), stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            out = NP.sync_github_prerelease(repo="Taku-OS/taku-os", public_url=pub_url, runner=fake_runner_update)
+            self.assertEqual(out["status"], "synced")
+            edit_cmd = next(c for c in gh_cmds if c[:4] == ["gh", "release", "edit", "nightly"])
+            self.assertIn("--prerelease", edit_cmd)
+            self.assertIn("--latest=false", edit_cmd)
+            del_cmd = next(c for c in gh_cmds if c[:4] == ["gh", "release", "delete-asset", "nightly"])
+            self.assertIn("old.zip", del_cmd)
+
+            # Fail closed on corrupted download before touching GitHub.
+            corrupt = True
+            gh_cmds.clear()
+            with self.assertRaises(NP.NightlyError):
+                NP.sync_github_prerelease(repo="Taku-OS/taku-os", public_url=pub_url, runner=fake_runner_update)
+            self.assertEqual(len(gh_cmds), 1)  # Only `gh release view` ran.
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_workflow_pinned_shas_security_and_release_variant_scan(self):
+        wf_text = (ROOT / ".github/workflows/taku-nightly.yml").read_text(encoding="utf-8")
+        uses_lines = [line.strip() for line in wf_text.splitlines() if "uses:" in line]
+        self.assertTrue(uses_lines)
+        for line in uses_lines:
+            self.assertRegex(line, r"@[0-9a-f]{40}\b", msg=f"Unpinned action: {line}")
+        self.assertNotIn("--latest\n", wf_text)
+        # Never checkout unreviewed inputs.ref into the control-plane runner.
+        self.assertNotIn("${{ inputs.ref", wf_text.split("id: resolve", 1)[0])
+        # Never interpolate workflow inputs directly in run: scripts (env: binding only).
+        in_run_block = False
+        run_indent = 0
+        for line in wf_text.splitlines():
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if in_run_block:
+                if stripped and indent <= run_indent:
+                    in_run_block = False
+                else:
+                    self.assertNotIn("${{ inputs.", line, f"Unsafe expression in run block: {line}")
+            if stripped.startswith("run:"):
+                self.assertNotIn("${{ inputs.", line, f"Unsafe expression in run line: {line}")
+                if stripped.endswith("|") or stripped.endswith(">") or stripped == "run:":
+                    in_run_block = True
+                    run_indent = indent
+        self.assertIn("group: taku-nightly-trigger-build", wf_text)
+        self.assertIn("group: taku-nightly-sync-release", wf_text)
+        self.assertIn("compare/{sha}...main", wf_text)
+        self.assertLess(wf_text.index("compare/{sha}...main"), wf_text.index("google-github-actions/auth"))
+        res = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "image/release_variant.py"), "scan", str(ROOT)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_python310_ast_compatibility(self):
+        src = (ROOT / "scripts/nightly_pipeline.py").read_text(encoding="utf-8")
+        self.assertNotIn("datetime.UTC", src)
+        self.assertNotRegex(src.split("def _ensure_file_digest", 1)[1].split("def python310_subprocess_env", 1)[1],
+                            r"hashlib\.file_digest\(")
+
+    def test_run_host_cmd_tees_output_and_includes_tail_on_error(self):
+        buf = io.StringIO()
+        orig_stdout = sys.stdout
+        sys.stdout = buf
+        try:
+            NP._run_host_cmd([sys.executable, "-c", "import sys; print('out-ok'); print('err-ok', file=sys.stderr)"])
+            self.assertIn("out-ok", buf.getvalue())
+            self.assertIn("err-ok", buf.getvalue())
+
+            with self.assertRaises(NP.NightlyError) as ctx:
+                NP._run_host_cmd([sys.executable, "-c", "import sys; print('boom-line', file=sys.stderr); sys.exit(2)"])
+            self.assertIn("Command failed (2):", str(ctx.exception))
+            self.assertIn("boom-line", str(ctx.exception))
+        finally:
+            sys.stdout = orig_stdout
+
+    def test_cleanup_pending_job_if_owned(self):
+        mock = MockR2Server()
+        try:
+            r2 = NP.R2Client(access_key="ak", secret_key="sk", endpoint=mock.endpoint, bucket="nightly")
+            r2.put_bytes("control/pending-job.json", json.dumps({"runId": "run-1"}).encode("utf-8"))
+            self.assertFalse(NP._cleanup_pending_job_if_owned(r2, "run-2"))
+            self.assertIsNotNone(r2.get_bytes("control/pending-job.json"))
+            self.assertTrue(NP._cleanup_pending_job_if_owned(r2, "run-1"))
+            self.assertIsNone(r2.get_bytes("control/pending-job.json"))
+            self.assertFalse(NP._cleanup_pending_job_if_owned(r2, "run-1"))
+        finally:
+            mock.close()
+
+    def test_ensure_audio_engine_inputs_fast_path_and_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            base_dir = root / "base"
+            audio_root = repo / "system/audio-engine"
+            (audio_root / "models").mkdir(parents=True)
+            (audio_root / "prebuilt/models").mkdir(parents=True)
+            (audio_root / "prepare-rom.py").write_text("# stub\n", encoding="utf-8")
+            (audio_root / "rom-input-lock.json").write_text(json.dumps({"assets": []}), encoding="utf-8")
+            (audio_root / "prebuilt/models/manifest.json").write_text(
+                json.dumps({"files": [{"path": "tts/model.onnx"}]}),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+            audio_mod_ok = {
+                "model_makefile": lambda names: "PRODUCT_COPY_FILES += foo\n",
+                "voice_blueprint": lambda names: "prebuilt_etc {}\n",
+                "validate_inputs": mock.Mock(return_value=[]),
+            }
+            with mock.patch.object(NP.runpy, "run_path", return_value=audio_mod_ok):
+                self.assertFalse(NP._ensure_audio_engine_inputs(repo, base_dir, COMMIT_A, dict(os.environ)))
+            self.assertTrue((audio_root / "models/rom-files.mk").is_file())
+            self.assertTrue((audio_root / "prebuilt/Android.bp").is_file())
+
+            # Missing manifest triggers rebuild path, audio-cache persistence, and lockfile commit.
+            (audio_root / "prebuilt/models/manifest.json").unlink()
+            (base_dir / "audio-cache/downloads").mkdir(parents=True)
+            (base_dir / "audio-cache/downloads/cached.tar.bz2").write_bytes(b"cached")
+
+            seen_cmds = []
+
+            def fake_run_host(cmd, *, cwd=None, env=None):
+                seen_cmds.append(cmd)
+                if cmd[0] == "git":
+                    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+                elif cmd[:2] == ["bash", "system/audio-engine/build.sh"]:
+                    self.assertTrue((audio_root / "out/downloads/cached.tar.bz2").is_file())
+                    (audio_root / "out/network").mkdir(parents=True, exist_ok=True)
+                    (audio_root / "out/network/okhttp.jar").write_bytes(b"jar-bytes")
+                elif cmd[:3] == [sys.executable, "-B", "system/audio-engine/prepare-rom.py"] and "--write-lock" in cmd:
+                    (audio_root / "rom-input-lock.json").write_text(
+                        json.dumps({"rebuilt": True, "assets": []}),
+                        encoding="utf-8",
+                    )
+
+            with mock.patch.object(NP, "_run_host_cmd", side_effect=fake_run_host), \
+                 mock.patch.object(NP, "_prepare_audio_build_tools", return_value={"PATH": "/usr/bin"}):
+                self.assertTrue(NP._ensure_audio_engine_inputs(repo, base_dir, COMMIT_A, dict(os.environ)))
+
+            self.assertEqual(len(seen_cmds), 5)
+            self.assertEqual(seen_cmds[:3][0][:2], ["bash", "system/audio-engine/build.sh"])
+            self.assertIn("--write-lock", seen_cmds[1])
+            self.assertTrue((base_dir / "audio-cache/network/okhttp.jar").is_file())
+            head_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], cwd=repo, text=True).strip()
+            self.assertEqual(head_msg, f"nightly: align TakuAudioEngine for {COMMIT_A[:12]}")
+            status = subprocess.check_output(
+                ["git", "status", "--porcelain", "--", "system/audio-engine/rom-input-lock.json"],
+                cwd=repo,
+                text=True,
+            ).strip()
+            self.assertEqual(status, "")
+
+    def test_reset_patched_aosp_repos(self):
+        self.assertIn("packages/apps/Updater", NP.PATCHED_AOSP_REPOS_COMMON)
+        self.assertIn("frameworks/base", NP.PATCHED_AOSP_REPOS_COMMON)
+        for excluded in ("frameworks/av", "build/soong", "build/blueprint", "device/google/caimito-kernels"):
+            self.assertNotIn(excluded, NP.PATCHED_AOSP_REPOS_COMMON)
+        self.assertIn("frameworks/av", NP.PATCHED_AOSP_REPOS_WITH_AV)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            merged = root / "merged"
+            results_dir = root / "results"
+            merged.mkdir()
+            with mock.patch.object(NP, "docker_run_checked") as run_docker:
+                NP._reset_patched_aosp_repos(
+                    merged=merged,
+                    builder_image="img:1",
+                    container_name="taku-nightly-tokay-reset-1",
+                    results_dir=results_dir,
+                    repos=NP.PATCHED_AOSP_REPOS_COMMON,
+                )
+            run_docker.assert_called_once()
+            kwargs = run_docker.call_args.kwargs
+            self.assertEqual(kwargs["network"], "none")
+            self.assertEqual(kwargs["mounts"], [(merged, "/src", False)])
+            self.assertEqual(kwargs["log_path"], results_dir / "reset-aosp.log")
+            self.assertEqual(kwargs["cmd"][:2], ["bash", "-c"])
+            self.assertEqual(kwargs["cmd"][3], "reset-aosp")
+            self.assertEqual(tuple(kwargs["cmd"][4:]), NP.PATCHED_AOSP_REPOS_COMMON)
+
+    def test_seal_emulator_input_tools_and_file_digest_polyfill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prep_script = repo / "image/emulator/prepare-input.py"
+            prep_script.parent.mkdir(parents=True)
+            prep_script.write_text(
+                "import argparse, hashlib, io, json, os, pathlib, sys\n"
+                "assert hasattr(hashlib, 'file_digest')\n"
+                "digest = hashlib.file_digest(io.BytesIO(b'abc'), 'sha256').hexdigest()\n"
+                "p = argparse.ArgumentParser()\n"
+                "for flag in ('--arch', '--source', '--agent-build', '--tools', '--cache', '--output'):\n"
+                "    p.add_argument(flag)\n"
+                "args = p.parse_args()\n"
+                "out = pathlib.Path(args.output)\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'recorded.json').write_text(json.dumps({\n"
+                "    'digest': digest,\n"
+                "    'tools': args.tools,\n"
+                "    'path': os.environ.get('PATH', ''),\n"
+                "    'archive': os.environ.get('TAKU_APP_KIT_ARCHIVE', ''),\n"
+                "}))\n",
+                encoding="utf-8",
+            )
+
+            sdk_dir = root / "sdk"
+            aapt2 = sdk_dir / "build-tools/36.0.0/aapt2"
+            aapt2.parent.mkdir(parents=True)
+            aapt2.write_text("stub", encoding="utf-8")
+            fake_audio_env = {
+                "ANDROID_SDK_ROOT": str(sdk_dir),
+                "ANDROID_HOME": str(sdk_dir),
+                "JAVA_HOME": str(root / "jdk"),
+                "PATH": f"{root / 'jdk/bin'}:/usr/bin:/bin",
+            }
+
+            input_dir = root / "out-arm64"
+            with mock.patch.object(NP, "_prepare_audio_build_tools", return_value=fake_audio_env):
+                returned = NP._seal_emulator_input(
+                    repo=repo,
+                    base_dir=root / "base",
+                    arch="arm64",
+                    input_dir=input_dir,
+                    asset_cache=root / "cache",
+                    appkit_archive="appkit.tar.gz",
+                    sub_env=dict(os.environ),
+                )
+            self.assertEqual(returned, input_dir)
+            recorded = json.loads((input_dir / "recorded.json").read_text(encoding="utf-8"))
+            self.assertEqual(recorded["digest"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(recorded["tools"], str(aapt2.parent))
+            self.assertTrue(recorded["path"].startswith(f"/usr/local/bin:{root / 'jdk/bin'}:"))
+            self.assertEqual(recorded["archive"], "appkit.tar.gz")
+
+            # Verify fallback to AUDIO_BUILD_TOOLS and Python 3.10 polyfill when file_digest is absent.
+            missing_sdk_env = {**fake_audio_env, "ANDROID_SDK_ROOT": str(root / "missing-sdk")}
+            captured_cmds = []
+            real_run_host_cmd = NP._run_host_cmd
+
+            def run_without_native_file_digest(cmd, *, cwd=None, env=None):
+                captured_cmds.append(cmd)
+                stripped_cmd = [
+                    cmd[0],
+                    "-B",
+                    "-c",
+                    "import hashlib\nif hasattr(hashlib, 'file_digest'): delattr(hashlib, 'file_digest')\n" + cmd[3],
+                    *cmd[4:],
+                ]
+                return real_run_host_cmd(stripped_cmd, cwd=cwd, env=env)
+
+            input_x64 = root / "out-x86_64"
+            with mock.patch.object(NP, "_prepare_audio_build_tools", return_value=missing_sdk_env), \
+                 mock.patch.object(NP, "_run_host_cmd", side_effect=run_without_native_file_digest):
+                NP._seal_emulator_input(
+                    repo=repo,
+                    base_dir=root / "base",
+                    arch="x86_64",
+                    input_dir=input_x64,
+                    asset_cache=root / "cache",
+                    appkit_archive="appkit.tar.gz",
+                    sub_env=dict(os.environ),
+                )
+            rec_x64 = json.loads((input_x64 / "recorded.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec_x64["digest"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(rec_x64["tools"], str(NP.AUDIO_BUILD_TOOLS))
+            self.assertEqual(rec_x64["archive"], "")
+
+    def test_public_http_helpers_send_user_agent(self):
+        seen = []
+        payload = b'{"ok": true}'
+
+        class FakeResp:
+            status = 200
+
+            def __init__(self, data: bytes):
+                self._buf = io.BytesIO(data)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        def fake_urlopen(req, timeout=30):
+            seen.append((req.get_method(), req.get_header("User-agent"), req.get_header("Cache-control")))
+            return FakeResp(payload)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(NP.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(NP.public_get_json("https://nightly.taku.ai/latest.json"), {"ok": True})
+            self.assertTrue(NP.public_head_ok("https://nightly.taku.ai/latest.json"))
+            dest = Path(tmp) / "out.json"
+            NP._download_checked(
+                "https://nightly.taku.ai/latest.json",
+                dest,
+                expected_bytes=len(payload),
+                expected_sha256=hashlib.sha256(payload).hexdigest(),
+            )
+            self.assertEqual(dest.read_bytes(), payload)
+
+        self.assertEqual(
+            seen,
+            [
+                ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
+                ("HEAD", NP.PUBLIC_USER_AGENT, "no-cache"),
+                ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
+            ],
+        )
+
+    def test_build_gsi_target_collects_four_dsu_files_and_cleans_upper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            base_dir = root / "base"
+            work_dir = root / "work"
+            build_number = "20261217090000"
+            dsu_dir = work_dir / "gsi_arm64/results/dsu"
+
+            @contextmanager
+            def fake_overlay(bdir: Path, name: str):
+                upper = bdir / name / "upper"
+                work = bdir / name / "work"
+                upper.mkdir(parents=True, exist_ok=True)
+                work.mkdir(parents=True, exist_ok=True)
+                (upper / "stale.txt").write_text("dirty", encoding="utf-8")
+                merged = bdir / name / "merged"
+                merged.mkdir(parents=True, exist_ok=True)
+                yield merged
+
+            def fake_docker(*, container_name, image, mounts, env, cmd, log_path, network="none", **kw):
+                self.assertEqual(env["GOMEMLIMIT"], "80GiB")
+                self.assertEqual(env["GOMAXPROCS"], "24")
+                self.assertEqual(env["GODEBUG"], "asyncpreemptoff=1")
+                self.assertEqual(env["TAKU_GSI_BUILD_NUMBER"], build_number)
+                dsu_dir.mkdir(parents=True, exist_ok=True)
+                stem = f"taku-gsi-arm64-{build_number}"
+                (dsu_dir / f"{stem}-dsu.zip").write_bytes(b"zip-data")
+                (dsu_dir / f"{stem}.system.img.gz").write_bytes(b"gz-data")
+                (dsu_dir / "dsu-manifest.json").write_text("{}", encoding="utf-8")
+                (dsu_dir / "SHA256SUMS").write_text("abcd  file\n", encoding="utf-8")
+
+            with mock.patch.object(NP, "_seal_emulator_input", return_value=root / "emu-input"), \
+                 mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                 mock.patch.object(NP, "_reset_patched_aosp_repos"), \
+                 mock.patch.object(NP, "docker_run_checked", side_effect=fake_docker):
+                out = NP.build_gsi_target(
+                    repo=repo,
+                    base_dir=base_dir,
+                    work_dir=work_dir,
+                    build_number=build_number,
+                    builder_image="img:1",
+                    asset_cache=root / "cache",
+                    appkit_archive="",
+                    sub_env={},
+                    status_cb=lambda *_a, **_k: None,
+                )
+
+            files = out["files"]
+            self.assertEqual(set(files.keys()), {"dsuZip", "systemImgGz", "dsuManifest", "dsuSha256Sums"})
+            self.assertEqual(files["dsuSha256Sums"]["r2RelKey"], "gsi_arm64/SHA256SUMS")
+            self.assertFalse((base_dir / "gsi_arm64/upper").exists())
+            self.assertFalse((base_dir / "gsi_arm64/work").exists())
+
+    def test_merge_latest_targets_and_per_target_dedup(self):
+        old_bid = "20261216180700-aaaaaaa"
+        new_bid = "20261217090000-bbbbbbb"
+        pruned_bid = "20261210000000-0000000"
+        existing_latest = {
+            "buildId": old_bid,
+            "sourceCommit": COMMIT_A,
+            "targets": {
+                "tokay": {
+                    "target": "tokay",
+                    "fullOta": {
+                        "filename": "TakuOS-nightly-tokay-20261216180700-full.zip",
+                        "url": f"https://nightly.taku.ai/builds/{old_bid}/tokay/full.zip",
+                        "bytes": 2992721727,
+                        "sha256": "5" * 64,
+                    },
+                    "recovery": {
+                        "filename": "TakuOS-nightly-tokay-20261216180700-recovery.zip",
+                        "url": f"https://nightly.taku.ai/builds/{old_bid}/tokay/recovery.zip",
+                        "bytes": 42023717,
+                        "sha256": "6" * 64,
+                    },
+                },
+                "emu64x": {
+                    "target": "emu64x",
+                    "imagesTarGz": {"url": f"https://nightly.taku.ai/builds/{pruned_bid}/emu64x/images.tar.gz"},
+                },
+            },
+        }
+        manifest_doc = {
+            "schema": "taku.nightly-latest/1",
+            "buildId": new_bid,
+            "buildNumber": "20261217090000",
+            "publishedAt": "2026-12-17T09:00:00Z",
+            "sourceCommit": COMMIT_B,
+            "manifestUrl": f"https://nightly.taku.ai/builds/{new_bid}/manifest.json",
+            "sha256SumsUrl": f"https://nightly.taku.ai/builds/{new_bid}/SHA256SUMS.txt",
+            "logUrl": f"https://nightly.taku.ai/logs/{new_bid}.log",
+            "targets": {
+                "gsi_arm64": {
+                    "target": "gsi_arm64",
+                    "sourceCommit": COMMIT_B,
+                    "dsuZip": {
+                        "filename": "taku-gsi-arm64-20261217090000-dsu.zip",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/taku-gsi-arm64-20261217090000-dsu.zip",
+                        "bytes": 10485760,
+                        "sha256": "1" * 64,
+                    },
+                    "systemImgGz": {
+                        "filename": "taku-gsi-arm64-20261217090000.system.img.gz",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/taku-gsi-arm64-20261217090000.system.img.gz",
+                        "bytes": 5242880,
+                        "sha256": "2" * 64,
+                    },
+                    "dsuManifest": {
+                        "filename": "dsu-manifest.json",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/dsu-manifest.json",
+                        "bytes": 512,
+                        "sha256": "3" * 64,
+                    },
+                    "dsuSha256Sums": {
+                        "filename": "SHA256SUMS",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/SHA256SUMS",
+                        "bytes": 128,
+                        "sha256": "4" * 64,
+                    },
+                },
+            },
+        }
+        merged = NP._merge_latest_targets(manifest_doc, existing_latest, {old_bid, new_bid})
+        self.assertIn("tokay", merged["targets"])
+        self.assertEqual(merged["targets"]["tokay"]["sourceCommit"], COMMIT_A)
+        self.assertNotIn("emu64x", merged["targets"])
+        self.assertIn("gsi_arm64", merged["targets"])
+
+        notes = NP.render_nightly_release_notes(merged, "Taku-OS/taku-os")
+        self.assertIn("taku-gsi-arm64-20261217090000-dsu.zip", notes)
+        self.assertIn("taku-gsi-arm64-20261217090000.system.img.gz", notes)
+        self.assertIn("dsu-manifest.json", notes)
+        self.assertIn("SHA256SUMS", notes)
+
+        srv = MockR2Server()
+        try:
+            r2 = srv.client()
+            r2.put_bytes("latest.json", json.dumps(merged).encode("utf-8"))
+            skip_gsi = NP.trigger_build(
+                commit=COMMIT_B, ref="main", targets=["gsi_arm64"], force=False,
+                run_id="200-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok",
+            )
+            self.assertEqual(skip_gsi["action"], "skipped-unchanged")
+
+            res_tokay = NP.trigger_build(
+                commit=COMMIT_B, ref="main", targets=["tokay"], force=False,
+                run_id="201-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok",
+                api_call=lambda *_a, **_k: {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "RUNNING"},
+            )
+            self.assertEqual(res_tokay["action"], "skipped-busy")
+        finally:
+            srv.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,6 +31,10 @@ data class IslandActivity(
     val tier: Int = IslandStore.TIER_ACTIVITY,
     /** What SystemUI recognised it as (`call`, `alarm`, `timer`, `media`), never from JSON; null otherwise. */
     val category: String? = null,
+    /** Android notification tag (`sbn.tag`, empty string for an untagged SBN, null for non-notification sources). */
+    val notificationTag: String? = null,
+    /** Platform-signed Taku Agent publisher, verified by PackageManager in [IslandExtractor], never from JSON. */
+    val takuPublisher: Boolean = false,
 ) {
     /** Capsule content (groups A and B); null means this activity never shows a capsule. */
     val compact: JSONObject? get() = payload.optJSONObject("compact")
@@ -49,12 +53,12 @@ data class IslandActivity(
     val cardPosition: String get() = payload.optString("cardPosition", "cover")
     /** Taku Agent's native conversation card (the parser reserves the template to Taku Agent). */
     val nativeAssistant: Boolean get() = template == "assistant"
+    /** Taku Agent's Live Talk call card (Spec B 2.4/2.5; reserved to platform-signed Taku Agent). */
+    val nativeLiveCall: Boolean get() = template == "call" && takuPublisher
+    /** Live Talk call cards stay expanded by default until the user manually collapses them. */
+    val stayExpanded: Boolean get() = nativeLiveCall
     /** Transitional: Taku onboarding's progress chrome until it becomes the public basic template. */
-    val nativeProgressCard: Boolean get() = packageName == IslandPayload.TAKU_PACKAGE && template == "basic" &&
-        !expanded.has("content") && !expanded.has("pic") && !expanded.has("steps") && !expanded.has("progress") &&
-        // A styled card is an ordinary template card: the onboarding chrome would drop its colours.
-        backgroundColor == null && accentColor == null &&
-        (expanded.optJSONArray("actions")?.length() ?: 0) <= 1
+    val nativeProgressCard: Boolean get() = IslandPayload.isOnboardingProgressCard(packageName, payload, notificationTag)
     /** A host-rendered clock in the capsule needs a tick every second. */
     val timed: Boolean get() = listOf("a", "b").any { compact?.optJSONObject(it)?.optString("type") in setOf("timer", "countdown") }
 

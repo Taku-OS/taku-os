@@ -493,7 +493,7 @@ object AndroidUiAccess {
     }
 
     private fun startHelper(): Process =
-        ProcessBuilder("/system/bin/app_process", "/system/bin", AndroidUiAccess::class.java.name)
+        ProcessBuilder("/system_ext/bin/taku-ui-inspect")
             .apply {
                 environment()["CLASSPATH"] = System.getProperty("java.class.path")
                 redirectError(File("/dev/null"))

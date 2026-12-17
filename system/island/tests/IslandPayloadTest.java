@@ -179,6 +179,39 @@ public final class IslandPayloadTest {
                         .put("body", "Finish signing in on the ChatGPT page, then Taku continues setup.")
                         .put("actions", new JSONArray().put("open")).put("primaryAction", "open").put("tapAction", "open"));
         valid(onboarding, TAKU, "Taku onboarding signing island");
+        // Onboarding progress chrome selection: only Taku onboarding matches; locked Live Talk stays on IslandTemplateCard.
+        check(IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, onboarding, IslandPayload.ONBOARDING_TAG),
+                "onboarding card with onboarding tag uses onboarding progress chrome");
+        check(IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, onboarding, null),
+                "synthetic onboarding payload without SBN tag matches");
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, onboarding, ""),
+                "untagged SBN never matches onboarding progress chrome");
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, onboarding, "taku-island:live"),
+                "live tag never matches onboarding progress chrome");
+        check(!IslandPayload.isOnboardingProgressCard("com.example.app", onboarding, IslandPayload.ONBOARDING_TAG),
+                "third-party package never matches onboarding progress chrome");
+        JSONObject styledOnboarding = new JSONObject(onboarding.toString());
+        styledOnboarding.getJSONObject("expanded").put("accentColor", "#18a957");
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, styledOnboarding, IslandPayload.ONBOARDING_TAG),
+                "styled basic card keeps template card");
+        JSONObject lockedLive = new JSONObject().put("version", 2).put("timeoutS", 28800)
+                .put("compact", new JSONObject()
+                        .put("a", new JSONObject().put("type", "animation").put("name", "ai-listening"))
+                        .put("b", new JSONObject().put("type", "text").put("text", "Live")))
+                .put("expanded", new JSONObject().put("template", "basic").put("title", "Taku Live")
+                        .put("body", "Voice only while locked. Unlock to view the conversation.")
+                        .put("actions", new JSONArray().put("live_stop")));
+        valid(lockedLive, TAKU, "locked Live Talk island");
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, lockedLive, "taku-island:live"),
+                "locked Live Talk never uses onboarding progress chrome (no Close button)");
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, lockedLive, null),
+                "locked Live Talk without tag never uses onboarding progress chrome");
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, lockedLive, IslandPayload.ONBOARDING_TAG),
+                "live_stop action never matches onboarding progress chrome even with onboarding tag");
+        JSONObject noActionsBasic = new JSONObject(lockedLive.toString());
+        noActionsBasic.getJSONObject("expanded").put("actions", new JSONArray());
+        check(!IslandPayload.isOnboardingProgressCard(IslandPayload.TAKU_PACKAGE, noActionsBasic, IslandPayload.ONBOARDING_TAG),
+                "actionless basic card does not match onboarding progress chrome");
 
         // The published schema's examples must pass the production validator.
         JSONObject schema = new JSONObject(new String(java.nio.file.Files.readAllBytes(

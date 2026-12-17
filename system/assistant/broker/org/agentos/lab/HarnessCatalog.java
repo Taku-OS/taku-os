@@ -6,8 +6,6 @@ import java.util.zip.*;
 
 /** The installed assistant APK is the single distribution source for context and builtin skills. */
 final class HarnessCatalog {
-    // Bundled agent documentation grows with the public API; retain a bounded read
-    // without rejecting the current open-access skill (larger than 128 KiB).
     private static JSONObject replyContract;
     static synchronized JSONObject replyContract() throws Exception {
         if(replyContract==null) {
@@ -50,17 +48,20 @@ final class HarnessCatalog {
         throw new IOException("Assistant package unavailable");
     }
     static String asset(String path) throws Exception {
-        // The preset schemas and prompt share one contract; its packaged size exceeds 128 KiB.
+        try(ZipFile apk=new ZipFile(apk())) { return asset(apk,path); }
+    }
+    // Read every member of a skill from the same APK snapshot, with the same per-file cap.
+    static String asset(ZipFile apk,String path) throws Exception {
         int limit = path.equals("assets/native/reply-contract.json") || path.startsWith("assets/skills/")
                 ? 256 * 1024 : 128 * 1024;
-        try(ZipFile apk=new ZipFile(apk())) {
-            ZipEntry entry=apk.getEntry(path);
-            if(entry==null)throw new IOException("Harness asset missing: "+path);
-            try(InputStream input=apk.getInputStream(entry)) {
-                ByteArrayOutputStream output=new ByteArrayOutputStream();byte[] buffer=new byte[4096];int n;
-                while((n=input.read(buffer))!=-1){output.write(buffer,0,n);if(output.size()>limit)throw new IOException("Harness asset too large: "+path);}
-                return output.toString("UTF-8");
-            }
+        // The offline cabinet includes its own Three.js runtime. Keep other skill files bounded.
+        if (path.equals("assets/skills/taku-sticker-claw/scripts/game/shell.html")) limit = 768 * 1024;
+        ZipEntry entry=apk.getEntry(path);
+        if(entry==null)throw new IOException("Harness asset missing: "+path);
+        try(InputStream input=apk.getInputStream(entry)) {
+            ByteArrayOutputStream output=new ByteArrayOutputStream();byte[] buffer=new byte[4096];int n;
+            while((n=input.read(buffer))!=-1){output.write(buffer,0,n);if(output.size()>limit)throw new IOException("Harness asset too large: "+path);}
+            return output.toString("UTF-8");
         }
     }
     static JSONArray modules() throws Exception {

@@ -1,0 +1,188 @@
+{
+  "sourceCommit": "5deddedb1c1021d5caf43adb12fe6601704022d5",
+  "device": "Taku_PR27_Fresh / emulator-5596 / Android 17 ARM64",
+  "deviceChecksPassed": 23,
+  "groups": {
+    "basic": [
+      {
+        "name": "normal controls",
+        "passed": true,
+        "detail": ""
+      },
+      {
+        "name": "editable text and description omitted",
+        "passed": true,
+        "detail": ""
+      },
+      {
+        "name": "password and sensitive nodes excluded",
+        "passed": true,
+        "detail": ""
+      },
+      {
+        "name": "GUI switch readback",
+        "passed": true,
+        "detail": ""
+      },
+      {
+        "name": "missing-allocation",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "INVALID_ARGUMENT",
+          "message": "INVALID_ARGUMENT"
+        }
+      },
+      {
+        "name": "extra-field",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "INVALID_ARGUMENT",
+          "message": "INVALID_ARGUMENT"
+        }
+      },
+      {
+        "name": "stale-allocation",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "SCREEN_CHANGED",
+          "message": "SCREEN_CHANGED"
+        }
+      },
+      {
+        "name": "secure window refused",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "UI_INSPECT_PROTECTED",
+          "message": "UI_INSPECT_PROTECTED"
+        }
+      },
+      {
+        "name": "normal read recovers after secure",
+        "passed": true,
+        "detail": null
+      },
+      {
+        "name": "bounded tree",
+        "passed": true,
+        "detail": {
+          "nodes": 72,
+          "truncated": true
+        }
+      }
+    ],
+    "permission": [
+      {
+        "name": "ungranted-denied",
+        "passed": true,
+        "reply": [
+          "{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED\"}"
+        ]
+      },
+      {
+        "name": "control-denied",
+        "passed": true,
+        "reply": [
+          "{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED\"}"
+        ]
+      }
+    ],
+    "badge": [
+      {
+        "name": "one app badge source",
+        "passed": true,
+        "detail": null
+      },
+      {
+        "name": "background app badge retained",
+        "passed": true,
+        "detail": [
+          "org.agentos.uiinspect.two",
+          "org.agentos.uiinspect.one"
+        ]
+      },
+      {
+        "name": "foreground app first",
+        "passed": true,
+        "detail": "org.agentos.uiinspect.two"
+      },
+      {
+        "name": "unheld foreground refused",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "UNHELD_APP_ON_TOP",
+          "message": "UNHELD_APP_ON_TOP"
+        }
+      },
+      {
+        "name": "closed app removed, background app retained",
+        "passed": true,
+        "detail": [
+          "org.agentos.uiinspect.one"
+        ]
+      },
+      {
+        "name": "chooser only has no application badge",
+        "passed": true,
+        "detail": []
+      },
+      {
+        "name": "reopened app badge restored",
+        "passed": true,
+        "detail": null
+      },
+      {
+        "name": "takeover updates owner",
+        "passed": true,
+        "detail": null
+      },
+      {
+        "name": "inspection refused during takeover",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "SCREEN_AGENT_PAUSED",
+          "message": "SCREEN_AGENT_PAUSED"
+        }
+      },
+      {
+        "name": "release succeeded",
+        "passed": true,
+        "detail": null
+      },
+      {
+        "name": "released lease refused",
+        "passed": true,
+        "detail": {
+          "ok": false,
+          "code": "SCREEN_CHANGED",
+          "message": "SCREEN_CHANGED"
+        }
+      }
+    ]
+  },
+  "permissionCaveat": "Central mode stayed deny; stored control scope is not an effective grant. Allow-mode matrix not exercised on device.",
+  "clock": {
+    "ok": true,
+    "nodes": 20
+  },
+  "finalDevice": {
+    "samePreferences": true,
+    "preferences": {
+      "assistant": "org.agentos.agent/.home.assistant.SystemAssistantService",
+      "default_input_method": "org.agentos.inputmethod/org.fcitx.fcitx5.android.input.FcitxInputMethodService",
+      "taku_onboarding_step": "dismissed",
+      "home": "org.agentos.agent/.home.HomeActivity"
+    },
+    "selinux": "Enforcing",
+    "build": "20261204190000",
+    "abi": "arm64-v8a",
+    "activeTestWorkspaces": 0,
+    "org.agentos.uiinspect.one": "Success",
+    "org.agentos.uiinspect.two": "Success"
+  }
+}

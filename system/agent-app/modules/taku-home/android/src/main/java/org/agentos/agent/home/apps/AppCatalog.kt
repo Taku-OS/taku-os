@@ -46,6 +46,8 @@ data class LaunchableApp(
   val category: Int,
   /** Local vector asset, or null when the package supplies its own icon. */
   val iconAsset: String? = null,
+  /** Default core role used for grid ordering independently of the app icon. */
+  val coreRole: String? = null,
 )
 
 /**
@@ -90,8 +92,9 @@ class AppCatalog private constructor(private val context: Context) {
             val system = appInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0
             val pkg = info.componentName.packageName
             // Only the glyph apps are monochrome; every other app, system or not, keeps its icon.
-            val asset = LauncherPresentation.iconAsset(pkg, core[pkg])
-            LaunchableApp(key, pkg, info.label.toString(), asset != null, system, appInfo.category, asset)
+            val role = core[pkg]?.takeIf { it in LauncherPresentation.coreRoles }
+            val asset = LauncherPresentation.iconAsset(pkg, role)
+            LaunchableApp(key, pkg, info.label.toString(), asset != null, system, appInfo.category, asset, role)
           }
         }.sortedWith(compareBy(collator) { it.label })
         _apps.value = apps
@@ -176,7 +179,7 @@ class AppCatalog private constructor(private val context: Context) {
   }
 
 
-  /** Default handlers of core roles; these render as glyphs like the design's Phone/Browser/Message/Camera. */
+  /** Default handlers used for core grid placement and role-based glyphs. */
   private fun corePackages(): Map<String, String> {
     val pm = context.packageManager
     fun resolve(intent: Intent) = pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName

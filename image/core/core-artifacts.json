@@ -18,21 +18,38 @@
     "SYSTEM_EXT/framework/agentos-virtual-display.jar",
     "SYSTEM_EXT/framework/agentos-resolver-bridge.jar",
     "SYSTEM_EXT/bin/phone-display",
+    "SYSTEM_EXT/bin/taku-ui-inspect",
+    "SYSTEM_EXT/bin/taku-display-host",
     "SYSTEM_EXT/bin/taku-display-lock",
     "SYSTEM_EXT/bin/taku-display-migrate",
     "SYSTEM_EXT/bin/taku-device",
     "SYSTEM_EXT/bin/device-probe.sh",
     "SYSTEM_EXT/bin/taku-runtime-start",
+    "SYSTEM_EXT/bin/taku-web-input",
     "SYSTEM_EXT/bin/taku-netguard",
     "SYSTEM_EXT/bin/taku-data-owner",
     "SYSTEM_EXT/bin/codex-aarch64-unknown-linux-musl",
     "SYSTEM_EXT/bin/codex-code-mode-host",
+    "SYSTEM_EXT/bin/claude",
+    "SYSTEM_EXT/bin/claude-acp",
+    "SYSTEM_EXT/bin/dsh",
+    "SYSTEM_EXT/bin/dsh-acp",
+    "SYSTEM_EXT/bin/taku-claude",
+    "SYSTEM_EXT/bin/taku-node",
+    "SYSTEM_EXT/bin/ld-musl",
+    "SYSTEM_EXT/bin/taku-prepare-acp",
+    "SYSTEM_EXT/etc/taku-acp/modules.tar.gz",
+    "SYSTEM_EXT/etc/taku-acp/modules.sha256",
+    "SYSTEM_EXT/etc/taku-acp/lib/libgcc_s.so.1",
+    "SYSTEM_EXT/etc/taku-acp/lib/libstdc++.so.6",
     "SYSTEM_EXT/bin/magpie",
     "SYSTEM_EXT/bin/taku-magpie-gate",
     "SYSTEM_EXT/bin/magpie-runtime",
     "SYSTEM_EXT/etc/init/taku-magpie.rc",
     "SYSTEM_EXT/etc/magpie-LICENSE",
     "SYSTEM_EXT/etc/default-permissions/taku-assistant.xml",
+    "SYSTEM_EXT/app/TakuClock/TakuClock.apk",
+    "SYSTEM_EXT/app/TakuMusic/TakuMusic.apk",
     "SYSTEM_EXT/app/TakuNotebook/TakuNotebook.apk",
     "SYSTEM_EXT/etc/default-permissions/taku-notebook.xml"
   ],
@@ -70,7 +87,14 @@
     "etc/OpenAI-*",
     "etc/sysconfig/taku-*",
     "etc/permissions/org.agentos*",
-    "overlay/AgentOSLab*"
+    "overlay/AgentOSLab*",
+    "bin/claude*",
+    "bin/dsh*",
+    "bin/ld-musl",
+    "etc/taku-acp/native/*",
+    "etc/taku-acp/lib/*",
+    "etc/taku-acp/modules.*",
+    "etc/taku-acp/NODE-LICENSE"
   ],
   "coreEntryExcludes": [
     "app/TakuPersonalProxy/*",
@@ -85,6 +109,7 @@
     "TakuSurfaces",
     "TakuArrival",
     "TakuClock",
+    "TakuMusic",
     "TakuWeather",
     "TakuNotebook",
     "TakuProactivity",
@@ -99,8 +124,10 @@
   "platformPresignedModules": [
     "TakuAgent"
   ],
+  "independentPresignedModules": {
+    "TakuInputMethod": "ime"
+  },
   "presignedModules": [
-    "TakuInputMethod",
     "TakuPersonalProxy"
   ],
   "coreLeak": {

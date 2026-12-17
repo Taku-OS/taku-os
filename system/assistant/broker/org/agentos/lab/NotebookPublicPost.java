@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.*;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +31,7 @@ final class NotebookPublicPost {
             + "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final String INSTAGRAM = "https://www.instagram.com";
     private static final String YOUTUBE = "https://www.youtube.com";
+    private static final String TIKTOK = "https://www.tiktok.com";
     private static final String FACEBOOK = "https://www.facebook.com";
     private static final String REDNOTE = "https://www.rednote.com";
     private static final String ATTRIBUTES = "((?:[^>\"']++|\"[^\"]*+\"|'[^']*+')*+)";
@@ -45,6 +47,12 @@ final class NotebookPublicPost {
             "^https://www\\.facebook\\.com/([A-Za-z0-9._-]+/(?:posts|videos))/[A-Za-z0-9._-]+/([0-9]+)/?$");
     private static final Pattern SHARE_TOKEN = Pattern.compile("[A-Za-z0-9_+/\\-]{16,256}={0,2}");
     private static final Pattern SHARE_SOURCE = Pattern.compile("[A-Za-z0-9_-]{1,40}");
+    private static final ExecutorService TIKTOK_LOOKUPS = new ThreadPoolExecutor(
+            4, 4, 0, TimeUnit.SECONDS, new SynchronousQueue<>(), work -> {
+        Thread thread = new Thread(work, "tiktok-public-post");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final Set<String> PLACEHOLDERS = Set.of("facebook", "instagram", "tiktok", "youtube", "小红书",
             "log in to facebook", "log in • instagram", "page not found", "video unavailable",
             "this content isn't available right now", "sorry, this page isn't available", "当前笔记暂时无法浏览");
@@ -77,6 +85,62 @@ final class NotebookPublicPost {
     }
 
     private static Published tiktok(String canonical) throws Exception {
+        return firstTiktokResult(() -> tiktokPage(canonical), () -> {
+            try {
+                Response response = request(TIKTOK + "/oembed?url=" + encode(canonical), true, false);
+                return parseTiktokOembed(canonical, json(response.body()));
+            } catch (IOException | JSONException unavailable) {
+                return null;
+            }
+        });
+    }
+
+    static Published firstTiktokResult(Callable<Published> page, Callable<Published> embed) throws Exception {
+        var completed = new ExecutorCompletionService<Published>(TIKTOK_LOOKUPS);
+        Future<Published> first;
+        try {
+            first = completed.submit(page);
+        } catch (RejectedExecutionException busy) {
+            return page.call();
+        }
+        Future<Published> second = null;
+        try {
+            try {
+                second = completed.submit(embed);
+            } catch (RejectedExecutionException busy) {
+                return awaitTiktok(first);
+            }
+            Exception failure = null;
+            for (int i = 0; i < 2; i++) {
+                Future<Published> ready = completed.take();
+                try {
+                    Published found = awaitTiktok(ready);
+                    if (found != null) return found;
+                } catch (InterruptedException stopped) {
+                    throw stopped;
+                } catch (Exception unavailable) {
+                    failure = unavailable;
+                }
+            }
+            if (failure != null) throw failure;
+            return null;
+        } finally {
+            first.cancel(true);
+            if (second != null) second.cancel(true);
+        }
+    }
+
+    private static Published awaitTiktok(Future<Published> result) throws Exception {
+        try {
+            return result.get();
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof Exception exception) throw exception;
+            throw (Error) cause;
+        }
+    }
+
+    private static Published tiktokPage(String canonical) throws Exception {
         String[] path = URI.create(canonical).getPath().split("/");
         String page = request(canonical, false, true).body();
         JSONObject detail = child(script(page, attrs -> "api-data".equals(attrs.get("id")), ""), "videoDetail");
@@ -89,6 +153,46 @@ final class NotebookPublicPost {
         String handle = value(author, "uniqueId");
         if (!path[3].equals(value(item, "id")) || !path[1].equalsIgnoreCase("@" + handle)) return null;
         return published(canonical, List.of(handle, value(author, "nickname")), value(item, "desc"));
+    }
+
+    static Published parseTiktokOembed(String canonical, JSONObject embed) {
+        if (canonical == null || embed == null || !"video".equals(value(embed, "type"))) return null;
+        URI canonicalUri;
+        try {
+            canonicalUri = URI.create(canonical);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        String[] path = canonicalUri.getPath().split("/");
+        if (path.length < 4 || !path[1].startsWith("@") || path[3].isEmpty()) return null;
+        String expectedHandle = path[1].substring(1);
+        String expectedId = path[3];
+        String productId = value(embed, "embed_product_id");
+        boolean idMatched = expectedId.equals(productId);
+        if (!idMatched) {
+            String html = value(embed, "html");
+            idMatched = html.contains("data-video-id=\"" + expectedId + "\"")
+                    || html.contains("/player/v1/" + expectedId + "\"")
+                    || html.contains("/player/v1/" + expectedId + "?")
+                    || html.contains("/player/v1/" + expectedId + "/");
+        }
+        if (!idMatched) return null;
+        String uniqueId = value(embed, "author_unique_id");
+        String authorUrl = value(embed, "author_url");
+        if (uniqueId.isEmpty() && authorUrl.isEmpty()) return null;
+        if (!uniqueId.isEmpty() && !expectedHandle.equalsIgnoreCase(uniqueId)) return null;
+        if (!authorUrl.isEmpty()) {
+            try {
+                String profilePath = URI.create(authorUrl).getPath();
+                if (profilePath == null) return null;
+                while (profilePath.endsWith("/")) profilePath = profilePath.substring(0, profilePath.length() - 1);
+                if (!profilePath.equalsIgnoreCase("/@" + expectedHandle)) return null;
+            } catch (IllegalArgumentException invalid) {
+                return null;
+            }
+        }
+        String handle = uniqueId.isEmpty() ? expectedHandle : uniqueId;
+        return published(canonical, List.of(handle, value(embed, "author_name")), value(embed, "title"));
     }
 
     private static Published rednote(String canonical, String discoveredUrl) throws Exception {

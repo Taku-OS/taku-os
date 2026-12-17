@@ -26,10 +26,12 @@ final class CalendarEventWindow {
         return eligible(instance) && instance.begin() >= now && instance.begin() <= now + LEAD_MS;
     }
 
-    static long nextScan(List<Instance> upcoming, long now) {
+    static long nextScan(List<Instance> upcoming, long now, boolean retry) {
         long next = now + MAX_SLEEP_MS;
-        for (Instance instance : upcoming)
+        if (retry) next = now + MIN_SLEEP_MS;
+        for (Instance instance : upcoming) {
             if (eligible(instance) && instance.begin() > now + LEAD_MS) next = Math.min(next, instance.begin() - LEAD_MS);
+        }
         return Math.max(next, now + MIN_SLEEP_MS);
     }
 }

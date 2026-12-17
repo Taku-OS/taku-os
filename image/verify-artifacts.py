@@ -12,6 +12,51 @@ device_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/verify-device-art
 core_gate=runpy.run_path(str(REPOSITORY/'image/core/verify-core-artifacts.py'),run_name='core_gate')
 EXPECTED_ANDROID_RELEASE='17'
 EXPECTED_ANDROID_SDK='37'
+
+WEB_APK = 'SYSTEM_EXT/app/TakuWebPreview/TakuWebPreview.apk'
+WEB_CLI = 'SYSTEM_EXT/bin/taku-web'
+
+
+def has_dex_class(apk, descriptor):
+    return any(descriptor in apk.read(name) for name in apk.namelist()
+               if name.startswith('classes') and name.endswith('.dex') and '/' not in name)
+
+
+def verify_web_preview(archive, platform_sha256):
+    """Verify the CLI's read-only code path, isolated identity and pinned offline dependencies."""
+    try:
+        if archive.read(WEB_CLI) != (REPOSITORY / 'system/web-preview/taku-web').read_bytes():
+            raise SystemExit('Stale Web preview launcher')
+        raw = archive.read(WEB_APK)
+        cert = core_gate['apk_signer_certificate'](raw)
+        if not cert or not platform_sha256 or hashlib.sha256(cert).hexdigest() == platform_sha256:
+            raise SystemExit('Web preview requires a non-platform signing certificate')
+        locked = json.loads((REPOSITORY / 'image/runtime-assets.lock.json').read_text())['assets']
+        libraries = {}
+        with zipfile.ZipFile(io.BytesIO(raw)) as apk:
+            manifest = apk.read('AndroidManifest.xml')
+            # Android binary XML string pools use UTF-8 or UTF-16LE. No uses-permission
+            # variant or shared identity is allowed in the unprivileged renderer.
+            if not any('manifest'.encode(encoding) in manifest for encoding in ('utf-8', 'utf-16le')):
+                raise SystemExit('Missing Web preview manifest root')
+            if any(token.encode(encoding) in manifest for encoding in ('utf-8', 'utf-16le')
+                   for token in ('uses-permission', 'sharedUserId', 'android.permission.INTERNET')):
+                raise SystemExit('Web preview must not request permissions or a shared UID')
+            if not has_dex_class(apk, b'Lorg/agentos/webpreview/WebCli;'):
+                raise SystemExit('Missing WebCli in Web preview APK')
+            for name in ('assets/three.module.min.js', 'assets/three.core.min.js'):
+                matches = [item for item in locked if item['path'] == 'system/web-preview/' + name]
+                data = apk.read(name)
+                libraries[name] = hashlib.sha256(data).hexdigest()
+                if (len(matches) != 1 or matches[0]['bytes'] != len(data)
+                        or matches[0]['sha256'] != libraries[name]):
+                    raise SystemExit('Missing or stale Web preview library lock: ' + name)
+        return {'apkSha256': hashlib.sha256(raw).hexdigest(), 'libraries': libraries,
+                'certificateSha256': hashlib.sha256(cert).hexdigest()}
+    except (KeyError, OSError, json.JSONDecodeError, zipfile.BadZipFile, core_gate['CoreViolation']) as error:
+        raise SystemExit('Invalid Web preview integration: ' + str(error))
+
+
 product=pathlib.Path(sys.argv[1]);results=pathlib.Path(sys.argv[2])
 try:
     run_input_bytes=(results/'run-input.json').read_bytes()
@@ -30,6 +75,7 @@ google_services_integration=None
 google_apps_integration=None
 carrier_defaults_integration=None
 agent_ui_integration=None
+web_preview_integration=None
 release_variant_evidence=None
 core_integration=None
 device_integration=None
@@ -169,14 +215,11 @@ with zipfile.ZipFile(packages[0]) as archive:
     # inputs declare it explicitly; omission from either the image or run-input
     # must not silently fall back to the old native home.
     input_manifest=repository/'input-manifest.json'
-    agent_ui_declared=(input_manifest.is_file() and any(
-        item['path']=='system/agent-app/out/TakuAgent.apk'
-        for item in json.loads(input_manifest.read_text())['files']))
+    inputs = {item['path'] for item in json.loads(input_manifest.read_text())['files']} if input_manifest.is_file() else set()
+    agent_ui_declared = 'system/agent-app/out/TakuAgent.apk' in inputs
     surf_entries=('SYSTEM_EXT/app/TakuSurf/TakuSurf.apk',
                   'SYSTEM_EXT/overlay/TakuSurfBrowserOverlay.apk')
-    surf_declared=input_manifest.is_file() and any(
-        item['path']=='system/taku-surf/Android.bp'
-        for item in json.loads(input_manifest.read_text())['files'])
+    surf_declared = 'system/taku-surf/Android.bp' in inputs
     if surf_declared or any(entry in names for entry in surf_entries):
         for entry in surf_entries:
             if entry not in names or not archive.getinfo(entry).file_size:
@@ -191,6 +234,12 @@ with zipfile.ZipFile(packages[0]) as archive:
     skill_root = 'assets/skills/taku-app-development/'
     assistant_assets = ['assets/native/protocol.json', skill_root + 'SKILL.md',
                         skill_root + 'references/native.md', 'res/raw/taku_harness.json']
+    if 'system/web-preview/Android.bp' in inputs or WEB_APK in names or WEB_CLI in names:
+        web_preview_integration = verify_web_preview(archive, core_integration['signatures']['platformCertificateSha256'])
+        assistant_assets.append(skill_root + 'references/web.md')
+    music_skill = 'assets/skills/taku-music-widgets/SKILL.md'
+    if (expected_root / music_skill).is_file():
+        assistant_assets.append(music_skill)
     # Historical input snapshots predate the ROM menu kit.
     kit_manifest = repository / 'image/app-kit-files.txt'
     if kit_manifest.is_file():
@@ -213,6 +262,8 @@ with zipfile.ZipFile(packages[0]) as archive:
                     xmltree=__import__('subprocess').check_output([str(aapt2),'dump','xmltree',tmp_apk.name,'--file','AndroidManifest.xml'],text=True,errors='replace')
                     if 'JevTestTrigger' in xmltree:
                         raise SystemExit('Hardened TakuAssistant.apk must not declare JevTestTrigger')
+            if web_preview_integration and not has_dex_class(apk, b'Lorg/agentos/assistant/WebPreviewGateway;'):
+                raise SystemExit('Missing WebPreviewGateway in TakuAssistant')
             for entry in assistant_assets:
                 actual=apk.read(entry)
                 if actual!=(expected_root/entry).read_bytes():raise SystemExit('Agent asset differs from immutable source: '+entry)
@@ -336,6 +387,7 @@ if google_services_integration:receipt['googleServicesIntegration']=google_servi
 if google_apps_integration:receipt['googleAppsIntegration']=google_apps_integration
 if carrier_defaults_integration:receipt['carrierDefaultsIntegration']=carrier_defaults_integration
 if agent_ui_integration:receipt['agentUiIntegration']=agent_ui_integration
+if web_preview_integration:receipt['webPreviewIntegration']=web_preview_integration
 if release_variant_evidence:
     receipt['releaseVariant']=release_variant_evidence
     state['releaseVariant']=release_variant_evidence['variant']

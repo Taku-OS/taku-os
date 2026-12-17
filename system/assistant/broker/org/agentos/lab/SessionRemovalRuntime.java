@@ -35,7 +35,19 @@ final class SessionRemovalRuntime {
                         screens.removalCancelled(session); NativeBridge.cancelRemovedSession(session); AgentViews.remove(session);
                     }
                     public void cleanup(JSONObject resource) throws Exception { screens.cleanupRemoval(resource); }
-                    public void forget(Set<String> sessions) { screens.forgetRemoved(sessions); }
+                    public void deleteCalls(String threadId) throws Exception {
+                        String reply = TaskBroker.command("/system/bin/content", "call", "--uri",
+                                "content://org.agentos.assistant.open-access", "--method", "live/cleanupDeletedThread",
+                                "--arg", new JSONObject().put("threadId", threadId).toString());
+                        int start = reply.indexOf("result=");
+                        if (start < 0 || !new JSONObject(new JSONTokener(reply.substring(start + 7))).optBoolean("ok"))
+                            throw new IOException("LIVE_CALL_CLEANUP_FAILED");
+                    }
+                    public void forget(Set<String> sessions) {
+                        screens.forgetRemoved(sessions);
+                        // A removed conversation's filled Vault values can no longer reach the model.
+                        for (String session : sessions) VaultSecretScrubber.clearTurn(session, "");
+                    }
                 }, message -> android.util.Log.w("TakuSessionRemovals", message));
         screens.removalFence(value::pending);
         store = value;

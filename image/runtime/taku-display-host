@@ -1,0 +1,4 @@
+#!/system/bin/sh
+# Fixed renderer entry point; DisplaySlot validates the supplied screen key.
+export CLASSPATH=/system_ext/framework/agentos-virtual-display.jar
+exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost "$@"

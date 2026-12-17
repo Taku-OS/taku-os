@@ -10,13 +10,17 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","video","startCue","promotion","wake","greet")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
             "audio.live.text" -> setOf("sessionId","text")
             "audio.live.result" -> setOf("sessionId","offerId","afterInput","text")
             "audio.live.tool" -> setOf("sessionId","callId","result")
+            "audio.live.video" -> setOf("sessionId","source")
+            "audio.live.keyframe" -> setOf("sessionId","reason")
+            "audio.live.context" -> setOf("sessionId","text")
+            "audio.live.snapshot" -> setOf("sessionId")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
         }
         if(params.keys().asSequence().any{it !in keys})invalid("Audio parameters contain an unknown field")
@@ -31,6 +35,12 @@ object AudioParameters {
             val purpose=string(params,"purpose","DICTATION")
             if(purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")
             if(params.has("muted") && (purpose!="LIVE_TALK" || params.opt("muted") !is Boolean))invalid("Initial mute applies only to Live Talk and must be boolean")
+            if(params.has("startCue") && (purpose!="LIVE_TALK" || params.opt("startCue") !is Boolean))invalid("Start cue applies only to Live Talk and must be boolean")
+            // The token of this client's own foreground promotion (AudioClient.promoteForeground); only it may release that promotion.
+            if(params.has("promotion") && (purpose!="LIVE_TALK" || (params.opt("promotion") as? String)?.let{it.length in 1..64 && it.all{c->c.isLetterOrDigit() || c=='-'}}!=true))invalid("Promotion applies only to Live Talk and must be a promotion token")
+            // The wakeId the engine gave Taku Agent for a "Hey Taku" hit: a UUID, used once by the call it opens.
+            if(params.has("wake") && (purpose!="LIVE_TALK" || (params.opt("wake") as? String)?.matches(WAKE_ID)!=true))invalid("Wake applies only to Live Talk and must be a wake identifier")
+            if(params.has("greet") && (purpose!="LIVE_TALK" || params.opt("greet") !is Boolean))invalid("Greet applies only to Live Talk and must be boolean")
             if(params.has("history")) {
                 if(purpose!="LIVE_TALK")invalid("Conversation history applies only to Live Talk")
                 val history=params.optJSONArray("history") ?: invalid("History must be an array")
@@ -45,6 +55,7 @@ object AudioParameters {
                 }
                 if(length>12000)invalid("History may contain at most 12000 characters")
             }
+            if(params.has("video") && (purpose!="LIVE_TALK" || params.opt("video") !in listOf("none","screen")))invalid("Initial video applies only to Live Talk and must be none or screen")
             if(params.has("interruptible") && (params.opt("interruptible") !is Boolean || purpose!="SPEAK"))invalid("Voice interruption accepts a boolean only for the reading purpose")
             val language=string(params,"language","zh-CN")
             val call=purpose=="CALL_TRANSLATE"
@@ -105,6 +116,12 @@ object AudioParameters {
                     if(result.length>12000)invalid("Tool result is too long")
                     try{JSONObject(result)}catch(_: Exception){invalid("Tool result must be a JSON object encoded as a string")}
                 }
+                "audio.live.video" -> if(string(params,"source","") !in listOf("none","screen"))invalid("Video source must be none or screen")
+                "audio.live.keyframe" -> if(!string(params,"reason","").matches(Regex("[a-z_]{1,32}")))invalid("Invalid keyframe reason")
+                "audio.live.context" -> {
+                    val text=string(params,"text","")
+                    if(text.isBlank() || text.length>4000)invalid("Live context must contain 1–4000 characters")
+                }
                 "audio.live.result" -> {
                     val offerId=string(params,"offerId", "")
                     val afterInput=string(params,"afterInput", "")
@@ -116,6 +133,8 @@ object AudioParameters {
             }
         }
     }
+    /** A lowercase or uppercase UUID, as `java.util.UUID.toString()` writes it. */
+    val WAKE_ID=Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
     private fun string(params: JSONObject,key: String,default: String): String {
         if(!params.has(key))return default
         return params.opt(key) as? String ?: invalid("Parameter $key must be a string")

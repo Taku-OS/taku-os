@@ -50,9 +50,10 @@ fun BoxScope.AssistantLayer(
   Box(Modifier.fillMaxSize().onSizeChanged { width = it.width.toFloat(); height = it.height.toFloat() })
   if (width <= 0f) return
 
-  // Shown only while Live mode is active (e.g. side-key long-press invocation), never during
-  // ordinary Agent Chat or AI output.
-  WorkingGlow(active = shouldShowEdgeGlow(working = state.working, voiceContinuous = state.voiceContinuous))
+  // Spec B 2.6: screen-edge-glow only indicates an active delegated task outside fullscreen Live;
+  // AssistantSession drives WorkingGlowOverlay for Live delegated tasks, so Home/Overlay does not
+  // light the perimeter glow for an idle Live call or across transitions into fullscreen Live.
+  WorkingGlow(active = shouldShowEdgeGlow(working = state.working, voiceContinuous = state.voiceContinuous && state.working))
 
   VoiceHoldOverlay(scene, visible = state.entry == EntryMode.Voice, voice = voice,
     zone = state.holdZone, continuous = state.voiceContinuous, session = session)

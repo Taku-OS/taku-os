@@ -1,0 +1,24 @@
+license {
+    name: "taku-localapp-apksig-license",
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+    license_text: ["licenses/apksig-LICENSE.txt"],
+    visibility: [":__pkg__"],
+}
+
+java_import {
+    name: "taku-localapp-apksig",
+    licenses: ["taku-localapp-apksig-license"],
+    jars: ["downloads/apksig.jar"],
+    sdk_version: "current",
+}
+
+android_app {
+    name: "TakuLocalInstaller",
+    manifest: "AndroidManifest.xml",
+    srcs: ["src/**/*.java"],
+    static_libs: ["taku-localapp-apksig", "taku-surfaces-client"],
+    sdk_version: "current",
+    certificate: "platform",
+    system_ext_specific: true,
+    optimize: { enabled: false },
+}

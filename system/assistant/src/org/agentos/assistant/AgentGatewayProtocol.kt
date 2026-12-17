@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.regex.Pattern
 import org.json.JSONArray
 import org.json.JSONObject
+import org.agentos.lab.MailArgumentPrivacy
 
 /** The public UI capability list. No arbitrary RPC, file path, command, or model credentials. */
 internal class AgentGatewayProtocol private constructor() {
@@ -17,7 +18,10 @@ internal class AgentGatewayProtocol private constructor() {
         const val AUTHORITY = "org.agentos.assistant.agent-gateway"
         const val PERMISSION = "org.agentos.permission.AGENT_CLIENT"
         const val CLIENT_PACKAGE = "org.agentos.agent"
+        const val TAKU_AI_PACKAGE = "org.taku.ai"
         const val MAX_REQUEST = 48_000
+        // 400 entries of 12k UTF-16 units, even if every unit needs a six-byte JSON escape.
+        const val MAX_CALL_REQUEST = 30_000_000
         const val COMPOSER_READ = "composer/read"
         const val COMPOSER_WRITE = "composer/write"
         const val COMPOSER_IMPORT = "composer/import"
@@ -42,6 +46,12 @@ internal class AgentGatewayProtocol private constructor() {
         const val LIVE_TASK_READ = "live/task-read"
         const val LIVE_TASK_REPLACE = "live/task-replace"
         const val LIVE_TASK_CANCEL = "live/task-cancel"
+        /** `sendMessage` from Live Talk with the shared screen as a read-only PNG descriptor in extras `screenshot`. */
+        const val LIVE_SEND_MESSAGE = "live/sendMessage"
+        /** Persist a completed Live Talk voice call record to the starting conversation (Spec B 2.8). */
+        const val LIVE_SAVE_CALL = "live/saveCall"
+        /** Read Live Talk call records belonging to a conversation. */
+        const val LIVE_CALLS = "live/calls"
         private val DRAFT_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE)
         private val UUID_PATTERN = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         @JvmField val ACTIONS: Set<String> = java.util.Set.of("listThreads", "markThreadRead", "readMainThread", "setMainThread", "readSession", "createThread",
@@ -54,14 +64,33 @@ internal class AgentGatewayProtocol private constructor() {
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
-            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
+            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
             "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
-            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
-            "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
+            LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_SAVE_CALL, LIVE_CALLS,
+            "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
+            "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+            "runtime/account/read", "runtime/account/save", "runtime/account/clear",
+            "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
+        /** Actions the standalone platform-signed Taku AI app (`org.taku.ai`) may invoke. */
+        @JvmField val TAKU_AI_ACTIONS: Set<String> = java.util.Set.of(
+            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi",
+            "restoreSystemAi", "deleteSystemAiGroup", "manageSystemAi", "openMagpieManagement",
+            "openAssistantConnection",
+            "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel",
+            "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
+            "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel",
+            "accounts/agyCode", "accounts/agyUse",
+            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel",
+            "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
+            "readAccount", "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
+            "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+            "runtime/account/read", "runtime/account/save", "runtime/account/clear",
+            "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
          * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
          * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
@@ -235,6 +264,25 @@ internal class AgentGatewayProtocol private constructor() {
                     return input
                 }
             }
+            if (action == LIVE_SAVE_CALL) {
+                PanelProtocol.exact(input, setOf("callId", "threadId", "title", "startedAt", "endedAt", "durationSec", "provider", "endReason", "transcript"))
+                requireId(input, "threadId")
+                text(input, "callId", 128)
+                if (input.has("transcript")) {
+                    val entries = input.getJSONArray("transcript")
+                    if (entries.length() > 400) throw IOException("REQUEST_TOO_LARGE")
+                    for (i in 0 until entries.length()) {
+                        val item = entries.getJSONObject(i)
+                        if (item.getString("text").length > 12_000) throw IOException("REQUEST_TOO_LARGE")
+                    }
+                }
+                return input
+            }
+            if (action == LIVE_CALLS) {
+                PanelProtocol.exact(input, setOf("threadId"))
+                requireId(input, "threadId")
+                return input
+            }
             if (action == LIVE_TASK_READ || action == LIVE_TASK_REPLACE || action == LIVE_TASK_CANCEL) {
                 PanelProtocol.exact(input, setOf("threadId", "taskId", "requestId", "text"))
                 requireId(input, "threadId")
@@ -263,7 +311,8 @@ internal class AgentGatewayProtocol private constructor() {
                 return input
             }
             val fields: Set<String> = when (action) {
-                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly")
+                // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
+                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
                 "subscribeSession" -> java.util.Set.of("threadId", "brokerEpoch", "afterSeq")
                 "unsubscribeSession" -> java.util.Set.of("subscriptionId")
@@ -276,11 +325,11 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
                 "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
-                "sendMessage" -> java.util.Set.of("threadId", "text", "requestId")
-                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId")
+                "sendMessage", LIVE_SEND_MESSAGE -> java.util.Set.of("threadId", "text", "requestId")
+                "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
                 "cancelQueued" -> java.util.Set.of("threadId", "taskId")
-                "readTaskDetail" -> setOf("taskId")
+                "readTaskDetail" -> setOf("taskId", "live")
                 "answer" -> java.util.Set.of("threadId", "key", "response")
                 "openWorkspace" -> java.util.Set.of("threadId", "screenKey", "generation", "source", "allocationId", "takeControl")
                 "openSettings" -> java.util.Set.of("page")
@@ -288,9 +337,13 @@ internal class AgentGatewayProtocol private constructor() {
                 "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus" -> return input
                 "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation",
                 "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
-                "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse" -> return input
+                "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
+                "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+                "runtime/account/read", "runtime/account/save", "runtime/account/clear",
+                "runtime/account/login", "runtime/account/cancel", "runtime/account/auth" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
+                "connectors" -> java.util.Set.of("operation", "id", "risk", "policy")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
                 "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
@@ -319,6 +372,8 @@ internal class AgentGatewayProtocol private constructor() {
             if (fields.contains("subscriptionId")) requireId(input, "subscriptionId")
             if (fields.contains("taskId") && !Pattern.matches("[0-9]{1,20}", text(input, "taskId", 20))) throw IOException("INVALID_TASK_ID")
             if (fields.contains("expectedTurnId")) text(input, "expectedTurnId", 160)
+            if (input.has("sameTurn") && input.get("sameTurn") !is Boolean) throw IOException("INVALID_ARGUMENT")
+            if (input.has("live") && input.get("live") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (fields.contains("turnId")) text(input, "turnId", 160)
             if (action == "answer") {
                 requireId(input, "key")
@@ -401,6 +456,8 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "connectJev") text(input, "key", 4096)
             if (action == "openSettings" && !java.util.Set.of("models", "system", "workspaces", "account").contains(input.optString("page", "models")))
                 throw IOException("INVALID_SETTINGS_PAGE")
+            if (action == "connectors" && !ConnectorsRequest.PAGE_OPERATIONS.contains(text(input, "operation", 32)))
+                throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
             if (action == "pluginManager") {
                 val operation = text(input, "operation", 64)
                 if (!java.util.Set.of("ping", "list", "market", "show", "install", "remove", "enable", "disable", "reload",
@@ -549,9 +606,10 @@ internal class AgentGatewayProtocol private constructor() {
         fun replyReadError(code: String): JSONObject = JSONObject().put("ok", false)
             .put("error", JSONObject().put("code", code).put("message", code))
 
-        // A catalog prompt and a saved layout exceed ordinary chat requests; everything else keeps the 48k fence.
+        // Larger requests are opt-in for specific methods.
         @JvmStatic
         fun limit(action: String): Int = when (action) {
+            LIVE_SAVE_CALL -> MAX_CALL_REQUEST
             "analyzeCameraFrame" -> 360_000
             "generateUi" -> 96_000
             else -> MAX_REQUEST
@@ -650,9 +708,11 @@ internal class AgentGatewayProtocol private constructor() {
             if (depth > 40) throw IOException("RESPONSE_TOO_DEEP")
             if (value is JSONObject) {
                 val result = JSONObject()
+                val privateArguments = MailArgumentPrivacy.hidesArguments(value)
                 val keys = value.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (privateArguments && key == "arguments") continue
                     if (!SECRET_KEYS.contains(key.lowercase(Locale.ROOT).replace("_", "").replace("-", ""))) result.put(key, clean(value.get(key), depth + 1))
                 }
                 if (result.optString("type") == "userMessage") {

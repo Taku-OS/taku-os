@@ -61,6 +61,10 @@ client.dismiss("meeting-time");
 
 ## Structured confirmation
 
+The system local app installer publishes `install-approval` for APK consent. Its actions
+require an unobscured touchscreen gesture after the 500 ms display delay. Older hosts
+reject this kind. Its collapsed capsule only expands the review.
+
 Use `choice` with native blocks when users must review content before continuing. Host 0.3.0 adds `fact` and `notice` using existing `type/label/text`, without new request fields or callback protocol changes.
 
 | Block type | Purpose | Presentation |

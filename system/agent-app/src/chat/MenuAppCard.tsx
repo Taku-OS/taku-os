@@ -6,16 +6,26 @@ import {containsChinese} from '../theme';
 import {chatText} from './chatText';
 import {chatColors, chatType, themedStyles} from './chatTheme';
 
+/**
+ * The card's app: 'missing' once it is gone for good (not installed, or not a menu app from the
+ * device installer), 'unreadable' while its origin or certificate cannot be read right now, which
+ * the next Open or a remount reads again.
+ */
+type CardApp = MenuAppInfo | 'missing' | 'unreadable';
+const readCardApp = (packageName: string): Promise<CardApp> =>
+  readMenuApp(packageName).then(app => app ?? 'missing', () => 'unreadable');
+
 export function MenuAppCard({packageName, language}: {packageName: string; language: Language}) {
   const t = chatText(language), chinese = language === 'zh';
-  const [app, setApp] = useState<MenuAppInfo | null>();
+  const [app, setApp] = useState<CardApp>();
   const [coverFailed, setCoverFailed] = useState(false);
   const [launchState, setLaunchState] = useState<'idle' | 'opening' | 'failed'>('idle');
   const opening = useRef(false);
+  const info = typeof app === 'object' ? app : undefined;
 
   useEffect(() => {
     let current = true;
-    void readMenuApp(packageName).then(value => {if (current) setApp(value);}, () => {if (current) setApp(null);});
+    void readCardApp(packageName).then(value => {if (current) setApp(value);});
     return () => {current = false;};
   }, [packageName]);
 
@@ -24,27 +34,35 @@ export function MenuAppCard({packageName, language}: {packageName: string; langu
     opening.current = true;
     setLaunchState('opening');
     const launched = await openMenuApp(packageName).catch(() => false);
+    // The app may be readable again, or gone.
+    setApp(await readCardApp(packageName));
     opening.current = false;
     setLaunchState(launched ? 'idle' : 'failed');
   }
 
+  if (app === undefined) return null;
+  const label = <Text style={[chatType.bodySmMedium(chinese), styles.secondary]}>{t('menuApp')}</Text>;
+  if (app === 'missing') return <View style={styles.card} testID="menu-app-unavailable">
+    {label}
+    <Text style={[chatType.bodyMd(chinese), styles.secondary]}>{t('menuAppUnavailable')}</Text>
+  </View>;
   const busy = launchState === 'opening';
   return <View style={styles.card} testID="menu-app-card">
     <View style={styles.body}>
       <View style={styles.copy}>
-        <Text style={[chatType.bodySmMedium(chinese), styles.secondary]}>{t('menuApp')}</Text>
-        {!!app?.title && <Text style={chatType.headingXl(containsChinese(app.title))}>{app.title}</Text>}
-        <Text accessibilityLiveRegion={app ? 'none' : 'polite'} style={[chatType.bodyMd(chinese), styles.secondary]}>
-          {app ? t('menuAppDescription') : t(app === null ? 'menuAppUnavailable' : 'loading')}
+        {label}
+        {!!info?.title && <Text style={chatType.headingXl(containsChinese(info.title))}>{info.title}</Text>}
+        <Text style={[chatType.bodyMd(chinese), styles.secondary]}>
+          {t('menuAppDescription')}
         </Text>
       </View>
-      {!!app?.coverUri && !coverFailed && <Image source={{uri: app.coverUri}} style={styles.cover}
+      {!!info?.coverUri && !coverFailed && <Image source={{uri: info.coverUri}} style={styles.cover}
         onError={() => setCoverFailed(true)} accessible={false}/>}
     </View>
-    {app && <Pressable accessibilityRole="button" accessibilityState={{busy, disabled: busy}} disabled={busy} onPress={open}
+    <Pressable accessibilityRole="button" accessibilityState={{busy, disabled: busy}} disabled={busy} onPress={open}
       testID="open-menu-app" style={({pressed}) => [styles.open, (pressed || busy) && styles.pressed]}>
       <Text style={[chatType.bodyMdMedium(chinese), styles.openText]}>{t('openMenuApp')}</Text>
-    </Pressable>}
+    </Pressable>
     {launchState === 'failed' && <Text accessibilityLiveRegion="polite" style={[chatType.bodySm(chinese), styles.error]}>{t('menuAppOpenFailed')}</Text>}
   </View>;
 }

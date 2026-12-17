@@ -79,7 +79,7 @@ class AgentGatewayProvider : ContentProvider() {
     private lateinit var matters: MatterRuntime
     private lateinit var matterStreams: MatterStreams
 
-    private class Payload(val bytes: ByteArray) {
+    private class Payload(val uid: Int, val bytes: ByteArray) {
         val created = SystemClock.elapsedRealtime()
     }
 
@@ -91,6 +91,7 @@ class AgentGatewayProvider : ContentProvider() {
         // A reaction decided after its message was shown reaches open chat streams at once. Pushes
         // run on their own thread: a stalled stream must not hold Jev or an Agent's reactions/set.
         MessageReactions.listener = { thread, turn, item, emoji -> reactionPushes.execute { pushReaction(thread, turn, item, emoji) } }
+        LiveCallStore.listener = { thread, call -> reactionPushes.execute { pushLiveCall(thread, call) } }
         return true
     }
 
@@ -98,6 +99,19 @@ class AgentGatewayProvider : ContentProvider() {
      * `session/reaction` on every open stream of [thread]: out of band, it repeats the stream's
      * last epoch and sequence instead of taking a new one, and the chat applies it in place.
      */
+    private fun pushLiveCall(thread: String, call: JSONObject) {
+        val targets = synchronized(this) { streams.values.filter { it.opened && !it.closed && it.request.optString("threadId") == thread } }
+        for (stream in targets) try {
+            synchronized(stream.writeLock) {
+                if (stream.lastSeq < 0 || stream.lastEpoch.isEmpty()) return@synchronized
+                val event = JSONObject().put("schema", "taku.session-events/1").put("threadId", thread)
+                    .put("brokerEpoch", stream.lastEpoch).put("seq", stream.lastSeq).put("method", "session/liveCall")
+                    .put("params", JSONObject().put("call", JSONObject(call.toString())))
+                writeEvent(stream, (event.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun pushReaction(thread: String, turn: String, item: String, emoji: String) {
         val targets = synchronized(this) { streams.values.filter { it.opened && !it.closed && it.request.optString("threadId") == thread } }
         for (stream in targets) try {
@@ -112,31 +126,41 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (_: Exception) { }
     }
 
-    private fun enforceCaller() {
+    private fun enforceCaller(method: String? = null, openFilePath: List<String>? = null) {
         context!!.enforceCallingPermission(AgentGatewayProtocol.PERMISSION, "Signed Agent UI required")
         val manager = context!!.packageManager
         val uid = Binder.getCallingUid()
         val names = manager.getPackagesForUid(uid)
         if (uid == android.os.Process.SYSTEM_UID || names == null || names.size != 1 ||
-            AgentGatewayProtocol.CLIENT_PACKAGE != names[0] ||
             manager.checkSignatures(context!!.packageName, names[0]) != PackageManager.SIGNATURE_MATCH)
             throw SecurityException("Agent client identity mismatch")
+        when (names[0]) {
+            AgentGatewayProtocol.CLIENT_PACKAGE -> return
+            AgentGatewayProtocol.TAKU_AI_PACKAGE -> {
+                if (method != null && method in AgentGatewayProtocol.TAKU_AI_ACTIONS) return
+                if (openFilePath != null && openFilePath.size == 2 &&
+                    (openFilePath[0] == "result" || openFilePath[0] == "app-icon")) return
+                throw SecurityException("Taku AI gateway action not allowed")
+            }
+            else -> throw SecurityException("Agent client identity mismatch")
+        }
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val callerUid = Binder.getCallingUid()
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
+            method.startsWith("runtime/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method) {
+        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
-        } else enforceCaller()
+        } else enforceCaller(method = method)
         val output = Bundle()
         if (!calls.tryAcquire()) return error(output, "BUSY")
         val callerPid = Binder.getCallingPid()
@@ -150,17 +174,29 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method) {
+            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
+            } else if (method == AgentGatewayProtocol.LIVE_SAVE_CALL && extras?.containsKey("liveCallFile") == true) {
+                val file = extras.getParcelable("liveCallFile", ParcelFileDescriptor::class.java)
+                    ?: throw IOException("INVALID_CALL_FILE")
+                request = ParcelFileDescriptor.AutoCloseInputStream(file).use { stream ->
+                    val size = file.statSize
+                    if (size <= 0 || size > AgentGatewayProtocol.MAX_CALL_REQUEST) throw IOException("INVALID_CALL_FILE")
+                    val bytes = stream.readNBytes(size.toInt() + 1)
+                    if (bytes.size.toLong() != size) throw IOException("INVALID_CALL_FILE")
+                    AgentGatewayProtocol.request(method, String(bytes, StandardCharsets.UTF_8))
+                }
             } else request = AgentGatewayProtocol.request(method, arg)
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
+                method == AgentGatewayProtocol.LIVE_SEND_MESSAGE -> liveSend(request, extras)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
+                method.startsWith("runtime/") -> RuntimeUiBridge.execute(method, request, extras)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method == "relayControl" -> TakuRelayControl.gateway(context!!, request)
                 method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
-                method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
+                method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true, uiContext = context!!)
                 else -> execute(method, request, callerUid)
             }
             val envelope = JSONObject().put("ok", true).put("result", result)
@@ -168,14 +204,16 @@ class AgentGatewayProvider : ContentProvider() {
             if (bytes.size > MAX_RESULT_BYTES) return error(output, "RESPONSE_TOO_LARGE")
             if (bytes.size <= INLINE_BYTES) output.putString("result", envelope.toString())
             else {
-                val token = retain(bytes)
+                val token = retain(callerUid, bytes)
                 output.putString("result", JSONObject().put("ok", true).put("resultUri", uri("result", token).toString()).toString())
             }
         } catch (conflict: ComposerState.RevisionConflict) {
             error(output, "DRAFT_REVISION_CONFLICT", conflict.revision)
         } catch (failure: Exception) {
             val code = failure.message
-            error(output, if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE")
+            val normalized = if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE"
+            android.util.Log.w("AgentGateway", "call $method failed: $normalized", failure)
+            error(output, normalized)
         } finally {
             Binder.restoreCallingIdentity(identity)
             calls.release()
@@ -209,7 +247,11 @@ class AgentGatewayProvider : ContentProvider() {
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
             "dispatchMatter" -> return matters.dispatch(input)
-            "readTaskDetail" -> return TaskDetails.read(context!!.filesDir, input.getString("taskId"))
+            "readTaskDetail" -> {
+                if (!input.optBoolean("live")) return TaskDetails.read(context!!.filesDir, input.getString("taskId"))
+                requireLiveRead()
+                return liveTaskSteps(TaskDetails.read(context!!.filesDir, input.getString("taskId")))
+            }
             "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation" ->
                 return AssistantCaptureBackend.execute(context!!, action, input)
             "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open",
@@ -218,6 +260,42 @@ class AgentGatewayProvider : ContentProvider() {
             "analyzeCameraFrame" -> return CameraGuide.analyze(input)
             "audioCapabilities" -> return AudioSessionBridge.get(context!!).capabilities()
             "audioCommand" -> return audioCommand(input)
+            "nativeSpotifyLaunch" -> {
+                val mode = input.getString("mode")
+                val intent = when (mode) {
+                    "play_search" -> Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH").apply {
+                        setPackage("com.spotify.music")
+                        putExtra("query", input.getString("query"))
+                        putExtra("android.intent.extra.focus", input.optString("mimeFocus", "vnd.android.cursor.item/*"))
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    else -> throw IOException("SPOTIFY_INVALID_ARGUMENT")
+                }
+                context!!.startActivity(intent)
+                return JSONObject().put("ok", true).put("launched", true).put("displayId", 0)
+            }
+            "nativeFoodLaunch" -> {
+                val pkg = input.optString("packageName", "").trim()
+                if (pkg != "com.dd.doordash" && pkg != "com.ubercab.eats") throw IOException("FOOD_DELIVERY_PLATFORM")
+                val url = input.optString("url", "").trim()
+                if (!url.startsWith("https://")) throw IOException("FOOD_DELIVERY_URL_INVALID")
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val pm = context!!.packageManager
+                var fallbackHome = false
+                val target = if (pm.resolveActivity(viewIntent, 0) != null) {
+                    viewIntent
+                } else {
+                    fallbackHome = true
+                    pm.getLaunchIntentForPackage(pkg)?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        ?: throw IOException("FOOD_DELIVERY_APP_LAUNCH_UNAVAILABLE")
+                }
+                context!!.startActivity(target)
+                return JSONObject().put("ok", true).put("launched", true).put("fallbackToAppHome", fallbackHome).put("displayId", 0)
+            }
             "nativeAudio" -> {
                 val params = JSONObject(input.toString())
                 val operation = params.getString("action")
@@ -244,7 +322,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return AppPermissionUiBridge.execute(context!!, action, input)
             "readAccount" -> return AccountStatus.readWithDeviceCode()
             "openAssistantConnection" -> {
-                if (!AgentFrontendLauncher.openRoute(context!!, "/system-ai?section=connection")) throw IOException("AGENT_UI_UNAVAILABLE")
+                if (!AgentFrontendLauncher.openSystemAi(context!!, "connection")) throw IOException("AGENT_UI_UNAVAILABLE")
                 return JSONObject().put("opened", true)
             }
             "connectChatGpt" -> return AiConnections.startChatGpt(context!!, "chatgptDeviceCode", false, true, true)
@@ -271,7 +349,10 @@ class AgentGatewayProvider : ContentProvider() {
                 if (!preferences().edit().putString("conversation", thread).commit()) throw IOException("SELECTION_SAVE_FAILED")
                 return selected
             }
-            "readSession" -> return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"))
+            "readSession" -> {
+                if (input.optBoolean("live")) requireLiveRead()
+                return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"))
+            }
             "subscribeSession" -> return subscribe(input, callerUid)
             "unsubscribeSession" -> return unsubscribe(input.getString("subscriptionId"), callerUid)
             AgentGatewayProtocol.COMPOSER_READ -> return ComposerState.read(preferences(), thread)
@@ -279,7 +360,7 @@ class AgentGatewayProvider : ContentProvider() {
             AgentGatewayProtocol.COMPOSER_IMPORT -> return ComposerState.importLegacy(preferences(), thread, input.getString("text"))
             AgentGatewayProtocol.COMPOSER_MOVE -> return ComposerDelivery.move(context!!, input)
             AgentGatewayProtocol.COMPOSER_RECEIPT, AgentGatewayProtocol.COMPOSER_SUBMIT,
-            AgentGatewayProtocol.COMPOSER_SETTLE, AgentGatewayProtocol.COMPOSER_RELEASE -> return ComposerDelivery.call(context!!, action, input)
+            AgentGatewayProtocol.COMPOSER_SETTLE, AgentGatewayProtocol.COMPOSER_RELEASE -> return ComposerDelivery.call(context!!, action, input, userWords = true)
             AgentGatewayProtocol.COMPOSER_REMOVE -> return ComposerState.removeAttachment(preferences(), thread, input.getString("expectedRevision"), input.getString("attachmentId"))
             AgentGatewayProtocol.COMPOSER_PLUGIN_ADD -> return ComposerDelivery.addPlugin(context!!, input)
             AgentGatewayProtocol.COMPOSER_PLUGIN_REMOVE -> return ComposerState.removePlugin(preferences(), thread, input.getString("expectedRevision"), input.getString("pluginId"))
@@ -296,9 +377,11 @@ class AgentGatewayProvider : ContentProvider() {
                 val state = NativeClient.state(thread)
                 if (input.getString("expectedTurnId") != state.optString("activeTurnId")) throw IOException("TURN_CHANGED")
             }, {
-                NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
+                NativeClient.rpcSyncUserWords("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
-            }, object : AgentGatewaySubmissions.Fallback {
+            }, if (input.optBoolean("sameTurn")) null else object : AgentGatewaySubmissions.Fallback {
+                // sameTurn: the change applies to the expected turn only; once that turn has ended it is
+                // refused (notSent, TURN_CHANGED) instead of being published as the next task.
                 @Throws(Exception::class)
                 override fun check() { checkSubmitAfterTurn(thread) }
                 @Throws(Exception::class)
@@ -307,12 +390,30 @@ class AgentGatewayProvider : ContentProvider() {
             })
             "cancelQueued" -> return TaskRequests.cancelQueued(thread, input.getString("taskId"))
             "interrupt" -> return TaskRequests.interrupt(thread, input.getString("turnId"))
-            AgentGatewayProtocol.LIVE_TASK_READ, AgentGatewayProtocol.LIVE_TASK_REPLACE, AgentGatewayProtocol.LIVE_TASK_CANCEL ->
-                return TaskRequests.liveTask(submissions, input, action)
+            AgentGatewayProtocol.LIVE_TASK_READ, AgentGatewayProtocol.LIVE_TASK_REPLACE, AgentGatewayProtocol.LIVE_TASK_CANCEL -> {
+                val result = TaskRequests.liveTask(submissions, input, action)
+                return if (liveReadsAllowed()) result else LiveGateway.stateOnly(result)
+            }
+            AgentGatewayProtocol.LIVE_SAVE_CALL -> return LiveCallStore.saveCall(context!!, input)
+            AgentGatewayProtocol.LIVE_CALLS -> return LiveCallStore.list(context!!, thread)
             "answer" -> {
-                AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
+                val pending = AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
+                val key = input.getString("key")
+                val response = input.getJSONObject("response")
+                val msg = JSONObject().put("op", "respond").put("key", key).put("response", response)
+                val params = pending.getJSONObject("params")
+                val decision = when {
+                    pending.optString("method") == "phone/confirmAction" && response.optString("decision") == "confirm" -> "confirm"
+                    pending.optString("method") == "phone/askUser" && params.optBoolean("memoryChoice") ->
+                        "memory:" + response.getInt("optionIndex")
+                    else -> null
+                }
+                if (decision != null) {
+                    TakuAccountTokenServer.ensureStarted(context!!)
+                    msg.put("uiVoucher", UiConfirmationVouchers.issue(key, thread, params.optString("turnId"), decision))
+                }
                 // The broker validates the current request/turn and consumes the answer atomically.
-                return NativeClient.exchange(JSONObject().put("op", "respond").put("key", input.getString("key")).put("response", input.getJSONObject("response")))
+                return NativeClient.exchange(msg)
             }
             "getWorkspaces" -> return workspaces(if (input.has("scope")) null else thread)
             "openWorkspace" -> {
@@ -360,6 +461,12 @@ class AgentGatewayProvider : ContentProvider() {
                 return JSONObject().put("opened", true)
             }
             "pluginManager" -> return PluginManagerBridge.execute(input)
+            "connectors" -> {
+                val operation = input.getString("operation")
+                val params = JSONObject()
+                for (key in arrayOf("id", "risk", "policy")) if (input.has(key)) params.put(key, input.get(key))
+                return ConnectorsBridge.execute(context!!, operation, params)
+            }
             "decide" -> {
                 // The same `jev` scene binding the Jev settings page writes (the old `jevModel` pref is migrated away).
                 // No binding: Jev was never set up (e.g. skipped in onboarding), so the card offers its setup page.
@@ -419,14 +526,24 @@ class AgentGatewayProvider : ContentProvider() {
 
     private fun snapshot(threadId: String, refresh: Boolean, statusOnly: Boolean): JSONObject {
         val projection = File(TaskRuntime.ROOT, "agent-view/" + threadId + ".json")
-        val nativeState = try { NativeClient.state(threadId) } catch (_: Exception) { JSONObject().put("ready", false) }
+        val nativeState = try { NativeClient.state(threadId) } catch (failure: Exception) {
+            android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${failure.message}")
+            JSONObject().put("ready", false)
+        }
         val result: JSONObject
         if (statusOnly) result = JSONObject().put("thread", JSONObject().put("id", threadId))
             .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId)).put("statusOnly", true)
         else {
-            var thread = if (projection.isFile) readObject(projection) else null
+            var thread = if (projection.isFile) {
+                try {
+                    readObject(projection)
+                } catch (failure: Exception) {
+                    android.util.Log.w("AgentGateway", "disk projection unreadable for $threadId, falling back to native rpc: ${failure.message}")
+                    null
+                }
+            } else null
             var historyError = ""
-            if (refresh && nativeState.optString("activeTurnId").isEmpty()) {
+            if (thread == null || (refresh && nativeState.optString("activeTurnId").isEmpty())) {
                 try {
                     val refreshed = NativeClient.rpcSync("thread/read", JSONObject().put("threadId", threadId).put("includeTurns", true))
                     thread = refreshed.getJSONObject("thread")
@@ -442,10 +559,29 @@ class AgentGatewayProvider : ContentProvider() {
             if (projectionInfo != null) complete = projectionInfo.optBoolean("historyComplete", complete)
             if (complete) completeHistory[threadId] = historyIds(thread)
             val turns = thread.optJSONArray("turns")
-            matters.observeThread(thread)
-            MessageReactions.observe(context!!, thread)
+            try {
+                matters.observeThread(thread)
+            } catch (failure: Exception) {
+                // Match openSession(): a stale card contract hash on an older reply must not break
+                // readSession() or resumeThread() for the whole conversation.
+                android.util.Log.w("TakuMatters", "card projection unavailable for snapshot: ${failure.message}")
+            }
+            try {
+                MessageReactions.observe(context!!, thread)
+            } catch (failure: Exception) {
+                android.util.Log.w("TakuReactions", "reaction projection skipped: ${failure.message}")
+            }
             val view = AgentGatewayProtocol.threadView(thread)
-            MessageReactions.decorate(context!!, view)
+            try {
+                MessageReactions.decorate(context!!, view)
+            } catch (failure: Exception) {
+                android.util.Log.w("TakuReactions", "reaction decoration skipped: ${failure.message}")
+            }
+            try {
+                LiveCallStore.decorate(context!!, view)
+            } catch (failure: Exception) {
+                android.util.Log.w("TakuCalls", "call decoration skipped", failure)
+            }
             result = JSONObject().put("thread", view)
                 .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId))
                 .put("historyComplete", complete).put("historyStatus", if (complete) "complete" else "unknown")
@@ -481,12 +617,78 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     @Throws(Exception::class)
-    private fun submit(input: JSONObject): JSONObject = matters.services.submit(input)
+    // Only the signed Agent UI reaches this provider (enforceCaller): its messages are the user's own words.
+    private fun submit(input: JSONObject): JSONObject = matters.services.submit(input, userWords = true)
+
+    /**
+     * Live Talk's reads (`live/task-*`, and `readSession`/`readTaskDetail` marked `live:true`) follow
+     * Taku Audio's locked-reads switch: while locked (keyguard or screen off) and the user turned it
+     * off, or it cannot be read, task snapshots carry state only and the session and task detail reads
+     * fail with UNLOCK_REQUIRED. The switch is read at most every 10 s while the phone stays locked.
+     */
+    private val lockedReads = LiveGateway.LockedReads({ SystemClock.elapsedRealtime() }) { audioSettings() }
+
+    private fun liveReadsAllowed(): Boolean = lockedReads.allowed(LiveGateway.locked(
+        context!!.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked,
+        context!!.getSystemService(android.os.PowerManager::class.java)?.isInteractive))
+
+    /**
+     * Live Talk's task detail also carries `steps`: what the task's own turn did, projected by
+     * [org.agentos.lab.LiveTaskProgress.historySteps] (tool and command names only, no arguments, and
+     * no one-time codes or credentials), so no raw command or tool argument reaches the voice provider.
+     * Null when the task has no turn or that turn cannot be read.
+     */
+    private fun liveTaskSteps(detail: JSONObject): JSONObject {
+        val turnId = detail.optString("turnId")
+        val owner = detail.optString("threadId")
+        val steps = if (turnId.isBlank() || owner.isBlank()) null else runCatching {
+            val turns = snapshot(owner, true).optJSONObject("thread")?.optJSONArray("turns")
+            val turn = (0 until (turns?.length() ?: 0)).mapNotNull { turns?.optJSONObject(it) }.firstOrNull { it.optString("id") == turnId }
+            turn?.let { org.agentos.lab.LiveTaskProgress.historySteps(it) }
+        }.getOrNull()
+        return detail.put("steps", steps ?: JSONObject.NULL)
+    }
+
+    private fun requireLiveRead() { if (!liveReadsAllowed()) throw IOException(LiveGateway.UNLOCK_REQUIRED) }
+
+    /** Taku Audio's settings snapshot through its open-access provider, as a trusted app reads it; null if unavailable. */
+    private fun audioSettings(): JSONObject? = try {
+        val bundle = context!!.contentResolver.call(Uri.parse(LiveGateway.AUDIO_SETTINGS), "settings", JSONObject().put("action", "read").toString(), null)
+        val envelope = JSONObject(bundle?.getString("result") ?: "{}")
+        if (envelope.optBoolean("ok")) envelope.optJSONObject("result") else null
+    } catch (_: Exception) { null }
+
+    /**
+     * Live Talk's `sendMessage` with the screen the user is sharing. The descriptor must be read-only
+     * and decode as a bounded image; the screenshot policy and an unlocked device are checked here
+     * again, whatever the caller claims. The request is then reserved through the ordinary durable
+     * `sendMessage` receipt, and only that reservation writes the image as this request's screenshot
+     * (the task's context image), so replays, ownership and live task actions are unchanged.
+     */
+    private fun liveSend(input: JSONObject, extras: Bundle?): JSONObject {
+        val context = context!!
+        val descriptor = extras?.getParcelable("screenshot", android.os.ParcelFileDescriptor::class.java)
+        val requestId = input.getString("requestId")
+        val request = JSONObject(input.toString()).put("liveScreenshot", true)
+        try {
+            return LiveGateway.sendScreen(descriptor != null, object : LiveGateway.ScreenSend<android.graphics.Bitmap> {
+                override fun allowed() = AssistantInvocationCapture.liveScreenshotAllowed(context)
+                override fun decode() = descriptor!!.use { AssistantCaptureBackend.decode(it, false) }
+                override fun recycle(image: android.graphics.Bitmap) = image.recycle()
+                override fun submit(store: AgentGatewaySubmissions.Preflight) = matters.services.submit(request, userWords = true, prepare = store)
+                override fun store(image: android.graphics.Bitmap) = AssistantInvocationCapture.storeLive(context, requestId, image)
+                override fun discard() = AssistantInvocationCapture.discard(context, requestId)
+                override fun withoutScreen() { request.remove("liveScreenshot") }
+                override fun settle(receipt: JSONObject) =
+                    AssistantInvocationCapture.settle(context, matters.services.liveScreenshotRequest(request), receipt)
+            })
+        } finally { descriptor?.close() }
+    }
 
     private fun checkSubmit(thread: String) { matters.services.checkSubmit(thread) }
 
     private fun publishSubmit(thread: String, text: String, requireConfirmation: Boolean, before: TaskRequests.BeforePublish): String =
-        matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), before)
+        matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), true, before)
 
     private fun checkSubmitAfterTurn(thread: String) {
         var attempt = 0
@@ -565,7 +767,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     @Throws(FileNotFoundException::class)
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        enforceCaller()
+        enforceCaller(openFilePath = uri.pathSegments)
         if ("r" != mode || AgentGatewayProtocol.AUTHORITY != uri.authority) throw FileNotFoundException("Read only")
         if (!calls.tryAcquire()) throw FileNotFoundException("BUSY")
         val callerUid = Binder.getCallingUid()
@@ -582,7 +784,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return AudioSessionBridge.get(context!!).openRecording(parts[1], uri.getQueryParameter("recordingId"), thread!!)
             }
             val bytes: ByteArray
-            if (parts.size == 2 && parts[0] == "result") bytes = take(parts[1])
+            if (parts.size == 2 && parts[0] == "result") bytes = take(parts[1], callerUid)
             else if (parts.firstOrNull() == "preview") {
                 val home = parts.getOrNull(1) == "home"
                 val offset = if (home) 2 else 1
@@ -707,7 +909,9 @@ class AgentGatewayProvider : ContentProvider() {
                                 val threadId = stream.request.getString("threadId")
                                 when (event.optString("method")) {
                                     "session/snapshot" -> params.getJSONObject("thread").let {
-                                        MessageReactions.observe(context!!, it); MessageReactions.decorate(context!!, it)
+                                        MessageReactions.observe(context!!, it)
+                                        MessageReactions.decorate(context!!, it)
+                                        LiveCallStore.decorate(context!!, it)
                                     }
                                     "item/started", "item/completed" -> params.getJSONObject("item").let {
                                         MessageReactions.observeItem(context!!, threadId, params.getString("turnId"), it)
@@ -723,6 +927,22 @@ class AgentGatewayProvider : ContentProvider() {
                                 writeEvent(stream, bytes)
                                 stream.lastEpoch = event.optString("brokerEpoch")
                                 stream.lastSeq = event.optLong("seq", -1L)
+                                if ("session/ready" == event.optString("method") && stream.lastSeq >= 0 && stream.lastEpoch.isNotEmpty()) {
+                                    // Replay persisted Live Talk call records on reconnect: calls saved while
+                                    // the chat was backgrounded (e.g. lockscreen/Island hangup) are out-of-band
+                                    // and do not advance the broker's sequence number (Spec B 2.8).
+                                    val threadId = stream.request.getString("threadId")
+                                    val calls = runCatching { LiveCallStore.list(context!!, threadId).optJSONArray("liveCalls") }.getOrNull()
+                                    if (calls != null) {
+                                        for (i in 0 until calls.length()) {
+                                            val call = calls.optJSONObject(i) ?: continue
+                                            val liveEvent = JSONObject().put("schema", "taku.session-events/1").put("threadId", threadId)
+                                                .put("brokerEpoch", stream.lastEpoch).put("seq", stream.lastSeq).put("method", "session/liveCall")
+                                                .put("params", JSONObject().put("call", JSONObject(call.toString())))
+                                            writeEvent(stream, (liveEvent.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -741,20 +961,22 @@ class AgentGatewayProvider : ContentProvider() {
     }
 
     @Synchronized
-    private fun retain(bytes: ByteArray): String {
+    private fun retain(uid: Int, bytes: ByteArray): String {
         prune()
         var total = bytes.size
         for (payload in payloads.values) total += payload.bytes.size
         if (payloads.size >= 8 || total > MAX_BUFFERED_BYTES) throw IOException("BUSY")
         val token = UUID.randomUUID().toString()
-        payloads[token] = Payload(bytes)
+        payloads[token] = Payload(uid, bytes)
         return token
     }
 
     @Synchronized
-    private fun take(token: String): ByteArray {
+    private fun take(token: String, uid: Int): ByteArray {
         prune()
-        val payload = payloads.remove(token) ?: throw IOException("RESULT_EXPIRED")
+        val payload = payloads[token] ?: throw IOException("RESULT_EXPIRED")
+        if (payload.uid != uid) throw IOException("RESULT_EXPIRED")
+        payloads.remove(token)
         return payload.bytes
     }
 

@@ -35,9 +35,10 @@ export function QuickStarts({language, onStart}: {language: 'en' | 'zh'; onStart
  * the outline faces the upper-left light and fainter where it faces away, in bands that fade
  * within 1 dp of the edge; and the body's faint lower-right lift, the trace of its
  * refraction. Composer, title-row buttons, menus, dialogs and fields share it; [radius] follows
- * their corners.
+ * their corners. [ink] is the light the edge catches: white on the dark glass, and a dark ink
+ * where the surface under it is light, so the edge still reads.
  */
-export function GlassRim({radius}: {radius: number}) {
+export function GlassRim({radius, ink = '#FFFFFF'}: {radius: number; ink?: string}) {
   const [size, setSize] = useState({width: 0, height: 0});
   const {width, height} = size;
   const bands = useMemo(() => width > 0 ? RIM_BANDS.flatMap(band =>
@@ -47,11 +48,11 @@ export function GlassRim({radius}: {radius: number}) {
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => setSize(e.nativeEvent.layout)}>
     {width > 0 && <Svg width={width} height={height}>
       <Defs><LinearGradient id="glass-body" x1="0%" y1="0%" x2="100%" y2="100%">
-        <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0}/>
-        <Stop offset="1" stopColor="#FFFFFF" stopOpacity={GLASS_BODY_LIFT}/>
+        <Stop offset="0" stopColor={ink} stopOpacity={0}/>
+        <Stop offset="1" stopColor={ink} stopOpacity={GLASS_BODY_LIFT}/>
       </LinearGradient></Defs>
       <Rect width={width} height={height} rx={corner} fill="url(#glass-body)"/>
-      {bands.map((band, index) => <Path key={index} d={band.d} fill="none" stroke="#FFFFFF" strokeOpacity={band.alpha}
+      {bands.map((band, index) => <Path key={index} d={band.d} fill="none" stroke={ink} strokeOpacity={band.alpha}
         strokeWidth={band.width} strokeLinecap="butt"/>)}
     </Svg>}
   </View>;

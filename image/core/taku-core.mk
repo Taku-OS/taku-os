@@ -1,5 +1,12 @@
 TAKU_RELEASE_HARDENED ?= true
 
+# Compile knownSigner into the APK itself. The generated overlay lives outside
+# the sealed vendor/taku snapshot and must never become a runtime RRO.
+ifneq ($(wildcard taku-ime-overlay/vendor/taku/system/assistant/res/values/ime_replies.xml),)
+PRODUCT_PACKAGE_OVERLAYS += taku-ime-overlay
+PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += taku-ime-overlay
+endif
+
 $(call inherit-product, vendor/taku/image/product-branding.mk)
 TAKU_INCLUDE_GOOGLE_APPS ?= true
 ifeq ($(TAKU_INCLUDE_GOOGLE_APPS),true)
@@ -22,12 +29,19 @@ _taku_core_packages := \
     TakuNotebook \
     TakuSurf \
     TakuSurfBrowserOverlay \
+    TakuVault \
+    TakuAi \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \
+    TakuWebPreview \
+    taku-web \
+    TakuLocalInstaller \
+    taku-appkit-native-tools \
     TakuAssistant \
     TakuAgent \
     TakuClock \
+    TakuMusic \
     TakuWeather \
     TakuAudioEngine \
     agentos-task-broker \
@@ -36,14 +50,18 @@ _taku_core_packages := \
     taku-device \
     taku-device-probe \
     phone-display \
+    taku-ui-inspect \
+    taku-display-host \
     taku-display-lock \
     taku-display-migrate \
     taku-runtime-start \
+    taku-web-input \
     taku-netguard \
     taku-data-owner \
     taku-codex-launcher \
     taku-codex-runtime \
     taku-code-mode-host \
+    taku-acp-runtimes \
     taku-plugin \
     taku-magpie-launcher \
     taku-magpie-gate \
@@ -77,11 +95,13 @@ endif
 # image/devices/emu64a/build.sh records the omitted modules in images.json.
 TAKU_NATIVE_ABI ?= arm64
 TAKU_ARM64_ONLY_PACKAGES := \
+    taku-appkit-native-tools \
     TakuInputMethod \
     TakuAudioEngine \
     taku-magpie-runtime \
     taku-codex-runtime \
     taku-code-mode-host \
+    taku-acp-runtimes \
     taku-codex-runtime-archive \
     taku-code-mode-runtime-archive
 ifeq ($(TAKU_NATIVE_ABI),arm64)
@@ -131,6 +151,7 @@ PRODUCT_COPY_FILES += \
     vendor/taku/system/assistant/design-system/licenses/HankenGrotesk-OFL.txt:$(TARGET_COPY_OUT_PRODUCT)/fonts/taku/HankenGrotesk-OFL.txt \
     vendor/taku/system/lockscreen/media/default_lock_wallpaper.jpg:$(TARGET_COPY_OUT_PRODUCT)/media/taku/lockscreen/default_lock_wallpaper.jpg
 PRODUCT_PRODUCT_PROPERTIES += ro.config.lock_wallpaper=/product/media/taku/lockscreen/default_lock_wallpaper.jpg
+TARGET_BOOTANIMATION := vendor/taku/image/bootanimation/bootanimation.zip
 
 # Locked, read-only ASR/TTS resources; no first-boot download or data seeding.
 ifeq ($(TAKU_NATIVE_ABI),arm64)

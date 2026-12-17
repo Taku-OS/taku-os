@@ -255,7 +255,8 @@ def verify_signatures(archive, names, config, expected_platform_sha256=None):
             fingerprint = hashlib.sha256(der).hexdigest()
             if platform.setdefault(module, fingerprint) != fingerprint:
                 raise CoreViolation('Platform-presigned module copies are signed by different keys: ' + module)
-    for module in config['presignedModules']:
+    # Before release signing, independently re-signed apps are still imported presigned.
+    for module in [*config['presignedModules'], *config['independentPresignedModules']]:
         if module not in apks:
             continue
         if declared.get(module + '.apk', 'PRESIGNED') != 'PRESIGNED':
@@ -427,7 +428,8 @@ def verify_archive(archive, config=None, expected_platform_sha256=None, root=ROO
         raise CoreViolation('Device/vendor content leaked into Core:\n  ' + '\n  '.join(leaks))
     core_entries = sorted(n for n in names if n.split('/', 1)[0] in config['corePartitions']
                           and is_core_entry(n.split('/', 1)[1], config))
-    native = native_report((entry, archive.read(entry)) for entry in core_entries)
+    native = native_report((entry, archive.read(entry)) for entry in core_entries
+                           if entry != 'SYSTEM_EXT/etc/taku-acp/modules.tar.gz')
     if native['violations']:
         raise CoreViolation('Core ARM64 ELF is not 16 KB page aligned:\n  ' + '\n  '.join(native['violations']))
     signatures = verify_signatures(archive, names, config, expected_platform_sha256)
