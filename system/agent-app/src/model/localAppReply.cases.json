@@ -1,5 +1,5 @@
 {
- "description": "Shared cases for the app receipt rule: src/model/localAppReply.ts and its Kotlin port in modules/taku-home (LocalAppReply.kt). A sweep runs before + every prefix of receipt, from one character to the whole receipt.",
+ "description": "Shared cases for the app receipt rule: src/model/localAppReply.ts and its Kotlin port in modules/taku-home (LocalAppReply.kt). A sweep runs before + every proper prefix of receipt, from one character to all but the last; a hidden sweep expects before alone, the others expect the text as written.",
  "cases": [
   {
    "name": "menu receipt after a blank line",
@@ -436,40 +436,276 @@
    "expect": {
     "text": "Ready.\ntaku-"
    }
+  },
+  {
+   "name": "a line that cannot become a receipt is shown while streaming: \"Ready.\\ntaku-\\n\"",
+   "text": "Ready.\ntaku-\n",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-\n"
+   }
+  },
+  {
+   "name": "a line that cannot become a receipt is shown while streaming: \"Ready.\\nt\\n\"",
+   "text": "Ready.\nt\n",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\nt\n"
+   }
+  },
+  {
+   "name": "a line that cannot become a receipt is shown while streaming: \"Ready.\\ntaku- \"",
+   "text": "Ready.\ntaku- ",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku- "
+   }
+  },
+  {
+   "name": "a line that cannot become a receipt is shown while streaming: \"Ready.\\ntaku-menu-app: \"",
+   "text": "Ready.\ntaku-menu-app: ",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app: "
+   }
+  },
+  {
+   "name": "a line that cannot become a receipt is shown while streaming: \"Ready.\\ntask\"",
+   "text": "Ready.\ntask",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntask"
+   }
+  },
+  {
+   "name": "a complete receipt stays hidden while streaming: \"ef\\n\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\n",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\n"
+   }
+  },
+  {
+   "name": "a complete receipt stays hidden while streaming: \"ef \"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef ",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\n"
+   }
+  },
+  {
+   "name": "a complete receipt stays hidden while streaming: \"\\r\\n\\n\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\r\n\n",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\n"
+   }
+  },
+  {
+   "name": "text after a receipt shows it as written (streaming): \"\\nMore.\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\nMore.",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\nMore."
+   }
+  },
+  {
+   "name": "text after a receipt shows it as written (finished): \"\\nMore.\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\nMore.",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\nMore."
+   }
+  },
+  {
+   "name": "text after a receipt shows it as written (streaming): \"f more\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef more",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef more"
+   }
+  },
+  {
+   "name": "text after a receipt shows it as written (finished): \"f more\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef more",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef more"
+   }
+  },
+  {
+   "name": "text after a receipt shows it as written (streaming): \"- More\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\n\n- More",
+   "active": true,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\n\n- More"
+   }
+  },
+  {
+   "name": "text after a receipt shows it as written (finished): \"- More\"",
+   "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\n\n- More",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\n\n- More"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\ntaku-\" interrupted=false",
+   "text": "Ready.\ntaku-",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\ntaku-\" interrupted=true",
+   "text": "Ready.\ntaku-",
+   "active": false,
+   "interrupted": true,
+   "expect": {
+    "text": "Ready.\ntaku-"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\ntaku-\\n\" interrupted=false",
+   "text": "Ready.\ntaku-\n",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\ntaku-\n"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\ntaku-\\n\" interrupted=true",
+   "text": "Ready.\ntaku-\n",
+   "active": false,
+   "interrupted": true,
+   "expect": {
+    "text": "Ready.\ntaku-\n"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\nt\\n\" interrupted=false",
+   "text": "Ready.\nt\n",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\nt\n"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\nt\\n\" interrupted=true",
+   "text": "Ready.\nt\n",
+   "active": false,
+   "interrupted": true,
+   "expect": {
+    "text": "Ready.\nt\n"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\nt\" interrupted=false",
+   "text": "Ready.\nt",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.\nt"
+   }
+  },
+  {
+   "name": "an ended reply keeps a last line that only starts like a receipt: \"Ready.\\nt\" interrupted=true",
+   "text": "Ready.\nt",
+   "active": false,
+   "interrupted": true,
+   "expect": {
+    "text": "Ready.\nt"
+   }
+  },
+  {
+   "name": "an interrupted complete receipt is hidden and names no app",
+   "text": "Ready.\ntaku-figurine-app:org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef",
+   "active": false,
+   "interrupted": true,
+   "expect": {
+    "text": "Ready."
+   }
+  },
+  {
+   "name": "a finished reply ending in CRLF and a receipt names its app",
+   "text": "Ready.\r\n\r\ntaku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef\n",
+   "active": false,
+   "interrupted": false,
+   "expect": {
+    "text": "Ready.",
+    "localApp": {
+     "kind": "menu",
+     "packageName": "org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef"
+    }
+   }
   }
  ],
  "partialReceiptSweeps": [
   {
-   "name": "partial menu receipt while streaming",
+   "name": "incomplete menu receipt while streaming",
    "before": "Ready.\n",
    "receipt": "taku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef",
    "active": true,
    "interrupted": false,
-   "expectText": "Ready.\n"
+   "hidden": true
   },
   {
-   "name": "partial menu receipt after an interruption",
+   "name": "incomplete menu receipt after an interruption, shown as written",
    "before": "Ready.\n",
    "receipt": "taku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef",
    "active": false,
    "interrupted": true,
-   "expectText": "Ready."
+   "hidden": false
   },
   {
-   "name": "partial figurine receipt while streaming",
+   "name": "incomplete figurine receipt while streaming",
    "before": "Ready.\n",
    "receipt": "taku-figurine-app:org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef",
    "active": true,
    "interrupted": false,
-   "expectText": "Ready.\n"
+   "hidden": true
   },
   {
-   "name": "partial figurine receipt after an interruption",
+   "name": "incomplete figurine receipt after an interruption, shown as written",
    "before": "Ready.\n",
    "receipt": "taku-figurine-app:org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef",
    "active": false,
    "interrupted": true,
-   "expectText": "Ready."
+   "hidden": false
+  },
+  {
+   "name": "incomplete menu receipt in a finished reply, shown as written",
+   "before": "Ready.\n",
+   "receipt": "taku-menu-app:org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef",
+   "active": false,
+   "interrupted": false,
+   "hidden": false
+  },
+  {
+   "name": "incomplete figurine receipt in a finished reply, shown as written",
+   "before": "Ready.\n",
+   "receipt": "taku-figurine-app:org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef",
+   "active": false,
+   "interrupted": false,
+   "hidden": false
   }
  ]
 }

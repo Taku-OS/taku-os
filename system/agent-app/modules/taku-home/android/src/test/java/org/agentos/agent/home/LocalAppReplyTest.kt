@@ -32,14 +32,16 @@ class LocalAppReplyTest {
     }
   }
 
-  @Test fun aPartialReceiptIsHiddenWhileStreamingAndAfterAnInterruptionAndNeverNamesAnApp() {
+  @Test fun anIncompleteReceiptIsHiddenOnlyWhileStreamingAndNeverNamesAnApp() {
     val sweeps = shared.getJSONArray("partialReceiptSweeps")
     for (i in 0 until sweeps.length()) {
       val sweep = sweeps.getJSONObject(i)
+      val before = sweep.getString("before")
       val receipt = sweep.getString("receipt")
-      for (length in 1..receipt.length) {
-        assertEquals("${sweep.getString("name")} at $length", LocalAppReply(sweep.getString("expectText")),
-          localAppReply(sweep.getString("before") + receipt.take(length), sweep.getBoolean("active"), sweep.getBoolean("interrupted")))
+      for (length in 1 until receipt.length) {
+        val text = before + receipt.take(length)
+        assertEquals("${sweep.getString("name")} at $length", LocalAppReply(if (sweep.getBoolean("hidden")) before else text),
+          localAppReply(text, sweep.getBoolean("active"), sweep.getBoolean("interrupted")))
       }
     }
   }

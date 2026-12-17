@@ -7,8 +7,8 @@ after the figurine's GLB has been downloaded.
 ```sh
 kit=/system_ext/etc/taku/app-kit
 sh "$kit/figurine-app/build.sh" --check-env
-sh "$kit/figurine-app/build.sh" --title 'Nailong' --model /data/local/agentos/work/3d/<task>/base_basic_pbr.glb \
-  --reference /data/local/agentos/work/3d/input/<crop>.jpg
+sh "$kit/figurine-app/build.sh" --title 'Nailong' --model '/data/local/agentos/work/3d/<task>/base_basic_pbr.glb' \
+  --reference '/data/local/agentos/work/3d/input/<crop>.jpg'
 ```
 
 Preflight and its exit codes match the [menu builder](../menu-app/README.md): 0 prints
@@ -19,9 +19,24 @@ arguments. Execution requires Android API 36+.
 ## Input
 
 - `--title` names the launcher icon and the viewer: 1 to 40 visible characters.
-- `--model` is a self-contained glTF 2 binary of at most 56 MiB: one embedded buffer, embedded
-  textures, at least one mesh and no required extensions. The local app installer accepts APKs
-  up to 64 MiB, and the viewer and reference use the rest.
+- `--model` is a self-contained glTF 2 binary of at most 56 MiB: one embedded buffer and embedded
+  textures. The local app installer accepts APKs up to 64 MiB, and the viewer and reference use the
+  rest. Only the form Hyper3D produces and the viewer shows is accepted, stricter than glTF on
+  purpose; anything else is refused:
+  - no extensions: no `extensionsUsed`, `extensionsRequired` or `extensions` on any object;
+  - no `animations`, `skins`, morph `targets`, `sparse` or `normalized` accessors;
+  - every count, offset, length, index and enumerated value a JSON integer, never a numeric string
+    or a fraction;
+  - one scene, whose nodes form a tree that reaches a mesh, with no `matrix`, `translation`,
+    `rotation` or `scale` on any node;
+  - every primitive a list of whole triangles (mode 4) over a float VEC3 `POSITION`: at least 3
+    indices, or vertices without indices, in a multiple of 3, every index below the vertex count;
+  - the shown vertices finite, spanning a box with size on every axis;
+  - every accessor and image names a buffer view of its own, inside the buffer and without
+    `byteStride`. Each accessor's and view's offset is a multiple of the component size, and the
+    accessor's count times its element size fits its view. GLTFLoader copies each named view whole,
+    so together they may hold at most 56 MiB;
+  - every texture an image Android can read of at most 4096×4096 pixels; only its header is read.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
   megapixels. The builder re-encodes it for the compare card in the viewer.
 
@@ -29,7 +44,7 @@ The validator renders the launcher subject offline from the packaged GLB at its 
 It omits the print base and places the figure over the template saucer. Themed icons use the shared
 monochrome layer. If a validated model cannot be drawn as opaque static triangles, rendering fails
 or takes over five seconds, the builder logs `Figurine icon fallback` and keeps the blank figure.
-Invalid GLB containers and external resources still fail input validation.
+A model outside the accepted form above fails input validation instead.
 
 ## Output
 

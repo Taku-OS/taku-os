@@ -3540,9 +3540,9 @@ public final class TakuServicesTest {
                     && caseGlance.getString("effects").equals("Uploads 1 image · Saves to this phone"),
                     "glance names the service, tier, upload count and local save: " + caseGlance);
             JSONObject caseEstimate = caseGlance.getJSONObject("estimate");
-            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 Credits")
-                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 Credits (~$0.30)");
-            check(caseRows.getJSONObject(0).getString("value").equals("108 Credits (~$0.30)")
+            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 credits")
+                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 credits (~$0.30)");
+            check(caseRows.getJSONObject(0).getString("value").equals("108 credits (~$0.30)")
                     && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
             services.releaseStage(casePrep.stageId);
 
@@ -3575,22 +3575,23 @@ public final class TakuServicesTest {
                     .put("fields", new JSONObject().put("prompt", "A tempura plush")));
             JSONObject textGlance = TakuServiceTools.glance(textOnly);
             check(textGlance.getString("tier").isEmpty() && textGlance.getString("effects").isEmpty()
-                    && textGlance.getJSONObject("estimate").getString("credits").equals("Unavailable")
+                    && textGlance.getJSONObject("estimate").getString("credits").equals("Billed in Taku credits")
                     && textGlance.getJSONObject("estimate").getString("usd").isEmpty(),
-                    "Rodin without the standard tier has no tier, no effects and no known estimate");
+                    "Rodin without the standard tier has no tier, no effects and no number in its estimate");
             for (JSONObject nonstandard : new JSONObject[]{
                     new JSONObject().put("tier", "Gen-2").put("prompt", "lamp"),
                     new JSONObject().put("tier", "Gen-2.5-High").put("addons", "HighPack").put("prompt", "lamp")}) {
                 TakuServices.PreparedCall prep = services.prepareCall(new JSONObject()
                         .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("fields", nonstandard));
-                check(prep.estimate().credits().equals("Unavailable"), "other tiers and add-ons have no known estimate: " + nonstandard);
+                check(prep.estimate().credits().equals("Billed in Taku credits") && prep.estimate().usd().isEmpty(),
+                        "other tiers and add-ons are billed without a number: " + nonstandard);
             }
             TakuServices.PreparedCall freeStatus = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/status")
                     .put("body", new JSONObject().put("subscription_key", "sk-1")));
-            check(freeStatus.estimate().credits().equals("0 Credits") && freeStatus.estimate().usd().isEmpty()
-                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("0 Credits"),
-                    "free endpoints estimate 0 Credits");
+            check(freeStatus.estimate().credits().equals("Free (0 credits)") && freeStatus.estimate().usd().isEmpty()
+                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("Free (0 credits)"),
+                    "free endpoints are Free (0 credits)");
 
             // Mutating/injecting requestId after confirmation MUST fail with STALE_CONFIRMATION (R4 #10)
             expectFailure(() -> services.control(new JSONObject(rodinStagedInput.toString())
@@ -5011,6 +5012,8 @@ public final class TakuServicesTest {
             TakuServices.PreparedCall getPrep = services.prepareCall(paidGet);
             JSONObject getCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(getPrep));
             check(getCard.toString().contains("tokyo"), "paid GET card shows full query parameters (#7)");
+            check(getCard.getJSONArray("fields").getJSONObject(0).getString("value").equals("Billed in Taku credits"),
+                    "a billable call without a known price keeps the card's billing notice");
 
             gateway.dropGetPaid = true;
             int reqsBeforeGetDrop = gateway.requests.size();

@@ -1,6 +1,7 @@
 package org.agentos.assistant;
 
 import java.util.Locale;
+import org.agentos.surfaces.SurfaceCodec;
 import org.agentos.surfaces.SurfaceSpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -79,6 +80,60 @@ public final class BackgroundQuestionTest {
         SurfaceSpec fullSurface=BackgroundQuestion.fromPending("phone/confirmAction",fullCard,Locale.ENGLISH).surface("full",1);
         check(fullSurface.blocks().size()==8 && fullSurface.blocks().stream().allMatch(block->block.text().split("\n").length==3),"24 facts of the longest size show 3 to a block");
         longest.put(new JSONObject().put("label","Extra").put("value","y").put("style","fact"));rejects(fullCard);
+
+        // Escaping can make a text six times longer: the worst card still publishes, its long texts marked as cut.
+        JSONArray escaped=new JSONArray();
+        for(int i=0;i<24;i++)escaped.put(new JSONObject().put("label","\"".repeat(80)).put("value","\u2028\"\\\u0001".repeat(125)).put("style","fact"));
+        JSONObject worstCard=params();worstCard.getJSONObject("arguments").put("title","\"".repeat(120)).put("summary","\\".repeat(300)).put("fields",escaped);
+        for(Locale locale:new Locale[]{Locale.ENGLISH,Locale.SIMPLIFIED_CHINESE}) {
+            BackgroundQuestion cut=BackgroundQuestion.fromPending("phone/confirmAction",worstCard,locale);
+            SurfaceSpec worst=cut.surface("worst",1);
+            check(SurfaceCodec.encode(worst).length()<=SurfaceCodec.MAX_CHARS,"The worst card fits the surface payload");
+            String mark=locale.getLanguage().equals("zh")?"…（已截断）":"… (truncated)";
+            check(worst.blocks().size()==8 && worst.blocks().stream().allMatch(block->block.text().endsWith(mark)),"Cut texts say they were cut");
+            // A cut card hides part of what confirming authorizes: it is confirmed only on the full card in the app.
+            check(worst.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1","answer-2")),"A cut card offers no Confirm");
+            check(cut.response("answer-0",1,1)==null,"A cut card cannot be confirmed");
+            check(cut.response("answer-1",1,1).getString("decision").equals("modify")
+                    && cut.response("answer-2",1,1).getString("decision").equals("cancel"),"A cut card can still be edited or put off");
+            SurfaceSpec widest=cut.surface("w".repeat(80),9007199254740991L);
+            check(SurfaceCodec.encode(widest).length()<=SurfaceCodec.MAX_CHARS && widest.actions().equals(worst.actions())
+                    && widest.blocks().equals(worst.blocks()),"Every surface id and revision shows the same card");
+        }
+        JSONObject escapedApproval=new JSONObject().put("reason","Allow?").put("approvalDetails",new JSONArray());
+        for(int i=0;i<8;i++)escapedApproval.getJSONArray("approvalDetails").put("\"".repeat(2000));
+        SurfaceSpec approvalSurface=BackgroundQuestion.fromPending("phone/action/requestApproval",escapedApproval,Locale.ENGLISH).surface("approval",1);
+        check(SurfaceCodec.encode(approvalSurface).length()<=SurfaceCodec.MAX_CHARS,"Escaped approval details fit the surface payload");
+        BackgroundQuestion cutApproval=BackgroundQuestion.fromPending("phone/action/requestApproval",escapedApproval,Locale.ENGLISH);
+        check(approvalSurface.blocks().get(0).text().endsWith("… (truncated)")
+                && approvalSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
+                && cutApproval.response("answer-0",1,1)==null
+                && cutApproval.response("answer-1",1,1).getString("decision").equals("decline"),"A cut approval can only be declined");
+        // A reason longer than a title is cut, and a cut title withholds approval like cut details.
+        String shortcut="Allow running Shortcut daily-note (revision 3)? It can act in the held app on this exact screen allocation, contact websites, show notifications or read the clipboard.";
+        BackgroundQuestion cutTitle=BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject().put("reason",shortcut),Locale.ENGLISH);
+        SurfaceSpec cutTitleSurface=cutTitle.surface("shortcut",1);
+        check(shortcut.length()>160 && cutTitleSurface.title().length()==160 && cutTitleSurface.title().endsWith("… (truncated)")
+                && cutTitleSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
+                && cutTitle.response("answer-0",1,1)==null,"A cut approval title can only be declined");
+        check(BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject().put("reason","Allow?"),Locale.ENGLISH)
+                .surface("short",1).actions().size()==2,"An approval shown whole can be allowed");
+        // A vault fill injects a credential: cut, it can neither be approved nor always allowed.
+        JSONObject longVault=new JSONObject().put("label","\u0001".repeat(1990)).put("destination","\u0001".repeat(2000))
+            .put("canAlwaysAllow",true).put("fields",new JSONArray().put("\u0001".repeat(1990)));
+        BackgroundQuestion cutVault=BackgroundQuestion.fromPending("phone/action/requestApproval",
+            new JSONObject().put("vaultApproval",longVault),Locale.ENGLISH);
+        SurfaceSpec vaultSurface=cutVault.surface("vault",1);
+        check(SurfaceCodec.encode(vaultSurface).length()<=SurfaceCodec.MAX_CHARS
+                && vaultSurface.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1"))
+                && cutVault.response("answer-0",1,1)==null && cutVault.response("answer-2",1,1)==null,"A cut vault fill can only be denied");
+        JSONObject shortVault=new JSONObject().put("label","Card").put("destination","shop.example").put("canAlwaysAllow",true)
+            .put("fields",new JSONArray().put("number"));
+        check(BackgroundQuestion.fromPending("phone/action/requestApproval",new JSONObject().put("vaultApproval",shortVault),Locale.ENGLISH)
+                .surface("vault",1).actions().size()==3,"An uncut vault fill keeps its options");
+        check(SurfaceCodec.encode(fullSurface).length()<=SurfaceCodec.MAX_CHARS
+                && fullSurface.blocks().stream().noneMatch(block->block.text().contains("(truncated)")),"A plain 24-fact card is not cut");
+        check(fullSurface.actions().get(0).id().equals("answer-0"),"An uncut card keeps Confirm");
 
         check(BackgroundTaskResult.message("failed","Execution timed out","I am about to book").equals("Execution timed out"),"Failure beats stale progress");
         check(BackgroundTaskResult.message("cancelled","Stopped by you","Booking in progress").equals("Stopped by you"),"Cancellation beats stale progress");

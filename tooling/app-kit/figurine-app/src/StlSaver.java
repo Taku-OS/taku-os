@@ -44,7 +44,12 @@ final class StlSaver implements AutoCloseable {
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
         if (uri == null) throw new Failure("create");
-        OutputStream stream = resolver.openOutputStream(uri, "w");
+        OutputStream stream;
+        try {
+            stream = resolver.openOutputStream(uri, "w");
+        } catch (IOException | RuntimeException unopened) {
+            stream = null;
+        }
         if (stream == null) {
             resolver.delete(uri, null, null);
             throw new Failure("create");
@@ -72,7 +77,8 @@ final class StlSaver implements AutoCloseable {
         if (expected != written || triangles == 0 || written != 84 + 50 * triangles) throw new Failure("incomplete");
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-        resolver.update(uri, values, null, null);
+        // A row still pending stays hidden from Downloads: report it as a failed save, and close() removes it.
+        if (resolver.update(uri, values, null, null) != 1) throw new Failure("save");
         done = true;
     }
 

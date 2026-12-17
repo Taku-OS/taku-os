@@ -10,6 +10,7 @@ rm -rf "$task_out/classes"
 mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
+ system/surfaces/wire/org/agentos/surfaces/SurfaceCodec.java \
  system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
  system/assistant/src/org/agentos/assistant/AssistantAccounts.kt \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \

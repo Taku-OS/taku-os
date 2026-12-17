@@ -12,10 +12,11 @@ test('the shared receipt cases', () => {
   }
 });
 
-test('a partial receipt is hidden while streaming and after an interruption, and never names an app', () => {
-  for (const {name, before, receipt, active, interrupted, expectText} of partialReceiptSweeps) {
-    for (let length = 1; length <= receipt.length; length++) {
-      assert.deepEqual(localAppReply(before + receipt.slice(0, length), active, interrupted), {text: expectText}, `${name} at ${length}`);
+test('an incomplete receipt is hidden only while streaming, and never names an app', () => {
+  for (const {name, before, receipt, active, interrupted, hidden} of partialReceiptSweeps) {
+    for (let length = 1; length < receipt.length; length++) {
+      const text = before + receipt.slice(0, length);
+      assert.deepEqual(localAppReply(text, active, interrupted), {text: hidden ? before : text}, `${name} at ${length}`);
     }
   }
 });

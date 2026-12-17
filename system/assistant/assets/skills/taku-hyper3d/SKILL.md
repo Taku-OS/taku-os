@@ -17,7 +17,7 @@ For sticker claw machines, first follow /data/local/agentos/home/.codex/skills/t
 2. **Prepare input photos (for image-to-3D)**:
    - Allowed broker upload roots are `/data/local/agentos/work` and `/data/local/agentos/tmp` (at most 8 files, 24 MiB total, no symlinks).
    - Copy or stage album photos under `/data/local/agentos/work/3d/input/` via `content read` first and inspect them with `view_image` to confirm the subject.
-3. **Submit generation (`POST /rodin` — 108 credits, ~$0.30 for `Gen-2.5-High` without add-ons)**:
+3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30 for `Gen-2.5-High` without add-ons)**:
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
      {
@@ -35,7 +35,7 @@ For sticker claw machines, first follow /data/local/agentos/home/.codex/skills/t
    - For text-to-3D, pass `"files_json": ""`. For multi-view photos of one object, add `"condition_mode":"concat"` in `fields_json` (or `"fuse"` to blend subjects).
    - Always pass `"tier":"Gen-2.5-High"` unless the user explicitly asks for another tier supported by `read_docs`.
    - Use `"mesh_mode":"Quad"` if the user explicitly wants clean quad topology for 3D editing; otherwise `"Raw"` preserves finer detail.
-   - Taku OS stages attached files inside the broker and displays a native confirmation card showing Hyper3D, the tier, the upload count, whether it saves to the phone and the estimated cost (unavailable for other tiers or add-ons), with all executed arguments and attached file paths/digests in full. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
+   - Taku OS stages attached files inside the broker and displays a native confirmation card showing the estimated cost and every executed argument and attached file path/digest in full, each on rows of its own. Only the user's tap on a trusted UI surface can confirm; if the user declines or asks for changes, nothing is charged — do not retry unchanged.
    - Save `data.uuid` and `data.jobs.subscription_key` from the returned envelope (`{"status":201,"requestId":"...","data":{"uuid":"...","jobs":{"subscription_key":"..."}}}`).
 4. **Poll until finished (`POST /status` — free, 0 credits; confirmation card in `ask` mode, refused in `readOnly` mode)**:
    - Call `taku_service.call` with `json_body` as a JSON string containing ONLY `subscription_key`:
@@ -72,7 +72,7 @@ For sticker claw machines, first follow /data/local/agentos/home/.codex/skills/t
    - The broker downloads all files over HTTPS into `save_dir`, using only public addresses it validated, connected directly or requested from the configured loopback HTTP proxy (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
    - Inspect the saved `preview.webp` with `view_image` to check the shape and subject before replying. It does not show the model's colors or textures: never judge or describe them from it.
-   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and credit charge (`108 credits`).
+   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
 
 ## Error handling and safety
 
@@ -80,7 +80,7 @@ For sticker claw machines, first follow /data/local/agentos/home/.codex/skills/t
 - `PAID_SAVE_FAILED`: A paid request succeeded upstream (HTTP 2xx) and charged credits, but reading or saving the response locally failed. **Never resubmit the paid request.** Check `taku_service.list_receipts` and report the `requestId`.
 - `REQUEST_CONFLICT`: The gateway reported an HTTP 409 idempotency conflict for an existing or in-flight `requestId`; do not resubmit unchanged. (`CONFLICT` is a non-idempotency business HTTP 409, such as an upstream asset not yet ready.)
 - `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Taku AI settings.
-- `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits (108 credits required for `Gen-2.5-High`). Do not retry.
+- `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits for this call. Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
 - `TOO_LARGE_TO_CONFIRM`: Request parameters exceed the native confirmation card's full-display limit (22 detail fields × 500 chars); shorten the prompt/parameters and retry.
 - `UI_CONFIRMATION_REQUIRED`: Paid service confirmation requires an explicit tap on a trusted user UI surface.
