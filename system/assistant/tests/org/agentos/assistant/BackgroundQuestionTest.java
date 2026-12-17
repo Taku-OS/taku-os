@@ -1,6 +1,7 @@
 package org.agentos.assistant;
 
 import java.util.Locale;
+import org.agentos.surfaces.SurfaceCodec;
 import org.agentos.surfaces.SurfaceSpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -79,6 +80,23 @@ public final class BackgroundQuestionTest {
         SurfaceSpec fullSurface=BackgroundQuestion.fromPending("phone/confirmAction",fullCard,Locale.ENGLISH).surface("full",1);
         check(fullSurface.blocks().size()==8 && fullSurface.blocks().stream().allMatch(block->block.text().split("\n").length==3),"24 facts of the longest size show 3 to a block");
         longest.put(new JSONObject().put("label","Extra").put("value","y").put("style","fact"));rejects(fullCard);
+
+        // Escaping can make a text six times longer: the worst card still publishes, its long texts marked as cut.
+        JSONArray escaped=new JSONArray();
+        for(int i=0;i<24;i++)escaped.put(new JSONObject().put("label","\"".repeat(80)).put("value","\u2028\"\\\u0001".repeat(125)).put("style","fact"));
+        JSONObject worstCard=params();worstCard.getJSONObject("arguments").put("title","\"".repeat(120)).put("summary","\\".repeat(300)).put("fields",escaped);
+        for(Locale locale:new Locale[]{Locale.ENGLISH,Locale.SIMPLIFIED_CHINESE}) {
+            SurfaceSpec worst=BackgroundQuestion.fromPending("phone/confirmAction",worstCard,locale).surface("worst",1);
+            check(SurfaceCodec.encode(worst).length()<=SurfaceCodec.MAX_CHARS,"The worst card fits the surface payload");
+            String mark=locale.getLanguage().equals("zh")?"…（已截断）":"… (truncated)";
+            check(worst.blocks().size()==8 && worst.blocks().stream().allMatch(block->block.text().endsWith(mark)),"Cut texts say they were cut");
+        }
+        JSONObject escapedApproval=new JSONObject().put("reason","Allow?").put("approvalDetails",new JSONArray());
+        for(int i=0;i<8;i++)escapedApproval.getJSONArray("approvalDetails").put("\"".repeat(2000));
+        SurfaceSpec approvalSurface=BackgroundQuestion.fromPending("phone/action/requestApproval",escapedApproval,Locale.ENGLISH).surface("approval",1);
+        check(SurfaceCodec.encode(approvalSurface).length()<=SurfaceCodec.MAX_CHARS,"Escaped approval details fit the surface payload");
+        check(SurfaceCodec.encode(fullSurface).length()<=SurfaceCodec.MAX_CHARS
+                && fullSurface.blocks().stream().noneMatch(block->block.text().contains("(truncated)")),"A plain 24-fact card is not cut");
 
         check(BackgroundTaskResult.message("failed","Execution timed out","I am about to book").equals("Execution timed out"),"Failure beats stale progress");
         check(BackgroundTaskResult.message("cancelled","Stopped by you","Booking in progress").equals("Stopped by you"),"Cancellation beats stale progress");
