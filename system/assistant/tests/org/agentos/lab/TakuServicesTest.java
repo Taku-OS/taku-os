@@ -691,18 +691,25 @@ public final class TakuServicesTest {
 
     /**
      * A loopback CONNECT proxy that also plays the DNS-over-HTTPS resolver and every HTTPS origin,
-     * so the whole proxied route runs without external sockets. It logs, per tunnel, the CONNECT
-     * target, the TLS server name the client sent and the request line.
+     * so the whole proxied route runs without external sockets. {@code connects} records every
+     * CONNECT target on arrival; {@code log} records, per tunnel, the CONNECT target, the TLS server
+     * name the client sent and the request line.
      */
     private static final class TunnelProxy implements AutoCloseable {
         final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        final List<String> connects = Collections.synchronizedList(new ArrayList<>());
         final List<String> log = Collections.synchronizedList(new ArrayList<>());
         final Map<String, String> dns = new ConcurrentHashMap<>();
         final Map<String, String> origins = new ConcurrentHashMap<>();
         final Set<String> refused = ConcurrentHashMap.newKeySet();
-        /** null, or how the resolver misbehaves: "503", "tls" (no TLS after CONNECT) or "hang". */
+        /** CONNECT targets that get a reset, no reply at all, or non-TLS bytes after the tunnel opens. */
+        final Set<String> reset = ConcurrentHashMap.newKeySet();
+        final Set<String> stalled = ConcurrentHashMap.newKeySet();
+        final Set<String> brokenTls = ConcurrentHashMap.newKeySet();
+        /** null, or how the resolver misbehaves after TLS: "503" or "hang". */
         volatile String dnsFault;
         volatile Runnable onDnsHang;
+        volatile Runnable onStall;
 
         TunnelProxy(ExecutorService executor) throws IOException {
             executor.submit(() -> {
@@ -725,6 +732,16 @@ public final class TakuServicesTest {
             try (socket) {
                 socket.setSoTimeout(5000);
                 String target = readRequestLine(socket).split(" ")[1];
+                connects.add(target);
+                if (reset.contains(target)) {
+                    log.add(target + " reset");
+                    socket.setSoLinger(true, 0);
+                    return null;
+                }
+                if (stalled.contains(target)) {
+                    awaitClientClose(socket, target);
+                    return null;
+                }
                 if (refused.contains(target)) {
                     log.add(target + " refused");
                     socket.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -732,7 +749,7 @@ public final class TakuServicesTest {
                 }
                 socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                 boolean resolver = "1.1.1.1:443".equals(target);
-                if (resolver && "tls".equals(dnsFault)) {
+                if (brokenTls.contains(target)) {
                     log.add(target + " broken tls");
                     socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                     return null;
@@ -747,15 +764,7 @@ public final class TakuServicesTest {
                     if (resolver && "hang".equals(dnsFault)) {
                         Runnable hook = onDnsHang;
                         if (hook != null) hook.run();
-                        tls.setSoTimeout(5000);
-                        try {
-                            tls.getInputStream().read();
-                            log.add(target + " closed by client");
-                        } catch (java.net.SocketTimeoutException open) {
-                            log.add(target + " still open");
-                        } catch (IOException closed) {
-                            log.add(target + " closed by client");
-                        }
+                        awaitClientClose(tls, target);
                         return null;
                     }
                     String path = request.split(" ")[1];
@@ -781,11 +790,26 @@ public final class TakuServicesTest {
                     + body.length + "\r\n\r\n" + answer;
         }
 
-        /** Waits briefly for the client to close a hanging resolver connection. */
-        boolean resolverClosedWithin(long millis) throws InterruptedException {
+        /** Holds a connection without answering until the client closes it or 5s pass. */
+        private void awaitClientClose(Socket socket, String target) throws IOException {
+            Runnable hook = onStall;
+            if (hook != null && !(socket instanceof SSLSocket)) hook.run();
+            socket.setSoTimeout(5000);
+            try {
+                socket.getInputStream().read();
+                log.add(target + " closed by client");
+            } catch (java.net.SocketTimeoutException open) {
+                log.add(target + " still open");
+            } catch (IOException closed) {
+                log.add(target + " closed by client");
+            }
+        }
+
+        /** Waits briefly for the client to close a held connection to {@code target}. */
+        boolean closedWithin(String target, long millis) throws InterruptedException {
             long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
             while (System.nanoTime() < until) {
-                if (log.contains("1.1.1.1:443 closed by client")) return true;
+                if (log.contains(target + " closed by client")) return true;
                 Thread.sleep(20);
             }
             return false;
@@ -892,8 +916,14 @@ public final class TakuServicesTest {
             check("docs".equals(remote.docs("").getString("markdown")), "gateway uses configured HTTPS tunnel");
             check(proxy.log.equals(List.of("worker.example.com:443 worker.example.com GET /service/docs.md HTTP/1.1")),
                     "the fixed gateway host is tunnelled by name");
+            AtomicReference<Runnable> beforeConnect = new AtomicReference<>();
+            TakuServices.DownloadConnector connector = (uri, addresses, sockets) -> {
+                Runnable hook = beforeConnect.getAndSet(null);
+                if (hook != null) hook.run();
+                return new SocketFactoryHttps(uri, addresses, sockets);
+            };
             TakuServices local = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
-                    temp.resolve("local-stage").toFile(), false, null, SocketFactoryHttps::new,
+                    temp.resolve("local-stage").toFile(), false, null, connector,
                     TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
             check(local.docs("").getString("markdown").contains("hyper3d") && proxy.log.size() == 1,
                     "loopback gateway bypasses proxy");
@@ -953,8 +983,59 @@ public final class TakuServicesTest {
             TakuServices.Failure unavailable = expectFailure(() -> local.control(request), "DOWNLOAD_FAILED",
                     "a resolver HTTP error fails the download");
             check(unavailable.getMessage().contains("HTTP 503"), "the resolver error names its status: " + unavailable.getMessage());
-            proxy.dnsFault = "tls";
+            proxy.dnsFault = null;
+            proxy.brokenTls.add("1.1.1.1:443");
             expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a resolver TLS failure fails the download");
+            proxy.brokenTls.clear();
+
+            // Once the gateway has returned the manifest, file-server faults are download failures, not OFFLINE.
+            proxy.brokenTls.add("93.184.216.34:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a file-server TLS failure fails the download");
+            proxy.brokenTls.clear();
+            proxy.reset.add("93.184.216.34:443");
+            expectFailure(() -> local.control(request), "DOWNLOAD_FAILED", "a reset during CONNECT fails the download");
+            proxy.reset.clear();
+
+            proxy.stalled.add("93.184.216.34:443");
+            proxy.log.clear();
+            long stallStart = System.nanoTime();
+            expectFailure(() -> local.control(new JSONObject(request.toString()).put("deadlineMs", 1000)), "TIMEOUT",
+                    "a CONNECT without a reply ends at deadlineMs");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stallStart) < 1300,
+                    "the stalled CONNECT ends near the deadline");
+            check(proxy.closedWithin("93.184.216.34:443", 500), "the stalled tunnel socket is closed: " + proxy.log);
+            proxy.log.clear();
+            AtomicBoolean stopDuringConnect = new AtomicBoolean(false);
+            proxy.onStall = () -> stopDuringConnect.set(true);
+            long stallCancelStart = System.nanoTime();
+            expectFailure(() -> local.control(request, stopDuringConnect::get), "TURN_NOT_ACTIVE",
+                    "cancelling during CONNECT stops the download");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stallCancelStart) < 1000,
+                    "cancellation during CONNECT returns well before the 5s deadline");
+            check(proxy.closedWithin("93.184.216.34:443", 500), "the cancelled tunnel socket is closed: " + proxy.log);
+            proxy.onStall = null;
+            proxy.stalled.clear();
+
+            // The cancel lands after the lookup started but before its socket exists.
+            proxy.connects.clear();
+            AtomicBoolean stopBeforeSocket = new AtomicBoolean(false);
+            beforeConnect.set(() -> {
+                stopBeforeSocket.set(true);
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            long raceStart = System.nanoTime();
+            expectFailure(() -> local.control(request, stopBeforeSocket::get), "TURN_NOT_ACTIVE",
+                    "a cancel before the resolver socket exists stops the download");
+            check(proxy.connects.isEmpty(), "no CONNECT reaches the proxy after that cancel: " + proxy.connects);
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - raceStart) < 800,
+                    "the cancelled download returns without waiting on a connection");
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
+            check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("after-race").toString()))
+                    .getJSONArray("saved").length() == 1, "the next download right after that cancel succeeds");
 
             proxy.dnsFault = "hang";
             proxy.log.clear();
@@ -963,7 +1044,7 @@ public final class TakuServicesTest {
             expectFailure(() -> local.control(shortDeadline), "TIMEOUT", "a hanging resolver ends at deadlineMs");
             check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - slowStart) < 1800,
                     "the resolver timeout returns promptly");
-            check(proxy.resolverClosedWithin(1000), "the timed-out resolver connection is closed: " + proxy.log);
+            check(proxy.closedWithin("1.1.1.1:443", 1000), "the timed-out resolver connection is closed: " + proxy.log);
 
             proxy.log.clear();
             AtomicBoolean stopTurn = new AtomicBoolean(false);
@@ -973,7 +1054,7 @@ public final class TakuServicesTest {
                     "cancelling the turn stops a hanging resolver");
             check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStart) < 1500,
                     "cancellation returns well before the 5s deadline");
-            check(proxy.resolverClosedWithin(1000), "the cancelled resolver connection is closed: " + proxy.log);
+            check(proxy.closedWithin("1.1.1.1:443", 1000), "the cancelled resolver connection is closed: " + proxy.log);
             proxy.onDnsHang = null;
             proxy.dnsFault = null;
             gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
