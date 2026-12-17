@@ -916,6 +916,23 @@ public final class TakuServicesTest {
                     "card displays explicit requestId");
             check(!card.toString().contains("\u202E"), "card escapes bidi override");
 
+            // The Hyper3D case's seven details (five fields, the image, the save folder) each keep a row of their own.
+            Path tempuraDir = Files.createDirectories(allowedDir.resolve("3d/tempura"));
+            TakuServices.PreparedCall casePrep = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("tier", "Gen-2.5-High").put("geometry_file_format", "glb")
+                            .put("material", "PBR").put("mesh_mode", "Raw").put("prompt", "A tempura-shaped plush character"))
+                    .put("files", new JSONArray().put(new JSONObject().put("field", "images").put("path", samplePng.toString())))
+                    .put("saveDir", tempuraDir.toString()), true, () -> false);
+            JSONArray caseRows = PhoneConfirmation.validate(TakuServiceTools.card(casePrep)).getJSONArray("fields");
+            List<String> caseLabels = new ArrayList<>();
+            for (int i = 0; i < caseRows.length(); i++) caseLabels.add(caseRows.getJSONObject(i).getString("label"));
+            check(caseLabels.size() == 9 && caseLabels.subList(0, 2).equals(List.of("Estimated cost", "Endpoint"))
+                    && caseLabels.containsAll(List.of("Field.tier", "Field.geometry_file_format", "Field.material",
+                            "Field.mesh_mode", "Field.prompt", "Files", "Save to"))
+                    && !caseLabels.contains("Other details"), "seven request details each have their own card row: " + caseLabels);
+            services.releaseStage(casePrep.stageId);
+
             // Mutating/injecting requestId after confirmation MUST fail with STALE_CONFIRMATION (R4 #10)
             expectFailure(() -> services.control(new JSONObject(rodinStagedInput.toString())
                     .put("requestId", "req-forged-different")
@@ -2428,6 +2445,7 @@ public final class TakuServicesTest {
                     && cardText.contains("Field.space_param") && cardText.contains("\\\\u0020")
                     && cardText.contains("Field." + longKey) && cardText.contains("longVal"),
                     "confirmation card preserves all colliding raw keys, sources, escaped empty/whitespace values, and long keys");
+            check(!cardText.contains("Other details"), "nine colliding parameters each keep a row of their own");
 
             // Distinct whitespace / empty / bidi values MUST render distinctly on confirmation cards (R3 #5)
             TakuServices.PreparedCall singleSpace = services.prepareCall(new JSONObject()
@@ -2452,16 +2470,16 @@ public final class TakuServicesTest {
             check(tagEscaped.equals("\"hi\\udb40\\udc61!\""),
                     "supplementary-plane FORMAT code point U+E0061 is escaped cleanly: " + tagEscaped);
 
-            // Escaped expansion counts toward card limit (600 spaces -> 3,602 escaped chars > 3,000 budget)
+            // Escaped expansion counts toward card limit (2,000 spaces -> 12,002 escaped chars > 22 rows of 500)
             TakuServices.PreparedCall escapedOverflow = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
-                    .put("fields", new JSONObject().put("prompt", " ".repeat(600))));
+                    .put("fields", new JSONObject().put("prompt", " ".repeat(2000))));
             expectFailure(() -> TakuServiceTools.card(escapedOverflow), "TOO_LARGE_TO_CONFIRM",
                     "card enforces display limit after escaping");
 
             // Oversized prompt triggers TOO_LARGE_TO_CONFIRM (#7)
             StringBuilder hugePrompt = new StringBuilder();
-            for (int i = 0; i < 3200; i++) hugePrompt.append('a');
+            for (int i = 0; i < 12_000; i++) hugePrompt.append('a');
             TakuServices.PreparedCall hugePrep = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
                     .put("fields", new JSONObject().put("tier", "Gen-2.5-High").put("prompt", hugePrompt.toString())));

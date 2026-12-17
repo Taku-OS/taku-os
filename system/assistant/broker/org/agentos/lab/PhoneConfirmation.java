@@ -8,6 +8,12 @@ import org.json.JSONObject;
 
 /** Confirmation of the exact, bounded details shown by one pending native call. */
 final class PhoneConfirmation {
+    /**
+     * The most facts a card holds. The bottom surface (BackgroundQuestion) has 8 blocks of 2,000
+     * characters and shows a longer card 3 facts to a block, so every fact of a card stays on screen.
+     */
+    static final int MAX_FIELDS = 24;
+
     static JSONObject validate(JSONObject arguments) throws Exception {
         if(arguments==null)throw new IllegalArgumentException("Confirmation arguments required");
         String title=text(arguments,"title",120),summary=text(arguments,"summary",300);
@@ -15,7 +21,7 @@ final class PhoneConfirmation {
         Object raw=arguments.get("fields");
         if(!(raw instanceof JSONArray))throw new IllegalArgumentException("Confirmation fields must be an array");
         JSONArray fields=(JSONArray)raw,copy=new JSONArray();
-        if(fields.length()<1 || fields.length()>8)throw new IllegalArgumentException("Confirmation needs 1–8 fields");
+        if(fields.length()<1 || fields.length()>MAX_FIELDS)throw new IllegalArgumentException("Confirmation needs 1–"+MAX_FIELDS+" fields");
         for(int i=0;i<fields.length();i++) {
             if(!(fields.get(i) instanceof JSONObject))throw new IllegalArgumentException("Invalid confirmation field");
             JSONObject field=fields.getJSONObject(i);

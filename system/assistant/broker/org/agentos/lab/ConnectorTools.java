@@ -115,7 +115,10 @@ final class ConnectorTools {
         }
     }
 
-    /** What {@code PhoneConfirmation} accepts: this many fields, each value this many UTF-16 units. */
+    /**
+     * A connector card keeps one field per block of the bottom surface (8 blocks), each value at
+     * most what {@code PhoneConfirmation} accepts in UTF-16 units.
+     */
     private static final int CARD_FIELDS = 8, FIELD_CHARS = 500;
 
     /**

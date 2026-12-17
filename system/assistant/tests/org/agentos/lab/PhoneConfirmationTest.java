@@ -79,8 +79,8 @@ public final class PhoneConfirmationTest {
             invalid.getJSONArray("fields").getJSONObject(0).put(key,"x".repeat(limit));PhoneConfirmation.validate(invalid);checks++;
             invalid.getJSONArray("fields").getJSONObject(0).put(key,"x".repeat(limit+1));rejects(invalid,response("confirm"));
         }
-        JSONArray many=new JSONArray();for(int i=0;i<8;i++)many.put(args.getJSONArray("fields").getJSONObject(0));
-        check(PhoneConfirmation.validate(copy(args).put("fields",many)).getJSONArray("fields").length()==8,"Eight fields accepted");
+        JSONArray many=new JSONArray();for(int i=0;i<PhoneConfirmation.MAX_FIELDS;i++)many.put(args.getJSONArray("fields").getJSONObject(0));
+        check(PhoneConfirmation.validate(copy(args).put("fields",many)).getJSONArray("fields").length()==24,"Twenty-four fields accepted");
         many.put(args.getJSONArray("fields").getJSONObject(0));rejects(copy(args).put("fields",many),response("confirm"));
         JSONObject invalidStyle=copy(args);invalidStyle.getJSONArray("fields").getJSONObject(0).put("style","html");rejects(invalidStyle,response("confirm"));
         for(Object decision:new Object[]{"accept","confirmed","",1,true,JSONObject.NULL})rejects(args,new JSONObject().put("decision",decision));

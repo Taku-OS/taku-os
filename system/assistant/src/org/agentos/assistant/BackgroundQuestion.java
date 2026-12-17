@@ -10,6 +10,8 @@ import org.json.JSONObject;
 
 /** Pure presentation of a pending phone question; rendering or dismissal never answers it. */
 final class BackgroundQuestion {
+    /** SurfaceSpec's block limit; a block's 2,000 characters hold 3 facts of the longest size. */
+    private static final int SURFACE_BLOCKS=8,FACTS_PER_BLOCK=3;
     private final String method,title,summary;
     private final List<SurfaceSpec.Action> actions;
     private final List<SurfaceSpec.Block> blocks;
@@ -76,13 +78,16 @@ final class BackgroundQuestion {
             title=text(args,"title",120);summary=text(args,"summary",300);
             String confirmLabel=text(args,"confirmLabel",40);
             JSONArray fields=args.getJSONArray("fields");
-            if(fields.length()<1 || fields.length()>8)throw new IllegalArgumentException("Invalid confirmation field count");
+            // PhoneConfirmation.MAX_FIELDS: as many facts as the surface's blocks can show in full.
+            if(fields.length()<1 || fields.length()>SURFACE_BLOCKS*FACTS_PER_BLOCK)throw new IllegalArgumentException("Invalid confirmation field count");
+            List<SurfaceSpec.Block> facts=new ArrayList<>();
             for(int i=0;i<fields.length();i++) {
                 JSONObject field=fields.getJSONObject(i);
                 String style=text(field,"style",10);
                 if(!Set.of("field","fact","notice").contains(style))throw new IllegalArgumentException("Invalid confirmation field style");
-                nextBlocks.add(new SurfaceSpec.Block(style,text(field,"label",80),text(field,"value",500)));
+                facts.add(new SurfaceSpec.Block(style,text(field,"label",80),text(field,"value",500)));
             }
+            nextBlocks.addAll(onSurfaceBlocks(facts));
             nextActions.add(new SurfaceSpec.Action("answer-0",confirmLabel,true));
             nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"修改信息":"Edit details",false));
             nextActions.add(new SurfaceSpec.Action("answer-2",chinese?"暂不操作":"Not now",false));
@@ -106,6 +111,29 @@ final class BackgroundQuestion {
             }
         }
         actions=List.copyOf(nextActions);blocks=List.copyOf(nextBlocks);
+    }
+
+    /**
+     * A card of more facts than the surface has blocks keeps its first facts in blocks of their own
+     * and shares the last blocks, up to 3 facts each as "label value" lines, so none is left out.
+     */
+    private static List<SurfaceSpec.Block> onSurfaceBlocks(List<SurfaceSpec.Block> facts) {
+        if(facts.size()<=SURFACE_BLOCKS)return facts;
+        int[] sizes=new int[SURFACE_BLOCKS];
+        java.util.Arrays.fill(sizes,1);
+        for(int i=SURFACE_BLOCKS-1,extra=facts.size()-SURFACE_BLOCKS;extra>0;i--) {
+            int added=Math.min(FACTS_PER_BLOCK-1,extra);
+            sizes[i]+=added;extra-=added;
+        }
+        List<SurfaceSpec.Block> blocks=new ArrayList<>();
+        int next=0;
+        for(int size:sizes) {
+            if(size==1){blocks.add(facts.get(next++));continue;}
+            List<String> lines=new ArrayList<>();
+            for(int i=0;i<size;i++){SurfaceSpec.Block fact=facts.get(next++);lines.add(fact.label()+" "+fact.text());}
+            blocks.add(new SurfaceSpec.Block("text","",String.join("\n",lines)));
+        }
+        return blocks;
     }
 
     SurfaceSpec surface(String id,long revision) {
