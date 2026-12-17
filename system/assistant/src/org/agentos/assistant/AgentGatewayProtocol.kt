@@ -18,6 +18,7 @@ internal class AgentGatewayProtocol private constructor() {
         const val AUTHORITY = "org.agentos.assistant.agent-gateway"
         const val PERMISSION = "org.agentos.permission.AGENT_CLIENT"
         const val CLIENT_PACKAGE = "org.agentos.agent"
+        const val TAKU_AI_PACKAGE = "org.taku.ai"
         const val MAX_REQUEST = 48_000
         const val COMPOSER_READ = "composer/read"
         const val COMPOSER_WRITE = "composer/write"
@@ -64,7 +65,26 @@ internal class AgentGatewayProtocol private constructor() {
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE,
-            "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
+            "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
+            "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+            "runtime/account/read", "runtime/account/save", "runtime/account/clear",
+            "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
+        /** Actions the standalone platform-signed Taku AI app (`org.taku.ai`) may invoke. */
+        @JvmField val TAKU_AI_ACTIONS: Set<String> = java.util.Set.of(
+            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi",
+            "restoreSystemAi", "deleteSystemAiGroup", "manageSystemAi", "openMagpieManagement",
+            "openAssistantConnection",
+            "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel",
+            "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
+            "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel",
+            "accounts/agyCode", "accounts/agyUse",
+            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel",
+            "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
+            "readAccount", "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
+            "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+            "runtime/account/read", "runtime/account/save", "runtime/account/clear",
+            "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
          * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
          * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
@@ -292,7 +312,10 @@ internal class AgentGatewayProtocol private constructor() {
                 "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus" -> return input
                 "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation",
                 "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
-                "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse" -> return input
+                "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
+                "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+                "runtime/account/read", "runtime/account/save", "runtime/account/clear",
+                "runtime/account/login", "runtime/account/cancel", "runtime/account/auth" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "connectors" -> java.util.Set.of("operation", "id", "risk", "policy")

@@ -1,0 +1,588 @@
+package org.agentos.lab
+
+import java.io.File
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Authoritative registry for agent runtime profiles, active default selection, secret bridge
+ * tokens, and per-thread runtime affinity metadata.
+ */
+internal class RuntimeRegistry(
+    private val runtimeRoot: File = TaskBroker.ROOT,
+    private val secretRoot: File = File("/data/local/agentos/private/runtimes"),
+) {
+    private val configFile = File(runtimeRoot, "agent-runtime.json")
+    private val threadsDir = File(runtimeRoot, "threads")
+
+    @Synchronized
+    fun activeRuntimeId(): String {
+        val state = readState()
+        val active = state.optString("active", CODEX_ID)
+        return if (profile(active) != null) active else CODEX_ID
+    }
+
+    @Synchronized
+    fun profiles(): List<RuntimeProfile> {
+        val state = readState()
+        val overrides = state.optJSONObject("overrides") ?: JSONObject()
+        val custom = state.optJSONObject("custom") ?: JSONObject()
+        val result = ArrayList<RuntimeProfile>()
+        for (base in builtInProfiles()) {
+            val ov = overrides.optJSONObject(base.id)
+            if (ov != null && base.id != CODEX_ID) {
+                result.add(
+                    base.copy(
+                        transport = ov.optString("transport", base.transport),
+                        command = ov.optString("command", base.command),
+                        args = RuntimeProfile.arguments(ov, base.args),
+                        endpoint = ov.optString("endpoint", base.endpoint),
+                        useMagpie = ov.optBoolean("useMagpie", base.useMagpie),
+                        tlsPin = ov.optString("tlsPin", base.tlsPin),
+                    )
+                )
+            } else {
+                result.add(base)
+            }
+        }
+        val customKeys = custom.keys()
+        val sortedCustom = ArrayList<String>()
+        while (customKeys.hasNext()) sortedCustom.add(customKeys.next())
+        sortedCustom.sort()
+        for (id in sortedCustom) {
+            val item = custom.optJSONObject(id) ?: continue
+            runCatching { RuntimeProfile.fromJson(item, builtIn = false) }.getOrNull()?.let(result::add)
+        }
+        return result
+    }
+
+    @Synchronized
+    fun profile(id: String): RuntimeProfile? = profiles().firstOrNull { it.id == id }
+
+    @Synchronized
+    fun isInstalled(profile: RuntimeProfile): Boolean = when (profile.transport) {
+        RuntimeProfile.TRANSPORT_CODEX -> File(profile.command).let { it.isFile && it.canExecute() }
+        RuntimeProfile.TRANSPORT_ACP_STDIO -> profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
+        RuntimeProfile.TRANSPORT_ACP_TCP -> profile.endpoint.isNotEmpty()
+        else -> false
+    }
+
+    @Synchronized
+    fun setActive(id: String): RuntimeProfile {
+        val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
+        val state = readState()
+        state.put("active", target.id).put("updatedAt", System.currentTimeMillis())
+        writeState(state)
+        return target
+    }
+
+    @Synchronized
+    fun configure(input: JSONObject, token: String?): RuntimeProfile {
+        val id = input.optString("id").trim()
+        val isBuiltInEditable = id == CLAUDE_ID || id == DSH_ID
+        if (!isBuiltInEditable && !CUSTOM_ID_PATTERN.matches(id)) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+        val transport = input.optString("transport").trim()
+        if (transport != RuntimeProfile.TRANSPORT_ACP_STDIO && transport != RuntimeProfile.TRANSPORT_ACP_TCP) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+        val name = input.optString("name", if (isBuiltInEditable) builtInName(id) else id).trim()
+        if (name.isEmpty() || name.length > 64 || name.any(Char::isISOControl)) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+        val command = input.optString("command").trim()
+        val endpoint = input.optString("endpoint").trim()
+        val tlsPin = input.optString("tlsPin").trim()
+        val useMagpie = input.optBoolean("useMagpie", false)
+        val args = RuntimeProfile.arguments(input)
+
+        if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO) {
+            if (!ALLOWED_BINARY_PREFIXES.any { command.startsWith(it) } || command.contains("..") || command.any(Char::isWhitespace)) {
+                throw IOException("INVALID_RUNTIME_CONFIG")
+            }
+        } else {
+            validateTcpEndpoint(endpoint, tlsPin)
+        }
+
+        val state = readState()
+        if (isBuiltInEditable) {
+            val overrides = state.optJSONObject("overrides") ?: JSONObject().also { state.put("overrides", it) }
+            overrides.put(
+                id,
+                JSONObject()
+                    .put("transport", transport)
+                    .put("command", command)
+                    .put("args", JSONArray(args))
+                    .put("endpoint", endpoint)
+                    .put("useMagpie", useMagpie)
+                    .put("tlsPin", tlsPin),
+            )
+        } else {
+            val custom = state.optJSONObject("custom") ?: JSONObject().also { state.put("custom", it) }
+            val profile = RuntimeProfile(
+                id = id,
+                name = name,
+                transport = transport,
+                command = command,
+                args = args,
+                endpoint = endpoint,
+                useMagpie = useMagpie,
+                builtIn = false,
+                tlsPin = tlsPin,
+            )
+            custom.put(id, profile.toJson())
+        }
+        state.put("updatedAt", System.currentTimeMillis())
+        writeState(state)
+
+        if (token != null) {
+            saveToken(id, token)
+        }
+        return profile(id)!!
+    }
+
+    @Synchronized
+    fun remove(id: String) {
+        if (id == CODEX_ID || id == CLAUDE_ID || id == DSH_ID) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+        if (id == activeRuntimeId()) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+        val state = readState()
+        val custom = state.optJSONObject("custom")
+        if (custom == null || !custom.has(id)) throw IOException("RUNTIME_NOT_FOUND")
+        custom.remove(id)
+        state.put("updatedAt", System.currentTimeMillis())
+        writeState(state)
+        deleteToken(id)
+    }
+
+    @Synchronized
+    fun readToken(id: String): String {
+        val file = tokenFile(id)
+        if (!file.isFile) return ""
+        return runCatching { file.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
+    }
+
+    @Synchronized
+    fun hasToken(id: String): Boolean = readToken(id).isNotEmpty()
+
+    @Synchronized
+    fun threadRuntimeId(threadId: String): String {
+        val meta = readThreadMeta(threadId) ?: return CODEX_ID
+        return meta.optString("runtimeId", CODEX_ID).ifEmpty { CODEX_ID }
+    }
+
+    @Synchronized
+    fun threadRemoteSessionId(threadId: String): String {
+        val meta = readThreadMeta(threadId) ?: return ""
+        return meta.optString("remoteSessionId")
+    }
+
+    @Synchronized
+    fun saveThreadMeta(threadId: String, runtimeId: String, remoteSessionId: String) {
+        if (!THREAD_UUID.matches(threadId)) return
+        threadsDir.mkdirs()
+        val meta = JSONObject()
+            .put("threadId", threadId)
+            .put("runtimeId", runtimeId)
+            .put("remoteSessionId", remoteSessionId)
+            .put("createdAt", System.currentTimeMillis())
+        writeFile(File(threadsDir, "$threadId.meta.json"), meta.toString())
+    }
+
+    fun savedAcpThreads(): List<String> = threadsDir.list().orEmpty().mapNotNull { name ->
+        if (!name.endsWith(".meta.json")) return@mapNotNull null
+        val id = name.removeSuffix(".meta.json")
+        if (threadRuntimeId(id) != CODEX_ID && available(id)) id else null
+    }
+
+    fun available(id: String): Boolean {
+        if (!THREAD_UUID.matches(id)) return false
+        val marker = File(runtimeRoot, "thread-availability/$id.json")
+        if (!marker.isFile) return true
+        return runCatching {
+            val record = JSONObject(marker.readText())
+            record.optString("threadId") == id && record.optString("state") == "current"
+        }.getOrDefault(false)
+    }
+
+    private fun readThreadMeta(threadId: String): JSONObject? {
+        if (!THREAD_UUID.matches(threadId)) return null
+        val file = File(threadsDir, "$threadId.meta.json")
+        if (!file.isFile) return null
+        return runCatching { JSONObject(file.readText(StandardCharsets.UTF_8)) }.getOrNull()?.takeIf { it.optString("threadId") == threadId }
+    }
+
+    private fun saveToken(id: String, token: String) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            deleteToken(id)
+            return
+        }
+        if (trimmed.length > 4096 || trimmed.any(Char::isISOControl)) {
+            throw IOException("INVALID_CREDENTIAL")
+        }
+        secretRoot.mkdirs()
+        val file = tokenFile(id)
+        val tmp = File(secretRoot, "${file.name}.tmp")
+        tmp.writeText(trimmed, StandardCharsets.UTF_8)
+        tmp.setReadable(false, false)
+        tmp.setWritable(false, false)
+        tmp.setReadable(true, true)
+        tmp.setWritable(true, true)
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            throw IOException("RUNTIME_CONFIG_SAVE_FAILED")
+        }
+    }
+
+    private fun deleteToken(id: String) {
+        val file = tokenFile(id)
+        if (file.exists()) file.delete()
+    }
+
+    // ---- Per-runtime provider account & API key store (isolated under secretRoot, 0600) ----
+
+    @Synchronized
+    fun accountStatus(id: String): JSONObject {
+        val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        val subSupported = supportsSubscription(target.id)
+        if (target.id == CODEX_ID) {
+            return JSONObject()
+                .put("id", CODEX_ID)
+                .put("provider", "openai")
+                .put("connectionMode", "direct")
+                .put("authMode", "subscription")
+                .put("authKind", "subscription")
+                .put("configured", true)
+                .put("magpieModel", "")
+                .put("keyMasked", "")
+                .put("baseUrl", "")
+                .put("supportsSubscription", true)
+                .put("subscriptionLabel", "ChatGPT subscription")
+                .put("subscription", JSONObject().put("supported", true).put("connected", false).put("phase", "idle").put("plan", "").put("code", "").put("url", ""))
+                .put("updatedAt", 0L)
+        }
+        val metaFile = accountMetaFile(id)
+        val meta = if (metaFile.isFile) {
+            runCatching { JSONObject(metaFile.readText(StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
+        } else JSONObject()
+
+        val legacyAuthMode = meta.optString("authMode", "")
+        val connectionMode = meta.optString(
+            "connectionMode",
+            if (legacyAuthMode == "magpie" || target.useMagpie) "magpie" else "direct",
+        )
+        val hasKey = apiKeyFile(id).isFile && readApiKey(id).isNotEmpty()
+        val authKind = when {
+            connectionMode == "magpie" -> "none"
+            meta.has("authKind") -> meta.optString("authKind", "none")
+            legacyAuthMode == "api_key" && hasKey -> "api_key"
+            legacyAuthMode == "acp_oauth" || legacyAuthMode == "subscription" -> "subscription"
+            else -> "none"
+        }
+        val subPhase = meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
+        val subConnected = authKind == "subscription" && subPhase == "connected"
+        val configured = when (connectionMode) {
+            "magpie" -> true
+            "direct" -> (authKind == "api_key" && hasKey) || subConnected
+            else -> false
+        }
+        val compatAuthMode = when {
+            connectionMode == "magpie" -> "magpie"
+            authKind == "api_key" && hasKey -> "api_key"
+            subConnected -> "subscription"
+            else -> "none"
+        }
+        return JSONObject()
+            .put("id", id)
+            .put("provider", providerForRuntime(id))
+            .put("connectionMode", connectionMode)
+            .put("authMode", compatAuthMode)
+            .put("authKind", if (configured || subPhase == "pending") authKind else "none")
+            .put("configured", configured)
+            .put("magpieModel", meta.optString("magpieModel"))
+            .put("keyMasked", if (authKind == "api_key" && hasKey) meta.optString("keyMasked", "Configured") else "")
+            .put("baseUrl", meta.optString("baseUrl"))
+            .put("supportsSubscription", subSupported)
+            .put("subscriptionLabel", subscriptionLabelForRuntime(id))
+            .put(
+                "subscription",
+                JSONObject()
+                    .put("supported", subSupported)
+                    .put("connected", subConnected)
+                    .put("phase", subPhase)
+                    .put("plan", meta.optString("subscriptionPlan"))
+                    .put("code", meta.optString("subscriptionCode"))
+                    .put("url", meta.optString("subscriptionUrl")),
+            )
+            .put("updatedAt", meta.optLong("updatedAt", 0L))
+    }
+
+    @Synchronized
+    fun allAccountStatuses(): JSONArray {
+        val arr = JSONArray()
+        for (p in profiles()) {
+            arr.put(accountStatus(p.id))
+        }
+        return arr
+    }
+
+    @Synchronized
+    fun saveAccount(
+        id: String,
+        connectionMode: String,
+        authKind: String,
+        magpieModel: String,
+        baseUrl: String,
+        apiKey: String?,
+    ): JSONObject {
+        val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (target.id == CODEX_ID) throw IOException("INVALID_RUNTIME_CONFIG")
+        val connMode = connectionMode.trim()
+        if (connMode !in setOf("direct", "magpie")) throw IOException("INVALID_ARGUMENT")
+        val cleanBase = baseUrl.trim()
+        if (cleanBase.isNotEmpty() && !VALID_BASE_URL.matches(cleanBase)) throw IOException("INVALID_ARGUMENT")
+        val cleanModel = magpieModel.trim()
+        if (cleanModel.length > 160 || cleanModel.any(Char::isISOControl)) throw IOException("INVALID_ARGUMENT")
+
+        val existingMeta = if (accountMetaFile(id).isFile) {
+            runCatching { JSONObject(accountMetaFile(id).readText(StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
+        } else JSONObject()
+
+        val resolvedAuthKind: String
+        var masked = existingMeta.optString("keyMasked")
+        var subPhase = existingMeta.optString("subscriptionPhase", "idle")
+
+        if (connMode == "magpie") {
+            resolvedAuthKind = "none"
+        } else {
+            val kind = authKind.trim().ifEmpty { if (apiKey != null) "api_key" else "subscription" }
+            if (kind !in setOf("api_key", "subscription", "none")) throw IOException("INVALID_ARGUMENT")
+            if (kind == "subscription" && !supportsSubscription(id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            resolvedAuthKind = kind
+            if (kind == "api_key") {
+                val raw = (apiKey ?: readApiKey(id)).trim()
+                if (raw.isEmpty() || raw.length > 4096 || raw.any { it.isWhitespace() || it.isISOControl() }) {
+                    throw IOException("INVALID_CREDENTIAL")
+                }
+                writeSecretFile(apiKeyFile(id), raw)
+                masked = maskSecret(raw)
+                subPhase = "idle"
+            } else if (kind == "subscription") {
+                subPhase = if (subPhase == "connected") "connected" else "idle"
+            }
+        }
+
+        val compatAuthMode = when {
+            connMode == "magpie" -> "magpie"
+            resolvedAuthKind == "api_key" -> "api_key"
+            resolvedAuthKind == "subscription" && subPhase == "connected" -> "subscription"
+            else -> "none"
+        }
+
+        secretRoot.mkdirs()
+        val meta = JSONObject()
+            .put("id", id)
+            .put("connectionMode", connMode)
+            .put("authMode", compatAuthMode)
+            .put("authKind", resolvedAuthKind)
+            .put("magpieModel", cleanModel)
+            .put("keyMasked", if (resolvedAuthKind == "api_key") masked else existingMeta.optString("keyMasked"))
+            .put("baseUrl", cleanBase)
+            .put("subscriptionPhase", subPhase)
+            .put("subscriptionPlan", existingMeta.optString("subscriptionPlan"))
+            .put("updatedAt", System.currentTimeMillis())
+        writeSecretFile(accountMetaFile(id), meta.toString())
+        return accountStatus(id)
+    }
+
+    /** Convenience overload supporting legacy `authMode` (`api_key` | `magpie` | `acp_oauth` | `subscription`). */
+    @Synchronized
+    fun saveAccount(id: String, authMode: String, baseUrl: String, apiKey: String?): JSONObject {
+        val m = authMode.trim()
+        return when (m) {
+            "magpie" -> saveAccount(id, "magpie", "none", "", baseUrl, null)
+            "api_key" -> saveAccount(id, "direct", "api_key", "", baseUrl, apiKey)
+            "acp_oauth", "subscription" -> saveAccount(id, "direct", "subscription", "", baseUrl, null)
+            else -> throw IOException("INVALID_ARGUMENT")
+        }
+    }
+
+    @Synchronized
+    fun updateSubscriptionState(id: String, phase: String, plan: String = "", code: String = "", url: String = ""): JSONObject {
+        val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (!supportsSubscription(target.id)) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        val meta = if (accountMetaFile(id).isFile) {
+            runCatching { JSONObject(accountMetaFile(id).readText(StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
+        } else JSONObject()
+        meta.put("id", id)
+            .put("connectionMode", "direct")
+            .put("authKind", if (phase == "idle") meta.optString("authKind", "none") else "subscription")
+            .put("authMode", if (phase == "connected") "subscription" else "none")
+            .put("subscriptionPhase", phase)
+            .put("subscriptionPlan", plan)
+            .put("subscriptionCode", code)
+            .put("subscriptionUrl", url)
+            .put("updatedAt", System.currentTimeMillis())
+        writeSecretFile(accountMetaFile(id), meta.toString())
+        return accountStatus(id)
+    }
+
+    @Synchronized
+    fun clearAccount(id: String): JSONObject {
+        val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+        if (target.id == CODEX_ID) throw IOException("INVALID_RUNTIME_CONFIG")
+        apiKeyFile(id).let { if (it.exists()) it.delete() }
+        accountMetaFile(id).let { if (it.exists()) it.delete() }
+        return accountStatus(id)
+    }
+
+    @Synchronized
+    fun readApiKey(id: String): String {
+        val file = apiKeyFile(id)
+        if (!file.isFile) return ""
+        return runCatching { file.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
+    }
+
+    private fun writeSecretFile(file: File, content: String) {
+        secretRoot.mkdirs()
+        val tmp = File(secretRoot, "${file.name}.tmp")
+        tmp.writeText(content, StandardCharsets.UTF_8)
+        tmp.setReadable(false, false)
+        tmp.setWritable(false, false)
+        tmp.setReadable(true, true)
+        tmp.setWritable(true, true)
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            throw IOException("RUNTIME_CONFIG_SAVE_FAILED")
+        }
+    }
+
+    private fun apiKeyFile(id: String): File =
+        File(secretRoot, id.replace(':', '_') + ".apikey")
+
+    private fun accountMetaFile(id: String): File =
+        File(secretRoot, id.replace(':', '_') + ".account.json")
+
+    private fun tokenFile(id: String): File =
+        File(secretRoot, id.replace(':', '_') + ".token")
+
+    private fun readState(): JSONObject {
+        if (!configFile.isFile) return JSONObject().put("active", CODEX_ID)
+        return runCatching { JSONObject(configFile.readText(StandardCharsets.UTF_8)) }
+            .getOrElse { JSONObject().put("active", CODEX_ID) }
+    }
+
+    private fun writeState(state: JSONObject) {
+        runtimeRoot.mkdirs()
+        writeFile(configFile, state.toString())
+    }
+
+    private fun writeFile(target: File, content: String) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content, StandardCharsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            throw IOException("RUNTIME_CONFIG_SAVE_FAILED")
+        }
+    }
+
+    companion object {
+        const val CODEX_ID = "codex"
+        const val CLAUDE_ID = "claude"
+        const val DSH_ID = "dsh"
+
+        private val CUSTOM_ID_PATTERN = Regex("acp:[a-z0-9][a-z0-9_-]{0,31}")
+        private val THREAD_UUID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+        private val LOOPBACK_ENDPOINT = Regex("^(127\\.0\\.0\\.1|localhost):([1-9][0-9]{0,4})$")
+        private val TLS_ENDPOINT = Regex("^tls://([A-Za-z0-9.-]+):([1-9][0-9]{0,4})$")
+        private val SPKI_PIN = Regex("^sha256/[A-Za-z0-9+/=]{32,64}$")
+        private val VALID_BASE_URL = Regex("^(https://[^\\s/$.?#].[^\\s]*|http://(127\\.0\\.0\\.1|localhost)(:[0-9]{1,5})?(/.*)?)$")
+        private val ALLOWED_BINARY_PREFIXES = listOf("/system_ext/bin/", "/data/local/agentos/bin/", "/data/local/agentos/runtimes/")
+
+        fun providerForRuntime(id: String): String = when (id) {
+            CODEX_ID -> "openai"
+            CLAUDE_ID -> "anthropic"
+            DSH_ID -> "deepseek"
+            else -> "custom"
+        }
+
+        fun supportsSubscription(id: String): Boolean = when (id) {
+            CODEX_ID, CLAUDE_ID -> true
+            else -> false
+        }
+
+        fun subscriptionLabelForRuntime(id: String): String = when (id) {
+            CODEX_ID -> "ChatGPT subscription"
+            CLAUDE_ID -> "Claude Pro / Max subscription"
+            else -> ""
+        }
+
+        fun maskSecret(secret: String): String = when {
+            secret.length <= 8 -> "••••"
+            secret.length <= 14 -> "${secret.take(3)}…${secret.takeLast(3)}"
+            else -> "${secret.take(7)}…${secret.takeLast(4)}"
+        }
+
+        fun validateTcpEndpoint(endpoint: String, tlsPin: String) {
+            val loopback = LOOPBACK_ENDPOINT.matchEntire(endpoint)
+            if (loopback != null) {
+                val port = loopback.groupValues[2].toIntOrNull() ?: throw IOException("INVALID_RUNTIME_CONFIG")
+                if (port !in 1..65535) throw IOException("INVALID_RUNTIME_CONFIG")
+                return
+            }
+            val tls = TLS_ENDPOINT.matchEntire(endpoint) ?: throw IOException("INVALID_RUNTIME_CONFIG")
+            val port = tls.groupValues[2].toIntOrNull() ?: throw IOException("INVALID_RUNTIME_CONFIG")
+            if (port !in 1..65535 || !SPKI_PIN.matches(tlsPin)) throw IOException("INVALID_RUNTIME_CONFIG")
+        }
+
+        private fun builtInName(id: String): String = when (id) {
+            CODEX_ID -> "Codex"
+            CLAUDE_ID -> "Claude Code"
+            DSH_ID -> "DeepSeek Harness (DSH)"
+            else -> id
+        }
+
+        private fun resolveBuiltInBinary(name: String): String {
+            val local = File("/data/local/agentos/bin/$name")
+            if (local.isFile && local.canExecute()) return local.path
+            return "/system_ext/bin/$name"
+        }
+
+        fun builtInProfiles(): List<RuntimeProfile> = listOf(
+            RuntimeProfile(
+                id = CODEX_ID,
+                name = "Codex",
+                transport = RuntimeProfile.TRANSPORT_CODEX,
+                command = "/system_ext/bin/codex",
+                args = listOf("app-server"),
+                builtIn = true,
+            ),
+            RuntimeProfile(
+                id = CLAUDE_ID,
+                name = "Claude Code",
+                transport = RuntimeProfile.TRANSPORT_ACP_STDIO,
+                command = resolveBuiltInBinary("claude-acp"),
+                args = emptyList(),
+                useMagpie = false,
+                builtIn = true,
+            ),
+            RuntimeProfile(
+                id = DSH_ID,
+                name = "DeepSeek Harness (DSH)",
+                transport = RuntimeProfile.TRANSPORT_ACP_STDIO,
+                command = resolveBuiltInBinary("dsh-acp"),
+                args = emptyList(),
+                useMagpie = false,
+                builtIn = true,
+            ),
+        )
+    }
+}

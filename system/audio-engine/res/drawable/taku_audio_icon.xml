@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Taku OS matte ink tile -->
+    <path
+        android:fillColor="#FF1B1B1B"
+        android:pathData="M20,0H88C99,0 108,9 108,20V88C108,99 99,108 88,108H20C9,108 0,99 0,88V20C0,9 9,0 20,0Z" />
+    <!-- Acoustic waveform outer & inner bars in Taku cream -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFF3EFE4"
+        android:strokeWidth="6.4"
+        android:strokeLineCap="round"
+        android:pathData="M27,45V63 M40.5,35V73 M67.5,37V71 M81,46V62" />
+    <!-- Center peak waveform bar in Taku Signal Orange -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFF5A1F"
+        android:strokeWidth="6.4"
+        android:strokeLineCap="round"
+        android:pathData="M54,25V83" />
+</vector>

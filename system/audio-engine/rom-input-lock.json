@@ -9,7 +9,7 @@
     "scripts/kotlin-env.sh": "91958a26f6ef40696d23c7723c8f51bb72c2b7678e6572f27636ac9b94ddf344",
     "system/ai/rom_formats.py": "ef0f895152a64614567721be67487f10d316e63cf37761d62c2018fb88482410",
     "system/audio-engine/Android.bp": "619789a5cb40893a8fed43f8996be16f60ee012d9e250bf336e461c204424b45",
-    "system/audio-engine/AndroidManifest.xml": "dccfbc6592ab507a6e44248e74137924801a9d6b505a6e70f1c214d6a8fe971d",
+    "system/audio-engine/AndroidManifest.xml": "5a158f6b0c0f40449ee6f1c4bc2ad0db01c0f1d986b8b4b80355f95751d7eb59",
     "system/audio-engine/build.sh": "a1df7969eff18146a8acda9d6b8880b82a7aba5c8c4d7176c8a2a6a4cf3c7736",
     "system/audio-engine/client/org/agentos/audio/AudioClient.kt": "e6d73822ad7e5ca0a335cdf84c49de71b559dfac88b0857193f5fc253aceeb29",
     "system/audio-engine/client/org/agentos/audio/AudioConversation.kt": "220f2411542026ccbde258ae048e3bb39dc6559efb95416150895e3d4aced1a4",
@@ -32,6 +32,7 @@
     "system/audio-engine/prepare-rom.py": "81c815fc6035697c97a276d42cd522dd404ece90ac9f19a969612794c0015d36",
     "system/audio-engine/record-build.py": "939ccc9fc40382d73fac5eb20377b25daaeb10374369780e5084a8515c9e172d",
     "system/audio-engine/res/drawable/audio_dropdown.xml": "3f39e957e704373d7b14f49bcf836a13b8157cf780b4b5da18e4e4fd12e27414",
+    "system/audio-engine/res/drawable/taku_audio_icon.xml": "f85f71a8b6a9fc42a4167cf52131ebe7f7c6b165dca5526175ddfa936344c0a0",
     "system/audio-engine/res/drawable/taku_brand_mark.xml": "cf9907c383b723237a107802182523c4bef8148e7e4b60b32bbba01cbf821757",
     "system/audio-engine/res/values-zh/strings_dictation.xml": "7a690a6dc6f80c9be69961936fbcfa138790bf5c8e861481c86140e4d92e9620",
     "system/audio-engine/res/values-zh/strings_home.xml": "cb5eef5a00a4eb6490b283316a5d862bc6e292abefff1ea3739395765316a94b",
@@ -124,13 +125,13 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "fc08ade760b4f480cc9291e001d355eb2c93b6b63057523d2600c0eb0d689347",
-      "bytes": 34862843
+      "sha256": "1ec81caa62a00b87afe552a1956cea511a952a98ae1d7fdbb62c915d883387fe",
+      "bytes": 34928457
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
-      "sha256": "dfbf3870d16fc7c6e175110cf7cccbc73a8ee53929c83a751a5d5f14f9d7a1ef",
-      "bytes": 1811853
+      "sha256": "80e831f8b967aa3d8acfc36ededa333b0130a97457626f9310c3d57d3345b04f",
+      "bytes": 1868247
     },
     {
       "path": "system/audio-engine/prebuilt/models/asr/README.md",
@@ -2074,10 +2075,11 @@
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "79d8d9a49ba967e224e4454b17d61dfbf58a5aaa0a2bc1729d1d296274f66c09",
+    "AndroidManifest.xml": "d60ff3ef008ae7d741134da923a4c009d241111feb66741f79bcc709b3f9835c",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
+    "res/drawable/taku_audio_icon.xml": "8b6ee68da0f5d66b3009eabb48b757ed6225f7722a047fb2a66fd55657786419",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
-    "resources.arsc": "31d24c248676434c45f876183b5b1c5d81c836e4c9281442da015e269b7b8583",
+    "resources.arsc": "9b2410f286d87cbc400f84a6facb7eff835f24a3a828557f5d777b0d7928456b",
     "assets/licenses/asr-MODEL_CARD.md": "c914dd28e23310a6dd345ea10495003d3e4820d2ed987181e4c2d67e501b6b76",
     "assets/licenses/asr-zh-MODEL_CARD.md": "98b45ea81164d1e1a1dd82255207053b15cd6c69d922a1c5cf3387ce604d4b74",
     "assets/licenses/espeak-ng-COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
@@ -2089,7 +2091,7 @@
     "assets/licenses/onnxruntime-LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "classes.dex": "c2eaae016f9409853b0491dbbcbf7636d1d28adaedb1a930ac19a84157e94552",
+    "classes.dex": "c813dc2d7779a7daa452685ebf3626de86f1ed6ed51deb9339478562de291df5",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

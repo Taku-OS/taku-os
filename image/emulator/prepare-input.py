@@ -100,6 +100,9 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, target)
         stage_runtime_executables(root, assets)
+        if (root / 'adapters/multi-runtime/prepare-rom.py').is_file():
+            acp = runpy.run_path(str(root / 'adapters/multi-runtime/prepare-rom.py'))
+            acp['build_stage'](root, acp['native_inputs'](root))
         target = root / 'system/agent-app/out/TakuAgent.apk'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(apk, target)

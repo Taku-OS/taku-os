@@ -307,6 +307,19 @@ public final class AgentViewRoutingHostTest {
         historyRefreshDoesNotBlockNativeRouting(true);
         notebookPageSharesTheHistoryBudget();
         mailArgumentsStayOutOfTheConversationView();
-        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 9 cases");
+        JSONObject acp = thread("acp").put("runtimeId","acp:mock").put("name","Restored chat");
+        String id = acp.getString("id");
+        acp.getJSONArray("turns").put(new JSONObject().put("id","a").put("status","completed")
+                .put("items",new JSONArray())).put(new JSONObject().put("id","b").put("status","inProgress")
+                .put("items",new JSONArray()));
+        AgentViews.save(acp);
+        AgentViews.runtimeClosed();
+        JSONObject restored = AgentViews.restoreAcp(id);
+        check("Restored chat".equals(restored.optString("name")),"restore ACP title");
+        check(restored.getJSONArray("turns").length()==2,"restore ACP history");
+        check("interrupted".equals(restored.getJSONArray("turns").getJSONObject(1).getString("status")),"lost turn");
+        check(AgentViews.snapshot(id)!=null,"ACP thread reindexed");
+        check(AgentViews.restoreAcp(UUID.randomUUID().toString())==null,"missing thread must not be created");
+        System.out.println("PASS AgentViewRoutingHostTest: " + checks + " checks, 10 cases");
     }
 }

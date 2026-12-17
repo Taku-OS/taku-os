@@ -52,7 +52,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             // Signing in or out moves the device's Taku Credits spending to another account.
             "taku_account/login_password", "taku_account_login_password",
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
-            "taku_account/logout", "taku_account_logout"));
+            "taku_account/logout", "taku_account_logout",
+            "runtime/configure", "runtime/select", "runtime/remove",
+            "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
         Context context = getContext();
@@ -102,6 +104,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
+                method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
                 method.equals("nativeContentWellbeing") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
@@ -180,6 +183,12 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
             if (diningPoll) result = DiningPollAccess.execute(context, method, input);
+            else if (method.startsWith("runtime/")) {
+                result = RuntimeUiBridge.execute(method, input, extras);
+                if (!AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
+                    RuntimeUiBridge.redactChallenges(result);
+                }
+            }
             else if (method.equals("nativeContentWellbeing")) result = ContentBudgetManager.execute(context, input);
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
