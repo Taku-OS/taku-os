@@ -12,6 +12,7 @@
 | `src/org/taku/surf/SurfWebApps.kt`, `SurfReconcileReceiver.kt` | Web app inspection, Taku Home installation (`org.agentos.agent.home-layout`), and boot reconciliation |
 | `src/org/taku/surf/SurfProvider.kt`, `SurfAccess.kt` | Exported `content://org.taku.surf.open-access` ContentProvider; caller authorization and the sessions each caller or window reaches |
 | `build.sh` | Standalone development APK build script |
+| `src/org/taku/surf/SurfStyle.kt` | View helpers on the shared design system (`system/design-system`, `org.agentos.design`): library components, tokens and glyphs in light and dark; Surf keeps its own reload, reader and desktop-site glyphs, which the library lacks |
 
 ## Default browser & ROM integration
 
@@ -41,7 +42,7 @@ Full on-device Agent commands and error codes are documented in the preinstalled
 
 ## Standalone build
 
-Requires Android SDK 37.0, JDK 17+, Kotlin toolchain, and pinned AndroidX WebKit/Core archives from `image/runtime-assets.lock.json` (fetched automatically by `build.sh` via `scripts/prepare-image-assets.py`):
+Requires Android SDK 37.0, JDK 17+, Kotlin toolchain, the shared design system in `system/design-system` (its resources as overlays and its Kotlin sources; Soong links `taku-design-system`), and pinned AndroidX WebKit/Core archives from `image/runtime-assets.lock.json` (fetched automatically by `build.sh` via `scripts/prepare-image-assets.py`):
 
 ```sh
 bash system/taku-surf/build.sh

@@ -5,15 +5,12 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Base64
-import android.util.StateSet
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -29,13 +26,28 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
-import androidx.core.graphics.ColorUtils
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuColors
+import org.agentos.design.TakuDivider
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuListGroup
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuSearchField
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextField
+import org.agentos.design.TakuTheme
+import org.agentos.design.TakuToastTone
 import java.util.Locale
 import kotlin.math.abs
 
-internal class SurfChrome(context: Context, private val onAction: (Action) -> Unit) : LinearLayout(context) {
+internal class SurfChrome(
+    context: Context,
+    private val style: SurfStyle,
+    private val onAction: (Action) -> Unit,
+) : LinearLayout(context) {
     data class QuickWebApp(val id: String, val name: String, val origin: String, val iconBase64: String?)
     data class OpenTabHint(val id: String, val title: String, val url: String)
     data class ReaderArticle(val title: String, val byline: String, val host: String, val paragraphs: List<String>)
@@ -91,7 +103,6 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         data object ExitReader : Action
     }
 
-    private val style = SurfStyle(context)
     private var page: Page? = null
     private var editingAddress = false
     private var findingInPage = false
@@ -102,82 +113,47 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
 
     // --- Top Omnibox Bar ---
     private val securityIcon = ImageView(context).apply {
-        scaleType = ImageView.ScaleType.FIT_CENTER
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val desktopBadge = style.text("PC", 10f, style.surface, style.medium).apply {
-        background = style.shape(style.ink, 6)
-        setPaddingRelative(style.dp(5), style.dp(2), style.dp(5), style.dp(2))
+    private val desktopBadge = style.tag("PC", TakuColors::actionsPrimaryForeground, TakuColors::actionsPrimaryBackground).apply {
         visibility = GONE
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val address = Button(context).apply {
         id = R.id.surf_address_bar
         isAllCaps = false
-        letterSpacing = 0f
-        textSize = 15f
-        typeface = style.medium
         setSingleLine(true)
         ellipsize = TextUtils.TruncateAt.END
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         textDirection = TEXT_DIRECTION_LTR
-        minHeight = style.dp(42)
+        minHeight = style.dp(TakuSize.BUTTON_DEFAULT)
+        minimumHeight = style.dp(TakuSize.BUTTON_DEFAULT)
         stateListAnimator = null
         background = null
-        setPaddingRelative(style.dp(4), style.dp(6), style.dp(4), style.dp(6))
+        setPaddingRelative(style.dp(TakuSpace.TIGHT), 0, style.dp(TakuSpace.TIGHT), 0)
         setOnClickListener { beginAddressEdit() }
     }
-    private val bookmarkBtn = ImageButton(context).apply {
-        setImageResource(R.drawable.ic_taku_star)
-        scaleType = ImageView.ScaleType.FIT_CENTER
-        setPadding(style.dp(10), style.dp(10), style.dp(10), style.dp(10))
-        background = style.ripple(Color.TRANSPARENT, 18)
-        contentDescription = context.getText(R.string.surf_chrome_bookmark_add)
-        tooltipText = contentDescription
-        setOnClickListener { onAction(Action.ToggleBookmark) }
-    }
-    private val reloadStopBtn = ImageButton(context).apply {
-        setImageResource(R.drawable.ic_taku_refresh)
-        imageTintList = ColorStateList.valueOf(style.ink)
-        scaleType = ImageView.ScaleType.FIT_CENTER
-        setPadding(style.dp(10), style.dp(10), style.dp(10), style.dp(10))
-        background = style.ripple(Color.TRANSPARENT, 18)
-        contentDescription = context.getText(R.string.surf_chrome_reload)
-        tooltipText = contentDescription
-        setOnClickListener {
-            if (page?.state == PageState.Loading) onAction(Action.Stop) else onAction(Action.Reload)
-        }
-    }
+    private val bookmarkBtn = style.iconButton(TakuIcon.SAVED_LINE, context.getText(R.string.surf_chrome_bookmark_add),
+        size = TakuButtonSize.COMPACT) { onAction(Action.ToggleBookmark) }
+    private val reloadStopBtn = style.glyphButton {
+        if (page?.state == PageState.Loading) onAction(Action.Stop) else onAction(Action.Reload)
+    }.also { style.showGlyph(it, SurfGlyph.RELOAD, context.getText(R.string.surf_chrome_reload)) }
     private val addressBarRow = createAddressBarRow()
 
     // --- Omnibox Edit Row + Suggestions ---
-    private val clearEditorBtn: ImageButton = ImageButton(context).apply {
-        setImageResource(R.drawable.ic_taku_close)
-        imageTintList = ColorStateList.valueOf(style.muted)
-        scaleType = ImageView.ScaleType.FIT_CENTER
-        setPadding(style.dp(8), style.dp(8), style.dp(8), style.dp(8))
-        background = style.ripple(Color.TRANSPARENT, 16)
-        contentDescription = context.getText(R.string.surf_chrome_clear)
-        visibility = GONE
-        setOnClickListener {
-            addressEditor.text.clear()
-            addressEditor.requestFocus()
+    private val addressField = TakuSearchField(context).apply {
+        // The library's clear button says "Clear search" in English; Surf's says its own localized "Clear".
+        for (index in 0 until childCount) {
+            (getChildAt(index) as? ImageButton)?.contentDescription = context.getText(R.string.surf_chrome_clear)
         }
     }
-    private val addressEditor: EditText = EditText(context).apply {
+    private val addressEditor: EditText = addressField.editText.apply {
         id = R.id.surf_address_editor
         hint = context.getText(R.string.surf_chrome_address)
-        textSize = 15f
-        typeface = style.body
-        setTextColor(style.ink)
-        setHintTextColor(style.muted)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         setSingleLine(true)
         textDirection = TEXT_DIRECTION_LTR
         imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-        minHeight = style.dp(42)
-        background = null
-        setPaddingRelative(style.dp(6), style.dp(6), style.dp(6), style.dp(6))
         setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_GO && action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
             submitAddress()
@@ -192,64 +168,53 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                val query = s?.toString().orEmpty()
-                clearEditorBtn.visibility = if (query.isNotEmpty()) VISIBLE else GONE
-                if (editingAddress) renderSuggestions(query)
+                if (editingAddress) renderSuggestions(s?.toString().orEmpty())
             }
         })
     }
     private val editChipStrip = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPaddingRelative(style.dp(12), style.dp(4), style.dp(12), style.dp(8))
+        setPaddingRelative(style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL))
     }
     private val addressEditSection = createAddressEditSection()
     private val suggestionsRows = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPaddingRelative(style.dp(14), style.dp(10), style.dp(14), style.dp(20))
+        setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.RELAXED))
     }
-    private val suggestionsOverlay = ScrollView(context).apply {
-        setBackgroundColor(style.wall)
+    private val suggestionsOverlay = style.themed(ScrollView(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         visibility = GONE
         isClickable = true
         addView(suggestionsRows, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     // --- Standalone Web App Header ---
-    private val appBack = icon(SurfGlyph.BACK, R.string.surf_chrome_back, Action.Back)
-    private val appName = style.text("", 16f, face = style.medium).apply {
+    private val appBack = icon(TakuIcon.ARROW_LEFT, R.string.surf_chrome_back, Action.Back)
+    private val appName = style.singleLine(style.text("", TakuText.LABEL_16)).apply {
         isAccessibilityHeading = true
-        setSingleLine(true)
-        ellipsize = TextUtils.TruncateAt.END
     }
-    private val appOrigin = style.text("", 12.5f, style.muted).apply {
-        setSingleLine(true)
-        ellipsize = TextUtils.TruncateAt.END
+    private val appOrigin = style.singleLine(style.text("", TakuText.CAPTION_12_COMPACT, TakuColors::labelsSecondary)).apply {
         textDirection = TEXT_DIRECTION_LTR
     }
     private val appHeader = createAppHeader()
 
     // --- Real Determinate Progress Bar ---
-    private val loading = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+    private val loading = style.themed(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)) {
+        progressTintList = ColorStateList.valueOf(it.accentsBrand)
+    }.apply {
         max = 100
         progress = 0
         isIndeterminate = false
-        progressTintList = ColorStateList.valueOf(style.orange)
-        progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        progressBackgroundTintList = ColorStateList.valueOf(0)
         contentDescription = context.getText(R.string.surf_chrome_loading)
     }
 
     // --- Find-in-Page Bar ---
-    private val findInput = EditText(context).apply {
+    private val findField = TakuTextField(context)
+    private val findInput = findField.editText.apply {
         hint = context.getText(R.string.surf_chrome_find_hint)
-        textSize = 14.5f
-        typeface = style.body
-        setTextColor(style.ink)
-        setHintTextColor(style.muted)
         setSingleLine(true)
         imeOptions = EditorInfo.IME_ACTION_SEARCH
-        background = null
-        setPaddingRelative(style.dp(8), style.dp(6), style.dp(8), style.dp(6))
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -264,14 +229,14 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
             } else false
         }
     }
-    private val findCount = style.text("0 / 0", 12.5f, style.muted, style.medium).apply {
-        setPaddingRelative(style.dp(6), 0, style.dp(6), 0)
+    private val findCount = style.text("0 / 0", TakuText.LABEL_12, TakuColors::labelsSecondary).apply {
+        setPaddingRelative(style.dp(TakuSpace.SMALL), 0, style.dp(TakuSpace.TIGHT), 0)
     }
     private val findBar = createFindBar()
 
     // --- Bottom Dock ---
-    private val back = icon(SurfGlyph.BACK, R.string.surf_chrome_back, Action.Back)
-    private val forward = icon(SurfGlyph.FORWARD, R.string.surf_chrome_forward, Action.Forward)
+    private val back = icon(TakuIcon.ARROW_LEFT, R.string.surf_chrome_back, Action.Back)
+    private val forward = icon(TakuIcon.ARROW_RIGHT, R.string.surf_chrome_forward, Action.Forward)
     private val tabCountPair = style.createTabCountButton(context.getText(R.string.surf_chrome_tabs)) {
         onAction(Action.Tabs)
     }
@@ -282,26 +247,23 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
     // --- Start Page, Error Card & Reader Overlay ---
     private val startContent = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPaddingRelative(style.dp(16), style.dp(18), style.dp(16), style.dp(28))
+        setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.LARGE))
     }
-    private val startPage = ScrollView(context).apply {
+    private val startPage = style.themed(ScrollView(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         isFillViewport = true
-        setBackgroundColor(style.wall)
         addView(startContent, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
-    private val errorMessage = style.text("", 14f, style.muted)
-    private val errorReload = style.action(context.getText(R.string.surf_chrome_try_again), primary = true) {
+    private val errorMessage = style.text("", TakuText.BODY_16_24, TakuColors::labelsSecondary)
+    private val errorReload = style.button(context.getText(R.string.surf_chrome_try_again), TakuButtonHierarchy.PRIMARY) {
         onAction(Action.Reload)
     }
     private val pageError = createPageError()
-    private val readerOverlay = FrameLayout(context).apply {
-        setBackgroundColor(0xFFFAF9F6.toInt())
+    private val readerOverlay = style.themed(FrameLayout(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         visibility = GONE
         isClickable = true
     }
 
-    val body = FrameLayout(context).apply {
-        setBackgroundColor(style.wall)
+    val body = style.themed(FrameLayout(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         addView(startPage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(pageError, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(readerOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -310,17 +272,16 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(style.surface)
+        style.themed(this) { setBackgroundColor(it.backgroundsPrimary) }
         isFocusableInTouchMode = true
         descendantFocusability = FOCUS_BEFORE_DESCENDANTS
 
         addView(addressBarRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(addressEditSection, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(appHeader, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(FrameLayout(context).apply {
-            setBackgroundColor(style.border)
+        addView(style.themed(FrameLayout(context)) { setBackgroundColor(it.separatorsDefault) }.apply {
             addView(loading, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        }, LayoutParams(MATCH_PARENT, style.dp(2)))
+        }, LayoutParams(MATCH_PARENT, style.dp(TakuSpace.EXTRA_TIGHT)))
         addView(findBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(body, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(dock, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -343,31 +304,22 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         val hasPage = url.isNotEmpty()
         val host = style.displayHost(url)
         address.text = if (hasPage) host.ifEmpty { url } else context.getString(R.string.surf_chrome_address)
-        address.setTextColor(if (hasPage) style.ink else style.muted)
-        address.typeface = if (hasPage) style.medium else style.body
+        TakuTheme.text(address, if (hasPage) TakuText.LABEL_16 else TakuText.BODY_16)
+        style.themed(address) { setTextColor(if (hasPage) it.labelsPrimary else it.labelsPlaceholder) }
 
         when {
-            !hasPage -> {
-                securityIcon.setImageResource(R.drawable.ic_taku_search)
-                securityIcon.imageTintList = ColorStateList.valueOf(style.muted)
-            }
+            !hasPage -> style.glyph(securityIcon, SurfGlyph.SEARCH, TakuSize.FIELD_ICON, TakuColors::iconsPlaceholder)
             // A lock is a claim about the page on screen. An address still loading, or one that
             // was refused (a bad certificate, say), has not earned it.
-            page.state == PageState.Ready && url.startsWith("https://", ignoreCase = true) -> {
-                securityIcon.setImageResource(R.drawable.ic_taku_lock)
-                securityIcon.imageTintList = ColorStateList.valueOf(style.success)
-            }
-            else -> {
-                securityIcon.setImageResource(R.drawable.ic_taku_internet)
-                securityIcon.imageTintList = ColorStateList.valueOf(style.muted)
-            }
+            page.state == PageState.Ready && url.startsWith("https://", ignoreCase = true) ->
+                style.glyph(securityIcon, SurfGlyph.LOCK, TakuSize.FIELD_ICON, TakuColors::statusPositive)
+            else -> style.glyph(securityIcon, SurfGlyph.GLOBE, TakuSize.FIELD_ICON, TakuColors::iconsSecondary)
         }
 
         desktopBadge.visibility = if (hasPage && page.desktopMode) VISIBLE else GONE
         bookmarkBtn.visibility = if (hasPage) VISIBLE else GONE
         if (hasPage) {
-            bookmarkBtn.setImageResource(if (page.isBookmarked) R.drawable.ic_taku_star_filled else R.drawable.ic_taku_star)
-            bookmarkBtn.imageTintList = ColorStateList.valueOf(if (page.isBookmarked) style.orange else style.muted)
+            bookmarkBtn.icon = if (page.isBookmarked) TakuIcon.SAVED_FILLED else TakuIcon.SAVED_LINE
             val label = context.getText(if (page.isBookmarked) R.string.surf_chrome_bookmark_remove else R.string.surf_chrome_bookmark_add)
             bookmarkBtn.contentDescription = label
             bookmarkBtn.tooltipText = label
@@ -377,10 +329,8 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         reloadStopBtn.visibility = if (showReloadStop) VISIBLE else GONE
         if (showReloadStop) {
             val isLoading = page.state == PageState.Loading
-            reloadStopBtn.setImageResource(if (isLoading) R.drawable.ic_taku_close else R.drawable.ic_taku_refresh)
-            val label = context.getText(if (isLoading) R.string.surf_chrome_stop else R.string.surf_chrome_reload)
-            reloadStopBtn.contentDescription = label
-            reloadStopBtn.tooltipText = label
+            style.showGlyph(reloadStopBtn, if (isLoading) SurfGlyph.CLOSE else SurfGlyph.RELOAD,
+                context.getText(if (isLoading) R.string.surf_chrome_stop else R.string.surf_chrome_reload))
         }
 
         if (page.standalone != previous?.standalone) {
@@ -483,7 +433,8 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
 
     fun updateFindMatches(activeOrdinal: Int, total: Int) {
         findCount.text = if (total == 0) "0 / 0" else "${activeOrdinal + 1} / $total"
-        findCount.setTextColor(if (total == 0 && findInput.text.isNotEmpty()) style.error else style.muted)
+        val missed = total == 0 && findInput.text.isNotEmpty()
+        style.themed(findCount) { setTextColor(if (missed) it.labelsDestructive else it.labelsSecondary) }
     }
 
     fun showReaderMode(article: ReaderArticle) {
@@ -511,50 +462,48 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         val bar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(style.surface)
-            setPaddingRelative(style.dp(14), style.dp(8), style.dp(10), style.dp(8))
-            addView(style.text(context.getText(R.string.surf_reader_title), 14f, style.ink, style.medium),
+            setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL))
+            addView(style.text(context.getText(R.string.surf_reader_title), TakuText.LABEL_16),
                 LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(style.pill("A−") {
+            addView(style.button("A−", TakuButtonHierarchy.SECONDARY, TakuButtonSize.COMPACT) {
                 readerFontSp = (readerFontSp - 1.5f).coerceAtLeast(13f)
                 renderReaderContent()
-            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
-            addView(style.pill("A+") {
+            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
+            addView(style.button("A+", TakuButtonHierarchy.SECONDARY, TakuButtonSize.COMPACT) {
                 readerFontSp = (readerFontSp + 1.5f).coerceAtMost(24f)
                 renderReaderContent()
-            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(8) })
-            addView(style.pill(context.getText(R.string.surf_reader_exit), active = true) {
+            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+            addView(style.button(context.getText(R.string.surf_reader_exit), TakuButtonHierarchy.PRIMARY, TakuButtonSize.COMPACT) {
                 hideReaderMode()
                 onAction(Action.ExitReader)
             })
         }
         wrapper.addView(bar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        wrapper.addView(View(context).apply { setBackgroundColor(style.border) }, LayoutParams(MATCH_PARENT, style.dp(1)))
+        wrapper.addView(TakuDivider(context), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val scroll = ScrollView(context).apply {
             val column = LinearLayout(context).apply {
                 orientation = VERTICAL
-                setPaddingRelative(style.dp(22), style.dp(20), style.dp(22), style.dp(36))
-                addView(style.text(article.host.uppercase(Locale.ROOT), 11.5f, style.orange, style.medium).apply {
-                    letterSpacing = 0.08f
-                })
-                addView(style.text(article.title, 24f, style.ink, style.heading).apply {
-                    setLineSpacing(0f, 1.18f)
-                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(6) })
+                setPaddingRelative(style.dp(TakuSpace.SECTION), style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.SECTION), style.dp(TakuSpace.EXTRA_LARGE))
+                addView(style.text(article.host.uppercase(Locale.ROOT), TakuText.LABEL_12, TakuColors::accentsBrand))
+                addView(style.text(article.title, TakuText.TITLE_24_COMPACT),
+                    LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.COMPACT) })
                 if (article.byline.isNotBlank()) {
-                    addView(style.text(article.byline, 13.5f, style.muted),
-                        LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(6) })
+                    addView(style.text(article.byline, TakuText.BODY_14, TakuColors::labelsSecondary),
+                        LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.COMPACT) })
                 }
-                addView(View(context).apply { setBackgroundColor(style.border) },
-                    LayoutParams(MATCH_PARENT, style.dp(1)).apply {
-                        topMargin = style.dp(14)
-                        bottomMargin = style.dp(16)
+                addView(TakuDivider(context),
+                    LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                        topMargin = style.dp(TakuSpace.STANDARD)
+                        bottomMargin = style.dp(TakuSpace.STANDARD)
                     })
                 article.paragraphs.forEach { para ->
-                    addView(style.text(para, readerFontSp, style.ink, style.body).apply {
-                        setLineSpacing(0f, 1.52f)
+                    // Body/18 Tall at the reader's own size, which the A− and A+ buttons change.
+                    addView(style.text(para, TakuText.BODY_18_TALL).apply {
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, readerFontSp)
+                        setLineHeight(TypedValue.COMPLEX_UNIT_SP, readerFontSp * TakuText.BODY_18_TALL.lineHeightSp / TakuText.BODY_18_TALL.sizeSp)
                         setTextIsSelectable(true)
-                    }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(14) })
+                    }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = style.dp(TakuSpace.STANDARD) })
                 }
             }
             addView(column, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -583,19 +532,15 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
     private fun createAddressBarRow(): LinearLayout {
         var downX = 0f
         var swiped = false
-        val pill = LinearLayout(context).apply {
+        val pill = style.fill(LinearLayout(context), TakuColors::fillsControlBackground, TakuRadius.FULL).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_focused), style.shape(style.wall, 22, style.ink))
-                addState(StateSet.WILD_CARD, style.shape(style.wall, 22, style.border))
-            }
-            setPaddingRelative(style.dp(12), style.dp(2), style.dp(4), style.dp(2))
-            addView(securityIcon, LayoutParams(style.dp(16), style.dp(16)).apply { marginEnd = style.dp(6) })
-            addView(address, LayoutParams(0, style.dp(40), 1f))
-            addView(desktopBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(4) })
-            addView(bookmarkBtn, LayoutParams(style.dp(38), style.dp(38)))
-            addView(reloadStopBtn, LayoutParams(style.dp(38), style.dp(38)))
+            setPaddingRelative(style.dp(TakuSpace.STANDARD), 0, style.dp(TakuSpace.TIGHT), 0)
+            addView(securityIcon, LayoutParams(style.dp(TakuSize.FIELD_ICON), style.dp(TakuSize.FIELD_ICON)).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+            addView(address, LayoutParams(0, style.dp(TakuSize.BUTTON_DEFAULT), 1f))
+            addView(desktopBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.TIGHT) })
+            addView(bookmarkBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.TIGHT) })
+            addView(reloadStopBtn, LayoutParams(style.dp(TakuSize.ICON_BUTTON_COMPACT), style.dp(TakuSize.ICON_BUTTON_COMPACT)))
         }
         return object : LinearLayout(context) {
             override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -606,7 +551,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = ev.x - downX
-                        if (!swiped && abs(dx) > style.dp(56) && (page?.tabCount ?: 0) > 1) {
+                        if (!swiped && abs(dx) > style.dp(SWIPE_TAB_DP) && (page?.tabCount ?: 0) > 1) {
                             swiped = true
                             onAction(Action.SwipeTab(if (dx < 0) 1 else -1))
                             return true
@@ -618,49 +563,26 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         }.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(style.dp(12), style.dp(6), style.dp(12), style.dp(6))
-            addView(pill, LayoutParams(MATCH_PARENT, style.dp(44)))
+            setPaddingRelative(style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL))
+            addView(pill, LayoutParams(MATCH_PARENT, style.dp(TakuSize.FIELD_HEIGHT)))
         }
     }
 
-    private fun createAddressEditSection() = LinearLayout(context).apply {
+    private fun createAddressEditSection() = style.themed(LinearLayout(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         orientation = VERTICAL
-        setBackgroundColor(style.surface)
-        val inputPill = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = style.shape(style.surface, 22, style.ink, strokeWidthDp = 2)
-            setPaddingRelative(style.dp(12), style.dp(2), style.dp(4), style.dp(2))
-            val searchIcon = ImageView(context).apply {
-                setImageResource(R.drawable.ic_taku_search)
-                imageTintList = ColorStateList.valueOf(style.orange)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(searchIcon, LayoutParams(style.dp(16), style.dp(16)).apply { marginEnd = style.dp(6) })
-            addView(addressEditor, LayoutParams(0, style.dp(40), 1f))
-            addView(clearEditorBtn, LayoutParams(style.dp(34), style.dp(34)))
-        }
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(style.dp(12), style.dp(6), style.dp(12), style.dp(4))
-            addView(inputPill, LayoutParams(0, style.dp(44), 1f))
-            val go = style.action(context.getText(R.string.surf_chrome_go), primary = true) { submitAddress() }.apply {
+            setPaddingRelative(style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.TIGHT))
+            addView(addressField, LayoutParams(0, WRAP_CONTENT, 1f))
+            val go = style.button(context.getText(R.string.surf_chrome_go), TakuButtonHierarchy.PRIMARY) { submitAddress() }.apply {
                 id = R.id.surf_address_go
-                minWidth = style.dp(48)
-                minHeight = style.dp(42)
-                minimumHeight = style.dp(42)
-                setPaddingRelative(style.dp(12), style.dp(6), style.dp(12), style.dp(6))
             }
-            val cancel = style.action(context.getText(R.string.surf_chrome_cancel), primary = false) { cancelAddressEdit() }.apply {
+            val cancel = style.button(context.getText(R.string.surf_chrome_cancel), TakuButtonHierarchy.TERTIARY) { cancelAddressEdit() }.apply {
                 id = R.id.surf_address_cancel
-                minWidth = style.dp(48)
-                minHeight = style.dp(42)
-                minimumHeight = style.dp(42)
-                setPaddingRelative(style.dp(10), style.dp(6), style.dp(10), style.dp(6))
             }
-            addView(go, LayoutParams(WRAP_CONTENT, style.dp(42)).apply { marginStart = style.dp(6) })
-            addView(cancel, LayoutParams(WRAP_CONTENT, style.dp(42)).apply { marginStart = style.dp(6) })
+            addView(go, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = style.dp(TakuSpace.SMALL) })
+            addView(cancel, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = style.dp(TakuSpace.TIGHT) })
         }
         addView(topRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(HorizontalScrollView(context).apply {
@@ -675,7 +597,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         // Reading the clip is what Android reports to the user as a paste, so only its description
         // decides whether to offer the chip. The text is read when the chip is tapped.
         if (clipboard?.primaryClipDescription?.hasMimeType("text/*") == true) {
-            addChip(context.getString(R.string.surf_chrome_paste_and_go), active = true, accent = true) {
+            addChip(context.getString(R.string.surf_chrome_paste_and_go), accent = true) {
                 val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
                     ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
                 if (!text.isNullOrEmpty() && text.length <= 2048) submitAddress(text)
@@ -685,7 +607,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
             addChip(context.getString(R.string.surf_chrome_copy_url)) {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("URL", current.url))
-                Toast.makeText(context, R.string.surf_chrome_copied, Toast.LENGTH_SHORT).show()
+                style.toast(this, TakuToastTone.SUCCESS, R.string.surf_chrome_copied)
             }
         }
         for (token in listOf("https://", ".com", ".org", ".dev", "/")) {
@@ -698,9 +620,10 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         }
     }
 
-    private fun addChip(label: String, active: Boolean = false, accent: Boolean = false, onClick: () -> Unit) {
-        editChipStrip.addView(style.pill(label, active = active, accent = accent, onClick = onClick),
-            LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
+    private fun addChip(label: String, accent: Boolean = false, onClick: () -> Unit) {
+        val hierarchy = if (accent) TakuButtonHierarchy.ATTENTION else TakuButtonHierarchy.SECONDARY
+        editChipStrip.addView(style.button(label, hierarchy, TakuButtonSize.COMPACT, onClick = onClick),
+            LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
     }
 
     private fun renderSuggestions(rawQuery: String) {
@@ -710,72 +633,27 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         val qLower = query.lowercase(Locale.ROOT)
         val engine = SurfSearchEngine.fromId(current.searchEngineId)
 
-        val card = LinearLayout(context).apply {
-            orientation = VERTICAL
-            background = style.card(16)
-            clipToOutline = true
-        }
+        val card = TakuListGroup(context)
         var rowCount = 0
 
         fun addSuggestionRow(
             iconGlyph: SurfGlyph,
-            iconTint: Int,
+            iconTint: SurfInk,
             primary: String,
             secondary: String?,
             badgeText: String? = null,
             badgeAccent: Boolean = false,
             onClick: () -> Unit,
         ) {
-            if (rowCount > 0) {
-                card.addView(View(context).apply { setBackgroundColor(style.border) },
-                    LayoutParams(MATCH_PARENT, style.dp(1)).apply { marginStart = style.dp(50) })
-            }
             rowCount++
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = style.ripple(Color.TRANSPARENT, 0)
-                setPaddingRelative(style.dp(14), style.dp(11), style.dp(14), style.dp(11))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { onClick() }
-
-                val badge = FrameLayout(context).apply {
-                    background = style.shape(if (badgeAccent) style.orangeSoft else style.wall, 10)
-                    val iv = ImageView(context).apply {
-                        setImageResource(iconGlyph.resource)
-                        imageTintList = ColorStateList.valueOf(iconTint)
-                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }
-                    addView(iv, FrameLayout.LayoutParams(style.dp(16), style.dp(16), Gravity.CENTER))
-                }
-                addView(badge, LayoutParams(style.dp(32), style.dp(32)).apply { marginEnd = style.dp(12) })
-
-                val textCol = LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    addView(style.text(primary, 14.5f, style.ink, style.medium).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    })
-                    if (!secondary.isNullOrBlank()) {
-                        addView(style.text(secondary, 12.5f, style.muted).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                            textDirection = TEXT_DIRECTION_LTR
-                        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(1) })
-                    }
-                }
-                addView(textCol, LayoutParams(0, WRAP_CONTENT, 1f))
-
-                if (badgeText != null) {
-                    val tag = style.text(badgeText, 11.5f, if (badgeAccent) style.orange else style.muted, style.medium).apply {
-                        background = style.shape(if (badgeAccent) style.orangeSoft else style.wall, 10)
-                        setPaddingRelative(style.dp(8), style.dp(4), style.dp(8), style.dp(4))
-                    }
-                    addView(tag, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = style.dp(8) })
-                }
+            val badge = style.fill(FrameLayout(context), TakuColors::fillsControlBackground, TakuRadius.FULL).apply {
+                addView(style.glyph(iconGlyph, TakuSize.FIELD_ICON, iconTint),
+                    FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
-            card.addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            val tag = badgeText?.let {
+                style.tag(it, if (badgeAccent) TakuColors::accentsBrand else TakuColors::labelsSecondary)
+            }
+            card.addRow(style.leadingRow(badge, TakuSize.ICON_BUTTON_COMPACT, primary, secondary, tag, onClick))
         }
 
         if (query.isNotEmpty()) {
@@ -783,7 +661,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
             val hasExplicitScheme = query.startsWith("http://", ignoreCase = true) || query.startsWith("https://", ignoreCase = true)
             if (isUrl) {
                 addSuggestionRow(
-                    SurfGlyph.GLOBE, style.orange,
+                    SurfGlyph.GLOBE, TakuColors::accentsBrand,
                     context.getString(R.string.surf_chrome_open_url, query),
                     if (hasExplicitScheme) query else "https://$query",
                     badgeText = context.getString(R.string.surf_chrome_go),
@@ -792,7 +670,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
             }
             if (!hasExplicitScheme) {
                 addSuggestionRow(
-                    SurfGlyph.SEARCH, style.orange,
+                    SurfGlyph.SEARCH, TakuColors::accentsBrand,
                     context.getString(R.string.surf_chrome_search_with, engine.label, query),
                     engine.label,
                     badgeAccent = !isUrl,
@@ -811,7 +689,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         }.take(if (qLower.isEmpty()) 2 else 3)
         matchingTabs.forEach { tab ->
             addSuggestionRow(
-                SurfGlyph.TABS, style.ink,
+                SurfGlyph.TABS, TakuColors::iconsPrimary,
                 tab.title.ifBlank { style.displayHost(tab.url) },
                 style.displayHost(tab.url),
                 badgeText = context.getString(R.string.surf_chrome_switch_tab),
@@ -830,7 +708,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         }.take(if (qLower.isEmpty()) 4 else 5)
         matchingBookmarks.forEach { bm ->
             addSuggestionRow(
-                SurfGlyph.STAR_FILLED, style.orange,
+                SurfGlyph.BOOKMARKED, TakuColors::accentsBrand,
                 bm.title.ifBlank { style.displayHost(bm.url) },
                 style.displayHost(bm.url),
             ) { submitAddress(bm.url) }
@@ -845,7 +723,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
         }.take(if (qLower.isEmpty()) 5 else 6)
         matchingHistory.forEach { entry ->
             addSuggestionRow(
-                SurfGlyph.HISTORY, style.muted,
+                SurfGlyph.HISTORY, TakuColors::iconsSecondary,
                 entry.title.ifBlank { style.displayHost(entry.url) },
                 style.displayHost(entry.url),
             ) { submitAddress(entry.url) }
@@ -859,77 +737,62 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
     private fun createAppHeader() = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPaddingRelative(style.dp(4), style.dp(6), style.dp(4), style.dp(6))
-        addView(appBack, LayoutParams(style.dp(48), style.dp(48)))
+        setPaddingRelative(style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.COMPACT), style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.COMPACT))
+        addView(cell(appBack), LayoutParams(style.dp(TakuSize.TOUCH_TARGET), style.dp(TakuSize.TOUCH_TARGET)))
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
-            setPaddingRelative(style.dp(8), 0, style.dp(8), 0)
+            setPaddingRelative(style.dp(TakuSpace.SMALL), 0, style.dp(TakuSpace.SMALL), 0)
             addView(appName, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(appOrigin, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(appOrigin, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.EXTRA_TIGHT) })
         }, LayoutParams(0, WRAP_CONTENT, 1f))
-        addView(icon(SurfGlyph.MORE, R.string.surf_chrome_more, Action.Menu), LayoutParams(style.dp(48), style.dp(48)))
+        addView(cell(icon(TakuIcon.MORE, R.string.surf_chrome_more, Action.Menu)),
+            LayoutParams(style.dp(TakuSize.TOUCH_TARGET), style.dp(TakuSize.TOUCH_TARGET)))
     }
 
-    private fun createFindBar() = LinearLayout(context).apply {
+    private fun createFindBar() = style.themed(LinearLayout(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         orientation = VERTICAL
-        setBackgroundColor(style.surface)
         visibility = GONE
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(style.dp(12), style.dp(4), style.dp(6), style.dp(4))
-            val icon = ImageView(context).apply {
-                setImageResource(R.drawable.ic_taku_search)
-                imageTintList = ColorStateList.valueOf(style.muted)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(icon, LayoutParams(style.dp(16), style.dp(16)).apply { marginEnd = style.dp(6) })
-            addView(findInput, LayoutParams(0, style.dp(40), 1f))
+            setPaddingRelative(style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL))
+            addView(findField, LayoutParams(0, WRAP_CONTENT, 1f))
             addView(findCount, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(style.icon(SurfGlyph.CHEVRON_UP, context.getText(R.string.surf_chrome_find_prev), sizeDp = 18) {
+            addView(cell(style.iconButton(TakuIcon.CHEVRON_UP, context.getText(R.string.surf_chrome_find_prev), size = TakuButtonSize.COMPACT) {
                 onAction(Action.FindPrev)
-            }, LayoutParams(style.dp(40), style.dp(40)))
-            addView(style.icon(SurfGlyph.CHEVRON_DOWN, context.getText(R.string.surf_chrome_find_next), sizeDp = 18) {
+            }), LayoutParams(style.dp(TakuSize.BUTTON_DEFAULT), style.dp(TakuSize.BUTTON_DEFAULT)))
+            addView(cell(style.iconButton(TakuIcon.CHEVRON_DOWN, context.getText(R.string.surf_chrome_find_next), size = TakuButtonSize.COMPACT) {
                 onAction(Action.FindNext)
-            }, LayoutParams(style.dp(40), style.dp(40)))
-            addView(style.icon(SurfGlyph.CLOSE, context.getText(R.string.surf_done), sizeDp = 18) {
+            }), LayoutParams(style.dp(TakuSize.BUTTON_DEFAULT), style.dp(TakuSize.BUTTON_DEFAULT)))
+            addView(cell(style.iconButton(TakuIcon.CLOSE, context.getText(R.string.surf_done), size = TakuButtonSize.COMPACT) {
                 closeFindBar()
-            }, LayoutParams(style.dp(40), style.dp(40)))
+            }), LayoutParams(style.dp(TakuSize.BUTTON_DEFAULT), style.dp(TakuSize.BUTTON_DEFAULT)))
         }
         addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        addView(View(context).apply { setBackgroundColor(style.border) }, LayoutParams(MATCH_PARENT, style.dp(1)))
+        addView(TakuDivider(context), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    private fun createDock() = LinearLayout(context).apply {
+    private fun createDock() = style.themed(LinearLayout(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         orientation = VERTICAL
-        setBackgroundColor(style.surface)
-        addView(View(context).apply { setBackgroundColor(style.border) }, LayoutParams(MATCH_PARENT, style.dp(1)))
-        val newTabBtn = FrameLayout(context).apply {
-            contentDescription = context.getText(R.string.surf_new_tab)
-            tooltipText = contentDescription
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onAction(Action.NewTab) }
-            val pill = FrameLayout(context).apply {
-                background = style.ripple(style.ink, 17)
-                val plus = ImageView(context).apply {
-                    setImageResource(R.drawable.ic_taku_plus)
-                    imageTintList = ColorStateList.valueOf(style.surface)
-                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(plus, FrameLayout.LayoutParams(style.dp(18), style.dp(18), Gravity.CENTER))
-            }
-            addView(pill, FrameLayout.LayoutParams(style.dp(46), style.dp(34), Gravity.CENTER))
+        addView(TakuDivider(context), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val newTabBtn = style.iconButton(TakuIcon.PLUS, context.getText(R.string.surf_new_tab), TakuButtonHierarchy.PRIMARY) {
+            onAction(Action.NewTab)
         }
+        val height = style.dp(TakuSize.TOUCH_TARGET + TakuSpace.SMALL)
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(back, LayoutParams(0, style.dp(52), 1f))
-            addView(forward, LayoutParams(0, style.dp(52), 1f))
-            addView(newTabBtn, LayoutParams(0, style.dp(52), 1f))
-            addView(tabsButton, LayoutParams(0, style.dp(52), 1f))
-            addView(icon(SurfGlyph.MORE, R.string.surf_chrome_more, Action.Menu), LayoutParams(0, style.dp(52), 1f))
+            addView(cell(back), LayoutParams(0, height, 1f))
+            addView(cell(forward), LayoutParams(0, height, 1f))
+            addView(cell(newTabBtn), LayoutParams(0, height, 1f))
+            addView(cell(tabsButton, style.dp(TakuSize.TOUCH_TARGET)), LayoutParams(0, height, 1f))
+            addView(cell(icon(TakuIcon.MORE, R.string.surf_chrome_more, Action.Menu)), LayoutParams(0, height, 1f))
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    /** Centers a control in its own frame: the library's buttons keep their size, and each extends its own touch target. */
+    private fun cell(control: View, extent: Int = WRAP_CONTENT) = FrameLayout(context).apply {
+        addView(control, FrameLayout.LayoutParams(extent, extent, Gravity.CENTER))
     }
 
     private fun renderStartPage(current: Page) {
@@ -944,79 +807,62 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 setImageResource(R.drawable.surf_icon)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            addView(logo, LayoutParams(style.dp(42), style.dp(42)).apply { marginEnd = style.dp(12) })
+            addView(logo, LayoutParams(style.dp(TakuSize.BUTTON_DEFAULT), style.dp(TakuSize.BUTTON_DEFAULT)).apply { marginEnd = style.dp(TakuSpace.REGULAR) })
             val titles = LinearLayout(context).apply {
                 orientation = VERTICAL
-                addView(style.text(context.getText(R.string.app_name), 22f, style.ink, style.heading).apply {
+                addView(style.text(context.getText(R.string.app_name), TakuText.TITLE_24_COMPACT).apply {
                     isAccessibilityHeading = true
                 })
-                addView(style.text(context.getText(R.string.surf_start_tagline), 12.5f, style.muted),
-                    LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(1) })
+                addView(style.text(context.getText(R.string.surf_start_tagline), TakuText.CAPTION_12_COMPACT, TakuColors::labelsSecondary),
+                    LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.TIGHT) })
             }
             addView(titles, LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(style.pill(engine.label) { onAction(Action.OpenSettings) })
+            addView(style.button(engine.label, TakuButtonHierarchy.SECONDARY, TakuButtonSize.COMPACT) { onAction(Action.OpenSettings) })
         }
         startContent.addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = style.dp(6)
-            bottomMargin = style.dp(16)
+            topMargin = style.dp(TakuSpace.SMALL)
+            bottomMargin = style.dp(TakuSpace.STANDARD)
         })
 
         // 2. Tactile Hero Search/URL Pill (keeps R.id.surf_enter_address!)
-        val heroCard = LinearLayout(context).apply {
+        val heroCard = style.fill(style.pressable(), TakuColors::fillsControlBackground, TakuRadius.FULL).apply {
             id = R.id.surf_enter_address
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = style.ripple(style.surface, 20, style.border)
-            setPaddingRelative(style.dp(16), style.dp(10), style.dp(10), style.dp(10))
-            minimumHeight = style.dp(54)
+            setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL))
+            minimumHeight = style.dp(TakuSize.LIST_ROW_MIN_HEIGHT)
             isClickable = true
             isFocusable = true
             contentDescription = context.getText(R.string.surf_chrome_enter_address)
             setOnClickListener { beginAddressEdit() }
 
-            val searchIv = ImageView(context).apply {
-                setImageResource(R.drawable.ic_taku_search)
-                imageTintList = ColorStateList.valueOf(style.orange)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            addView(searchIv, LayoutParams(style.dp(20), style.dp(20)).apply { marginEnd = style.dp(12) })
-            addView(style.text(context.getText(R.string.surf_chrome_enter_address), 15.5f, style.muted, style.body),
+            addView(style.glyph(SurfGlyph.SEARCH, TakuSize.ICON_BUTTON_ICON_COMFORTABLE, TakuColors::accentsBrand),
+                LayoutParams(style.dp(TakuSize.ICON_BUTTON_ICON_COMFORTABLE), style.dp(TakuSize.ICON_BUTTON_ICON_COMFORTABLE)).apply {
+                    marginEnd = style.dp(TakuSpace.REGULAR)
+                })
+            addView(style.text(context.getText(R.string.surf_chrome_enter_address), TakuText.BODY_16_24, TakuColors::labelsPlaceholder),
                 LayoutParams(0, WRAP_CONTENT, 1f))
-            val goCircle = FrameLayout(context).apply {
-                background = style.shape(style.ink, 16)
-                val arrow = ImageView(context).apply {
-                    setImageResource(R.drawable.ic_taku_arrow_right)
-                    imageTintList = ColorStateList.valueOf(style.surface)
-                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(arrow, FrameLayout.LayoutParams(style.dp(15), style.dp(15), Gravity.CENTER))
+            val goCircle = style.fill(FrameLayout(context), TakuColors::actionsPrimaryBackground, TakuRadius.FULL).apply {
+                addView(style.glyph(SurfGlyph.FORWARD, TakuSize.ICON_BUTTON_ICON_COMPACT, TakuColors::iconsOnPrimary),
+                    FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
-            addView(goCircle, LayoutParams(style.dp(32), style.dp(32)))
+            addView(goCircle, LayoutParams(style.dp(TakuSize.ICON_BUTTON_DEFAULT), style.dp(TakuSize.ICON_BUTTON_DEFAULT)))
         }
         startContent.addView(heroCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // 3. Resume Open Tabs Pill (if user has open tabs while on start page)
         if (current.tabCount > 0 && current.sessionId == null) {
-            val resumeRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = style.ripple(style.surface, 14, style.border)
-                setPaddingRelative(style.dp(14), style.dp(10), style.dp(14), style.dp(10))
+            val resumeRow = style.card(style.pressable(), TakuRadius.FULL).apply {
+                setPaddingRelative(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.REGULAR))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { onAction(Action.Tabs) }
-                addView(View(context).apply { background = style.shape(style.orange, 4) },
-                    LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(10) })
-                addView(style.text(context.getString(R.string.surf_start_open_tabs_resume, current.tabCount),
-                    13.5f, style.ink, style.medium), LayoutParams(0, WRAP_CONTENT, 1f))
-                val arrow = ImageView(context).apply {
-                    setImageResource(R.drawable.ic_taku_arrow_right)
-                    imageTintList = ColorStateList.valueOf(style.muted)
-                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(arrow, LayoutParams(style.dp(16), style.dp(16)))
+                addView(style.fill(View(context), TakuColors::accentsBrand, TakuRadius.FULL),
+                    LayoutParams(style.dp(TakuSize.STATUS_DOT), style.dp(TakuSize.STATUS_DOT)).apply { marginEnd = style.dp(TakuSpace.INTERMEDIATE) })
+                addView(style.text(context.getString(R.string.surf_start_open_tabs_resume, current.tabCount), TakuText.LABEL_14),
+                    LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(style.glyph(SurfGlyph.FORWARD, TakuSize.FIELD_ICON, TakuColors::iconsSecondary),
+                    LayoutParams(style.dp(TakuSize.FIELD_ICON), style.dp(TakuSize.FIELD_ICON)))
             }
-            startContent.addView(resumeRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(12) })
+            startContent.addView(resumeRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
         }
 
         // 4. Bookmarks or Quick Access 4-Column Tile Grid
@@ -1031,10 +877,9 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
             actionLabel = if (hasBookmarks) context.getString(R.string.surf_start_see_all) else null,
             onActionClick = if (hasBookmarks) { { onAction(Action.OpenBookmarks) } } else null,
         )
-        val gridCard = LinearLayout(context).apply {
+        val gridCard = style.card(LinearLayout(context)).apply {
             orientation = VERTICAL
-            background = style.card(18)
-            setPaddingRelative(style.dp(8), style.dp(12), style.dp(8), style.dp(12))
+            setPaddingRelative(style.dp(TakuSpace.SMALL), style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.REGULAR))
         }
         quickItems.chunked(4).forEachIndexed { rowIdx, rowItems ->
             val row = LinearLayout(context).apply {
@@ -1042,22 +887,18 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 weightSum = 4f
             }
             rowItems.forEach { (title, url) ->
-                val host = style.displayHost(url)
-                val tile = LinearLayout(context).apply {
+                val tile = style.pressable().apply {
                     orientation = VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
-                    background = style.ripple(Color.TRANSPARENT, 14)
-                    setPadding(style.dp(4), style.dp(8), style.dp(4), style.dp(8))
+                    setPadding(style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.SMALL))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { onAction(Action.Navigate(url)) }
-                    addView(style.siteIconBadge(title, url, sizeDp = 46, radiusDp = 14),
-                        LayoutParams(style.dp(46), style.dp(46)))
-                    addView(style.text(title, 12f, style.ink, style.medium).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
+                    addView(style.siteIconBadge(title, url, TakuSize.BUTTON_COMFORTABLE),
+                        LayoutParams(style.dp(TakuSize.BUTTON_COMFORTABLE), style.dp(TakuSize.BUTTON_COMFORTABLE)))
+                    addView(style.singleLine(style.text(title, TakuText.LABEL_12)).apply {
                         gravity = Gravity.CENTER
-                    }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(6) })
+                    }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.COMPACT) })
                 }
                 row.addView(tile, LayoutParams(0, WRAP_CONTENT, 1f))
             }
@@ -1065,7 +906,7 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 row.addView(View(context), LayoutParams(0, 0, 1f))
             }
             gridCard.addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                if (rowIdx > 0) topMargin = style.dp(4)
+                if (rowIdx > 0) topMargin = style.dp(TakuSpace.TIGHT)
             })
         }
         startContent.addView(gridCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -1077,11 +918,8 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 orientation = HORIZONTAL
             }
             current.webApps.forEach { app ->
-                val card = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = style.ripple(style.surface, 14, style.border)
-                    setPaddingRelative(style.dp(10), style.dp(8), style.dp(14), style.dp(8))
+                val card = style.card(style.pressable(), TakuRadius.COMPACT_CARDS).apply {
+                    setPaddingRelative(style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.SMALL))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { onAction(Action.OpenWebApp(app.id)) }
@@ -1094,32 +932,17 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                             }.getOrNull()
                         }
                     }
-                    if (bmp != null) {
-                        val iv = ImageView(context).apply {
-                            setImageBitmap(bmp)
-                            scaleType = ImageView.ScaleType.CENTER_CROP
-                            background = style.shape(style.wall, 10)
-                            clipToOutline = true
-                        }
-                        addView(iv, LayoutParams(style.dp(32), style.dp(32)).apply { marginEnd = style.dp(10) })
-                    } else {
-                        addView(style.monogramBadge(app.name, app.origin, sizeDp = 32, radiusDp = 10),
-                            LayoutParams(style.dp(32), style.dp(32)).apply { marginEnd = style.dp(10) })
-                    }
+                    val iconSize = TakuSize.ICON_BUTTON_COMPACT
+                    addView(if (bmp != null) style.bitmapBadge(bmp, iconSize) else style.monogramBadge(app.name, iconSize),
+                        LayoutParams(style.dp(iconSize), style.dp(iconSize)).apply { marginEnd = style.dp(TakuSpace.INTERMEDIATE) })
                     val col = LinearLayout(context).apply {
                         orientation = VERTICAL
-                        addView(style.text(app.name, 13.5f, style.ink, style.medium).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        })
-                        addView(style.text(style.displayHost(app.origin), 11.5f, style.muted).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        })
+                        addView(style.singleLine(style.text(app.name, TakuText.LABEL_14)))
+                        addView(style.singleLine(style.text(style.displayHost(app.origin), TakuText.CAPTION_12_COMPACT, TakuColors::labelsSecondary)))
                     }
                     addView(col, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                 }
-                strip.addView(card, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(8) })
+                strip.addView(card, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
             }
             startContent.addView(HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
@@ -1134,116 +957,77 @@ internal class SurfChrome(context: Context, private val onAction: (Action) -> Un
                 actionLabel = context.getString(R.string.surf_start_see_all),
                 onActionClick = { onAction(Action.OpenHistory) },
             )
-            val recentCard = LinearLayout(context).apply {
-                orientation = VERTICAL
-                background = style.card(18)
-                clipToOutline = true
-            }
-            current.history.take(5).forEachIndexed { idx, entry ->
-                if (idx > 0) {
-                    recentCard.addView(View(context).apply { setBackgroundColor(style.border) },
-                        LayoutParams(MATCH_PARENT, style.dp(1)).apply { marginStart = style.dp(56) })
-                }
+            val recentCard = TakuListGroup(context)
+            current.history.take(5).forEach { entry ->
                 val host = style.displayHost(entry.url)
-                val row = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = style.ripple(Color.TRANSPARENT, 0)
-                    setPaddingRelative(style.dp(14), style.dp(11), style.dp(14), style.dp(11))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { onAction(Action.Navigate(entry.url)) }
-
-                    addView(style.siteIconBadge(entry.title.ifBlank { host }, entry.url, sizeDp = 34, radiusDp = 10),
-                        LayoutParams(style.dp(34), style.dp(34)).apply { marginEnd = style.dp(12) })
-                    val col = LinearLayout(context).apply {
-                        orientation = VERTICAL
-                        addView(style.text(entry.title.ifBlank { host }, 14f, style.ink, style.medium).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        })
-                        addView(style.text(host, 12f, style.muted).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                            textDirection = TEXT_DIRECTION_LTR
-                        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(1) })
-                    }
-                    addView(col, LayoutParams(0, WRAP_CONTENT, 1f))
-                    addView(style.text(style.relativeTime(entry.visitedAt), 11.5f, style.subtle),
-                        LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = style.dp(8) })
-                }
-                recentCard.addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                val title = entry.title.ifBlank { host }
+                val iconSize = TakuSize.ICON_BUTTON_COMPACT
+                recentCard.addRow(style.leadingRow(
+                    style.siteIconBadge(title, entry.url, iconSize), iconSize, title, host,
+                    style.text(style.relativeTime(entry.visitedAt), TakuText.CAPTION_12_COMPACT, TakuColors::labelsTertiary),
+                ) { onAction(Action.Navigate(entry.url)) })
             }
             startContent.addView(recentCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
     }
 
+    /** A Settings Group title (Label/16) with an optional Tertiary action; TakuListGroup's own title has no action. */
     private fun addSectionHeader(title: String, actionLabel: String? = null, onActionClick: (() -> Unit)? = null) {
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(style.dp(4), 0, style.dp(4), 0)
-            addView(style.sectionLabel(title), LayoutParams(0, WRAP_CONTENT, 1f))
+            minimumHeight = style.dp(TakuSize.BUTTON_COMPACT)
+            addView(style.text(title, TakuText.LABEL_16), LayoutParams(0, WRAP_CONTENT, 1f))
             if (actionLabel != null && onActionClick != null) {
-                addView(style.text(actionLabel, 13f, style.orange, style.medium).apply {
-                    setPaddingRelative(style.dp(8), style.dp(4), style.dp(4), style.dp(4))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { onActionClick() }
-                })
+                addView(style.button(actionLabel, TakuButtonHierarchy.TERTIARY, TakuButtonSize.COMPACT) { onActionClick() })
             }
         }
         startContent.addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = style.dp(20)
-            bottomMargin = style.dp(8)
+            topMargin = style.dp(TakuSpace.SECTION)
+            bottomMargin = style.dp(TakuSpace.SMALL)
         })
     }
 
-    private fun createPageError() = ScrollView(context).apply {
+    private fun createPageError() = style.themed(ScrollView(context)) { setBackgroundColor(it.backgroundsPrimary) }.apply {
         isFillViewport = true
-        setBackgroundColor(style.wall)
         isClickable = true
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         val outer = FrameLayout(context).apply {
-            setPadding(style.dp(20), style.dp(24), style.dp(20), style.dp(24))
-            val card = LinearLayout(context).apply {
+            setPadding(style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.SECTION), style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.SECTION))
+            val card = style.card(LinearLayout(context)).apply {
                 orientation = VERTICAL
-                background = style.card(20)
-                setPadding(style.dp(20), style.dp(20), style.dp(20), style.dp(20))
-                val badge = FrameLayout(context).apply {
-                    background = style.shape(ColorUtils.compositeColors(style.errorSurface, style.surface), 14)
-                    val iv = ImageView(context).apply {
-                        setImageResource(R.drawable.ic_taku_internet)
-                        imageTintList = ColorStateList.valueOf(style.error)
-                        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }
-                    addView(iv, FrameLayout.LayoutParams(style.dp(22), style.dp(22), Gravity.CENTER))
+                setPadding(style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.RELAXED), style.dp(TakuSpace.RELAXED))
+                val badge = style.fill(FrameLayout(context), TakuColors::fillsControlBackground, TakuRadius.MEDIUM_ELEMENTS).apply {
+                    addView(style.glyph(SurfGlyph.GLOBE, TakuSize.ICON_BUTTON_ICON_COMFORTABLE, TakuColors::iconsDestructive),
+                        FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 }
-                addView(badge, LayoutParams(style.dp(44), style.dp(44)))
-                addView(style.text(context.getText(R.string.surf_chrome_load_error), 20f, style.ink, style.heading).apply {
+                addView(badge, LayoutParams(style.dp(TakuSize.BUTTON_COMFORTABLE), style.dp(TakuSize.BUTTON_COMFORTABLE)))
+                addView(style.text(context.getText(R.string.surf_chrome_load_error), TakuText.TITLE_20_COMPACT).apply {
                     isAccessibilityHeading = true
-                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(12) })
-                addView(errorMessage, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(6) })
+                }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.REGULAR) })
+                addView(errorMessage, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.SMALL) })
                 val buttons = LinearLayout(context).apply {
                     orientation = HORIZONTAL
-                    addView(errorReload, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(8) })
-                    addView(style.action(context.getText(R.string.surf_chrome_edit_address), primary = false) {
+                    addView(errorReload, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+                    addView(style.button(context.getText(R.string.surf_chrome_edit_address), TakuButtonHierarchy.SECONDARY) {
                         beginAddressEdit()
                     })
                 }
-                addView(buttons, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(16) })
+                addView(buttons, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = style.dp(TakuSpace.STANDARD) })
             }
             addView(card, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
         }
         addView(outer, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    private fun icon(glyph: SurfGlyph, label: Int, action: Action) =
-        style.icon(glyph, context.getText(label)) { onAction(action) }
+    private fun icon(glyph: TakuIcon, label: Int, action: Action) =
+        style.iconButton(glyph, context.getText(label)) { onAction(action) }
 
     private companion object {
         const val MATCH_PARENT = LayoutParams.MATCH_PARENT
         const val WRAP_CONTENT = LayoutParams.WRAP_CONTENT
+        /** How far a drag across the address bar goes before it switches tabs. */
+        const val SWIPE_TAB_DP = 56f
         val STARTER_SITES = listOf(
             "Wikipedia" to "https://en.wikipedia.org/",
             "GitHub" to "https://github.com/",

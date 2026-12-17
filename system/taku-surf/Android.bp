@@ -28,7 +28,14 @@ android_app {
     srcs: ["src/**/*.kt"],
     resource_dirs: ["res"],
     asset_dirs: ["assets"],
-    static_libs: ["taku-surf-webkit", "taku-surf-core", "taku-surf-annotations", "taku-surf-annotation-experimental"],
+    static_libs: [
+        "taku-surf-webkit",
+        "taku-surf-core",
+        "taku-surf-annotations",
+        "taku-surf-annotation-experimental",
+        // The shared design system: its components, tokens, fonts and icons (system/design-system).
+        "taku-design-system",
+    ],
     static_kotlin_stdlib: true,
     sdk_version: "current",
     certificate: "platform",

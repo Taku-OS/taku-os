@@ -4,13 +4,17 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
-import android.widget.Toast
+import org.agentos.design.TakuTheme
+import org.agentos.design.TakuToastTone
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -38,7 +42,8 @@ class SurfActivity : Activity() {
         restoredId = savedInstanceState?.getString("sessionId")
         style = SurfStyle(this)
         root = FrameLayout(this)
-        chrome = SurfChrome(this, ::onChromeAction)
+        applySystemBars()
+        chrome = SurfChrome(this, style, ::onChromeAction)
         root.addView(chrome, FrameLayout.LayoutParams(-1, -1))
         panels = SurfPanels(this, style, root, chrome)
         root.setOnApplyWindowInsetsListener { view, insets ->
@@ -57,6 +62,26 @@ class SurfActivity : Activity() {
             ) { handleBack() }
         }
         openIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        val wasDark = dark
+        super.onConfigurationChanged(newConfig)
+        // uiMode is handled here rather than by recreating the activity: repaint for the new appearance.
+        if (TakuTheme.isDark(this) != wasDark) {
+            applySystemBars()
+            style.restyle()
+        }
+    }
+
+    private var dark = false
+
+    /** The window background and the bar icons for the current appearance (the theme only sets the first frame's). */
+    private fun applySystemBars() {
+        dark = TakuTheme.isDark(this)
+        window.setBackgroundDrawable(ColorDrawable(TakuTheme.colors(this).backgroundsPrimary))
+        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -189,8 +214,8 @@ class SurfActivity : Activity() {
     internal fun onCommand(result: Result<JSONObject>) {
         result.onFailure { error ->
             if (!isFinishing && !isDestroyed) {
-                Toast.makeText(this, (error as? SurfError)?.message ?: getString(R.string.surf_operation_failed),
-                    Toast.LENGTH_LONG).show()
+                style.toast(root, TakuToastTone.ERROR, (error as? SurfError)?.message ?: getString(R.string.surf_operation_failed),
+                    long = true)
             }
         }
     }
@@ -279,13 +304,13 @@ class SurfActivity : Activity() {
         val url = target.displayUrl?.takeUnless { it == "about:blank" } ?: return
         if (browser.isBookmarked(url, this)) {
             call("bookmarks/remove", JSONObject().put("url", url)) {
-                Toast.makeText(this, R.string.surf_bookmark_removed, Toast.LENGTH_SHORT).show()
+                style.toast(root, TakuToastTone.SUCCESS, R.string.surf_bookmark_removed)
                 refreshChrome()
             }
         } else {
             val title = target.view.title?.trim()?.takeIf { it.isNotEmpty() } ?: style.displayHost(url)
             call("bookmarks/add", JSONObject().put("url", url).put("title", title)) {
-                Toast.makeText(this, R.string.surf_bookmark_added, Toast.LENGTH_SHORT).show()
+                style.toast(root, TakuToastTone.SUCCESS, R.string.surf_bookmark_added)
                 refreshChrome()
             }
         }
@@ -314,7 +339,7 @@ class SurfActivity : Activity() {
             if (article != null) {
                 chrome.showReaderMode(article)
             } else {
-                Toast.makeText(this, R.string.surf_reader_unavailable, Toast.LENGTH_SHORT).show()
+                style.toast(root, TakuToastTone.INFO, R.string.surf_reader_unavailable)
             }
         }
     }
@@ -341,7 +366,7 @@ class SurfActivity : Activity() {
         val url = browser.currentTarget(this)?.displayUrl?.takeUnless { it == "about:blank" } ?: return
         val cm = getSystemService(ClipboardManager::class.java)
         cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
-        Toast.makeText(this, R.string.surf_chrome_copied, Toast.LENGTH_SHORT).show()
+        style.toast(root, TakuToastTone.SUCCESS, R.string.surf_chrome_copied)
     }
 
     private fun shareCurrentUrl() {
@@ -430,7 +455,7 @@ class SurfActivity : Activity() {
             onOpen = { url -> navigateInput(url) },
             onClearAll = { updated ->
                 call("history/clear") {
-                    Toast.makeText(this, R.string.surf_history_cleared, Toast.LENGTH_SHORT).show()
+                    style.toast(root, TakuToastTone.SUCCESS, R.string.surf_history_cleared)
                     updated(browser.historyFor(this))
                     refreshChrome()
                 }
@@ -449,7 +474,7 @@ class SurfActivity : Activity() {
         val toggles = listOf(
             SurfPanels.QuickToggle(
                 label = getText(if (isBookmarked) R.string.surf_bookmarked else R.string.surf_bookmark),
-                glyph = if (isBookmarked) SurfGlyph.STAR_FILLED else SurfGlyph.STAR,
+                glyph = if (isBookmarked) SurfGlyph.BOOKMARKED else SurfGlyph.BOOKMARK,
                 active = isBookmarked,
                 enabled = hasPage && ownerData,
                 action = ::toggleBookmark,
@@ -483,25 +508,25 @@ class SurfActivity : Activity() {
         val groups = buildList {
             if (browser.webAppChrome(this@SurfActivity) != null) {
                 add(listOf(
-                    SurfPanels.Item(R.string.surf_open_in_browser, SurfGlyph.EXTERNAL) {
+                    SurfPanels.Item(R.string.surf_open_in_browser, opens = false) {
                         sessionCommand("sessions/showBrowserChrome") { refreshChrome() }
                     },
-                    SurfPanels.Item(R.string.surf_chrome_reload, SurfGlyph.RELOAD) { sessionCommand("sessions/reload") },
+                    SurfPanels.Item(R.string.surf_chrome_reload, opens = false) { sessionCommand("sessions/reload") },
                 ))
             }
             if (ownerData) add(listOf(
-                SurfPanels.Item(R.string.surf_bookmarks, SurfGlyph.STAR, badge = bmCount.takeIf { it > 0 }?.toString(), action = ::showBookmarks),
-                SurfPanels.Item(R.string.surf_history, SurfGlyph.HISTORY, badge = histCount.takeIf { it > 0 }?.toString(), action = ::showHistory),
+                SurfPanels.Item(R.string.surf_bookmarks, badge = bmCount.takeIf { it > 0 }?.toString(), action = ::showBookmarks),
+                SurfPanels.Item(R.string.surf_history, badge = histCount.takeIf { it > 0 }?.toString(), action = ::showHistory),
             ))
             add(listOf(
-                SurfPanels.Item(R.string.surf_add_to_home, SurfGlyph.ADD,
+                SurfPanels.Item(R.string.surf_add_to_home,
                     enabled = target?.documentId != null && target.url != null) { target?.let(::inspect) },
-                SurfPanels.Item(R.string.surf_installed_websites, SurfGlyph.GLOBE,
+                SurfPanels.Item(R.string.surf_installed_websites,
                     badge = cachedWebApps.size.takeIf { it > 0 }?.toString(), action = ::installedWebsites),
             ))
             add(listOf(
-                SurfPanels.Item(R.string.surf_settings, SurfGlyph.SETTINGS, action = ::settings),
-                SurfPanels.Item(R.string.surf_developer_tools, SurfGlyph.CODE, action = ::developerTools),
+                SurfPanels.Item(R.string.surf_settings, action = ::settings),
+                SurfPanels.Item(R.string.surf_developer_tools, action = ::developerTools),
             ))
         }
 
@@ -522,16 +547,16 @@ class SurfActivity : Activity() {
     private fun developerTools() {
         val target = browser.currentTarget(this)
         panels.menu(R.string.surf_developer_tools, listOf(listOf(
-            SurfPanels.Item(R.string.surf_evaluate_js, SurfGlyph.CODE, enabled = target?.documentId != null) {
+            SurfPanels.Item(R.string.surf_evaluate_js, enabled = target?.documentId != null) {
                 target?.let { evalJs(it) }
             },
-            SurfPanels.Item(R.string.surf_add_start_script, SurfGlyph.ADD, enabled = target?.documentId != null) {
+            SurfPanels.Item(R.string.surf_add_start_script, enabled = target?.documentId != null) {
                 target?.let { addStartScript(it) }
             },
-            SurfPanels.Item(R.string.surf_registered_scripts, SurfGlyph.TABS, enabled = target != null) {
+            SurfPanels.Item(R.string.surf_registered_scripts, enabled = target != null) {
                 target?.let(::scripts)
             },
-            SurfPanels.Item(R.string.surf_diagnostics, SurfGlyph.SETTINGS) {
+            SurfPanels.Item(R.string.surf_diagnostics) {
                 call("capabilities") { panels.codeOutputSheet(getText(R.string.surf_webview_diagnostics), it.toString(2)) }
             },
         )))
@@ -566,12 +591,12 @@ class SurfActivity : Activity() {
             },
             clearHistory = { done ->
                 call("history/clear") {
-                    Toast.makeText(this, R.string.surf_history_cleared, Toast.LENGTH_SHORT).show()
+                    style.toast(root, TakuToastTone.SUCCESS, R.string.surf_history_cleared)
                     done()
                 }
             },
             clearCacheCookies = {
-                call("data/clear") { Toast.makeText(this, R.string.surf_cache_cleared, Toast.LENGTH_SHORT).show() }
+                call("data/clear") { style.toast(root, TakuToastTone.SUCCESS, R.string.surf_cache_cleared) }
             },
         )
         settingsPage = page
@@ -640,7 +665,7 @@ class SurfActivity : Activity() {
             val icon = candidate.opt("icon") as? String
             panels.installPreviewSheet(title, name, origin, kind, reasons, icon) {
                 call("webapps/install", JSONObject().put("candidateId", id)) {
-                    Toast.makeText(this, R.string.surf_added_to_home, Toast.LENGTH_SHORT).show()
+                    style.toast(root, TakuToastTone.SUCCESS, R.string.surf_added_to_home)
                     loadWebAppsCache()
                 }
             }

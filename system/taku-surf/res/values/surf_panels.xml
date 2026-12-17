@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="SurfPanelDialogTheme" parent="android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorBackgroundFloating">@color/taku_surface_card</item>
-        <item name="android:colorAccent">@color/taku_action_neutral</item>
-        <item name="android:textColorPrimary">@color/taku_text_primary</item>
-        <item name="android:textColorSecondary">@color/taku_text_secondary</item>
-        <item name="android:fontFamily">@font/hanken_grotesk_regular</item>
-    </style>
     <string name="surf_new_tab">New tab</string>
     <plurals name="surf_tab_count">
         <item quantity="one">%1$d tab</item>

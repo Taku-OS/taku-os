@@ -1,214 +1,326 @@
 package org.taku.surf
 
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
+import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import org.agentos.design.TakuButton
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuColors
+import org.agentos.design.TakuDialog
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuIconButton
+import org.agentos.design.TakuIcons
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextStyle
+import org.agentos.design.TakuTheme
+import org.agentos.design.TakuToast
+import org.agentos.design.TakuToastTone
+import org.agentos.design.TakuViews
 import java.net.URI
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import java.util.WeakHashMap
 
-internal enum class SurfGlyph(val resource: Int) {
-    BACK(R.drawable.ic_taku_arrow_left),
-    FORWARD(R.drawable.ic_taku_arrow_right),
-    RELOAD(R.drawable.ic_taku_refresh),
-    TABS(R.drawable.ic_taku_copy),
-    MORE(R.drawable.ic_taku_more),
-    CLOSE(R.drawable.ic_taku_close),
-    ADD(R.drawable.ic_taku_plus),
-    GLOBE(R.drawable.ic_taku_internet),
-    SETTINGS(R.drawable.ic_taku_settings),
-    CODE(R.drawable.ic_taku_code),
-    EXTERNAL(R.drawable.ic_taku_arrow_up_right_from_square),
-    SEARCH(R.drawable.ic_taku_search),
-    LOCK(R.drawable.ic_taku_lock),
-    STAR(R.drawable.ic_taku_star),
-    STAR_FILLED(R.drawable.ic_taku_star_filled),
-    HISTORY(R.drawable.ic_taku_history),
-    SHARE(R.drawable.ic_taku_share),
-    DESKTOP(R.drawable.ic_taku_desktop),
-    READER(R.drawable.ic_taku_reader),
-    CHEVRON_UP(R.drawable.ic_taku_chevron_up),
-    CHEVRON_DOWN(R.drawable.ic_taku_chevron_down),
-    TRASH(R.drawable.ic_taku_trash),
-    HOME(R.drawable.ic_taku_home),
+/** Surf's glyphs: the design system's (TakuIcon) where one fits, Surf's own drawable where it has none. */
+internal enum class SurfGlyph(val icon: TakuIcon?, val local: Int = 0) {
+    BACK(TakuIcon.ARROW_LEFT),
+    FORWARD(TakuIcon.ARROW_RIGHT),
+    TABS(TakuIcon.COPY),
+    MORE(TakuIcon.MORE),
+    CLOSE(TakuIcon.CLOSE),
+    ADD(TakuIcon.PLUS),
+    GLOBE(TakuIcon.INTERNET),
+    SEARCH(TakuIcon.SEARCH),
+    LOCK(TakuIcon.LOCK),
+    BOOKMARK(TakuIcon.SAVED_LINE),
+    BOOKMARKED(TakuIcon.SAVED_FILLED),
+    HISTORY(TakuIcon.CLOCK),
+    SHARE(TakuIcon.SHARE),
+    CHEVRON_UP(TakuIcon.CHEVRON_UP),
+    CHEVRON_DOWN(TakuIcon.CHEVRON_DOWN),
+    TRASH(TakuIcon.TRASH),
+
+    // The design system has no reload, reader or desktop-site glyph; these stay Surf's own.
+    RELOAD(null, R.drawable.ic_taku_refresh),
+    READER(null, R.drawable.ic_taku_reader),
+    DESKTOP(null, R.drawable.ic_taku_desktop),
 }
 
+/** A color role of the design system, e.g. `TakuColors::labelsPrimary`. */
+internal typealias SurfInk = (TakuColors) -> Int
+
+/**
+ * Surf's view helpers on the shared design system (org.agentos.design): library components where
+ * one fits, and token-styled views for what the library has no component for (site icons, tab
+ * previews, the tab counter). The activity handles uiMode changes itself, so the views styled here
+ * register their colors and [restyle] repaints them when the appearance switches; the library's
+ * components restyle themselves.
+ */
 internal class SurfStyle(private val context: Context) {
-    val ink = context.getColor(R.color.taku_text_primary)
-    val muted = context.getColor(R.color.taku_text_secondary)
-    val subtle = context.getColor(R.color.taku_content_500)
-    val wall = context.getColor(R.color.taku_surface_page)
-    val surface = context.getColor(R.color.taku_surface_card)
-    val control = context.getColor(R.color.taku_surface_control)
-    val controlSoft = context.getColor(R.color.taku_content_100)
-    val border = context.getColor(R.color.taku_border)
-    val borderStrong = context.getColor(R.color.taku_content_300)
-    val orange = context.getColor(R.color.taku_status_attention)
-    val orangeSoft = 0x1AFF5A1F
-    val success = context.getColor(R.color.taku_status_success_strong)
-    val error = context.getColor(R.color.taku_status_error)
-    val errorSurface = context.getColor(R.color.taku_status_error_surface)
-    val heading = context.resources.getFont(R.font.space_grotesk_regular)
-    val body = context.resources.getFont(R.font.hanken_grotesk_regular)
-    val medium = context.resources.getFont(R.font.hanken_grotesk_medium)
+    private val painters = WeakHashMap<View, (View, TakuColors) -> Unit>()
 
-    private val pastels = intArrayOf(
-        context.getColor(R.color.taku_sage),
-        context.getColor(R.color.taku_peach),
-        context.getColor(R.color.taku_sand),
-        context.getColor(R.color.taku_lavender),
-        context.getColor(R.color.taku_rose),
-        context.getColor(R.color.taku_mist),
-    )
+    val colors: TakuColors get() = TakuTheme.colors(context)
 
-    fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
+    /** JetBrains Mono from the design system's fonts, for code; TakuText has no monospace style. */
+    val mono: Typeface by lazy { runCatching { context.resources.getFont(R.font.jetbrains_mono_regular) }.getOrDefault(Typeface.MONOSPACE) }
 
-    fun shape(color: Int, radius: Int, stroke: Int? = null, strokeWidthDp: Int = 1) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-        if (stroke != null) setStroke(dp(strokeWidthDp), stroke)
+    fun dp(value: Float): Int = TakuTheme.dpInt(context, value)
+
+    /** Paints [view] for the current appearance now and again on every [restyle]; a later call replaces the painter. */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : View> themed(view: T, paint: T.(TakuColors) -> Unit): T {
+        painters[view] = { target, colors -> (target as T).paint(colors) }
+        view.paint(colors)
+        return view
     }
 
-    fun topSheetShape(color: Int, radius: Int = 24) = GradientDrawable().apply {
-        setColor(color)
-        val r = dp(radius).toFloat()
-        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+    /** Repaints every themed view after the appearance changed. */
+    fun restyle() {
+        val current = colors
+        painters.entries.toList().forEach { (view, paint) -> paint(view, current) }
     }
 
-    fun card(radius: Int = 16, stroke: Int = border, strokeWidthDp: Int = 1) =
-        shape(surface, radius, stroke, strokeWidthDp)
-
-    fun ripple(color: Int, radius: Int, stroke: Int? = null, strokeWidthDp: Int = 1): RippleDrawable {
-        val highlight = if (color == ink || color == orange) 0x33FFFFFF else border
-        return RippleDrawable(
-            ColorStateList.valueOf(highlight),
-            shape(color, radius, stroke, strokeWidthDp),
-            shape(Color.WHITE, radius),
-        )
-    }
-
-    fun text(value: CharSequence, size: Float = 15f, color: Int = ink, face: Typeface = body) =
-        TextView(context).apply {
+    fun text(value: CharSequence, type: TakuTextStyle, ink: SurfInk = TakuColors::labelsPrimary): TextView =
+        themed(TextView(context).apply {
             text = value
-            textSize = size
-            typeface = face
-            setTextColor(color)
-        }
+            TakuTheme.text(this, type)
+        }) { setTextColor(ink(it)) }
 
-    fun sectionLabel(value: CharSequence) = text(value.toString().uppercase(Locale.getDefault()), 11.5f, muted, medium).apply {
-        letterSpacing = 0.08f
+    fun singleLine(view: TextView, where: TextUtils.TruncateAt = TextUtils.TruncateAt.END) = view.apply {
+        maxLines = 1
+        isSingleLine = true
+        ellipsize = where
     }
 
-    fun sheetHandle() = View(context).apply {
-        background = shape(borderStrong, 2)
+    /** A smoothed-corner fill (TakuShapes) in a design-system color, optionally stroked. */
+    fun <T : View> fill(view: T, ink: SurfInk, radius: Float, stroke: SurfInk? = null, strokeDp: Float = 0f): T = themed(view) {
+        background = TakuShapes.fill(context, ink(it), radius, stroke?.invoke(it) ?: 0, strokeDp)
     }
 
-    fun pill(label: CharSequence, active: Boolean = false, accent: Boolean = false, onClick: () -> Unit) =
-        TextView(context).apply {
-            text = label
-            textSize = 13f
-            typeface = medium
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER
-            val bg = when {
-                active && accent -> orange
-                active -> ink
-                else -> controlSoft
-            }
-            val fg = if (active) surface else ink
-            setTextColor(fg)
-            background = ripple(bg, 18, if (active) null else border)
-            setPaddingRelative(dp(12), dp(6), dp(12), dp(6))
-            minHeight = dp(34)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
-        }
+    /** The Settings Group card surface (Fills/Tag Background, 24dp), for cards that are not a TakuListGroup. */
+    fun <T : View> card(view: T, radius: Float = TakuRadius.CARDS_AND_MENUS): T = fill(view, TakuColors::fillsTagBackground, radius).apply {
+        clipToOutline = true
+    }
 
-    fun action(label: CharSequence, primary: Boolean, accent: Boolean = false, onClick: () -> Unit) = Button(context).apply {
+    fun drawable(glyph: SurfGlyph, color: Int, sizeDp: Float): Drawable? {
+        glyph.icon?.let { return TakuIcons.drawable(context, it, color, sizeDp) }
+        return context.getDrawable(glyph.local)?.mutate()?.apply {
+            setTint(color)
+            val size = dp(sizeDp)
+            setBounds(0, 0, size, size)
+        }
+    }
+
+    /** Shows [glyph] in [view] at [sizeDp] in [ink]; call again to change it. */
+    fun <T : ImageView> glyph(view: T, glyph: SurfGlyph, sizeDp: Float, ink: SurfInk): T = themed(view) {
+        setImageDrawable(drawable(glyph, ink(it), sizeDp))
+        scaleType = ImageView.ScaleType.CENTER
+    }
+
+    fun glyph(glyph: SurfGlyph, sizeDp: Float, ink: SurfInk): ImageView = glyph(ImageView(context).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }, glyph, sizeDp, ink)
+
+    fun button(
+        label: CharSequence,
+        hierarchy: TakuButtonHierarchy,
+        size: TakuButtonSize = TakuButtonSize.DEFAULT,
+        icon: TakuIcon? = null,
+        onClick: () -> Unit,
+    ) = TakuButton(context).apply {
         text = label
-        textSize = 15f
-        typeface = medium
-        isAllCaps = false
-        letterSpacing = 0f
-        val bg = when {
-            primary && accent -> orange
-            primary -> ink
-            else -> controlSoft
-        }
-        setTextColor(if (primary) surface else ink)
-        background = ripple(bg, 14, if (primary) null else border)
-        stateListAnimator = null
-        minimumWidth = dp(48)
-        minimumHeight = dp(44)
-        minHeight = dp(44)
-        setPadding(dp(16), dp(8), dp(16), dp(8))
+        this.hierarchy = hierarchy
+        this.size = size
+        this.icon = icon
+        ellipsize = TextUtils.TruncateAt.END
         setOnClickListener { onClick() }
     }
 
-    fun icon(glyph: SurfGlyph, label: CharSequence, tint: Int = ink, sizeDp: Int = 20, onClick: () -> Unit) =
-        ImageButton(context).apply {
-            setImageResource(glyph.resource)
-            imageTintList = ColorStateList(
-                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-                intArrayOf(context.getColor(R.color.taku_content_400), tint),
-            )
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            val pad = ((48 - sizeDp) / 2).coerceAtLeast(8)
-            setPadding(dp(pad), dp(pad), dp(pad), dp(pad))
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            background = ripple(Color.TRANSPARENT, 14)
-            contentDescription = label
-            tooltipText = label
-            setOnClickListener { onClick() }
-        }
-
-    fun pastelFor(key: String?): Int {
-        val normalized = key?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if (normalized.isEmpty()) return controlSoft
-        return pastels[abs(normalized.hashCode()) % pastels.size]
+    fun iconButton(
+        icon: TakuIcon,
+        label: CharSequence,
+        hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.TERTIARY,
+        size: TakuButtonSize = TakuButtonSize.DEFAULT,
+        onClick: () -> Unit,
+    ) = TakuIconButton(context).apply {
+        this.hierarchy = hierarchy
+        this.size = size
+        this.icon = icon
+        contentDescription = label
+        tooltipText = label
+        setOnClickListener { onClick() }
     }
 
-    fun monogramBadge(label: String, key: String? = label, sizeDp: Int = 36, radiusDp: Int = 11): TextView {
+    /**
+     * A compact Tertiary icon button for a [SurfGlyph] that may be Surf's own (TakuIconButton shows
+     * only TakuIcon): no fill, Labels/Solid glyph, the library's pressed and disabled opacity.
+     */
+    fun glyphButton(onClick: () -> Unit): ImageButton = object : ImageButton(context) {
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            TakuViews.stateAlpha(this)
+        }
+    }.apply {
+        background = null
+        setPadding(0, 0, 0, 0)
+        setOnClickListener { onClick() }
+    }
+
+    fun showGlyph(button: ImageButton, glyph: SurfGlyph, label: CharSequence) {
+        glyph(button, glyph, TakuSize.ICON_BUTTON_ICON_COMPACT, TakuColors::labelsSolid)
+        button.contentDescription = label
+        button.tooltipText = label
+    }
+
+    /** A horizontal row with the library's pressed (0.8) and disabled (0.4) opacity, for list rows the library has no type for. */
+    fun pressable(): LinearLayout = object : LinearLayout(context) {
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            TakuViews.stateAlpha(this)
+        }
+
+        override fun setEnabled(enabled: Boolean) {
+            super.setEnabled(enabled)
+            TakuViews.stateAlpha(this)
+        }
+    }.apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    /**
+     * A list row with a leading image (TakuListRow has no leading slot): Body/16 title and Caption
+     * subtitle on the row's 56dp minimum, [trailing] at the end. Put it in a TakuListGroup.
+     */
+    fun leadingRow(leading: View, leadingDp: Float, title: String, subtitle: String?, trailing: View?, onClick: (() -> Unit)?): LinearLayout =
+        pressable().apply {
+            val vertical = dp(TakuSpace.REGULAR)
+            setPadding(0, vertical, 0, vertical)
+            minimumHeight = dp(TakuSize.LIST_ROW_MIN_HEIGHT)
+            if (onClick != null) {
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+            addView(leading, LinearLayout.LayoutParams(dp(leadingDp), dp(leadingDp)).apply { marginEnd = dp(TakuSpace.REGULAR) })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(singleLine(text(title, TakuText.BODY_16_24)))
+                if (!subtitle.isNullOrBlank()) {
+                    addView(singleLine(text(subtitle, TakuText.CAPTION_12_COMPACT, TakuColors::labelsSecondary)).apply {
+                        textDirection = View.TEXT_DIRECTION_LTR
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(TakuSpace.EXTRA_TIGHT)
+                    })
+                }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (trailing != null) {
+                addView(trailing, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(TakuSpace.SMALL)
+                })
+            }
+        }
+
+    /** A centered message on a card, for empty lists. */
+    fun emptyCard(message: CharSequence): LinearLayout = card(LinearLayout(context)).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(TakuSpace.RELAXED), dp(TakuSpace.LARGE), dp(TakuSpace.RELAXED), dp(TakuSpace.LARGE))
+        addView(text(message, TakuText.BODY_16_24, TakuColors::labelsSecondary).apply { gravity = Gravity.CENTER })
+    }
+
+    /** A multi-line input on the text field's fill. TakuTextField is one 48dp line; Surf's User-Agent and scripts need several. */
+    fun multilineField(hint: CharSequence, code: Boolean): EditText = themed(EditText(context).apply {
+        this.hint = hint
+        gravity = Gravity.TOP or Gravity.START
+        TakuTheme.text(this, if (code) TakuText.BODY_14 else TakuText.BODY_16_24)
+        if (code) typeface = mono
+        setPaddingRelative(dp(TakuSpace.STANDARD), dp(TakuSpace.REGULAR), dp(TakuSpace.STANDARD), dp(TakuSpace.REGULAR))
+    }) {
+        background = TakuShapes.fill(context, it.fillsControlBackground, TakuRadius.COMPACT_CARDS)
+        setTextColor(it.labelsPrimary)
+        setHintTextColor(it.labelsPlaceholder)
+    }
+
+    /** A small label on a pill (the design system has no tag component). */
+    fun tag(value: CharSequence, ink: SurfInk = TakuColors::labelsSecondary, fillInk: SurfInk = TakuColors::fillsControlBackground) =
+        fill(text(value, TakuText.LABEL_12, ink), fillInk, TakuRadius.FULL).apply {
+            setPaddingRelative(dp(TakuSpace.SMALL), dp(TakuSpace.EXTRA_TIGHT), dp(TakuSpace.SMALL), dp(TakuSpace.EXTRA_TIGHT))
+        }
+
+    /** A centered confirmation (TakuDialog). The confirmation is destructive: everything Surf confirms deletes data. */
+    fun confirm(title: CharSequence, confirmLabel: CharSequence, onConfirm: () -> Unit) {
+        val dialog = TakuDialog(context)
+        dialog.setContent(title, null, context.getText(android.R.string.cancel), confirmLabel, {
+            dialog.dismiss()
+            onConfirm()
+        }, destructive = true)
+        dialog.show()
+    }
+
+    /** A TakuToast over [anchor]'s window; the platform toast while that window is gone. */
+    fun toast(anchor: View, tone: TakuToastTone, message: CharSequence, long: Boolean = false) {
+        if (anchor.windowToken == null) {
+            Toast.makeText(context, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+            return
+        }
+        val shown = TakuToast.show(anchor, tone, message, if (long) LONG_TOAST_MS else SHORT_TOAST_MS)
+        // TakuToast keeps one line; Surf's error messages can be longer, so they wrap instead of being cut.
+        val pill = shown.contentView as? ViewGroup ?: return
+        for (index in 0 until pill.childCount) (pill.getChildAt(index) as? TextView)?.apply {
+            isSingleLine = false
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+        }
+    }
+
+    fun toast(anchor: View, tone: TakuToastTone, message: Int, long: Boolean = false) =
+        toast(anchor, tone, context.getText(message), long)
+
+    fun monogramBadge(label: String, sizeDp: Float): TextView {
         val letter = label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•"
-        return TextView(context).apply {
-            text = letter
-            textSize = if (sizeDp >= 40) 16f else if (sizeDp >= 32) 14f else 11f
-            typeface = heading
-            setTextColor(ink)
+        val type = when {
+            sizeDp >= 40f -> TakuText.EMPHASIS_20
+            sizeDp >= 32f -> TakuText.EMPHASIS_16
+            else -> TakuText.EMPHASIS_12
+        }
+        return fill(text(letter, type), TakuColors::fillsControlBackground, badgeRadius(sizeDp)).apply {
             gravity = Gravity.CENTER
-            background = shape(pastelFor(key), radiusDp)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
     }
 
-    fun siteIconBadge(label: String, url: String?, sizeDp: Int = 44, radiusDp: Int = 14): FrameLayout {
-        val host = displayHost(url)
-        val fallback = monogramBadge(label, host.ifEmpty { label }, sizeDp = sizeDp, radiusDp = radiusDp)
+    fun siteIconBadge(label: String, url: String?, sizeDp: Float): FrameLayout {
+        val radius = badgeRadius(sizeDp)
+        val fallback = monogramBadge(label, sizeDp)
         val image = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val frame = FrameLayout(context).apply {
-            background = shape(surface, radiusDp)
             clipToOutline = true
             addView(fallback, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(image, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        themed(frame) {
+            background = TakuShapes.fill(context, it.backgroundsPrimary, radius)
+            foreground = if (getChildAt(1)?.visibility == View.VISIBLE) TakuShapes.fill(context, 0, radius, it.separatorsDefault, TakuSize.DIVIDER) else null
         }
 
         fun applyIcon(bmp: android.graphics.Bitmap) {
@@ -216,8 +328,7 @@ internal class SurfStyle(private val context: Context) {
             image.setImageBitmap(bmp)
             image.visibility = View.VISIBLE
             fallback.visibility = View.GONE
-            frame.background = shape(surface, radiusDp)
-            frame.foreground = shape(Color.TRANSPARENT, radiusDp, border)
+            frame.foreground = TakuShapes.fill(context, 0, radius, colors.separatorsDefault, TakuSize.DIVIDER)
         }
 
         val favicons = SurfFavicons.get(context)
@@ -234,25 +345,34 @@ internal class SurfStyle(private val context: Context) {
         return frame
     }
 
+    /** An app or site icon bitmap on the badge shape. */
+    fun bitmapBadge(bitmap: android.graphics.Bitmap, sizeDp: Float): ImageView = fill(ImageView(context).apply {
+        setImageBitmap(bitmap)
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        clipToOutline = true
+    }, TakuColors::fillsControlBackground, badgeRadius(sizeDp))
+
+    private fun badgeRadius(sizeDp: Float) = if (sizeDp >= 40f) TakuRadius.MEDIUM_ELEMENTS else TakuRadius.SMALL_ELEMENTS
+
+    /** The dock's tab counter: the open-tab count in an outlined square. The library has no counter control. */
     fun createTabCountButton(label: CharSequence, onClick: () -> Unit): Pair<FrameLayout, TextView> {
-        val badge = TextView(context).apply {
-            text = "0"
-            textSize = 11f
-            typeface = medium
-            setTextColor(ink)
+        val badge = fill(text("0", TakuText.LABEL_12, TakuColors::labelsSolid), { 0 }, TakuRadius.SMALL, TakuColors::labelsSolid, TakuSpace.EXTRA_TIGHT).apply {
             gravity = Gravity.CENTER
-            background = shape(Color.TRANSPARENT, 6, ink, strokeWidthDp = 2)
-            includeFontPadding = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val container = FrameLayout(context).apply {
-            background = ripple(Color.TRANSPARENT, 14)
+        val container = object : FrameLayout(context) {
+            override fun drawableStateChanged() {
+                super.drawableStateChanged()
+                TakuViews.stateAlpha(this)
+            }
+        }.apply {
             contentDescription = label
             tooltipText = label
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
-            addView(badge, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            val extent = dp(TakuSize.ICON - TakuSpace.EXTRA_TIGHT)
+            addView(badge, FrameLayout.LayoutParams(extent, extent, Gravity.CENTER))
         }
         return container to badge
     }
@@ -276,5 +396,10 @@ internal class SurfStyle(private val context: Context) {
             minutes < 24 * 60 -> context.getString(R.string.surf_hours_ago, (minutes / 60).toInt())
             else -> context.getString(R.string.surf_days_ago, (minutes / (24 * 60)).toInt())
         }
+    }
+
+    private companion object {
+        const val SHORT_TOAST_MS = 2000L
+        const val LONG_TOAST_MS = 3500L
     }
 }
