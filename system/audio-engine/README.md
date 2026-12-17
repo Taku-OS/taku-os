@@ -53,7 +53,7 @@ bash system/assistant/build.sh
 npm test
 ```
 
-`--with-tts` prepares the optional Kokoro pack; a clean build without it prepares recognition only. An already prepared TTS pack is preserved. Preparation verifies pinned archives/notices and writes a separate manifest with per-file hashes. Kotlin/sherpa native runtime and notices are packaged in the APK; weights stay in `out/model-pack`. ASR-only resources are about 96.27 MB; the combined ASR/Kokoro pack is 522,853,769 bytes. These are unpacked development-resource sizes, not APK sizes or RAM use.
+`--with-tts` prepares the optional Kokoro pack; a clean build without it prepares recognition only. Preparation verifies pinned archives/notices and extracts models into the `out/model-cache` extraction cache, which keeps an already prepared TTS pack for a later `--with-tts` run. Each run then rebuilds `out/model-pack`, the install payload, with only the requested models and a manifest of their per-file hashes, so `install.py` never pushes a model the manifest omits. Kotlin/sherpa native runtime and notices are packaged in the APK; weights stay in `out/model-pack`. ASR-only resources are about 96.27 MB; the combined ASR/Kokoro pack is 522,853,769 bytes. These are unpacked development-resource sizes, not APK sizes or RAM use.
 
 For an authorized rooted development emulator:
 
