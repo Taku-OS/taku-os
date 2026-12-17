@@ -20,11 +20,12 @@ internal object AssistantRequests {
         val isPhoneCard: Boolean get() = method in phoneCards
         val trustedOnly: Boolean get() = isPhoneCard || secret || method in AgentGatewayProtocol.QUESTIONS || method in approvals
         /**
-         * A Taku service confirmation card spends credits or writes files and may only be answered
+         * Service approvals and personal memory choices may only be answered
          * through a trusted first-party UI channel, never over OpenAccess (even by system/shell).
          */
         val uiOnly: Boolean
-            get() = method == "phone/confirmAction" && params.has("takuService")
+            get() = (method == "phone/confirmAction" && params.has("takuService")) ||
+                    (method == "phone/askUser" && params.optBoolean("memoryChoice"))
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -307,9 +308,14 @@ internal object AssistantRequests {
             }
             else -> response // Phone question and approval schemas are validated atomically by the broker.
         }
-        val voucher = if (request.uiOnly && uiContext != null && normalized.optString("decision") == "confirm") {
+        val decision = when {
+            request.method == "phone/askUser" && request.uiOnly -> "memory:" + normalized.getInt("optionIndex")
+            normalized.optString("decision") == "confirm" -> "confirm"
+            else -> null
+        }
+        val voucher = if (request.uiOnly && uiContext != null && decision != null) {
             TakuAccountTokenServer.ensureStarted(uiContext)
-            UiConfirmationVouchers.issue(request.key, request.owner, request.params.optString("turnId"), "confirm")
+            UiConfirmationVouchers.issue(request.key, request.owner, request.params.optString("turnId"), decision)
         } else null
         return finish(request, "respond", normalized, voucher)
     }

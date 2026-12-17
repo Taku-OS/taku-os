@@ -378,10 +378,16 @@ class AgentGatewayProvider : ContentProvider() {
                 val key = input.getString("key")
                 val response = input.getJSONObject("response")
                 val msg = JSONObject().put("op", "respond").put("key", key).put("response", response)
-                if (pending.optString("method") == "phone/confirmAction" && response.optString("decision") == "confirm") {
+                val params = pending.getJSONObject("params")
+                val decision = when {
+                    pending.optString("method") == "phone/confirmAction" && response.optString("decision") == "confirm" -> "confirm"
+                    pending.optString("method") == "phone/askUser" && params.optBoolean("memoryChoice") ->
+                        "memory:" + response.getInt("optionIndex")
+                    else -> null
+                }
+                if (decision != null) {
                     TakuAccountTokenServer.ensureStarted(context!!)
-                    val turnId = pending.optJSONObject("params")?.optString("turnId") ?: ""
-                    msg.put("uiVoucher", UiConfirmationVouchers.issue(key, thread, turnId, "confirm"))
+                    msg.put("uiVoucher", UiConfirmationVouchers.issue(key, thread, params.optString("turnId"), decision))
                 }
                 // The broker validates the current request/turn and consumes the answer atomically.
                 return NativeClient.exchange(msg)
