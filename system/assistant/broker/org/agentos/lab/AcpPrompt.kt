@@ -6,8 +6,11 @@ import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The transcript keeps local references only. Only the wire payload contains image bytes. */
-internal data class AcpPrompt(val input: JSONArray, val blocks: JSONArray) {
+/**
+ * The transcript keeps local references only. Only the wire payload contains image bytes. The
+ * pictures' identities are taken before those bytes are read (see TurnMedia.capture).
+ */
+internal data class AcpPrompt(val input: JSONArray, val blocks: JSONArray, val pictures: List<GeneratedFiles.Submitted>) {
     companion object {
         const val IMAGE_ERROR = "The current model does not support images. Select a model that supports images, or remove images and screenshots before sending."
         const val FILE_ERROR = "This runtime does not support this attachment. Remove it before sending."
@@ -37,7 +40,8 @@ internal data class AcpPrompt(val input: JSONArray, val blocks: JSONArray) {
                 if (!attachments.getJSONObject(i).optString("mime").startsWith("image/")) throw IOException(FILE_ERROR)
             }
             val params = ComposerInput.turnParams(root, thread, text, input, attachments)
-            return AcpPrompt(input, encode(root, params, images, screenshot))
+            val pictures = NativeBridge.pictures(input)
+            return AcpPrompt(input, encode(root, params, images, screenshot), pictures)
         }
 
         fun encode(root: File, params: JSONObject, images: Boolean, screenshot: File? = null): JSONArray {

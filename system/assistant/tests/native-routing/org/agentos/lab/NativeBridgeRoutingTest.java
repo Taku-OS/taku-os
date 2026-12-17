@@ -164,7 +164,7 @@ public final class NativeBridgeRoutingTest {
         JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                 .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path",path)));
         NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
-        call.userWords = userWords;
+        if (userWords) call.fromUser();
         NativeBridge.calls.put(id,call);
         NativeBridge.complete(new JSONObject().put("id",id).put(accepted ? "result" : "error", new JSONObject()));
     }
@@ -172,7 +172,7 @@ public final class NativeBridgeRoutingTest {
         String thread = "images", turn = "capture";
         JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
         String screen = "/data/local/agentos/runtime/tasks/123/context.png";
-        NativeBridge.imagesSubmitted(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
+        NativeBridge.imagesSubmitted(thread, turn, NativeBridge.pictures(new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen))));
         start(thread, turn);
         check(pictures(params).equals(List.of(screen)), "Bound before turn started");
         steerPicture(thread, turn, 6010, "attached", false, true);
@@ -219,7 +219,7 @@ public final class NativeBridgeRoutingTest {
             check(pictures(params).isEmpty(), "An ACP turn starts with the pictures it was given");
             NativeBridge.Call steer = new NativeBridge.Call("turn/steer", new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                     .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","acp-attached"))));
-            steer.userWords = true;
+            steer.fromUser();
             check(NativeBridge.enqueue(steer), "ACP steer dispatched");
             steer.result.get(5, TimeUnit.SECONDS);
             check(pictures(params).equals(List.of("acp-attached")), "An accepted ACP steer from the user records its pictures");
