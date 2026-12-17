@@ -19,8 +19,8 @@ PT_URL="https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.z
 PT_SHA1="d3a7b6bec229a1f6d4a820ca5b22eefbafdeb08f"                                # platform-tools 37.0.4
 
 WORK="$HOME/taku"
-SDK="$HOME/Library/Android/sdk"
-AVD_HOME="$HOME/.taku-avd"
+SDK="$WORK/sdk-17110731-r37.0.4"
+AVD_HOME="$WORK/avd"
 
 # Default is v1.4.0, the build these runs were verified on. v1.4.4 boot-loops
 # (fixed on main by #200, after that release): TAKU_VERSION=1.4.4 opts in.
@@ -106,7 +106,6 @@ fetch "$PT_URL"  "$WORK/dl/platform-tools.zip" 1 "$PT_SHA1"
 fetch "$EMU_URL" "$WORK/dl/emulator.zip"       1 "$EMU_SHA1"
 [ -x "$SDK/platform-tools/adb" ]   || unzip -q -o "$WORK/dl/platform-tools.zip" -d "$SDK"
 [ -x "$SDK/emulator/emulator" ]    || unzip -q -o "$WORK/dl/emulator.zip" -d "$SDK"
-xattr -dr com.apple.quarantine "$SDK" 2>/dev/null || true
 ADB="$SDK/platform-tools/adb"
 "$ADB" version | head -2
 "$SDK/emulator/emulator" -version | head -1
@@ -133,31 +132,46 @@ ok "start.py from main @ a53742f"
 # ---- 4. boot + verify ----------------------------------------------------------------
 say "Booting Taku OS (first boot takes a few minutes)"
 GUEST_RAM=4096; [ "$RAM_GB" -lt 16 ] && GUEST_RAM=3072
-if "$ADB" devices | grep -q "^$SERIAL"; then
-  ok "$SERIAL already running"
-else
-  python3 "$WORK/start.py" --images "$IMAGES_DIR" --avd-home "$AVD_HOME" \
-          --name "$AVD_NAME" --port "$PORT" --sdk "$SDK"
-fi
-"$ADB" -s "$SERIAL" wait-for-device
-for i in $(seq 1 90); do
-  [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
-  sleep 5
-done
+# The pinned launcher checks both console and adb ports before preparing the AVD.
+# Also reject stale/offline adb entries. Never reuse a device or capture its screen/logs.
+python3 - "$ADB" "$SERIAL" "$AVD_NAME" "$WORK/start.py" --images "$IMAGES_DIR" \
+  --avd-home "$AVD_HOME" --name "$AVD_NAME" --port "$PORT" --sdk "$SDK" --ram "$GUEST_RAM" <<'PY'
+import subprocess
+import sys
+import time
 
-say "Verify (Taku quickstart step 6)"
-for p in sys.boot_completed ro.product.vendor.device ro.taku.product.name ro.taku.product.version \
-         ro.build.version.incremental ro.build.version.sdk; do
-  printf '    %-30s %s\n' "$p" "$("$ADB" -s "$SERIAL" shell getprop "$p" | tr -d '\r')"
-done
-if [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed | tr -d '\r')" != "1" ]; then
-  "$ADB" -s "$SERIAL" logcat -d > "$WORK/boot-logcat.txt" 2>&1 || true
-  grep -m3 -E "FATAL EXCEPTION IN SYSTEM|not in privileged" "$WORK/boot-logcat.txt" || true
-  die "boot did not complete in 7.5 min; full log in $WORK/boot-logcat.txt"
-fi
-mkdir -p "$WORK/shots"
-"$ADB" -s "$SERIAL" exec-out screencap -p > "$WORK/shots/first-boot.png"
-ok "Taku OS booted. Screenshot: $WORK/shots/first-boot.png"
+adb, serial, name = sys.argv[1:4]
+deadline = time.monotonic() + 450
+
+
+def run(*args):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        sys.exit(f"{serial} did not finish booting within 450 seconds")
+    try:
+        return subprocess.run(args, timeout=remaining, check=True, stdout=subprocess.PIPE,
+                              text=True).stdout.strip()
+    except subprocess.TimeoutExpired:
+        sys.exit(f"Timed out waiting for {serial} during launch or ADB verification")
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"{args[0]} failed (exit {exc.returncode})")
+
+
+if any(row.split()[:1] == [serial] for row in run(adb, "devices").splitlines()):
+    sys.exit(f"{serial} is occupied. Close the existing emulator and retry.")
+
+print(run(sys.executable, *sys.argv[4:]), flush=True)
+run(adb, "-s", serial, "wait-for-device")
+if run(adb, "-s", serial, "emu", "avd", "name").splitlines()[:1] != [name]:
+    sys.exit(f"Unexpected AVD on {serial}. Expected {name}, stopping verification.")
+
+while run(adb, "-s", serial, "shell", "getprop", "sys.boot_completed") != "1":
+    time.sleep(min(5, max(0, deadline - time.monotonic())))
+for prop in ("sys.boot_completed", "ro.product.vendor.device", "ro.taku.product.name",
+             "ro.taku.product.version", "ro.build.version.incremental", "ro.build.version.sdk"):
+    print(f"    {prop:30} {run(adb, '-s', serial, 'shell', 'getprop', prop)}")
+PY
+ok "Taku OS booted"
 
 cat <<EOF
 

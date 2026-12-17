@@ -22,7 +22,7 @@ These are observations from one environment, not a compatibility statement. Late
 Also: the `start.py` shipped with v1.4.4 rejects that release's image (`VerifiedBootParams.textproto`); the script pins the fixed one from `main`.
 
 ## Reproduce
-1. Apple Silicon Mac (M1+): `bash scripts/mac-setup.sh --check`, then `bash scripts/mac-setup.sh` (installs v1.4.0; `TAKU_VERSION=1.4.4` opts into the newer build). It verifies every checksum, boots the image and runs Taku's own verify commands.
+1. Apple Silicon Mac (M1+): `bash scripts/mac-setup.sh --check`, then `bash scripts/mac-setup.sh` (installs v1.4.0; `TAKU_VERSION=1.4.4` opts into the newer build). It verifies every checksum, boots the image and runs Taku's own verify commands. The SDK and AVD live under `~/taku`. Leave ports 5580 and 5581 free and close any existing `emulator-5580`, including offline instances. Launch and ADB verification share a 450-second timeout. Guest RAM is 3072 MiB on hosts with less than 16 GB and 4096 MiB otherwise. The script does not capture screenshots or logcat.
 2. On the device, sign in with ChatGPT (as in the recorded runs) or connect another model. Enter keys and logins only on the device.
 3. Run the prompts in `prompts/` in order. Each file has the exact prompt, where I stepped in, and the result.
 
