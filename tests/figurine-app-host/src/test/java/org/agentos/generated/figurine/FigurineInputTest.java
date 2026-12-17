@@ -33,10 +33,11 @@ public class FigurineInputTest {
     private Path model;
     private Path reference;
     private Path project;
+    private static final String SUBJECT = "res/drawable-nodpi/figurine_icon_subject.png";
 
     @Before public void inputs() throws Exception {
         model = temp.getRoot().toPath().resolve("base_basic_pbr.glb");
-        Files.write(model, glb(scene(), 24));
+        Files.write(model, triangle());
         reference = temp.getRoot().toPath().resolve("crop.png");
         Bitmap picture = Bitmap.createBitmap(3000, 2000, Bitmap.Config.ARGB_8888);
         picture.eraseColor(Color.RED);
@@ -44,12 +45,41 @@ public class FigurineInputTest {
             assertTrue(picture.compress(Bitmap.CompressFormat.PNG, 100, out));
         }
         project = temp.newFolder("project").toPath();
+        copyTree(template().resolve("res"), project.resolve("res"));
     }
 
     private static JSONObject scene() throws Exception {
         return new JSONObject().put("asset", new JSONObject().put("version", "2.0"))
                 .put("buffers", new JSONArray().put(new JSONObject().put("byteLength", 24)))
                 .put("meshes", new JSONArray().put(new JSONObject().put("primitives", new JSONArray())));
+    }
+
+    // A green triangle with interleaved position and normal. The distant print base must not affect fit.
+    private static byte[] triangle() throws Exception {
+        JSONObject scene = new JSONObject("""
+                {
+                  "asset":{"version":"2.0"}, "buffers":[{"byteLength":80}],
+                  "scenes":[{"nodes":[0,2]}],
+                  "nodes":[{"children":[1],"translation":[1,2,3]}, {"mesh":0},
+                           {"name":"DishBase_1","mesh":0,"translation":[100,0,0]}],
+                  "bufferViews":[{"buffer":0,"byteStride":24,"byteLength":72},
+                                 {"buffer":0,"byteOffset":72,"byteLength":6}],
+                  "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},
+                               {"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"byteOffset":12},
+                               {"bufferView":1,"componentType":5123,"type":"SCALAR","count":3}],
+                  "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]}],
+                  "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1],"metallicFactor":0}}]
+                }
+                """);
+        byte[] bytes = glb(scene, 80);
+        ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        data.position(bytes.length - 80);
+        for (int x : new int[]{-1, 1, 0}) {
+            data.putFloat(x).putFloat(x == 0 ? 2 : 0).putFloat(0);
+            data.putFloat(0).putFloat(0).putFloat(1);
+        }
+        data.putShort((short) 0).putShort((short) 1).putShort((short) 2);
+        return bytes;
     }
 
     // A glTF 2 binary: 12-byte header, a space-padded JSON chunk and a binary chunk.
@@ -75,11 +105,13 @@ public class FigurineInputTest {
         Bitmap shown = BitmapFactory.decodeFile(figurine.resolve("reference.jpg").toString());
         assertEquals(1600, shown.getWidth());
         assertEquals(1067, shown.getHeight());
-        Bitmap icon = BitmapFactory.decodeFile(project.resolve("res/drawable-nodpi/figurine_icon_foreground.png").toString());
+        Bitmap icon = BitmapFactory.decodeFile(project.resolve(SUBJECT).toString());
         assertEquals(432, icon.getWidth());
         assertEquals(432, icon.getHeight());
         assertEquals(0, Color.alpha(icon.getPixel(4, 4)));
-        assertEquals(Color.RED, icon.getPixel(216, 216));
+        int center = icon.getPixel(216, 216);
+        assertEquals(255, Color.alpha(center));
+        assertTrue(Color.green(center) > Color.red(center));
         assertEquals(0, Color.alpha(icon.getPixel(216, 80)));
 
         // Badging escapes the quotes it prints; the label resource holds them as typed.
@@ -87,19 +119,56 @@ public class FigurineInputTest {
         assertTrue(badging, badging.contains("application: label='奶龙 & \\\"Pal\\\"' icon='res/mipmap-anydpi-v26/ic_launcher.xml'"));
         try (ZipFile apk = new ZipFile(project.resolve("figurine.apk").toFile())) {
             for (String entry : new String[] {"assets/figurine/model.glb", "assets/figurine/reference.jpg",
-                    "assets/figurine/figurine.json", "res/drawable-nodpi-v4/figurine_icon_foreground.png"}) {
+                    "assets/figurine/figurine.json", "res/drawable-nodpi-v4/figurine_icon_subject.png",
+                    "res/drawable-nodpi-v4/figurine_icon_plinth.png", "res/drawable/figurine_icon_foreground.xml"}) {
                 assertNotNull(entry, apk.getEntry(entry));
             }
         }
     }
 
-    @Test public void buildsWithoutAReferenceLinkTheFixedIcon() throws Exception {
+    @Test public void rendersTheModelWithoutAReference() throws Exception {
         FigurineInput.prepare("Nailong", model, null, project);
         assertFalse(new JSONObject(text(project.resolve("assets/figurine/figurine.json"))).getBoolean("reference"));
         assertFalse(Files.exists(project.resolve("assets/figurine/reference.jpg")));
-        Files.createDirectories(project.resolve("res/drawable"));
-        Files.copy(template().resolve("icon/fallback_foreground.xml"), project.resolve("res/drawable/figurine_icon_foreground.xml"));
+        assertFalse(java.util.Arrays.equals(Files.readAllBytes(template().resolve(SUBJECT)),
+                Files.readAllBytes(project.resolve(SUBJECT))));
         assertTrue(link(project).contains("application-label:'Nailong'"));
+    }
+
+    private void assertBlank() throws IOException {
+        assertArrayEquals(Files.readAllBytes(template().resolve(SUBJECT)), Files.readAllBytes(project.resolve(SUBJECT)));
+        assertFalse(Files.exists(project.resolve("subject.png")));
+    }
+
+    @Test public void invalidVertexIndexKeepsBlankEvenWithAReference() throws Exception {
+        byte[] bad = triangle();
+        bad[bad.length - 4] = 3;
+        Files.write(model, bad);
+        FigurineInput.prepare("Bad mesh", model, reference, project);
+        assertBlank();
+        assertTrue(link(project).contains("application-label:'Bad mesh'"));
+    }
+
+    @Test public void emptySceneKeepsBlankAndStillLinks() throws Exception {
+        JSONObject empty = scene().put("scenes", new JSONArray().put(new JSONObject().put("nodes", new JSONArray())));
+        Files.write(model, glb(empty, 24));
+        FigurineInput.prepare("Empty", model, null, project);
+        assertBlank();
+        assertTrue(link(project).contains("application-label:'Empty'"));
+    }
+
+    @Test public void timedOutRenderCannotPublishLate() throws Exception {
+        java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
+        FigurineInput.writeIcon(project, () -> {
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException cancelled) {
+                finished.countDown();
+            }
+            return new byte[]{1};
+        });
+        assertTrue(finished.await(1, java.util.concurrent.TimeUnit.SECONDS));
+        assertBlank();
     }
 
     @Test public void rejectsModelsTheViewerCannotShowOffline() throws Exception {
@@ -136,7 +205,6 @@ public class FigurineInputTest {
     // Links the generated project with the template manifest and resources as the phone does.
     private static String link(Path project) throws Exception {
         Path kit = template();
-        copyTree(kit.resolve("res"), project.resolve("res"));
         String aapt2 = System.getProperty("figurine.aapt2");
         run(project, aapt2, "compile", "--dir", "res", "-o", "resources.zip");
         run(project, aapt2, "link", "-I", System.getProperty("figurine.androidJar"),

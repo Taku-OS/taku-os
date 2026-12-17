@@ -69,7 +69,6 @@ app_process() {
   shift 2
   mkdir -p "$4/assets/figurine" "$4/res/values"
   printf '%s|%s|%s' "$1" "$2" "$3" > "$4/assets/figurine/inputs"
-  if [ -n "$3" ]; then mkdir -p "$4/res/drawable-nodpi"; touch "$4/res/drawable-nodpi/figurine_icon_foreground.png"; fi
 }
 content() {
   printf '%s\\n' "$*" >> "$TMPDIR/assistant"
@@ -116,15 +115,16 @@ test('packages one uninstalled APK per figurine with its owner and reminds the u
   assert.ok(apk.includes(`\nNailong "Pal"|${realpathSync(root)}/model.glb|${realpathSync(root)}/crop.jpg\n`));
   for (const file of ['assets/viewer/index.html', 'assets/viewer/fonts/HankenGrotesk.woff2',
     'assets/viewer/fonts/HankenGrotesk-OFL.txt', 'assets/viewer/vendor/three/LICENSE',
-    'assets/viewer/vendor/three/build/three.module.min.js', 'res/drawable-nodpi/figurine_icon_foreground.png',
+    'assets/viewer/vendor/three/build/three.module.min.js', 'res/drawable/figurine_icon_foreground.xml',
+    'res/drawable-nodpi/figurine_icon_background.png', 'res/drawable-nodpi/figurine_icon_plinth.png',
+    'res/drawable-nodpi/figurine_icon_subject.png', 'res/drawable-nodpi/figurine_icon_monochrome.png',
     'res/mipmap-anydpi-v26/ic_launcher.xml']) {
     assert.ok(apk.includes('\n' + file + '\n'), file);
   }
-  assert.ok(!apk.includes('res/drawable/figurine_icon_foreground.xml'));
   assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), []);
 });
 
-test('builds without a reference use the fixed icon and an invalid thread is not recorded as the owner', t => {
+test('builds without a reference keep the layered icon and an invalid thread is not recorded as the owner', t => {
   const root = fixture(t);
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {thread: 'bad thread'});
   assert.equal(result.status, 0, result.stderr);
@@ -132,7 +132,7 @@ test('builds without a reference use the fixed icon and an invalid thread is not
   assert.deepEqual(readdirSync(join(root, 'light-app-lab/figurine')), [pkg + '.apk']);
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.ok(apk.includes('\nres/drawable/figurine_icon_foreground.xml\n'));
-  assert.ok(!apk.includes('drawable-nodpi'));
+  assert.ok(apk.includes('\nres/drawable-nodpi/figurine_icon_subject.png\n'));
 });
 
 test('a reminder the island cannot show still ends with the receipt', t => {
