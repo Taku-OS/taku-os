@@ -1,11 +1,16 @@
 package org.agentos.agent.home
 
+import org.agentos.agent.home.assistant.LocalAppKind
+import org.agentos.agent.home.assistant.LocalAppReceipt
+import org.agentos.agent.home.assistant.SessionStreamState
 import org.agentos.agent.home.assistant.ThreadProjection
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Issue #32 G1: the island shows readable text, never Markdown source such as table pipes. */
+/** Issue #32 G1: the island shows readable text, never Markdown source such as table pipes or app receipts. */
 class IslandTextTest {
   @Test fun tablesBecomeReadableRows() {
     val text = ThreadProjection.plainText("""
@@ -24,6 +29,28 @@ class IslandTextTest {
   @Test fun codeAndInlineMarkupStayAsBefore() {
     assertEquals("Use a **bold**".let { ThreadProjection.plainText(it) }, "Use a bold")
     assertEquals("| not a table", ThreadProjection.plainText("| not a table"))
+  }
+
+  /** An app kit receipt is the chat card's; the island shows the reply around it and names the app. */
+  @Test fun anAppReceiptIsNeverIslandText() {
+    val thread = "11111111-1111-4111-8111-111111111111"
+    var seq = 0L
+    fun event(method: String, params: String) = JSONObject().put("schema", SessionStreamState.SCHEMA).put("brokerEpoch", "e1")
+      .put("threadId", thread).put("seq", seq++).put("method", method).put("params", JSONObject(params))
+    val pkg = "org.agentos.localapp.figurine.f" + "ab".repeat(16)
+    val st = SessionStreamState(thread)
+    st.apply(event("session/snapshot", """{"thread":{"id":"$thread","turns":[]}}"""))
+    st.apply(event("turn/started", """{"turnId":"t1","turn":{"id":"t1","status":"inProgress"}}"""))
+    st.apply(event("item/agentMessage/delta", """{"turnId":"t1","itemId":"m1","delta":"**Princess** figurine is ready.\ntaku-figurine-app:org.agentos.local"}"""))
+    val streaming = ThreadProjection.latest(st, emptySet())!!
+    assertEquals("Princess figurine is ready.", streaming.headline)
+    assertNull(streaming.localApp)
+    st.apply(event("item/completed", """{"turnId":"t1","item":{"id":"m1","type":"agentMessage","phase":"final_answer","text":"**Princess** figurine is ready.\ntaku-figurine-app:$pkg"}}"""))
+    st.apply(event("turn/completed", """{"turnId":"t1","turn":{"id":"t1","status":"completed"}}"""))
+    val done = ThreadProjection.latest(st, emptySet())!!
+    assertEquals("Princess figurine is ready.", done.reply)
+    assertEquals("Princess figurine is ready.", done.headline)
+    assertEquals(LocalAppReceipt(LocalAppKind.Figurine, pkg), done.localApp)
   }
 
 }
