@@ -103,6 +103,8 @@ at APK session validation for the dedicated installer UID.
 The approval window hides non-system overlays. Actions require a new, unobscured touch
 starting at least 500 ms after the buttons appear. Accessibility clicks cannot confirm.
 The Agent CLI supplies `CODEX_THREAD_ID` at `begin`. Missing owner IDs default to `legacy`.
+A caller may also name the `package` it means at `begin`; the installer then rejects an APK that
+declares any other package before signing or asking for approval.
 Updates require a strictly increasing versionCode and show the existing label, versions and
 installation time. A different or unknown owner requires an explicit replacement confirmation.
 The owner is caller-supplied provenance. Same-UID system input injection requires separate

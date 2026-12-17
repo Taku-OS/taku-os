@@ -48,6 +48,21 @@ final class ApkPolicy {
         require(name != null && name.length() <= 223 && NAME.matcher(name).matches(), "Package outside the local app namespace");
     }
 
+    /**
+     * The package a begin call names, or null when its extras have no package key. A key that is
+     * present must hold a valid local app name: Bundle.getString reads an explicit null or a
+     * non-string value as null, and that is rejected rather than read as "no package named".
+     */
+    static String requestedPackage(boolean named, String value) {
+        if (!named) return null;
+        checkName(value);
+        return value;
+    }
+
+    static void checkRequested(String requested, String declared) {
+        require(requested == null || requested.equals(declared), "APK is not the requested package");
+    }
+
     static void checkPermission(String permission) {
         require(PERMISSIONS.contains(permission), "Permission outside the local app allowlist");
     }
