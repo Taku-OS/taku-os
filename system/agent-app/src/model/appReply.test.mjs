@@ -91,13 +91,16 @@ test('a replay keeps an unchanged version, swaps a corrected one, and removes an
   assert.equal(stopped.blocks[0].parts[0].webApp, undefined);
 });
 
-test('a failed main reply cannot open a menu or web app even when the turn completes', () => {
-  for (const tail of [marker, 'taku-menu-app:org.agentos.localapp.menu.m' + 'a'.repeat(32)]) {
+test('a failed rich view preserves an installed menu receipt but never promotes a web revision', () => {
+  const packageName = 'org.agentos.localapp.menu.m' + 'a'.repeat(32);
+  for (const tail of [marker, 'taku-menu-app:' + packageName]) {
     const reply = mainReply('thread', 'notes', 1, 'failed', {readableText: body + '\n' + tail});
-    const part = rich(reply).parts[0];
-    assert.equal(part.text, body);
-    assert.equal(part.card, undefined);
-    assert.equal(part.webApp, undefined);
-    assert.equal(part.menuAppPackage, undefined);
+    for (const status of ['completed', 'failed', 'interrupted']) {
+      const part = rich(reply, status).parts[0];
+      assert.equal(part.text, body);
+      assert.equal(part.card, undefined);
+      assert.equal(part.webApp, undefined);
+      assert.equal(part.menuAppPackage, status === 'completed' && tail !== marker ? packageName : undefined);
+    }
   }
 });
