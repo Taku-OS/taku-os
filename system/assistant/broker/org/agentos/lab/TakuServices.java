@@ -11,8 +11,13 @@ import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
@@ -71,6 +76,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.SocketFactory;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -83,8 +89,8 @@ import org.json.JSONObject;
  * transmitted bytes. Artifact writes stage downloads inside broker-exclusive storage first, then
  * publish via stable-anchor {@link SecureDirectoryStream} traversal with inode pinning and
  * non-overwriting {@code CREATE_NEW | NOFOLLOW_LINKS} writes (zero temporary files or unlinks
- * inside shared {@code saveDir}). HTTPS downloads use pinned public addresses or delegate
- * name resolution to the configured loopback HTTP proxy.
+ * inside shared {@code saveDir}). Every HTTPS download hop connects only to public addresses the
+ * broker validated, directly or through a CONNECT tunnel of the configured loopback HTTP proxy.
  */
 final class TakuServices {
     static final int MAX_JSON_BODY_BYTES = 32 * 1024;
@@ -131,21 +137,17 @@ final class TakuServices {
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:~-]{1,240}");
     private static final Pattern TASK_UUID = Pattern.compile("[A-Za-z0-9._-]{1,160}");
     private static final Pattern FIELD_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,80}");
-    // Require a domain suffix, excluding IP literals (including numeric and hex IPv4 forms).
-    private static final Pattern ARTIFACT_DOMAIN = Pattern.compile(
-            "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])");
-    private static final Set<String> PRIVATE_SUFFIXES = Set.of(
-            "localhost", "local", "internal", "localdomain", "lan", "home", "arpa", "corp", "intranet", "onion");
     // Redact the entire query string of any HTTP/HTTPS URL (allowing RFC 3986 sub-delims such as
     // apostrophe '\'' in URL paths and queries) so no signed token format can leak.
     private static final Pattern ANY_URL_QUERY = Pattern.compile("(?i)(https?://[^\\s\"<>?#]+)\\?[^\\s\"<>#]*");
 
     interface DnsResolver {
-        InetAddress[] resolve(String host) throws UnknownHostException;
+        InetAddress[] resolve(String host) throws IOException;
     }
 
+    /** Opens {@code uri} to one of {@code addresses}, creating its TCP sockets with {@code sockets}. */
     interface DownloadConnector {
-        HttpURLConnection open(URI uri, List<InetAddress> addresses) throws Exception;
+        HttpURLConnection open(URI uri, List<InetAddress> addresses, SocketFactory sockets) throws Exception;
     }
 
     interface DirectorySyncer {
@@ -2366,7 +2368,7 @@ final class TakuServices {
         URI current = artifactUri(initialUrl);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-            HttpURLConnection conn = openDownloadConnection(current, deadlineNanos);
+            HttpURLConnection conn = openDownloadConnection(current, deadlineNanos, cancelled);
             int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
             conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
             conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
@@ -2429,7 +2431,8 @@ final class TakuServices {
         return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host);
     }
 
-    private HttpURLConnection openDownloadConnection(URI uri, long deadlineNanos) throws Exception {
+    private HttpURLConnection openDownloadConnection(
+            URI uri, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
@@ -2444,19 +2447,19 @@ final class TakuServices {
         } else if (uri.getPort() != -1 && uri.getPort() != 443) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use standard HTTPS port 443");
         }
-        Proxy proxy = loopbackTest ? null : network.proxy();
-        if (proxy != null) {
-            // FlClash assigns synthetic local DNS answers. Only the trusted local proxy may
-            // resolve the CONNECT hostname; never pass those answers to the direct connector.
-            if (host.length() > 253 || !ARTIFACT_DOMAIN.matcher(host).matches()
-                    || PRIVATE_SUFFIXES.contains(host.substring(host.lastIndexOf('.') + 1))) {
-                throw new Failure("DOWNLOAD_BLOCKED", "Refusing non-public artifact host");
-            }
-            return PhoneNetwork.openConnection(uri.toURL(), proxy);
+        Proxy proxy;
+        try {
+            proxy = loopbackTest ? null : network.proxy();
+        } catch (IOException invalid) {
+            throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
         int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
+        // Behind FlClash, local DNS answers are synthetic 198.18.0.0/15 addresses. The broker then
+        // resolves through the proxy itself and tunnels to the exact address it validated.
+        ProxyTunnel tunnel = proxy == null ? null : new ProxyTunnel((InetSocketAddress) proxy.address(), remainingMs);
+        DnsResolver resolver = tunnel == null ? dnsResolver : tunnel::resolve;
         InetAddress[] resolved;
-        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> dnsResolver.resolve(host));
+        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> resolver.resolve(host));
         try {
             resolved = dnsFuture.get(remainingMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException timeout) {
@@ -2471,7 +2474,9 @@ final class TakuServices {
             if (cause instanceof UnknownHostException) {
                 throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
             }
-            throw new Failure("DOWNLOAD_BLOCKED", "Artifact DNS resolution failed");
+            throw new Failure("DOWNLOAD_BLOCKED", cause instanceof IOException
+                    ? "Artifact DNS resolution failed: " + safeMessage((IOException) cause)
+                    : "Artifact DNS resolution failed");
         }
         if (resolved == null || resolved.length == 0) {
             throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
@@ -2486,10 +2491,12 @@ final class TakuServices {
             }
             addresses.add(addr);
         }
-        return downloadConnector.open(uri, addresses);
+        checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
+        return downloadConnector.open(uri, addresses, tunnel == null ? SocketFactory.getDefault() : tunnel);
     }
 
-    private static HttpURLConnection openPinnedHttps(URI uri, List<InetAddress> addresses) throws Exception {
+    private static HttpURLConnection openPinnedHttps(
+            URI uri, List<InetAddress> addresses, SocketFactory sockets) throws Exception {
         try {
             Class<?> factoryClass = Class.forName("libcore.net.http.HttpURLConnectionFactory");
             Class<?> dnsClass = Class.forName("libcore.net.http.Dns");
@@ -2521,13 +2528,14 @@ final class TakuServices {
                     .invoke(factory, 0, 1L, TimeUnit.SECONDS);
             return (HttpURLConnection) factoryClass.getMethod(
                             "openConnection", URL.class, SocketFactory.class, Proxy.class)
-                    .invoke(factory, uri.toURL(), SocketFactory.getDefault(), Proxy.NO_PROXY);
+                    .invoke(factory, uri.toURL(), sockets, Proxy.NO_PROXY);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
             throw new Failure("DOWNLOAD_BLOCKED", "Pinned HTTPS artifact downloader is unavailable on this runtime");
         }
     }
 
-    private static HttpURLConnection openLoopbackDownload(URI uri, List<InetAddress> addresses) throws IOException {
+    private static HttpURLConnection openLoopbackDownload(
+            URI uri, List<InetAddress> addresses, SocketFactory sockets) throws IOException {
         return (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
     }
 
@@ -4348,6 +4356,149 @@ final class TakuServices {
         DownloadSpec(String name, String url) {
             this.name = name;
             this.url = url;
+        }
+    }
+
+    /**
+     * Reaches artifact hosts through the loopback HTTP proxy at addresses the broker validated.
+     * The proxy only forwards bytes: it receives {@code CONNECT <IP literal>:443}, never a name it
+     * could resolve to another address, while TLS still sends and verifies the artifact host name.
+     * Any HTTP CONNECT proxy that tunnels to the literal address it is given satisfies this.
+     */
+    private static final class ProxyTunnel extends SocketFactory {
+        // An IP-literal resolver needs no lookup of its own, and its certificate covers that address.
+        private static final String RESOLVER = "https://1.1.1.1/dns-query";
+        private static final Pattern IPV4 = Pattern.compile(
+                "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
+        private static final int MAX_ANSWER_BYTES = 64 * 1024;
+        private static final int MAX_PROXY_REPLY_BYTES = 8 * 1024;
+        private static final int DNS_NXDOMAIN = 3;
+        private static final int DNS_TYPE_A = 1;
+        private final InetSocketAddress proxy;
+        private final int timeoutMs;
+
+        ProxyTunnel(InetSocketAddress proxy, int timeoutMs) {
+            this.proxy = proxy;
+            this.timeoutMs = timeoutMs;
+        }
+
+        /** Looks up IPv4 addresses over DNS-over-HTTPS, sent through the same proxy. */
+        InetAddress[] resolve(String host) throws IOException {
+            URL query = new URL(RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
+            HttpURLConnection conn = PhoneNetwork.openConnection(query, new Proxy(Proxy.Type.HTTP, proxy));
+            try {
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("Accept", "application/dns-json");
+                int status = conn.getResponseCode();
+                if (status != 200) throw new IOException("DNS-over-HTTPS lookup returned HTTP " + status);
+                byte[] body;
+                try (InputStream in = conn.getInputStream()) {
+                    body = in.readNBytes(MAX_ANSWER_BYTES + 1);
+                }
+                if (body.length > MAX_ANSWER_BYTES) throw new IOException("DNS-over-HTTPS answer is too large");
+                JSONObject answer;
+                try {
+                    answer = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                } catch (JSONException malformed) {
+                    throw new IOException("DNS-over-HTTPS answer is malformed");
+                }
+                int rcode = answer.optInt("Status", -1);
+                if (rcode == DNS_NXDOMAIN) throw new UnknownHostException(host);
+                if (rcode != 0) throw new IOException("DNS-over-HTTPS lookup failed with DNS status " + rcode);
+                List<InetAddress> addresses = new ArrayList<>();
+                JSONArray records = answer.optJSONArray("Answer");
+                for (int i = 0; records != null && i < records.length(); i++) {
+                    JSONObject record = records.optJSONObject(i);
+                    String data = record == null ? "" : record.optString("data");
+                    if (record != null && record.optInt("type") == DNS_TYPE_A && IPV4.matcher(data).matches()) {
+                        String[] octets = data.split("\\.");
+                        byte[] raw = new byte[4];
+                        for (int b = 0; b < 4; b++) raw[b] = (byte) Integer.parseInt(octets[b]);
+                        addresses.add(InetAddress.getByAddress(host, raw));
+                    }
+                }
+                if (addresses.isEmpty()) throw new UnknownHostException(host);
+                return addresses.toArray(new InetAddress[0]);
+            } finally {
+                conn.disconnect();
+            }
+        }
+
+        @Override
+        public Socket createSocket() {
+            return new TunnelSocket();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port) throws IOException {
+            Socket socket = createSocket();
+            socket.connect(new InetSocketAddress(address, port), timeoutMs);
+            return socket;
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort)
+                throws IOException {
+            Socket socket = createSocket();
+            socket.bind(new InetSocketAddress(localAddress, localPort));
+            socket.connect(new InetSocketAddress(address, port), timeoutMs);
+            return socket;
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            throw new SocketException("Artifact tunnels accept only validated addresses");
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localAddress, int localPort)
+                throws IOException {
+            throw new SocketException("Artifact tunnels accept only validated addresses");
+        }
+
+        private final class TunnelSocket extends Socket {
+            @Override
+            public void connect(SocketAddress endpoint, int timeout) throws IOException {
+                if (!(endpoint instanceof InetSocketAddress) || ((InetSocketAddress) endpoint).isUnresolved()) {
+                    throw new SocketException("Artifact tunnels accept only validated addresses");
+                }
+                InetSocketAddress target = (InetSocketAddress) endpoint;
+                String literal = target.getAddress().getHostAddress();
+                String authority = (target.getAddress() instanceof Inet6Address ? "[" + literal + "]" : literal)
+                        + ":" + target.getPort();
+                int budgetMs = timeout > 0 ? Math.min(timeout, timeoutMs) : timeoutMs;
+                super.connect(proxy, budgetMs);
+                int readTimeout = getSoTimeout();
+                setSoTimeout(budgetMs);
+                getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                String statusLine = readProxyReply(getInputStream());
+                if (!statusLine.matches("HTTP/1\\.[01] 200(?: .*)?")) {
+                    close();
+                    throw new Failure("DOWNLOAD_FAILED", "Proxy refused the tunnel to validated artifact address "
+                            + authority + " (" + truncate(statusLine, 80) + ")");
+                }
+                setSoTimeout(readTimeout);
+            }
+        }
+
+        /** Reads the CONNECT reply byte by byte so no tunnelled TLS bytes are consumed. */
+        private static String readProxyReply(InputStream in) throws IOException {
+            ByteArrayOutputStream reply = new ByteArrayOutputStream();
+            int matched = 0;
+            while (matched < 4) {
+                int b = in.read();
+                if (b < 0) throw new Failure("DOWNLOAD_FAILED", "Proxy closed the artifact tunnel before replying");
+                if (reply.size() == MAX_PROXY_REPLY_BYTES) {
+                    throw new Failure("DOWNLOAD_FAILED", "Proxy reply to the artifact tunnel is too large");
+                }
+                reply.write(b);
+                matched = b == (matched % 2 == 0 ? '\r' : '\n') ? matched + 1 : (b == '\r' ? 1 : 0);
+            }
+            String text = new String(reply.toByteArray(), StandardCharsets.ISO_8859_1);
+            return text.substring(0, text.indexOf("\r\n"));
         }
     }
 

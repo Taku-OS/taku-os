@@ -6,6 +6,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
@@ -20,7 +21,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,6 +35,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.SocketFactory;
+import javax.net.ssl.ExtendedSSLSession;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.agentos.assistant.AgentOpenAccessPolicy;
@@ -678,19 +689,154 @@ public final class TakuServicesTest {
         return request;
     }
 
-    /** Act as the CONNECT proxy and the HTTPS origin without opening any external sockets. */
-    private static String serveTunnel(ServerSocket proxy, String response) throws IOException {
-        try (Socket socket = proxy.accept()) {
-            socket.setSoTimeout(5000);
-            String connect = readRequestLine(socket);
-            socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
-            try (SSLSocket tls = (SSLSocket) factory.createSocket(socket, "localhost", socket.getPort(), false)) {
-                tls.setUseClientMode(false);
-                String request = readRequestLine(tls);
-                tls.getOutputStream().write(("HTTP/1.1 " + response).getBytes(StandardCharsets.US_ASCII));
-                return connect + " / " + request;
+    /**
+     * A loopback CONNECT proxy that also plays the DNS-over-HTTPS resolver and every HTTPS origin,
+     * so the whole proxied route runs without external sockets. It logs, per tunnel, the CONNECT
+     * target, the TLS server name the client sent and the request line.
+     */
+    private static final class TunnelProxy implements AutoCloseable {
+        final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        final List<String> log = Collections.synchronizedList(new ArrayList<>());
+        final Map<String, String> dns = new ConcurrentHashMap<>();
+        final Map<String, String> origins = new ConcurrentHashMap<>();
+        final Set<String> refused = ConcurrentHashMap.newKeySet();
+
+        TunnelProxy(ExecutorService executor) throws IOException {
+            executor.submit(() -> {
+                while (!server.isClosed()) {
+                    try {
+                        Socket socket = server.accept();
+                        executor.submit(() -> serve(socket));
+                    } catch (IOException closed) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        private Void serve(Socket socket) throws Exception {
+            try (socket) {
+                socket.setSoTimeout(5000);
+                String target = readRequestLine(socket).split(" ")[1];
+                if (refused.contains(target)) {
+                    log.add(target + " refused");
+                    socket.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    return null;
+                }
+                socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                try (SSLSocket tls = (SSLSocket) factory.createSocket(socket, "localhost", socket.getPort(), false)) {
+                    tls.setUseClientMode(false);
+                    String request = readRequestLine(tls);
+                    List<SNIServerName> names = ((ExtendedSSLSession) tls.getSession()).getRequestedServerNames();
+                    String sni = names.isEmpty() ? "-" : ((SNIHostName) names.get(0)).getAsciiName();
+                    log.add(target + " " + sni + " " + request);
+                    String path = request.split(" ")[1];
+                    String response = "1.1.1.1:443".equals(target)
+                            ? dnsAnswer(path.substring(path.indexOf("name=") + 5))
+                            : origins.getOrDefault(sni + " " + path, "404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    tls.getOutputStream().write(("HTTP/1.1 " + response).getBytes(StandardCharsets.UTF_8));
+                }
             }
+            return null;
+        }
+
+        private String dnsAnswer(String name) throws Exception {
+            String address = dns.get(name);
+            JSONObject answer = address == null ? new JSONObject().put("Status", 3) : new JSONObject().put("Status", 0)
+                    .put("Answer", new JSONArray()
+                            .put(new JSONObject().put("name", name).put("type", 5).put("data", "edge." + name + "."))
+                            .put(new JSONObject().put("name", "edge." + name).put("type", 1).put("data", address)));
+            byte[] body = answer.toString().getBytes(StandardCharsets.UTF_8);
+            return "200 OK\r\nConnection: close\r\nContent-Type: application/dns-json\r\nContent-Length: "
+                    + body.length + "\r\n\r\n" + answer;
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+    }
+
+    /**
+     * Stands in for Android's pinned connector on the JVM: it connects a socket from {@code sockets}
+     * to the first validated address and speaks HTTPS with the URL host as TLS server name.
+     */
+    private static final class SocketFactoryHttps extends HttpURLConnection {
+        private final InetAddress address;
+        private final SocketFactory sockets;
+        private final Map<String, String> headers = new HashMap<>();
+        private SSLSocket tls;
+        private InputStream body;
+        private int status;
+
+        SocketFactoryHttps(URI uri, List<InetAddress> addresses, SocketFactory sockets) throws IOException {
+            super(uri.toURL());
+            this.address = addresses.get(0);
+            this.sockets = sockets;
+        }
+
+        @Override
+        public void connect() throws IOException {
+            if (connected) return;
+            Socket raw = sockets.createSocket();
+            raw.connect(new InetSocketAddress(address, 443), getConnectTimeout());
+            tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, url.getHost(), 443, true);
+            SSLParameters parameters = tls.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            tls.setSSLParameters(parameters);
+            tls.setSoTimeout(getReadTimeout());
+            tls.getOutputStream().write(("GET " + url.getFile() + " HTTP/1.1\r\nHost: " + url.getHost()
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            body = new java.io.BufferedInputStream(tls.getInputStream());
+            status = Integer.parseInt(readLine(body).split(" ")[1]);
+            for (String header = readLine(body); !header.isEmpty(); header = readLine(body)) {
+                int colon = header.indexOf(':');
+                headers.put(header.substring(0, colon).trim().toLowerCase(Locale.ROOT), header.substring(colon + 1).trim());
+            }
+            connected = true;
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            for (int b = in.read(); b >= 0 && b != '\n'; b = in.read()) {
+                if (b != '\r') line.write(b);
+            }
+            return line.toString(StandardCharsets.US_ASCII);
+        }
+
+        @Override
+        public int getResponseCode() throws IOException {
+            connect();
+            return status;
+        }
+
+        @Override
+        public String getHeaderField(String name) {
+            return name == null ? null : headers.get(name.toLowerCase(Locale.ROOT));
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            connect();
+            return body;
+        }
+
+        @Override
+        public void disconnect() {
+            try {
+                if (tls != null) tls.close();
+            } catch (IOException ignored) {
+            }
+        }
+
+        @Override
+        public boolean usingProxy() {
+            return false;
         }
     }
 
@@ -702,41 +848,76 @@ public final class TakuServicesTest {
         JSONObject request = new JSONObject().put("action", "call").put("service", "hyper3d")
                 .put("method", "POST").put("path", "/download").put("saveDir", output.toString())
                 .put("body", new JSONObject().put("task_uuid", "task-proxy")).put("deadlineMs", 5000);
-        try (ServerSocket proxy = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
-            proxy.setSoTimeout(5000);
-            Files.writeString(setting, "http://127.0.0.1:" + proxy.getLocalPort() + "\n");
-            Future<List<String>> requests = gateway.executor.submit(() -> List.of(
-                    serveTunnel(proxy, "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ndocs"),
-                    serveTunnel(proxy, "302 Found\r\nConnection: close\r\nLocation: /model.glb?sig=test\r\n\r\n"),
-                    serveTunnel(proxy, "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nglTF"),
-                    serveTunnel(proxy, "302 Found\r\nConnection: close\r\nLocation: https://vault.internal/file\r\n\r\n")));
+        String closeOk = "200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\n";
+        try (TunnelProxy proxy = new TunnelProxy(gateway.executor)) {
+            Files.writeString(setting, "http://127.0.0.1:" + proxy.port() + "\n");
+            proxy.origins.put("worker.example.com /service/docs.md", closeOk + "docs");
             TakuServices remote = new TakuServices("https://worker.example.com", supplier, List.of(work.toFile()),
                     temp.resolve("remote-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
             check("docs".equals(remote.docs("").getString("markdown")), "gateway uses configured HTTPS tunnel");
+            check(proxy.log.equals(List.of("worker.example.com:443 worker.example.com GET /service/docs.md HTTP/1.1")),
+                    "the fixed gateway host is tunnelled by name");
             TakuServices local = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
-                    temp.resolve("local-stage").toFile(), false, null, null, TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
-            check(local.docs("").getString("markdown").contains("hyper3d"), "loopback gateway bypasses proxy");
+                    temp.resolve("local-stage").toFile(), false, null, SocketFactoryHttps::new,
+                    TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
+            check(local.docs("").getString("markdown").contains("hyper3d") && proxy.log.size() == 1,
+                    "loopback gateway bypasses proxy");
             check("198.18.0.7".equals(InetAddress.getByName("cdn.example.com").getHostAddress()),
                     "host resolver supplies a FlClash fake IP");
+
+            proxy.dns.put("cdn.example.com", "93.184.216.34");
+            proxy.dns.put("models.example.net", "151.101.1.1");
+            proxy.dns.put("vault.example.org", "10.0.0.8");
+            proxy.dns.put("fake.example.com", "198.18.0.9");
+            proxy.origins.put("cdn.example.com /start",
+                    "302 Found\r\nConnection: close\r\nLocation: https://models.example.net/model.glb?sig=test\r\n\r\n");
+            proxy.origins.put("models.example.net /model.glb?sig=test", closeOk + "glTF");
+            proxy.origins.put("cdn.example.com /vault",
+                    "302 Found\r\nConnection: close\r\nLocation: https://vault.example.org/file\r\n\r\n");
+            String doh = "1.1.1.1:443 - GET /dns-query?type=A&name=";
+
+            proxy.log.clear();
             gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
             JSONObject result = local.control(request);
             check(result.getJSONArray("saved").length() == 1 && "glTF".equals(Files.readString(output.resolve("m.glb"))),
-                    "proxy resolves CDN hostname and publishes HTTPS download after redirect");
-            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy rejects redirect to private hostname");
-            check(requests.get(5, TimeUnit.SECONDS).equals(List.of(
-                    "CONNECT worker.example.com:443 HTTP/1.1 / GET /service/docs.md HTTP/1.1",
-                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /start HTTP/1.1",
-                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /model.glb?sig=test HTTP/1.1",
-                    "CONNECT cdn.example.com:443 HTTP/1.1 / GET /start HTTP/1.1")),
-                    "proxy sees the original gateway and CDN names on every allowed hop");
+                    "proxied download follows a cross-domain redirect and publishes the artifact");
+            check(proxy.log.equals(List.of(
+                    doh + "cdn.example.com HTTP/1.1",
+                    "93.184.216.34:443 cdn.example.com GET /start HTTP/1.1",
+                    doh + "models.example.net HTTP/1.1",
+                    "151.101.1.1:443 models.example.net GET /model.glb?sig=test HTTP/1.1")),
+                    "first request and redirect each tunnel to the address validated for their own host: " + proxy.log);
+
+            proxy.log.clear();
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/vault\"}]}";
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "redirect to a private answer is blocked");
+            check(proxy.log.equals(List.of(
+                    doh + "cdn.example.com HTTP/1.1",
+                    "93.184.216.34:443 cdn.example.com GET /vault HTTP/1.1",
+                    doh + "vault.example.org HTTP/1.1")),
+                    "no tunnel is opened to a private redirect target: " + proxy.log);
+
+            proxy.log.clear();
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://fake.example.com/file\"}]}";
+            expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "a synthetic first answer is blocked");
+            check(proxy.log.equals(List.of(doh + "fake.example.com HTTP/1.1")),
+                    "no tunnel is opened to a synthetic first-request address: " + proxy.log);
+
+            proxy.refused.add("93.184.216.34:443");
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\"}]}";
+            TakuServices.Failure refused = expectFailure(() -> local.control(request), "DOWNLOAD_FAILED",
+                    "a proxy that will not tunnel to the validated address fails the download");
+            check(refused.getMessage().contains("Proxy refused the tunnel to validated artifact address 93.184.216.34:443"),
+                    "the refusal names the validated address: " + refused.getMessage());
+            proxy.refused.clear();
 
             for (String url : List.of("http://cdn.example.com", "https://user@cdn.example.com",
-                    "https://cdn.example.com:8443", "https://127.0.0.1", "https://8.8.8.8", "https://198.18.0.7",
-                    "https://[::1]", "https://[2606:4700:4700::1111]", "https://2130706433", "https://0x7f.0x1",
-                    "https://localhost", "https://app.localhost", "https://printer.LOCAL", "https://vault.internal.",
-                    "https://intranet", "https://nas.home.arpa")) {
+                    "https://cdn.example.com:8443", "https://127.0.0.1", "https://198.18.0.7", "https://[::1]",
+                    "https://localhost", "https://vault.internal")) {
+                proxy.log.clear();
                 gateway.customDownloadManifest = "{\"list\":[{\"url\":\"" + url + "/file\"}]}";
                 expectFailure(() -> local.control(request), "DOWNLOAD_BLOCKED", "proxy blocks " + url);
+                check(proxy.log.stream().allMatch(line -> line.startsWith(doh)), "proxy opens no tunnel for " + url);
             }
             gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/file\"}]}";
             Files.delete(setting);
@@ -2774,7 +2955,7 @@ public final class TakuServicesTest {
                     if ("bench.rebind.example".equals(host)) return new InetAddress[]{InetAddress.getByName("198.18.0.1")};
                     throw new java.net.UnknownHostException(host);
                 };
-                TakuServices.DownloadConnector fakeConn = (uri, addrs) -> {
+                TakuServices.DownloadConnector fakeConn = (uri, addrs, sockets) -> {
                     check("1.1.1.1".equals(addrs.get(0).getHostAddress()), "connector only called with validated public IP");
                     URI local = URI.create("http://127.0.0.1:" + redirectTarget.getAddress().getPort() + uri.getPath());
                     return (HttpURLConnection) local.toURL().openConnection(java.net.Proxy.NO_PROXY);
