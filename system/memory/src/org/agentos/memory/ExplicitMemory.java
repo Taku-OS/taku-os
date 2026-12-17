@@ -30,17 +30,26 @@ final class ExplicitMemory {
                 + "revision INTEGER NOT NULL, body TEXT, allowed INTEGER NOT NULL, "
                 + "source TEXT NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL)");
         db.execSQL("CREATE INDEX IF NOT EXISTS explicit_by_turn ON explicit_memory(turn_key)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS explicit_captures(utterance TEXT PRIMARY KEY,turn_key TEXT NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS explicit_reply ON explicit_captures(turn_key)");
     }
 
     // Keep only the operation and turn identities after forgetting. An old retry or a
     // delayed assistant reply must never turn a removed or private item back into evidence.
     boolean owns(ChatTurn turn, String digest) {
-        return exists(turn.user() ? "operation=?" : "turn_key=?", turn.user() ? digest : turn.key());
+        String column = turn.user() ? "utterance" : "turn_key";
+        String value = turn.user() ? digest : turn.key();
+        try (Cursor c = store.getReadableDatabase().rawQuery(
+                "SELECT 1 FROM explicit_captures WHERE " + column + "=? LIMIT 1", new String[]{value})) {
+            if (c.moveToFirst()) return true;
+        }
+        // Earlier builds used a whole-message operation for both ownership and replay.
+        return exists(turn.user() ? "operation=?" : "turn_key=?", value);
     }
 
-    private boolean exists(String where, String value) {
+    private boolean exists(String where, String... values) {
         try (Cursor c = store.getReadableDatabase().rawQuery(
-                "SELECT 1 FROM explicit_memory WHERE " + where + " LIMIT 1", new String[]{value})) {
+                "SELECT 1 FROM explicit_memory WHERE " + where + " LIMIT 1", values)) {
             return c.moveToFirst();
         }
     }
@@ -58,22 +67,40 @@ final class ExplicitMemory {
         return text;
     }
 
+    // Match the original words shown on the card. ChatTurn normalizes whitespace
+    // for automatic capture, which must not change the approved quote or its offsets.
+    private static int quoteStart(JSONObject source, String quote) throws Exception {
+        String raw = source.getString("text");
+        int start = raw.indexOf(quote);
+        if (start < 0 || raw.length() > 8000)
+            throw new IllegalArgumentException("MEMORY_USER_QUOTE_REQUIRED");
+        return start;
+    }
+
     JSONObject fromTurn(JSONObject p) throws Exception {
         ChatTurn turn = ChatTurn.read(p, store.context);
-        String text = checked(p.getString("quote").replaceAll("[ \\t]+"," "));
-        if (!turn.user() || !turn.text().contains(text) || ChatTurn.sensitive(turn.text()) || store.handoff(turn.text()))
+        String text = checked(p.getString("quote"));
+        if (!turn.user() || ChatTurn.sensitive(turn.text()) || store.handoff(turn.text()))
             throw new IllegalArgumentException("MEMORY_USER_QUOTE_REQUIRED");
-        return save(turn.digest(), turn.key(), text, p.getBoolean("allowUse"));
+        int start = quoteStart(p, text);
+        String utterance = turn.digest();
+        String operation = utterance + ":" + start + ":" + text.length();
+        // Pre-span receipts have no original offsets. Never revive a forgotten
+        // legacy entry or silently replace its current revision on retry.
+        if (exists("operation=? AND (body IS NULL OR revision>1 OR body=?)", utterance, text))
+            operation = utterance;
+        return save(operation, turn, utterance, text, p.getBoolean("allowUse"));
     }
 
     JSONObject manual(String operation, String text, boolean allowUse) throws Exception {
         if (operation.isBlank() || operation.length() > 128) throw new IllegalArgumentException("INVALID_OPERATION_ID");
-        return save("manual:" + operation, null, checked(text), allowUse);
+        return save("manual:" + operation, null, null, checked(text), allowUse);
     }
 
     // The automatic recorder can arrive before or after confirmation. Match one
     // utterance, not every steer sharing its turn, and invalidate derived data.
-    private void detachCapture(SQLiteDatabase db, String operation) throws Exception {
+    private void claimCapture(SQLiteDatabase db, ChatTurn turn, String operation) throws Exception {
+        if (owns(turn, operation)) return;
         String rawId = null;
         try (Cursor c = db.rawQuery("SELECT id,revision FROM memories WHERE digest=?", new String[]{operation})) {
             if (c.moveToFirst()) {
@@ -85,6 +112,8 @@ final class ExplicitMemory {
         else if (android.database.DatabaseUtils.longForQuery(db,
                 "SELECT count(*) FROM forgotten WHERE digest=?", new String[]{operation}) > 0)
             throw new IllegalStateException("MEMORY_FORGOTTEN");
+        db.execSQL("INSERT INTO explicit_captures(utterance,turn_key) VALUES(?,?)",
+                new Object[]{operation, turn.key()});
     }
 
     // The command itself can quote a preference the user is withdrawing. Exclude
@@ -93,22 +122,15 @@ final class ExplicitMemory {
         JSONObject current = get(p.getString("id"), false, true);
         if (!current.getString("body").equals(p.getString("previous")))
             throw new IllegalStateException(store.context.getString(R.string.error_memory_changed));
-        ChatTurn command = ChatTurn.read(p.getJSONObject("sourceTurn"), store.context);
+        JSONObject source = p.getJSONObject("sourceTurn");
+        ChatTurn command = ChatTurn.read(source, store.context);
         if (!command.user() || ChatTurn.sensitive(command.text()) || store.handoff(command.text()))
             throw new IllegalArgumentException("MEMORY_USER_TURN_REQUIRED");
-        if ("edit".equals(p.getString("action")) && !command.text().contains(p.getString("text")))
-            throw new IllegalArgumentException("MEMORY_USER_QUOTE_REQUIRED");
-        String operation = command.digest();
+        if ("edit".equals(p.getString("action"))) quoteStart(source, checked(p.getString("text")));
         SQLiteDatabase db = store.getWritableDatabase();
         db.beginTransaction();
         try {
-            if (!exists("operation=?", operation)) {
-                detachCapture(db, operation);
-                long now = store.now();
-                db.execSQL("INSERT INTO explicit_memory(id,operation,turn_key,revision,allowed,source,created,modified)"
-                        + " VALUES(?,?,?,1,0,'taku-chat',?,?)", new Object[]{
-                        "m-" + UUID.randomUUID(), operation, command.key(), now, now});
-            }
+            claimCapture(db, command, command.digest());
             JSONObject receipt = manage(p, false);
             db.setTransactionSuccessful();
             return receipt;
@@ -117,7 +139,7 @@ final class ExplicitMemory {
         }
     }
 
-    private JSONObject save(String operation, String turn, String text, boolean allow) throws Exception {
+    private JSONObject save(String operation, ChatTurn turn, String utterance, String text, boolean allow) throws Exception {
         SQLiteDatabase db = store.getWritableDatabase();
         JSONObject receipt;
         db.beginTransaction();
@@ -136,14 +158,12 @@ final class ExplicitMemory {
 
             long at = store.now();
             String id = "m-" + UUID.randomUUID();
-            if (turn != null) {
-                detachCapture(db, operation);
-            }
+            if (turn != null) claimCapture(db, turn, utterance);
 
             ContentValues values = new ContentValues();
             values.put("id", id);
             values.put("operation", operation);
-            values.put("turn_key", turn);
+            values.put("turn_key", turn == null ? null : turn.key());
             values.put("body", text);
             values.put("source", turn == null ? "manual" : "taku-chat");
             values.put("created", at);
@@ -227,12 +247,21 @@ final class ExplicitMemory {
                 .put("revision", revision + 1).put("forgotten", true) : get(id, true, false);
     }
 
-    void revokeAll() {
-        if (!shared()) return;
-        store.getWritableDatabase().execSQL("UPDATE explicit_memory SET allowed=0,revision=revision+1,modified=? "
-                + "WHERE allowed=1", new Object[]{store.now()});
-        store.markRevoked();
-        store.changed();
+    int revokeAll() {
+        SQLiteDatabase db = store.getWritableDatabase();
+        int revoked;
+        db.beginTransaction();
+        try (var update = db.compileStatement("UPDATE explicit_memory SET allowed=0,revision=revision+1,"
+                + "modified=? WHERE allowed=1")) {
+            update.bindLong(1, store.now());
+            revoked = update.executeUpdateDelete();
+            if (revoked > 0) store.markRevoked();
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        if (revoked > 0) store.changed();
+        return revoked;
     }
 
     void expire(long cutoff) {

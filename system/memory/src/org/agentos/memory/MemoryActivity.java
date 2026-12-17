@@ -162,10 +162,8 @@ public final class MemoryActivity extends Activity {
         add(body,ui.action(s(R.string.explicit_revoke_all),false,()->new AlertDialog.Builder(this)
                 .setTitle(s(R.string.explicit_revoke_all)).setMessage(s(R.string.explicit_revoke_help))
                 .setNegativeButton(s(R.string.cancel),null)
-                .setPositiveButton(s(R.string.explicit_stop),(d,w)->{
-                    synchronized(store){store.explicit.revokeAll();}
-                    render();
-                }).show()),0,16);
+                .setPositiveButton(s(R.string.explicit_stop),(d,w)->async(
+                        ()->store.explicitAction("explicitRevokeAll",new JSONObject(),true),r->render())).show()),0,16);
     }
     if(items.length()==0)add(body,ui.text(s(R.string.explicit_empty),15,MUTED),16,0);
     for(int i=0;i<Math.min(items.length(),explicitLimit);i++){

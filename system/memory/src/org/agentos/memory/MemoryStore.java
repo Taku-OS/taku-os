@@ -146,6 +146,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  synchronized JSONObject explicitAction(String method, JSONObject p, boolean local) throws Exception {
     prune();
     return switch (method) {
+        case "explicitRevokeAll" -> new JSONObject().put("revoked", explicit.revokeAll());
         case "remember" -> explicit.fromTurn(p);
         case "explicitSave" -> explicit.manual(p.getString("operationId"), p.getString("text"), p.getBoolean("allowUse"));
         case "manageExplicit" -> explicit.manageTurn(p);

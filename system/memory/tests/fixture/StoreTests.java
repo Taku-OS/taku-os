@@ -254,12 +254,83 @@ public final class StoreTests extends Instrumentation {
   fails(()->s.read(commandId,false),"automatically captured command removed with the grant");
   check(!s.chat(command).getBoolean("stored"),"late recording of command blocked");
   check(!s.agentQuery("search",q).getJSONArray("items").toString().contains("安静"),"no duplicate via full search");
+  distinctQuotes(s);
+  bulkRevoke(s, true);
+  bulkRevoke(s, false);
   s.getWritableDatabase().execSQL("UPDATE explicit_memory SET created=0");
   s.configure(new JSONObject().put("retentionDays",1));
   check(s.explicitPage(20).length()==0,"retention applies to confirmed entries");
   Bundle response=getTargetContext().getContentResolver().call(Uri.parse("content://org.agentos.memory.open-access"),
           "explicitSave",local.toString(),null);
   check(!new JSONObject(response.getString("result")).getBoolean("ok"),"ordinary fixture UID cannot write explicit entries");
+  Bundle denied=getTargetContext().getContentResolver().call(Uri.parse("content://org.agentos.memory.open-access"),
+          "explicitRevokeAll","{}",null);
+  check(!new JSONObject(denied.getString("result")).getBoolean("ok"),"ordinary caller cannot revoke grants");
+ }
+
+ void distinctQuotes(MemoryStore s) throws Exception {
+  JSONObject tea=new JSONObject().put("thread","cafe").put("turn","two").put("speaker","user")
+          .put("text","Please remember I prefer  tea and I avoid dairy")
+          .put("quote","I prefer  tea").put("allowUse",true);
+  JSONObject dairy=new JSONObject(tea.toString()).put("quote","I avoid dairy").put("allowUse",false);
+  int before=s.explicitPage(100).length();
+  String auto=s.chat(tea).getString("id");
+  JSONObject first=s.explicitAction("remember",tea,false);
+  JSONObject second=s.explicitAction("remember",dairy,false);
+  check(!first.getString("id").equals(second.getString("id")),"two confirmed spans have separate identities");
+  check(first.getBoolean("allowUse") && !second.getBoolean("allowUse"),"independent choices");
+  check(s.agentQuery("get",first).getString("body").equals("I prefer  tea"),"confirmed spacing is preserved");
+  fails(()->s.agentQuery("get",second),"second quote stays private");
+  fails(()->s.read(auto,false),"only one original capture to remove");
+  check(!s.chat(tea).getBoolean("stored"),"late recorder does not duplicate either quote");
+  for(JSONObject p:List.of(tea,dairy)){
+   JSONObject retry=s.explicitAction("remember",p,false);
+   check(!retry.getBoolean("created") && retry.getString("id").equals((p==tea?first:second).getString("id")),
+           "same span returns its own receipt");
+  }
+  check(s.explicitPage(100).length()==before+2,"retries create no extra entry");
+  s.explicitAction("explicitManage",new JSONObject(second.toString()).put("action","forget"),true);
+  fails(()->s.explicitAction("remember",dairy,false),"forgotten span remains forgotten");
+  check(!s.explicitAction("remember",tea,false).getBoolean("created"),"forgetting a sibling leaves retry intact");
+
+  JSONObject source=new JSONObject().put("thread","cafe").put("turn","edit").put("speaker","user")
+          .put("text","Change it to quiet  restaurants");
+  JSONObject edit=new JSONObject(first.toString()).put("sourceTurn",source).put("previous","I prefer  tea")
+          .put("action","edit").put("text","quiet  restaurants");
+  fails(()->s.explicitAction("manageExplicit",new JSONObject(edit.toString()).put("text","quiet restaurants"),false),
+          "unconfirmed whitespace change rejected");
+  check(s.explicitAction("manageExplicit",edit,false).getInt("revision")==2,"edit advances one revision");
+  fails(()->s.explicitAction("manageExplicit",edit,false),"cannot apply the same edit twice");
+  JSONObject revised=s.agentQuery("get",first);
+  check(revised.getString("body").equals("quiet  restaurants") && revised.getInt("revision")==2
+          && s.explicitPage(100).length()==before+1,"exact edit saved once");
+  fails(()->s.explicitAction("remember",tea,false),"editing a span preserves its identity");
+  s.explicitAction("explicitManage",revised.put("action","forget"),true);
+  fails(()->s.explicitAction("remember",tea,false),"both tombstones survive");
+  check(!s.chat(tea).getBoolean("stored"),"all spans forgotten still suppress late capture");
+ }
+
+ void bulkRevoke(MemoryStore s,boolean history) throws Exception {
+  s.configure(new JSONObject().put("queryEnabled",history));
+  JSONObject settings=s.config();
+  JSONObject p=new JSONObject().put("text","A private preference").put("operationId","private-"+history).put("allowUse",false);
+  JSONObject kept=s.explicitAction("explicitSave",p,true);
+  p.put("allowUse",true);
+  JSONObject one=s.explicitAction("explicitSave",p.put("operationId","first-"+history),true);
+  JSONObject two=s.explicitAction("explicitSave",p.put("operationId","second-"+history),true);
+  int n=s.explicitPage(100).length();
+  check(s.explicitAction("explicitRevokeAll",new JSONObject(),false).getInt("revoked")==2,"withdraw both grants");
+  check(s.explicitAction("explicitRevokeAll",new JSONObject(),true).getInt("revoked")==0,"second withdrawal is a no-op");
+  check(s.agentQuery("explicitList",new JSONObject()).getJSONArray("items").length()==0,"no remaining grants");
+  check(s.explicitPage(100).length()==n,"no rows lost");
+  for(JSONObject item:List.of(one,two,kept)){
+   JSONObject local=s.explicit.get(item.getString("id"),true,true);
+   check(!local.getBoolean("allowUse") && local.getInt("revision")== (item==kept?1:2)
+           && local.getString("body").equals("A private preference"),"only granted entries change");
+  }
+  for(String key:List.of("queryEnabled","enabled","takuChats","analysisEnabled"))
+   check(s.config().getBoolean(key)==settings.getBoolean(key),"bulk revoke keeps "+key);
+
  }
 
  void testsRejectOtherReads(MemoryStore s, JSONObject get) throws Exception {

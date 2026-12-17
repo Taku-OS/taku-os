@@ -143,7 +143,12 @@ taku_call "$M" get '{"id":"SHARED_ENTRY_ID"}'
 taku_call "$M" explicitManage '{"id":"SHARED_ENTRY_ID","revision":1,"action":"edit","text":"I prefer nearby restaurants"}'
 taku_call "$M" explicitManage '{"id":"SHARED_ENTRY_ID","revision":2,"action":"use","allowUse":false}'
 taku_call "$M" explicitManage '{"id":"ANOTHER_SHARED_ENTRY_ID","revision":1,"action":"forget"}'
+taku_call "$M" explicitRevokeAll '{}'
 ```
+
+`explicitRevokeAll` takes no arguments and returns `{"revoked":N}`. It atomically withdraws all individual grants, advances only the affected revisions and leaves the entries on the device. It preserves general history access and recording settings. Repeating it when nothing is shared returns zero. It is restricted to trusted callers.
+
+A single message can contain several distinct quotes. Ask separately for each one and respect its own permission. A retry of one quote cannot replace a different one. Use the exact spacing shown in each confirmed quote.
 
 `status.explicitSharing` reports whether any entries are shared. `explicitList` lists shared entries only (limit 1–50, optional query, from/to and offset). A trusted manual save takes a stable opaque operation ID (1–128 characters), text (1–500 characters), and a required allowUse boolean. It returns source, ID, revision and usage permission without echoing the body. Reuse that ID only when retrying the same request. `MEMORY_ALREADY_CHANGED` and `MEMORY_FORGOTTEN` prevent replay after a correction or deletion. `MEMORY_USER_QUOTE_REQUIRED`, `MEMORY_USER_TURN_REQUIRED` or `MEMORY_SOURCE_CHANGED` require fresh user input. Sensitive content is rejected. Stopping use removes Agent access immediately. Only the local editor can grant access to an existing private entry. The configured retention period also applies.
 

@@ -12,6 +12,8 @@ Open **Saved memories** from the library or run `adb shell am start -n org.agent
 
 In chat, try “Please remember that I prefer quiet restaurants.” The `memory_remember` tool takes an exact excerpt from your current message, up to 96 UTF-16 units. Choose **Save and allow use**, **Save privately** or **Cancel** in the conversation. A successful receipt contains `id`, `revision`, `source` and `allowUse`. Retrying the same request returns the existing entry. The `memory_manage` tool asks before editing, stopping use or forgetting a shared entry. Manage private entries and longer text in the local editor. The chat flow requires a matching Assistant and Broker.
 
+You can confirm several distinct excerpts from one message and choose a different permission for each. Saves and edits preserve internal spaces. Trusted callers can use `explicitRevokeAll` to withdraw all individual grants in one operation. It returns the count and preserves local entries and the general history setting.
+
 Individual consent allows first-party Agent retrieval and may share that entry with your chosen model for relevant answers. It leaves automatic capture, conversation recording and general history access unchanged. Switching off general access also revokes current individual grants. Switching it on keeps private entries private. Saved entries use keyword search and stay outside automatic organization. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory) documents commands, parameters and errors.
 
 From the repository root, run the following against an isolated emulator. The test uses a separate app data directory.
