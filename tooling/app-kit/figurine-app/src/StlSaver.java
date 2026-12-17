@@ -57,10 +57,9 @@ final class StlSaver implements AutoCloseable {
         out = stream;
     }
 
-    static String safeName(String requested) {
-        String name = requested == null ? "" : requested.replaceAll("[^A-Za-z0-9._-]", "");
-        if (!name.endsWith(".stl") || name.length() < 5 || name.length() > 80) name = "TakuFigurine.stl";
-        return name;
+    /** The MediaStore row the file is written to; readable with `content read` once published. */
+    Uri uri() {
+        return uri;
     }
 
     void write(byte[] bytes, int length) throws IOException {

@@ -15,6 +15,11 @@ android {
     sourceSets.main.java {
         srcDir '../../tooling/app-kit/figurine-app/src'
     }
+    // What a build packages next to the model, for the Agent interface's title.
+    sourceSets.main.assets {
+        srcDir 'assets'
+    }
+    testOptions.unitTests.includeAndroidResources = true
 }
 
 def sdkTools = androidComponents.sdkComponents

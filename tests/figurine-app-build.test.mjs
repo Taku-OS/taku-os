@@ -125,6 +125,9 @@ test('packages one uninstalled APK per figurine with its owner and reminds the u
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.match(apk, new RegExp(`package="${pkg.replaceAll('.', '\\.')}"`));
   assert.match(apk, /android:targetSdkVersion="36"/);
+  // Each figurine's Agent interface answers at its own authority; the template's metadata keeps its name.
+  assert.ok(apk.includes(`android:authorities="${pkg}.agent"`));
+  assert.ok(apk.includes('android:name="org.agentos.generated.figurine.TEMPLATE_VERSION"'));
   // The validator gets absolute paths, whatever directory the Agent ran the build from.
   assert.ok(apk.includes(`\nNailong "Pal"|${realpathSync(root)}/model.glb|${realpathSync(root)}/crop.jpg\n`));
   for (const file of ['assets/viewer/index.html', 'assets/viewer/fonts/HankenGrotesk.woff2',

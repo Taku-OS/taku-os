@@ -57,25 +57,9 @@ for (const node of document.querySelectorAll('[data-icon]')) {
   node.prepend(icon(node.dataset.icon, Number(node.dataset.size) || 20));
 }
 
-const remembered = (() => {
-  try { return JSON.parse(localStorage.getItem('figurine.settings') || '{}'); } catch { return {}; }
-})();
-const settings = {
-  height: [60, 150].every((b, i) => (i ? remembered.height <= b : remembered.height >= b)) ? remembered.height : 90,
-  dish: remembered.dish !== false,
-  finish: t.finishes[remembered.finish] ? remembered.finish : 'satin',
-  facing: [0, 1, 2, 3].includes(remembered.facing) ? remembered.facing : 0,
-};
-const remember = () => {
-  try { localStorage.setItem('figurine.settings', JSON.stringify(settings)); } catch { /* storage is optional */ }
-};
-
-// P1S estimates for 0.2 mm layers, calibrated on a 90 mm figure with its saucer (42 g, 1 h 45 min).
-function estimate({ height, dish }) {
-  const ratio = height / 80;
-  const minutes = Math.round(80 * ratio ** 2.29 * (dish ? 1 : 0.88));
-  return { grams: Math.round((dish ? 31 : 25) * ratio ** 2.6), minutes, layers: height * 5 };
-}
+// The host keeps the one copy of the settings, shared with the Agent: height, base, finish, facing,
+// their revision and the print estimate. The page shows them and asks the host to change them.
+let settings = { revision: -1 };
 
 const app = $('#app');
 const stage = createStage($('#stage'));
@@ -135,7 +119,7 @@ function setImmersive(on) {
 // ---------- Customisation tray ----------
 const heightInput = $('#height');
 function renderSettings() {
-  const e = estimate(settings);
+  const e = settings.estimate;
   heightInput.value = settings.height;
   heightInput.style.setProperty('--fill', (settings.height - 60) / 90 * 100 + '%');
   heightInput.setAttribute('aria-valuetext', t.heightValue(settings.height));
@@ -150,29 +134,34 @@ function renderSettings() {
   $('#layers').textContent = t.layers(e.layers);
 }
 
-$('#dish').addEventListener('click', () => {
-  settings.dish = !settings.dish;
-  stage.setDish(settings.dish);
+// Shows settings the host saved. A change the page already shows can come back late from the host;
+// an older revision never replaces a newer one.
+function showSettings(next) {
+  if (next.revision < settings.revision) return;
+  settings = next;
   renderSettings();
-  remember();
-});
+  stage.setHeight(settings.height);
+  stage.setDish(settings.dish);
+  stage.setFinish(settings.finish);
+  stage.setFacing(settings.facing);
+}
+
+// The host validates and saves the change; the page then shows whatever it saved.
+function change(fields) {
+  const reply = JSON.parse(native.updateSettings(JSON.stringify(fields)));
+  showSettings(reply.ok ? reply.result : reply.settings);
+}
+
+$('#dish').addEventListener('click', () => change({ dish: !settings.dish }));
 
 let rulerUntil = 0;
 heightInput.addEventListener('input', () => {
-  settings.height = Number(heightInput.value);
-  stage.setHeight(settings.height);
   rulerUntil = performance.now() + 1100;
-  renderSettings();
+  change({ height: Number(heightInput.value) });
 });
-heightInput.addEventListener('change', remember);
 
 for (const button of document.querySelectorAll('.finish button')) {
-  button.addEventListener('click', () => {
-    settings.finish = button.dataset.finish;
-    stage.setFinish(settings.finish);
-    renderSettings();
-    remember();
-  });
+  button.addEventListener('click', () => change({ finish: button.dataset.finish }));
 }
 
 // A dimension line follows the figure while the height is being tuned.
@@ -230,9 +219,6 @@ refCard.addEventListener('click', () => {
 
 // ---------- STL export ----------
 const exporting = new Set();
-function stlName() {
-  return 'TakuFigurine-' + settings.height + 'mm' + (settings.dish ? '-dish' : '') + '.stl';
-}
 
 function busy(button, label) {
   if (!button) return () => {};
@@ -252,6 +238,7 @@ function stlError({ error, limit, message }) {
   if (error === 'too_large') return t.stlTooLarge(compact(limit));
   if (error === 'incomplete') return t.stlIncomplete;
   if (error === 'build') return t.stlFailed(message);
+  if (error === 'busy') return t.stlBusy;
   return t.stlSaveFailed;
 }
 
@@ -259,17 +246,18 @@ let releaseExport = null;
 function exportStl(button) {
   if (releaseExport) return;
   releaseExport = busy(button, t.exporting);
-  native.exportStl(stlName());
+  native.exportStl();
 }
 $('#export').addEventListener('click', (event) => exportStl(event.currentTarget));
 
-// The host asks the page to triangulate locally and streams the bytes into Downloads/Taku3D.
-function streamStl(token, triangleLimit) {
+// The host asks the page to triangulate locally, from the settings the export started with, and
+// streams the bytes into Downloads/Taku3D.
+function streamStl({ token, triangleLimit, height, dish }) {
   if (exporting.has(token)) return;
   exporting.add(token);
   setTimeout(() => {
     try {
-      const view = stage.exportStl(settings.height, triangleLimit);
+      const view = stage.exportStl({ height, dish }, triangleLimit);
       const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
       const step = 3 * 1024 * 256;
       for (let at = 0; at < bytes.length; at += step) {
@@ -300,7 +288,7 @@ const buttonRow = (...children) => h('div', { class: 'buttons' }, ...children);
 const act = (name, kind, ...children) => h('button', { class: kind, data: { act: name } }, ...children);
 
 function renderPrint() {
-  const e = estimate(settings);
+  const e = settings.estimate;
   printBody.dataset.phase = print.phase;
   if (print.phase === 'confirm') {
     const row = (term, value) => h('div', null, h('dt', { text: term }), h('dd', { text: value }));
@@ -333,7 +321,7 @@ function renderPrint() {
 }
 
 function paintPrint() {
-  const e = estimate(settings), p = print.progress;
+  const e = settings.estimate, p = print.progress;
   const percent = $('#percent');
   if (!percent) return;
   percent.textContent = Math.floor(p * 100) + '%';
@@ -425,11 +413,8 @@ function confetti() {
 }
 
 // ---------- Facing ----------
-// Generated models face different ways; a quarter turn sets the front, and the app remembers it.
-$('#turn').addEventListener('click', () => {
-  settings.facing = stage.turn();
-  remember();
-});
+// Generated models face different ways; a quarter turn sets the front, and the host keeps it.
+$('#turn').addEventListener('click', () => change({ facing: (settings.facing + 1) % 4 }));
 
 // ---------- Loading the packaged figurine ----------
 function present() {
@@ -452,13 +437,14 @@ async function load() {
     await stage.load(FIGURINE + 'model.glb', settings.facing);
   } catch {
     $('#loadText').textContent = t.loadFailed;
+    native.ready(false);
     return;
   }
-  stage.setDish(settings.dish);
-  stage.setHeight(settings.height);
-  stage.setFinish(settings.finish);
+  // The settings may have changed while the model loaded.
+  showSettings(JSON.parse(native.settings()));
   stage.reveal();
   app.classList.remove('loading');
+  native.ready(true);
 }
 
 // ---------- Host bridge (called by MainActivity) ----------
@@ -472,7 +458,8 @@ window.TakuFigurineHost = {
     frameStage(true);
   },
   setForeground(on) { stage.setRunning(!!on); },
-  buildStl(request) { streamStl(request.token, request.triangleLimit); },
+  settings(next) { showSettings(next); },
+  buildStl(request) { streamStl(request); },
   stlSaved(result) {
     if (releaseExport) {
       releaseExport();
@@ -494,10 +481,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') window.TakuFigurineHost.back();
 });
 
-renderSettings();
-stage.setHeight(settings.height);
-stage.setDish(settings.dish);
-stage.setFinish(settings.finish);
+showSettings(JSON.parse(native.settings()));
 sheets.tray.classList.add('up');
 app.dataset.sheet = 'tray';
 frameStage(true);

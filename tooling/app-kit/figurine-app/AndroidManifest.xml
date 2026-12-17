@@ -15,5 +15,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- The Agent's interface; it checks every caller itself. -->
+        <provider android:name=".AgentProvider" android:authorities="org.agentos.generated.figurine.agent"
+            android:exported="true"/>
     </application>
 </manifest>
