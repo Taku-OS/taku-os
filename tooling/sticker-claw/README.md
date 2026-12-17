@@ -42,6 +42,80 @@ adb -s "$serial" install -r out/sticker-claw/StickerLab.apk
 adb -s "$serial" install -r out/sticker-claw/ClawLab.apk
 ```
 
+## 隔离模拟器验证目录授权
+
+从仓库根目录运行。需要可启动的 AOSP API 36 userdebug 镜像、英文 DocumentsUI、默认网格布局、Python 3.10+ 和 Pillow（含 WebP）、Assistant 的 Kotlin 工具链及 `system/agent-app` 依赖。测试使用全新的空白 AVD，不安装 WhatsApp，不登录账号。仅在这个一次性 AVD 上操作。构建脚本用临时媒体密钥签名，只在 Assistant 的构建副本中替换 `StickerMediaScope.CERT`，调用常规验签和构建脚本，结束时删除临时密钥。Assistant 使用公开的 AOSP 开发平台证书。两个 APK 仅供这次模拟器测试。
+
+下例使用 ARM64 SDK 和空闲的独立端口。将 SDK 的 emulator、platform-tools 和 cmdline-tools/latest/bin 加入 PATH。使用 Bash，先构建配套 APK，启动专用 AVD。
+
+```bash
+set -euo pipefail
+mkdir -p out
+run=$(mktemp -d "$PWD/out/grant-run.XXXXXXXX")
+bash tooling/sticker-claw/tests/build-grant.sh "$run" | tee "$run/build.log"
+pair=$(tail -1 "$run/build.log")
+export ANDROID_AVD_HOME="$run/avd" ANDROID_USER_HOME="$run/android"
+export ANDROID_ADB_SERVER_PORT=5147 ANDROID_SERIAL=emulator-5728
+mkdir "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+unset ADB_SERVER_SOCKET
+adb -P 5147 --one-device "$ANDROID_SERIAL" start-server
+grant_adb() { adb -P 5147 -s "$ANDROID_SERIAL" "$@"; }
+printf 'no\n' | avdmanager create avd -n StickerGrant36 -d pixel_7 -k 'system-images;android-36;default;arm64-v8a'
+emulator -avd StickerGrant36 -port 5728 -writable-system -no-snapshot -no-window -no-audio -gpu host >"$run/avd.log" 2>&1 &
+wait_grant_avd() {
+  grant_adb wait-for-device
+  until [ "$(grant_adb shell getprop sys.boot_completed)" = 1 ]; do sleep 2; done
+  test "$(grant_adb shell getprop ro.kernel.qemu)" = 1
+  test "$(grant_adb shell getprop ro.boot.qemu.avd_name)" = StickerGrant36
+}
+wait_grant_avd
+```
+
+在 AVD 的临时系统分区预置 Assistant 和权限清单。原生 SDK 没有 Taku 的 init 和 SELinux 类型，手动准备系统进程使用的临时目录，采用 SDK 的 `system_app_data_file` 标签。全程保持 SELinux Enforcing。安装后恢复普通 adb shell（UID 2000），运行自动化界面操作。脚本要求安装包摘要与本次构建一致，并拒绝已有 WhatsApp 目录。
+
+```bash
+grant_adb root
+grant_adb wait-for-device
+grant_adb remount
+grant_adb reboot
+wait_grant_avd
+grant_adb root
+grant_adb wait-for-device
+grant_adb remount
+grant_adb shell 'mkdir -p /system_ext/priv-app/TakuAssistant /system_ext/etc/permissions'
+grant_adb push "$pair/AgentOSAssistant.apk" /system_ext/priv-app/TakuAssistant/TakuAssistant.apk
+grant_adb push system/assistant/privapp-permissions.xml /system_ext/etc/permissions/TakuAssistant.xml
+grant_adb shell 'chmod 0644 /system_ext/priv-app/TakuAssistant/TakuAssistant.apk /system_ext/etc/permissions/TakuAssistant.xml &&
+  restorecon -R /system_ext/priv-app/TakuAssistant /system_ext/etc/permissions/TakuAssistant.xml &&
+  mkdir /data/local/agentos && mkdir /data/local/agentos/tmp &&
+  chown system:shell /data/local/agentos && chmod 0750 /data/local/agentos &&
+  chown system:system /data/local/agentos/tmp && chmod 0700 /data/local/agentos/tmp &&
+  chcon -R u:object_r:system_app_data_file:s0 /data/local/agentos'
+grant_adb install --no-incremental "$pair/StickerLab.apk"
+grant_adb reboot
+wait_grant_avd
+grant_adb unroot
+grant_adb wait-for-device
+grant_adb shell wm dismiss-keyguard
+python3 -u tooling/sticker-claw/tests/grant.py --serial "$ANDROID_SERIAL" --port 5147 \
+  --avd StickerGrant36 --pair "$pair" --out "$run/evidence" | tee "$run/result.log"
+grant_adb emu kill
+adb -P 5147 kill-server
+```
+
+检查 `$run/evidence` 中的合成原件、界面截图和控件树。授权页只显示授权状态，文件名及缩略图在系统文件选择器中核对。Assistant 用 `content://org.agentos.assistant.stickers/media?kind=stickers&recent=32` 查询，辅助应用用 `content://ai.taku.lab.stickermedia/media?kind=stickers&recent=32` 创建任务并通过同一 authority 的 `/jobs/<UUID>` 轮询。两端分别读取 `/png/<handle>`。测试停止在撤销目录授权，不验证正式 ROM 的 SELinux 策略、WhatsApp 最近面板、生成、付费或分享。
+
+### 2026-12-17 实测通过
+
+AOSP 16 ARM64 userdebug（13818094，SELinux Enforcing，WebView 133.0.6943.137），Assistant 83 以 UID 1000 运行，StickerLab 4 以普通 UID 10152 运行。使用 UID 2000 的 adb shell 调用两个真实 Provider。安装包与构建输出的 SHA-256 一致。本次开发签名样件摘要如下，每次重建会变化。
+
+| APK | SHA-256 |
+| --- | --- |
+| AgentOSAssistant.apk | `3f17d03f68725e260999dc4e46c1aa883d8f0db0609006ed853db7b1c680eda5` |
+| StickerLab.apk | `3f7e6b2edf0162cca6180aa5c785135cd6c190a39ffd5860d85a4ee3bf104308` |
+
+系统文件选择器显示蓝三角 `blue.webp` 和红圆 `red.png`，修改时间相隔一天。授权应用重启后只保留贴纸目录读权限（`persisted=0x1`）。两个接口返回的顺序、时间、大小、扩展名和原始 SHA-256 均与样本相符。两张输出 PNG 分别为 9,580 和 68,201 字节，512×512 像素逐一相同。取消和重复领取均已验证。界面撤销后，未领取任务在自然过期前失效，两端新查询与四个旧句柄全部拒绝，原文件字节不变。
+
 ## 手机上验证
 
 1. 在已授权测试账号的 WhatsApp 自聊打开贴纸最近面板，向 Taku 发送 “Make a claw machine using the stickers you use most often.”。首次使用由本人授权只读贴纸目录、核对费用并确认生成。
