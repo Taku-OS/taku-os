@@ -37,7 +37,7 @@ internal class AcpAgentRuntime(
     private val events: RuntimeEvents,
     private val runtimeHome: File = File("/data/local/agentos/runtimes", profile.id.replace(':', '_')),
     private val accountEnv: Map<String, String> = emptyMap(),
-    private val permissionHandler: ((threadId: String, turnId: String, params: JSONObject, approvalPolicy: String) -> JSONObject)? = null,
+    private val permissionHandler: ((threadId: String, turnId: String, params: JSONObject, mode: String) -> CompletableFuture<Boolean>)? = null,
 ) : AgentRuntime {
 
     override val runtimeId: String = profile.id
@@ -67,7 +67,9 @@ internal class AcpAgentRuntime(
         val threadId: String,
         val remoteSessionId: String,
         val turnId: String,
-        val approvalPolicy: String,
+        val permissionMode: String,
+        val promptReply: CompletableFuture<JSONObject> = CompletableFuture(),
+        @Volatile var stopping: Boolean = false,
         val messageItemId: String = "msg-${UUID.randomUUID()}",
         val reasoningItemId: String = "rsn-${UUID.randomUUID()}",
         var messageStarted: Boolean = false,
@@ -137,23 +139,22 @@ internal class AcpAgentRuntime(
         threadId: String,
         remoteSessionId: String,
         turnId: String,
-        promptText: String,
-        approvalPolicy: String,
-    ): String {
+        prompt: AcpPrompt,
+        permissionMode: String,
+    ): RuntimeReply {
         ensureReady()
-        val ctx = ActiveTurnContext(threadId, remoteSessionId, turnId, approvalPolicy)
-        activeTurns[remoteSessionId] = ctx
+        val ctx = ActiveTurnContext(threadId, remoteSessionId, turnId, permissionMode)
+        if (activeTurns.putIfAbsent(remoteSessionId, ctx) != null) throw IOException("THREAD_BUSY")
         try {
-            emitTurnStarted(threadId, turnId)
-            val promptBlocks = JSONArray().put(
-                JSONObject().put("type", "text").put("text", promptText),
-            )
-            val params = JSONObject()
-                .put("sessionId", remoteSessionId)
-                .put("prompt", promptBlocks)
-            val result = rpcCall("session/prompt", params, PROMPT_TIMEOUT_MS)
+            val params = JSONObject().put("sessionId", remoteSessionId).put("prompt", prompt.blocks)
+            val result = rpcCall("session/prompt", params, PROMPT_TIMEOUT_MS, ctx.promptReply) {
+                emitTurnStarted(threadId, turnId)
+                val item = JSONObject().put("id", UUID.randomUUID().toString()).put("type", "userMessage")
+                    .put("content", prompt.input)
+                emitEvent("item/completed", JSONObject().put("threadId", threadId).put("turnId", turnId).put("item", item))
+            }
 
-            val stopReason = result.optString("stopReason", "end_turn")
+            val outcome = TurnOutcome.fromStopReason(result.optString("stopReason"))
             val finalText = ctx.textBuffer.toString().ifEmpty { result.optString("text") }
             if (finalText.isNotEmpty() || ctx.messageStarted) {
                 if (!ctx.messageStarted) {
@@ -188,18 +189,13 @@ internal class AcpAgentRuntime(
                         ),
                 )
             }
-            val status = when (stopReason) {
-                "cancelled" -> "interrupted"
-                "error", "failed" -> "failed"
-                else -> "completed"
-            }
             emitEvent(
                 "turn/completed",
                 JSONObject()
                     .put("threadId", threadId)
-                    .put("turn", JSONObject().put("id", turnId).put("status", status)),
+                    .put("turn", JSONObject().put("id", turnId).put("status", outcome.event)),
             )
-            return finalText
+            return RuntimeReply(finalText, outcome)
         } catch (failure: Exception) {
             emitEvent(
                 "turn/completed",
@@ -207,24 +203,37 @@ internal class AcpAgentRuntime(
                     .put("threadId", threadId)
                     .put("turn", JSONObject().put("id", turnId).put("status", "failed")),
             )
+            // Do not reuse a transport which could still send updates for a timed-out turn.
+            if (failure.cause is java.util.concurrent.TimeoutException) close()
             throw failure
         } finally {
-            activeTurns.remove(remoteSessionId)
+            activeTurns.remove(remoteSessionId, ctx)
         }
     }
 
     @Throws(Exception::class)
-    override fun steer(threadId: String, remoteSessionId: String, promptText: String): JSONObject {
+    override fun steer(threadId: String, remoteSessionId: String, turnId: String, blocks: JSONArray): JSONObject {
         if (!capabilities.steerInFlight) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
-        ensureReady()
-        val promptBlocks = JSONArray().put(JSONObject().put("type", "text").put("text", promptText))
-        return rpcCall("session/steer", JSONObject().put("sessionId", remoteSessionId).put("prompt", promptBlocks), SESSION_TIMEOUT_MS)
+        val params = JSONObject().put("sessionId", remoteSessionId).put("prompt", blocks)
+        return rpcCall("session/steer", params, SESSION_TIMEOUT_MS, guard = { current(threadId, remoteSessionId, turnId) })
+    }
+
+    private fun current(threadId: String, session: String, turnId: String): ActiveTurnContext {
+        val ctx = activeTurns[session]
+        if (ctx == null || ctx.threadId != threadId || ctx.turnId != turnId || ctx.stopping || ctx.promptReply.isDone)
+            throw IOException("TURN_CHANGED")
+        return ctx
     }
 
     @Throws(Exception::class)
-    override fun cancel(threadId: String, remoteSessionId: String) {
-        if (!isReady) return
-        sendNotification("session/cancel", JSONObject().put("sessionId", remoteSessionId))
+    override fun cancel(threadId: String, remoteSessionId: String, turnId: String) {
+        synchronized(writeLock) {
+            val ctx = current(threadId, remoteSessionId, turnId)
+            ctx.stopping = true
+            // A transport which ignores cancellation cannot hold the task queue for 15 minutes.
+            ctx.promptReply.orTimeout(5, TimeUnit.SECONDS)
+            sendNotification("session/cancel", JSONObject().put("sessionId", remoteSessionId))
+        }
     }
 
     @Throws(Exception::class)
@@ -261,7 +270,6 @@ internal class AcpAgentRuntime(
         }
         pending.clear()
         runCatching { writer.close() }
-        runCatching { reader.close() }
         runCatching { socket?.close() }
         socket = null
         val proc = process
@@ -272,6 +280,7 @@ internal class AcpAgentRuntime(
                 if (!proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
             }
         }
+        if (::reader.isInitialized) runCatching { reader.close() }
     }
 
     private fun ensureReady() {
@@ -508,12 +517,24 @@ internal class AcpAgentRuntime(
         if (method == "session/request_permission") {
             val sessionId = params.optString("sessionId")
             val ctx = activeTurns[sessionId]
-            val outcome = if (ctx != null && permissionHandler != null) {
-                permissionHandler.invoke(ctx.threadId, ctx.turnId, params, ctx.approvalPolicy)
-            } else {
-                defaultPermissionOutcome(params, ctx?.approvalPolicy ?: "never")
+            val options = params.optJSONArray("options") ?: JSONArray()
+            val once = (0 until options.length()).mapNotNull { options.optJSONObject(it) }
+                .firstOrNull { it.optString("kind") == "allow_once" }?.optString("optionId").orEmpty()
+            // Keep the protocol reader free for cancellation and completion while the card is visible.
+            val answer = when {
+                ctx == null || ctx.stopping || ctx.promptReply.isDone || once.isEmpty() -> null
+                ctx.permissionMode == "full" -> CompletableFuture.completedFuture(true)
+                ctx.permissionMode == "ask" -> runCatching {
+                    permissionHandler?.invoke(ctx.threadId, ctx.turnId, params, ctx.permissionMode)
+                }.getOrNull()
+                else -> null
             }
-            sendRaw(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("outcome", outcome)))
+            (answer ?: CompletableFuture.completedFuture(false)).whenCompleteAsync { allowed, _ ->
+                val outcome = if (allowed == true && ctx != null && activeTurns[sessionId] === ctx && !ctx.stopping && !ctx.promptReply.isDone)
+                    JSONObject().put("outcome", "selected").put("optionId", once)
+                else JSONObject().put("outcome", "cancelled")
+                sendRaw(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("outcome", outcome)))
+            }
             return
         }
         sendRaw(
@@ -522,22 +543,6 @@ internal class AcpAgentRuntime(
                 .put("id", id)
                 .put("error", JSONObject().put("code", -32601).put("message", "Unsupported client request: $method")),
         )
-    }
-
-    private fun defaultPermissionOutcome(params: JSONObject, approvalPolicy: String): JSONObject {
-        if (approvalPolicy == "never") {
-            val options = params.optJSONArray("options")
-            if (options != null) {
-                for (i in 0 until options.length()) {
-                    val opt = options.optJSONObject(i) ?: continue
-                    val kind = opt.optString("kind")
-                    if (kind == "allow_once" || kind == "allow_always") {
-                        return JSONObject().put("outcome", "selected").put("optionId", opt.optString("optionId"))
-                    }
-                }
-            }
-        }
-        return JSONObject().put("outcome", "cancelled")
     }
 
     private fun extractChunkText(update: JSONObject): String {
@@ -621,23 +626,26 @@ internal class AcpAgentRuntime(
     }
 
     @Throws(Exception::class)
-    private fun rpcCall(method: String, params: JSONObject, timeoutMs: Long): JSONObject {
+    private fun rpcCall(
+        method: String, params: JSONObject, timeoutMs: Long,
+        future: CompletableFuture<JSONObject> = CompletableFuture(),
+        guard: () -> Unit = {},
+        beforeWrite: () -> Unit = {},
+    ): JSONObject {
         val id = nextId.getAndIncrement()
-        val future = CompletableFuture<JSONObject>()
         pending[id] = future
         try {
-            sendRaw(
-                JSONObject()
-                    .put("jsonrpc", "2.0")
-                    .put("id", id)
-                    .put("method", method)
-                    .put("params", params),
-            )
+            synchronized(writeLock) {
+                guard()
+                beforeWrite()
+                sendRaw(JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", method).put("params", params))
+            }
             return future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: Exception) {
-            pending.remove(id)
             val cause = e.cause ?: e
             throw if (cause is IOException) cause else IOException(cause.message ?: "RUNTIME_UNAVAILABLE", cause)
+        } finally {
+            pending.remove(id)
         }
     }
 

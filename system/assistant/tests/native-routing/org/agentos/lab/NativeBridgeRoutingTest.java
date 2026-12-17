@@ -1340,6 +1340,38 @@ public final class NativeBridgeRoutingTest {
         }
     }
 
+    private static void acpApprovalRouting() throws Exception {
+        String thread="acp-test", turn="acp-turn";
+        start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"ask");
+        JSONObject request=new JSONObject().put("toolCall",new JSONObject().put("title","Change test setting"));
+        for(String decision:new String[]{"decline","accept"}) {
+            var answer=NativeBridge.acpPermission(thread,turn,request);
+            check(!answer.isDone(),"ACP approval must await the user");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision",decision));
+            check(answer.get(1,TimeUnit.SECONDS)==decision.equals("accept"),"wrong ACP permission response");
+        }
+        var pending=NativeBridge.acpPermission(thread,turn,request);
+        NativeBridge.stopPhoneTurn(thread,turn);
+        check(!pending.get(1,TimeUnit.SECONDS),"stopping must dismiss pending approval");
+        complete(thread,turn);
+        turn="acp-second";
+        start(thread,turn);
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        check(!NativeBridge.acpPermission(thread,turn,request).get(1,TimeUnit.SECONDS),"read-only request was allowed");
+        JSONObject write=call(1,thread,turn,"tap",new JSONObject()).getJSONObject("params");
+        check(!NativeBridge.acpTool(write).optBoolean("success"),"read-only MCP write was allowed");
+        check(NativeBridge.state(thread).getJSONArray("requests").length()==0,"read-only write prompted");
+        NativeBridge.setPhonePermission(thread,"ask");
+        var result=new java.util.concurrent.FutureTask<JSONObject>(() -> NativeBridge.acpTool(write));
+        Thread worker=new Thread(result);
+        worker.setDaemon(true);
+        worker.start();
+        for(int i=0;i<100 && NativeBridge.state(thread).getJSONArray("requests").length()==0;i++) Thread.sleep(10);
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));
+        check(!result.get(2,TimeUnit.SECONDS).optBoolean("success"),"declined MCP action succeeded");
+        complete(thread,turn);
+    }
     public static void main(String[] unused) throws Exception {
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
@@ -1508,6 +1540,7 @@ public final class NativeBridgeRoutingTest {
             check(!server.replies.get(31).getBoolean("success"),"Closed runtime rejects stale tool");
             rideHandoffSealsLaterCalls(server);
             takuServiceConfirmationBoundary(server);
+            acpApprovalRouting();
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

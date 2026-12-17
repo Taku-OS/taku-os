@@ -251,17 +251,11 @@ internal object RuntimeManager {
     @Throws(Exception::class)
     fun createAcpThread(): JSONObject {
         val runtimeId = registry.activeRuntimeId()
-        val runtime = acquireAcp(runtimeId)
+        acquireAcp(runtimeId)
         val threadId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis() / 1000L
-        mcpBridge.ensureStarted()
-        val sessionToken = mcpBridge.mintToken(threadId, "init-$threadId", runtimeId)
-        val remoteSessionId = try {
-            runtime.createSession(threadId, "/data/local/agentos/work", mcpBridge.serverDescriptor(sessionToken))
-        } finally {
-            mcpBridge.revokeToken(sessionToken)
-        }
-        registry.saveThreadMeta(threadId, runtimeId, remoteSessionId)
+        // Allocate the remote session with the first real turn's tool descriptor.
+        registry.saveThreadMeta(threadId, runtimeId, "")
         val thread = JSONObject()
             .put("id", threadId)
             .put("name", "")
@@ -276,6 +270,29 @@ internal object RuntimeManager {
     }
 
     @JvmStatic
+    fun hasAcpHistory(): Boolean = registry.savedAcpThreads().isNotEmpty()
+
+    @JvmStatic
+    fun restoreAcpThreads() {
+        for (id in registry.savedAcpThreads()) {
+            if (!SessionRemovalRuntime.pending(id) && !AgentViews.threads.containsKey(id)) {
+                try { AgentViews.restoreAcp(id) }
+                catch (_: Exception) { System.err.println("Ignoring unreadable ACP thread projection") }
+            }
+        }
+    }
+
+    @JvmStatic
+    fun readAcpThread(id: String): JSONObject {
+        if (!registry.available(id) || SessionRemovalRuntime.pending(id)) throw IOException("THREAD_UNAVAILABLE")
+        return AgentViews.restoreAcp(id) ?: throw IOException("THREAD_UNAVAILABLE")
+    }
+
+    @JvmStatic
+    fun readyForThread(id: String): Boolean =
+        isAnyRuntimeReady() || (!isCodexThread(id) && registry.profile(threadRuntimeId(id))?.let(registry::isInstalled) == true)
+
+    @JvmStatic
     @Throws(Exception::class)
     fun runAcpTask(directory: File, request: JSONObject) {
         val requestedThread = request.optString("conversationId")
@@ -285,6 +302,7 @@ internal object RuntimeManager {
         var remoteSessionId: String
         if (requestedThread.isNotEmpty()) {
             threadId = requestedThread
+            readAcpThread(threadId)
             remoteSessionId = registry.threadRemoteSessionId(threadId)
         } else {
             val created = createAcpThread()
@@ -292,9 +310,19 @@ internal object RuntimeManager {
             remoteSessionId = registry.threadRemoteSessionId(threadId)
         }
         val turnId = UUID.randomUUID().toString()
-        val promptText = request.optString("prompt")
-        val approvalPolicy = if (request.optString("permission", "auto") == "ask") "ask" else "never"
-
+        val mode = AcpPrompt.permissionMode(request)
+        val prompt = try {
+            AcpPrompt.compose(TaskBroker.ROOT, directory, threadId, request, runtime.capabilities.imageAttachments)
+        } catch (e: IOException) {
+            val message = when (e.message) {
+                AcpPrompt.IMAGE_ERROR, AcpPrompt.FILE_ERROR, AcpPrompt.SIZE_ERROR -> e.message!!
+                else -> "Attachment unavailable. Remove it or select it again before sending."
+            }
+            finish(directory, request, "failed", message)
+            return
+        }
+        if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
+        NativeBridge.setPhonePermission(threadId, mode)
         mcpBridge.ensureStarted()
         val turnToken = mcpBridge.mintToken(threadId, turnId, runtimeId)
         val mcpServer = mcpBridge.serverDescriptor(turnToken)
@@ -303,8 +331,14 @@ internal object RuntimeManager {
                 remoteSessionId = runtime.createSession(threadId, "/data/local/agentos/work", mcpServer)
                 registry.saveThreadMeta(threadId, runtimeId, remoteSessionId)
             } else {
-                runCatching { runtime.loadSession(threadId, remoteSessionId, "/data/local/agentos/work", mcpServer) }
+                try {
+                    runtime.loadSession(threadId, remoteSessionId, "/data/local/agentos/work", mcpServer)
+                } catch (_: Exception) {
+                    finish(directory, request, "failed", "The runtime could not resume this conversation. Retry or start a new chat.")
+                    return
+                }
             }
+            if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
             activeAcpTurn = ActiveAcpTurn(runtimeId, threadId, remoteSessionId, turnId)
             TaskBroker.write(
                 File(directory, "runtime-info.json"),
@@ -318,40 +352,15 @@ internal object RuntimeManager {
                     .toString(),
             )
             TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.")
-            // Record user message item in AgentViews so chat immediately shows the user's turn.
-            val userItemId = UUID.randomUUID().toString()
-            AgentViews.event(
-                JSONObject()
-                    .put("method", "turn/started")
-                    .put("params", JSONObject().put("threadId", threadId).put("turn", JSONObject().put("id", turnId).put("status", "inProgress"))),
-            )
-            AgentViews.event(
-                JSONObject()
-                    .put("method", "item/completed")
-                    .put(
-                        "params",
-                        JSONObject()
-                            .put("threadId", threadId)
-                            .put("turnId", turnId)
-                            .put(
-                                "item",
-                                JSONObject()
-                                    .put("id", userItemId)
-                                    .put("type", "userMessage")
-                                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", promptText))),
-                            ),
-                    ),
-            )
-            val replyText = runtime.runPrompt(threadId, remoteSessionId, turnId, promptText, approvalPolicy)
-            TaskBroker.write(File(directory, "result.txt"), replyText)
-            TaskBroker.state(directory, request, "completed", "This turn has ended. See the reply for the actual results.")
-            CodexAppServer.writePanelCompletion(directory, request, "completed")
-            TaskBroker.finish(directory, "completed")
-        } catch (failure: Exception) {
-            TaskBroker.state(directory, request, "failed", "This turn failed. Please retry.")
-            CodexAppServer.writePanelCompletion(directory, request, "failed")
-            TaskBroker.finish(directory, "failed")
-            throw failure
+            val reply = try {
+                runtime.runPrompt(threadId, remoteSessionId, turnId, prompt, mode)
+            } catch (failure: IOException) {
+                if (failure.cause !is java.util.concurrent.TimeoutException) throw failure
+                finish(directory, request, "failed", "Execution timed out. Check the results of any actions.")
+                return
+            }
+            TaskBroker.write(File(directory, "result.txt"), reply.text)
+            finish(directory, request, reply.outcome.task, reply.outcome.message)
         } finally {
             activeAcpTurn = null
             mcpBridge.revokeToken(turnToken)
@@ -359,22 +368,27 @@ internal object RuntimeManager {
         }
     }
 
-    @JvmStatic
-    @Throws(Exception::class)
-    fun interruptAcpTurn(threadId: String) {
-        val active = activeAcpTurn ?: return
-        if (active.threadId == threadId) {
-            acpInstances[active.runtimeId]?.cancel(threadId, active.remoteSessionId)
-        }
+    private fun finish(directory: File, request: JSONObject, state: String, message: String) {
+        TaskBroker.state(directory, request, state, message)
+        CodexAppServer.writePanelCompletion(directory, request, state)
+        TaskBroker.finish(directory, state)
     }
 
     @JvmStatic
-    @Throws(Exception::class)
-    fun steerAcpTurn(threadId: String, text: String): JSONObject {
-        val active = activeAcpTurn ?: throw IOException("NO_TURN")
-        if (active.threadId != threadId) throw IOException("NO_TURN")
+    fun controlAcpTurn(method: String, params: JSONObject): JSONObject {
+        val active = activeAcpTurn ?: throw IOException("TURN_CHANGED")
+        val interrupt = method == "turn/interrupt"
+        val turnId = params.optString(if (interrupt) "turnId" else "expectedTurnId")
+        val thread = params.optString("threadId")
+        if (active.threadId != thread || active.turnId != turnId) throw IOException("TURN_CHANGED")
         val runtime = acpInstances[active.runtimeId] ?: throw IOException("RUNTIME_UNAVAILABLE")
-        return runtime.steer(threadId, active.remoteSessionId, text)
+        if (interrupt) {
+            NativeBridge.stopPhoneTurn(thread, turnId)
+            runtime.cancel(thread, active.remoteSessionId, turnId)
+            return JSONObject()
+        }
+        val blocks = AcpPrompt.encode(TaskBroker.ROOT, params, runtime.capabilities.imageAttachments)
+        return runtime.steer(thread, active.remoteSessionId, turnId, blocks)
     }
 
     private fun acquireAcp(runtimeId: String): AcpAgentRuntime {
@@ -386,8 +400,11 @@ internal object RuntimeManager {
             profile = profile,
             token = registry.readToken(runtimeId),
             events = RuntimeEvents { event ->
-                AgentViews.event(event)
-                runCatching { NativeBridge.event(event) }
+                try { AgentViews.event(event) }
+                finally { NativeBridge.event(event) }
+            },
+            permissionHandler = { thread, turn, params, _ ->
+                NativeBridge.acpPermission(thread, turn, params)
             },
             accountEnv = buildAccountEnv(profile),
         )

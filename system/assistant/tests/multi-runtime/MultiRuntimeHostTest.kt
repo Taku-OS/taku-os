@@ -23,10 +23,49 @@ import org.json.JSONObject
 object MultiRuntimeHostTest {
     @JvmStatic
     fun main(args: Array<String>) {
-        testRuntimeRegistry()
+        if ("--mock-only" !in args) testRuntimeRegistry()
+        testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testAcpRuntimeWithMcpCallback()
-        println("MultiRuntimeHostTest: ALL 3 SUITES PASSED")
+        println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
+    }
+
+    private fun testPromptAndRegistry() {
+        val base = Files.createTempDirectory("acp-prompts").toFile()
+        try {
+            val registry = RuntimeRegistry(base, File(base, "empty"))
+            val id = java.util.UUID.randomUUID().toString()
+            registry.saveThreadMeta(id, "acp:mock", "remote")
+            val restarted = RuntimeRegistry(base, File(base, "empty"))
+            check(restarted.savedAcpThreads() == listOf(id))
+            check(restarted.threadRemoteSessionId(id) == "remote")
+            File(base, "thread-availability").mkdirs()
+            File(base, "thread-availability/$id.json").writeText(JSONObject().put("threadId", id).put("state", "archived").toString())
+            check(restarted.savedAcpThreads().isEmpty())
+            val dir = File(base, "composer-attachments").apply { mkdirs() }
+            val png = File(dir, "photo").apply {
+                writeBytes(java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            }
+            val attachment = JSONObject().put("path", png.path).put("mime", "image/png").put("name", "test")
+            val request = JSONObject().put("prompt","").put("attachments",JSONArray().put(attachment))
+            fun prompt(images: Boolean) = AcpPrompt.compose(base, base, id, request, images)
+            check(runCatching { prompt(false) }.exceptionOrNull()?.message == AcpPrompt.IMAGE_ERROR)
+            val only = prompt(true)
+            check(only.blocks.length() == 1 && only.blocks.getJSONObject(0).getString("mimeType") == "image/png")
+            check(!only.input.toString().contains("iVBOR") && !only.blocks.toString().contains(png.path))
+            request.put("prompt","describe").put("quote", JSONObject().put("kind","message").put("id","q").put("text","reference"))
+                .put("plugins", JSONArray().put(JSONObject().put("id","p").put("name","TestPlugin")))
+            png.copyTo(File(base, "context.png"))
+            request.put("screenshot", File(base, "context.png").path)
+            val blocks = prompt(true).blocks
+            check(blocks.length()==5 && blocks.toString().contains("reference") && blocks.toString().contains("TestPlugin"))
+            attachment.put("mime","application/pdf")
+            check(runCatching { prompt(true) }.exceptionOrNull()?.message == AcpPrompt.FILE_ERROR)
+            for (mode in listOf("full","ask","readOnly")) {
+                check(AcpPrompt.permissionMode(request.put("permissionMode",mode).put("permission","auto")) == mode)
+            }
+            check(runCatching { AcpPrompt.permissionMode(request.put("permissionMode","bad")) }.isFailure)
+        } finally { base.deleteRecursively() }
     }
 
     private fun testRuntimeRegistry() {
@@ -230,10 +269,12 @@ object MultiRuntimeHostTest {
         bridge.ensureStarted()
 
         val mockServer = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val inFlight = java.util.concurrent.CountDownLatch(1)
         val serverThread = Thread {
             mockServer.accept().use { client ->
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
                 val writer = BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))
+                var delayedId: Any? = null
                 var mcpUrl = ""
                 var mcpAuth = ""
                 fun send(obj: JSONObject) {
@@ -268,6 +309,26 @@ object MultiRuntimeHostTest {
                         }
                         "session/prompt" -> {
                             val sid = msg.getJSONObject("params").getString("sessionId")
+                            val text = msg.getJSONObject("params").getJSONArray("prompt").getJSONObject(0).getString("text")
+                            if (text == "wait") {
+                                delayedId = id
+                                inFlight.countDown()
+                                continue
+                            }
+                            if (text in setOf("failed","cancelled","error","max_tokens")) {
+                                send(JSONObject().put("id",id).put("result",JSONObject().put("stopReason",text)))
+                                continue
+                            }
+                            if (text.startsWith("mode-")) {
+                                val opts = JSONArray().put(JSONObject().put("kind","allow_always").put("optionId","persist"))
+                                    .put(JSONObject().put("kind","allow_once").put("optionId","once"))
+                                send(JSONObject().put("method","session/request_permission").put("id",900)
+                                    .put("params",JSONObject().put("sessionId",sid).put("options",opts)))
+                                val outcome = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                send(JSONObject().put("id",id).put("result",JSONObject().put("stopReason","end_turn")
+                                    .put("text",outcome.optString("optionId","denied"))))
+                                continue
+                            }
                             // Emit reasoning chunk
                             send(
                                 JSONObject().put("jsonrpc", "2.0").put("method", "session/update").put(
@@ -325,6 +386,8 @@ object MultiRuntimeHostTest {
                             )
                             send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
                         }
+                        "session/cancel" -> send(JSONObject().put("id",delayedId)
+                            .put("result",JSONObject().put("stopReason","cancelled")))
                         "session/steer" -> send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("accepted", true)))
                         "authenticate" -> send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("authenticated", true)))
                     }
@@ -339,7 +402,9 @@ object MultiRuntimeHostTest {
             transport = RuntimeProfile.TRANSPORT_ACP_TCP,
             endpoint = "127.0.0.1:${mockServer.localPort}",
         )
-        val runtime = AcpAgentRuntime(profile, "bridge-tok", RuntimeEvents { events.add(it) })
+        var approvals = 0
+        val runtime = AcpAgentRuntime(profile, "bridge-tok", RuntimeEvents { events.add(it) },
+            permissionHandler = { _, _, _, _ -> java.util.concurrent.CompletableFuture.completedFuture(++approvals == 1) })
         try {
             runtime.initialize()
             check(runtime.isReady)
@@ -351,8 +416,12 @@ object MultiRuntimeHostTest {
             val sessionId = runtime.createSession("thread-acp", "/tmp", bridge.serverDescriptor(turnToken))
             check(sessionId == "acp-sess-1")
 
-            val reply = runtime.runPrompt("thread-acp", sessionId, "turn-acp", "Check device", "never")
-            check(reply == "Phone says: android-17-ok") { "unexpected reply: $reply" }
+            fun run(text: String, mode: String = "full"): RuntimeReply {
+                val input = ComposerInput.text(text)
+                return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input), mode)
+            }
+            val reply = run("Check device")
+            check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }
 
             val methods = events.map { it.getString("method") }
             check("turn/started" in methods)
@@ -361,8 +430,23 @@ object MultiRuntimeHostTest {
             check("item/completed" in methods)
             check("turn/completed" in methods)
 
-            val steerRes = runtime.steer("thread-acp", sessionId, "extra instruction")
-            check(steerRes.optBoolean("accepted"))
+            for (reason in listOf("cancelled","failed","error","max_tokens")) {
+                val result = run(reason)
+                check(result.outcome.task == if (reason == "cancelled") "cancelled" else "failed")
+                check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == result.outcome.event)
+            }
+            check(run("mode-full").text == "once")
+            check(run("mode-read","readOnly").text == "denied")
+            check(run("mode-ask","ask").text == "once")
+            check(run("mode-ask","ask").text == "denied" && approvals == 2)
+            val waiting = java.util.concurrent.CompletableFuture.supplyAsync { run("wait") }
+            check(inFlight.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            check(runCatching { runtime.cancel("thread-acp", sessionId, "old-turn") }.isFailure)
+            val extra = ComposerInput.text("extra instruction")
+            check(runCatching { runtime.steer("thread-acp", sessionId, "old-turn", extra) }.isFailure)
+            check(runtime.steer("thread-acp", sessionId, "turn-acp", extra).optBoolean("accepted"))
+            runtime.cancel("thread-acp",sessionId,"turn-acp")
+            check(waiting.get(3, java.util.concurrent.TimeUnit.SECONDS).outcome == TurnOutcome.STOPPED)
             check(runtime.authMethods().length() == 1)
             val authRes = runtime.authenticate("oauth")
             check(authRes.optBoolean("authenticated"))

@@ -203,6 +203,9 @@ final class ThreadActivity {
 }
 
 final class RuntimeManager {
+    static boolean hasAcpHistory() { return false; }
+    static void restoreAcpThreads() {}
+    static JSONObject readAcpThread(String id) { throw new AssertionError("Unexpected ACP read"); }
     static boolean isActiveCodex() { return true; }
     static boolean isCodexThread(String threadId) { return true; }
     static JSONObject createAcpThread() throws Exception {

@@ -26,7 +26,7 @@ import org.json.JSONObject
 internal class TakuMcpBridge(
     private val listenPort: Int = DEFAULT_PORT,
     private val toolDefinitionsProvider: () -> JSONArray = { PhoneNativeTools.definitions() },
-    private val toolExecutor: (JSONObject) -> JSONObject = { call -> PhoneNativeTools.execute(call) },
+    private val toolExecutor: (JSONObject) -> JSONObject = { call -> NativeBridge.acpTool(call) },
 ) : AutoCloseable {
 
     data class TurnLease(

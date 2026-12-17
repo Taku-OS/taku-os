@@ -57,7 +57,8 @@ class MultiRuntimeContractTest(unittest.TestCase):
         self.assertIn("MessageDigest.isEqual", bridge)
         self.assertIn("revokeToken", bridge)
         self.assertIn("PhoneNativeTools.definitions()", bridge)
-        self.assertIn("PhoneNativeTools.execute", bridge)
+        self.assertIn("NativeBridge.acpTool(call)", bridge)
+        self.assertNotIn("PhoneNativeTools.execute(call)", bridge)
 
     def test_registry_enforces_loopback_or_pinned_tls_and_token_isolation(self):
         registry = (ROOT / "system/assistant/broker/org/agentos/lab/RuntimeRegistry.kt").read_text(encoding="utf-8")

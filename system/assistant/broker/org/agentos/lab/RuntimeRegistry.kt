@@ -204,11 +204,27 @@ internal class RuntimeRegistry(
         writeFile(File(threadsDir, "$threadId.meta.json"), meta.toString())
     }
 
+    fun savedAcpThreads(): List<String> = threadsDir.list().orEmpty().mapNotNull { name ->
+        if (!name.endsWith(".meta.json")) return@mapNotNull null
+        val id = name.removeSuffix(".meta.json")
+        if (threadRuntimeId(id) != CODEX_ID && available(id)) id else null
+    }
+
+    fun available(id: String): Boolean {
+        if (!THREAD_UUID.matches(id)) return false
+        val marker = File(runtimeRoot, "thread-availability/$id.json")
+        if (!marker.isFile) return true
+        return runCatching {
+            val record = JSONObject(marker.readText())
+            record.optString("threadId") == id && record.optString("state") == "current"
+        }.getOrDefault(false)
+    }
+
     private fun readThreadMeta(threadId: String): JSONObject? {
         if (!THREAD_UUID.matches(threadId)) return null
         val file = File(threadsDir, "$threadId.meta.json")
         if (!file.isFile) return null
-        return runCatching { JSONObject(file.readText(StandardCharsets.UTF_8)) }.getOrNull()
+        return runCatching { JSONObject(file.readText(StandardCharsets.UTF_8)) }.getOrNull()?.takeIf { it.optString("threadId") == threadId }
     }
 
     private fun saveToken(id: String, token: String) {

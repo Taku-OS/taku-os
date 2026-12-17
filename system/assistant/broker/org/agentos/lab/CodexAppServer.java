@@ -828,11 +828,13 @@ public final class CodexAppServer implements AutoCloseable {
     static void control(File directory, JSONObject request) throws Exception {
         JSONObject answer = new JSONObject();
         try {
-            CodexAppServer server = shared();
             String method = request.getString("method");
             JSONObject params = request.optJSONObject("params");
             if (params == null) params = new JSONObject();
             JSONObject result;
+            boolean acpRead = ("thread/read".equals(method) || "thread/activity/markRead".equals(method)) && !RuntimeManager.isCodexThread(params.optString("threadId"));
+            boolean acpDefault = "thread/start".equals(method) && !RuntimeManager.isActiveCodex();
+            CodexAppServer server = acpRead || acpDefault || "thread/list".equals(method) ? shared : shared();
             if (method.startsWith("skills/")) {
                 boolean active = currentRequest != null;
                 try (CleanupWork.Held bridgeHeld = NativeBridge.lock()) {
@@ -863,7 +865,7 @@ public final class CodexAppServer implements AutoCloseable {
             } else if (method.startsWith("account/")) {
                 result = accountControl(server, method, params);
             } else if ("thread/start".equals(method)) {
-                if (!RuntimeManager.isActiveCodex()) {
+                if (acpDefault) {
                     result = RuntimeManager.createAcpThread();
                 } else {
                     AgentSkills.refresh(server, false);
@@ -874,18 +876,21 @@ public final class CodexAppServer implements AutoCloseable {
                     server.freshThreads.put(result.getJSONObject("thread").getString("id"), result);
                 }
             } else if ("thread/list".equals(method)) {
-                result =
-                        server.call(
-                                method,
-                                new JSONObject()
-                                        .put("cwd", "/data/local/agentos/work")
-                                        .put("limit", 100)
-                                        .put("sourceKinds", new JSONArray()));
+                // Opening an ACP chat must remain possible even when Codex is offline.
+                try {
+                    result = shared().call(method, new JSONObject()
+                            .put("cwd", "/data/local/agentos/work").put("limit", 100)
+                            .put("sourceKinds", new JSONArray()));
+                } catch (Exception unavailable) {
+                    if (!RuntimeManager.hasAcpHistory()) throw unavailable;
+                    result = new JSONObject().put("data", new JSONArray());
+                }
                 JSONArray data = result.getJSONArray("data");
                 for (int i = 0; i < data.length(); i++) {
                     JSONObject row = data.getJSONObject(i);
                     if (!AgentViews.threads.containsKey(row.getString("id"))) AgentViews.saveMetadata(row);
                 }
+                RuntimeManager.restoreAcpThreads();
                 AgentViews.index();
                 result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
                 SessionRemovalRuntime.filter(result);
@@ -912,10 +917,10 @@ public final class CodexAppServer implements AutoCloseable {
             } else if ("thread/read".equals(method)) {
                 String id = params.getString("threadId");
                 if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
-                boolean fresh = server.freshThreads.containsKey(id);
+                boolean fresh = server != null && server.freshThreads.containsKey(id);
                 if (!RuntimeManager.isCodexThread(id)) {
-                    JSONObject projected = AgentViews.snapshot(id);
-                    if (projected == null) throw new IOException("THREAD_UNAVAILABLE");
+                    JSONObject projected = RuntimeManager.readAcpThread(id);
+                    fresh = projected.getJSONArray("turns").length() == 0;
                     result = new JSONObject().put("thread", projected);
                 } else if (fresh) {
                     result = new JSONObject(server.freshThreads.get(id).toString());
@@ -1204,7 +1209,7 @@ public final class CodexAppServer implements AutoCloseable {
         TaskBroker.write(new File(directory, "panel-completion.json"), manifest.toString());
     }
 
-    private static boolean cancelledBeforeTurn(File directory, JSONObject request)
+    static boolean cancelledBeforeTurn(File directory, JSONObject request)
             throws Exception {
         if (!new File(directory, "cancel").exists()) return false;
         TaskBroker.state(directory, request, "cancelled", "Cancelled before execution.");

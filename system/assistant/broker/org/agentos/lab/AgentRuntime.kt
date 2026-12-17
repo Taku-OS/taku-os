@@ -121,6 +121,22 @@ internal data class RuntimeTestResult(
         .put("message", message)
 }
 
+internal enum class TurnOutcome(val event: String, val task: String, val message: String) {
+    DONE("completed", "completed", "This turn has ended. See the reply for the actual results."),
+    STOPPED("interrupted", "cancelled", "Stopped. Completed actions will not be automatically undone."),
+    FAILED("failed", "failed", "This turn failed. Please retry.");
+
+    companion object {
+        fun fromStopReason(reason: String) = when (reason) {
+            "end_turn", "stop_sequence" -> DONE
+            "cancelled", "canceled", "interrupted" -> STOPPED
+            else -> FAILED
+        }
+    }
+}
+
+internal data class RuntimeReply(val text: String, val outcome: TurnOutcome)
+
 /**
  * Broker-owned agent runtime SPI. TaskBroker remains the single scheduler and turn owner;
  * runtimes only execute protocol I/O and emit normalized session events.
@@ -145,15 +161,15 @@ internal interface AgentRuntime : AutoCloseable {
         threadId: String,
         remoteSessionId: String,
         turnId: String,
-        promptText: String,
-        approvalPolicy: String,
-    ): String
+        prompt: AcpPrompt,
+        permissionMode: String,
+    ): RuntimeReply
 
     @Throws(Exception::class)
-    fun steer(threadId: String, remoteSessionId: String, promptText: String): JSONObject
+    fun steer(threadId: String, remoteSessionId: String, turnId: String, blocks: JSONArray): JSONObject
 
     @Throws(Exception::class)
-    fun cancel(threadId: String, remoteSessionId: String)
+    fun cancel(threadId: String, remoteSessionId: String, turnId: String)
 
     @Throws(Exception::class)
     fun setModel(remoteSessionId: String, modelId: String)

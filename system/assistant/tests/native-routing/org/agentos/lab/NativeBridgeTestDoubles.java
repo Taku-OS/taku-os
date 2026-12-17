@@ -389,6 +389,9 @@ final class RuntimeManager {
     static String threadRuntimeId(String threadId) { return "codex"; }
     static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
     static JSONObject createAcpThread() { throw new AssertionError("Unexpected ACP thread"); }
-    static void interruptAcpTurn(String threadId) { throw new AssertionError("Unexpected ACP interrupt"); }
-    static JSONObject steerAcpTurn(String threadId, String text) { throw new AssertionError("Unexpected ACP steer"); }
+    static boolean hasAcpHistory() { return false; }
+    static void restoreAcpThreads() {}
+    static boolean readyForThread(String threadId) { return isAnyRuntimeReady(); }
+    static JSONObject readAcpThread(String threadId) { throw new AssertionError("Unexpected ACP read"); }
+    static JSONObject controlAcpTurn(String method, JSONObject params) { throw new AssertionError("Unexpected ACP control"); }
 }
