@@ -160,7 +160,7 @@ export function useAgentController() {
       DRAFT_RESTORE_UNAVAILABLE: ['Your saved draft could not be restored. Refresh before sending.', '暂时无法恢复已保存的草稿，请刷新后再发送。'],
       DRAFT_SAVE_UNAVAILABLE: ['Your draft could not be saved. Please try again.', '草稿暂时无法保存，请重试。'],
       DRAFT_REVISION_CONFLICT: ['The saved draft changed elsewhere. Your edits are still here. Review the other draft before sending.', '已保存的草稿在其他界面发生变化。此处的编辑仍保留，请核对另一份草稿后再发送。'],
-      SCREENSHOT_UNAVAILABLE: ['The system did not supply a screen from before invocation. Reopen the assistant or disable screenshots in Composer tools. Your draft is preserved.', '系统未提供唤起前的屏幕。请重新唤起助手，或在输入工具中关闭截图。草稿已保留。'],
+      SCREENSHOT_UNAVAILABLE: ['Screenshot unavailable. Send again; your draft is preserved.', '截图已不可用，请重新发送。草稿已保留。'],
       UNKNOWN_DELIVERY: ['Delivery is not confirmed. Your draft is saved; do not submit it as a new request.', '发送状态尚未确认。草稿已保存，请勿作为新请求重复提交。'],
       PENDING_DIFFERENT: ['A previous message still needs confirmation. Use “Retry original request”; your new draft will be retained.', '上一条消息尚未确认，请使用“重试原请求”。新的草稿会保留。'],
       QUEUED: ['Your message is queued. You can add a requirement once execution starts.', '消息正在排队，开始执行后可补充要求。'],
