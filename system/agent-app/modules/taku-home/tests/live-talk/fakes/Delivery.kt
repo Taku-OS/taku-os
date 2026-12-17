@@ -36,6 +36,21 @@ internal class LiveTalkDelivery {
     gatewayReads.add("readSession" to args)
     return LiveHistoryContext.recent(onGateway("readSession", args))
   }
+  val savedCalls = mutableListOf<JSONObject>()
+  var onSaveCall: (JSONObject) -> JSONObject? = { it }
+  private val recorded = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  suspend fun recoverCalls() = Unit
+  suspend fun saveCall(record: JSONObject): JSONObject {
+    val result = onSaveCall(record) ?: throw GatewayException("BUSY", "Busy")
+    savedCalls.add(JSONObject(record.toString()))
+    recorded.send(Unit)
+    return result
+  }
+  suspend fun awaitSave() {
+    kotlinx.coroutines.withTimeout(2_000L) { recorded.receive() }
+    kotlinx.coroutines.yield()
+    check(recorded.tryReceive().isFailure)
+  }
   suspend fun reconcileArchived(thread: String, session: String): LiveRequest? = null
   /** Read-only receipt lookups (never a resend); the default finds nothing was sent. */
   val reconciled = mutableListOf<LiveRequest>()

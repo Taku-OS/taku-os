@@ -181,6 +181,7 @@ final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }
     static boolean owns(String thread) {return false;}
+    static JSONObject run(String kind,String input,String choice) throws Exception {throw new java.io.IOException("No title model on the host");}
 }
 final class ImeReplies { static JSONObject control(JSONObject input,int uid) { return new JSONObject(); } }
 final class AudioConfigBridge { static void start() { throw new AssertionError("Audio service is outside this routing test"); } }
@@ -380,4 +381,19 @@ final class ThreadActivity {
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
     }
+}
+
+/** The routing fixtures exercise Codex. ACP runs separately against the loopback fixture. */
+final class RuntimeManager {
+    static boolean isActiveCodex() { return true; }
+    static boolean isCodexThread(String threadId) { return true; }
+    static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
+    static String threadRuntimeId(String threadId) { return "codex"; }
+    static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
+    static JSONObject createAcpThread() { throw new AssertionError("Unexpected ACP thread"); }
+    static boolean hasAcpHistory() { return false; }
+    static void restoreAcpThreads() {}
+    static boolean readyForThread(String threadId) { return isAnyRuntimeReady(); }
+    static JSONObject readAcpThread(String threadId) { throw new AssertionError("Unexpected ACP read"); }
+    static JSONObject controlAcpTurn(String method, JSONObject params) { throw new AssertionError("Unexpected ACP control"); }
 }

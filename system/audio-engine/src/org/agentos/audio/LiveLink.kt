@@ -2,19 +2,18 @@
 package org.agentos.audio
 
 /**
- * The MOSS-Live provider connection as an explicit state machine. [reduce] is pure: the driver
- * feeds it what happened and carries out the returned effects, so every transition is host-tested.
+ * Live Talk provider connection as an explicit state machine shared across all Live drivers.
+ * [reduce] is pure: the driver feeds it what happened and carries out the returned effects, so
+ * every transition is host-tested.
  *
- * Live Talk is a call: it is connecting, connected, or ended. It never ends because the network
- * blinked. A provider rotation (`session.closing{reconnect=true}`) opens the replacement at the
- * next quiet moment; a lost socket is retried inside the driver with backoff for [RETRY_BUDGET_MS]
- * while the audio route and the foreground service stay up. When the budget runs out the call ends
- * with [NETWORK_FAILED].
+ * Live Talk is a call: it is connecting, connected, or ended. Muting only stops microphone upload
+ * and never drops the connection. A provider rotation (`session.closing{reconnect=true}` or Gemini
+ * `goAway`) opens the replacement at the next quiet moment; a lost socket is retried inside the
+ * driver with backoff for [RETRY_BUDGET_MS] while the audio route and the foreground service stay
+ * up. When the budget runs out the call ends with [NETWORK_FAILED].
  */
 internal object LiveLink {
     sealed interface State {
-        /** Mic paused by the user: no provider connection. */
-        data object Paused : State
         /** A connection is being opened. [established] once this lease has been connected before. */
         data class Connecting(val established: Boolean) : State
         data object Connected : State
@@ -29,9 +28,7 @@ internal object LiveLink {
 
     sealed interface Input {
         data class Ready(val now: Long) : Input
-        data object Mute : Input
-        data object Unmute : Input
-        data class ProviderClosing(val reconnect: Boolean, val now: Long) : Input
+        data class ProviderClosing(val reconnect: Boolean, val now: Long, val deadline: Long? = null) : Input
         /** The socket closed or failed, a send was refused, or a connect timed out. */
         data class Lost(val code: String, val now: Long) : Input
         /** Worker heartbeat; [quiet] means nobody is speaking and nothing is pending. */
@@ -48,7 +45,7 @@ internal object LiveLink {
     }
 
     /** Socket-level failures worth retrying; everything else (auth, billing, rejection) ends at once. */
-    val TRANSIENT = setOf("NETWORK_FAILED", "CONNECT_TIMEOUT", "PROVIDER_DISCONNECTED", "SESSION_EXPIRED")
+    val TRANSIENT = setOf("NETWORK_FAILED", "CONNECT_TIMEOUT", "PROVIDER_DISCONNECTED", "SESSION_EXPIRED", "QUEUE_BACKLOG")
     const val RETRY_BUDGET_MS = 60_000L
     /** How long a rotation waits for a quiet moment before switching anyway. */
     const val ROTATE_GRACE_MS = 5_000L
@@ -58,7 +55,7 @@ internal object LiveLink {
     /** 1, 2, 4, 8, 16, 32 s. */
     fun backoffMs(attempt: Int): Long = 1_000L shl (attempt - 1).coerceIn(0, 5)
 
-    fun initial(muted: Boolean): State = if(muted) State.Paused else State.Connecting(false)
+    fun initial(muted: Boolean = false): State = State.Connecting(false)
 
     /**
      * When a connect attempt that starts at [now] in [state] times out: [timeoutMs] later, but a
@@ -84,10 +81,8 @@ internal object LiveLink {
                 is State.Reconnecting -> if(input.now < state.budgetEnd) State.Connected to emptyList() else same(state)
                 else -> same(state)
             }
-            Input.Mute -> State.Paused to emptyList()
-            Input.Unmute -> if(state is State.Paused) State.Connecting(true) to emptyList() else same(state)
             is Input.ProviderClosing -> when(state) {
-                is State.Connected -> if(input.reconnect) State.Rotating(input.now + ROTATE_GRACE_MS) to emptyList() else same(state)
+                is State.Connected -> if(input.reconnect) State.Rotating(input.deadline ?: (input.now + ROTATE_GRACE_MS)) to emptyList() else same(state)
                 else -> same(state)
             }
             is Input.Tick -> when(state) {
@@ -109,7 +104,7 @@ internal object LiveLink {
             is State.Rotating -> if(transient) rotate(input.now) else end(input.code)
             is State.Reconnecting -> if(transient) retry(state.attempt + 1, state.budgetEnd, input.now) else end(input.code)
             // Nothing is connected; a late report from a socket already dropped changes nothing.
-            is State.Retrying, State.Paused, is State.Ended -> same(state)
+            is State.Retrying, is State.Ended -> same(state)
         }
     }
 

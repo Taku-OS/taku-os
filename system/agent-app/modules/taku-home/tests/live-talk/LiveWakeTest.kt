@@ -116,17 +116,16 @@ fun main() {
     check(talk.snapshot!!.sessionId == session && talk.snapshot!!.lifecycle == "active" && AudioClient.created == created)
     println("PASS wake while Live runs: ignored, no second session")
 
-    // A reconnect never replays the capture (the engine would greet a second time).
+    // Only the engine reconnects. No second session or capture is opened by the client.
+    live(client, JSONObject().put("kind", "Connection").put("phase", "reconnecting"))
+    check(talk.snapshot!!.connection.phase == "reconnecting" && talk.snapshot!!.lifecycle == "active")
     live(client, JSONObject().put("kind", "Connection").put("phase", "connected"))
+    check(AudioClient.created == created && opens(client).size == 1)
+    check(talk.snapshot!!.threadId == "thread-1" && delivery.threadsCreated == 1)
     client.listener.event(JSONObject().put("type", "event").put("data", JSONObject().put("sessionId", "engine")
       .put("kind", "Closed").put("reason", "NETWORK_FAILED")).toString())
-    check(talk.snapshot!!.connection.phase == "reconnecting")
-    runBlocking { withTimeout(5_000) { while (AudioClient.latest === client) delay(10) } }
-    AudioClient.latest.listener.connected()
-    val reopened = opens(AudioClient.latest).single()
-    check(!reopened.params.has("wake")) { "reconnect must not name the wake capture again: ${reopened.params}" }
-    check(talk.snapshot!!.threadId == "thread-1" && delivery.threadsCreated == 1)
-    talk.close()
+    check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.endReason == "call_interrupted")
+    check(delivery.savedCalls.single().getString("threadId") == "thread-1")
     println("PASS wake reconnect: same conversation, wake not sent again")
 
     // Home may be in the background: a refused promotion is no failure, Taku Audio holds the microphone.
@@ -141,7 +140,7 @@ fun main() {
     // An ordinary entry still needs the promotion.
     talk.begin(null)
     talk.connect(talk.snapshot!!.sessionId)
-    check(talk.snapshot!!.lifecycle == "failed" && talk.snapshot!!.error == "FOREGROUND_REQUIRED")
+    check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.error == "FOREGROUND_REQUIRED")
     AudioClient.promotionAllowed = true
     // A failed Live call does not hold the microphone: a wake replaces it.
     val replacing = talk.beginWake(UUID.randomUUID().toString())
@@ -163,6 +162,7 @@ fun main() {
     live(AudioClient.latest, JSONObject().put("kind", "Mic").put("muted", false))
     check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.lockScreenMode)
     talk.close()
+    check(delivery.threadsCreated == 1 && delivery.savedCalls.size == 1) { "a silent wake leaves no chat or record" }
     ScreenState.isUsable = true
     println("PASS locked wake: locked Live call with the capture, no video")
 

@@ -52,7 +52,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             // Signing in or out moves the device's Taku Credits spending to another account.
             "taku_account/login_password", "taku_account_login_password",
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
-            "taku_account/logout", "taku_account_logout"));
+            "taku_account/logout", "taku_account_logout",
+            "runtime/configure", "runtime/select", "runtime/remove",
+            "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
         Context context = getContext();
@@ -70,6 +72,21 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         if (ctx == null) {
             out.putString("result", error(WorkspaceCommands.INSPECT_UI.equals(method)
                     ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
+            return out;
+        }
+        if ("live/cleanupDeletedThread".equals(method)) {
+            // Private acknowledgement to the root Broker's durable removal worker.
+            if (caller != 0) {
+                out.putString("result", error("PERMISSION_DENIED").toString());
+                return out;
+            }
+            try {
+                JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
+                LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                out.putString("result", "{\"ok\":true}");
+            } catch (Exception failed) {
+                out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
+            }
             return out;
         }
         boolean diningPoll = method.startsWith("dining/poll/");
@@ -102,6 +119,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
+                method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
                 method.equals("nativeContentWellbeing") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
@@ -180,6 +198,12 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
             if (diningPoll) result = DiningPollAccess.execute(context, method, input);
+            else if (method.startsWith("runtime/")) {
+                result = RuntimeUiBridge.execute(method, input, extras);
+                if (!AppPermissionCatalog.isTrustedSubject(ctx, caller, AppPermissionCatalog.SCOPE_TAKU_CONTROL)) {
+                    RuntimeUiBridge.redactChallenges(result);
+                }
+            }
             else if (method.equals("nativeContentWellbeing")) result = ContentBudgetManager.execute(context, input);
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
@@ -215,6 +239,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 String thread = input.getString("threadId");
                 result = MessageReactions.INSTANCE.list(getContext(), thread)
                         .put("messages", MessageReactions.INSTANCE.messages(getContext(), thread, 20));
+            } else if (method.equals("live/calls")) {
+                only(input, "threadId");
+                AgentGatewayProtocol.requireId(input, "threadId");
+                result = LiveCallStore.INSTANCE.list(getContext(), input.getString("threadId"));
             } else if (method.equals("reactions/set")) {
                 only(input, "threadId", "turnId", "itemId", "reaction");
                 if (!input.has("reaction") || !input.isNull("reaction") && !(input.get("reaction") instanceof String)) throw new IOException("INVALID_ARGUMENT");
@@ -249,7 +277,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/status")) { only(input); result = AiConnections.jevStatus(getContext()); }
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
-            else if (method.equals("sessions/removals")) result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            else if (method.equals("sessions/removals")) {
+                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
             else if (method.startsWith("accounts/")) {

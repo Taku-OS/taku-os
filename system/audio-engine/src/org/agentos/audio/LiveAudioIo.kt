@@ -52,6 +52,8 @@ internal class LiveAudioIo(
     private val listener: Listener,
     /** Provider output PCM rate. Grok and Gemini stream 24 kHz; MOSS-Live negotiates 48 kHz or 24 kHz. */
     private val outputSampleRate: Int = 24000,
+    /** Whether playback may keep running (true even while microphone upload is muted). */
+    private val playbackAllowed: () -> Boolean = allowed,
 ) {
     interface Listener {
         fun emit(event: LiveAudioEvent)
@@ -529,19 +531,24 @@ internal class LiveAudioIo(
 
     private fun playedFrames(track: AudioTrack): Long = track.playbackHeadPosition.toLong() and 0xffffffffL
 
+    private var playbackMeterFrames = 0
+    private var playbackMeterSquares = 0.0
+
     fun play() {
-        if(!allowed()) return
+        if(!playbackAllowed()) return
         val track = player ?: return
         val chunk = pcm.peekFirst()
         if(chunk != null) {
+            val writeOffset = chunk.offset
             val count = lock.withLock {
-                if(!allowed()) return
+                if(!playbackAllowed()) return
                 if(track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                 track.write(chunk.bytes, chunk.offset, chunk.bytes.size - chunk.offset, AudioTrack.WRITE_NON_BLOCKING)
             }
-            if(!allowed()) { stopNow(); return }
+            if(!playbackAllowed()) { stopNow(); return }
             if(count < 0) throw AudioFailure("PLAYBACK_FAILED", "Live playback write failed")
             if(count > 0) {
+                meterPlayback(chunk.bytes, writeOffset, count)
                 if(chunk.turn.startFrame < 0) chunk.turn.startFrame = writtenFrames
                 writtenFrames += count / 2
                 playbackFrames += count / 2
@@ -581,6 +588,26 @@ internal class LiveAudioIo(
     }
 
     /** Reports chunks whose last frame has played, oldest first. */
+    private fun meterPlayback(bytes: ByteArray, offset: Int, count: Int) {
+        val frames = count / 2
+        if(frames <= 0) return
+        var sum = 0.0
+        for(i in 0 until frames) {
+            val idx = offset + i * 2
+            val sample = ((bytes[idx].toInt() and 255) or (bytes[idx + 1].toInt() shl 8)).toShort().toInt()
+            sum += sample.toDouble() * sample
+        }
+        playbackMeterFrames += frames
+        playbackMeterSquares += sum
+        val window = (outputRate / 10).coerceAtLeast(1600)
+        if(playbackMeterFrames >= window) {
+            val level = ((20 * log10(maxOf(sqrt(playbackMeterSquares / playbackMeterFrames), 1.0) / 32768) + 60) / 60).toFloat().coerceIn(0f, 1f)
+            if(playbackAllowed()) listener.level(level, playbackMeterFrames)
+            playbackMeterFrames = 0
+            playbackMeterSquares = 0.0
+        }
+    }
+
     private fun acknowledge(played: Long) {
         while(inFlightChunks.isNotEmpty() && played >= inFlightChunks.peekFirst().endFrame) {
             val chunk = inFlightChunks.removeFirst()

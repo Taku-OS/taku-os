@@ -144,14 +144,15 @@ fun main() {
   }
   println("PASS slow credential: dialing keeps its rhythm while the broker read is pending")
   Cues().let { cues ->
-    pending(cues) { live, _ ->
+    pending(cues) { live, gate ->
+      // Spec B 2.1: muting while connecting keeps the call connecting (does not cancel credential read).
       val closed = EngineConfig.closedReads
       live.live(LiveAudioCommand.Mute(true))
-      waitFor("mute ends the wait and silences") { synchronized(cues) { cues.effects().any { it is LiveConnectCuePolicy.Effect.Silence && it.reason == "muted" } } }
-      waitFor("the pending read is closed") { EngineConfig.closedReads == closed + 1 }
-      val beats = synchronized(cues) { cues.beats() }
-      tick(5_000); Thread.sleep(100)
-      check(synchronized(cues) { cues.beats() } == beats && live.field("socket") == null) { "nothing dials or connects while muted" }
+      tick(2_000)
+      waitFor("dialing continues while muted") { synchronized(cues) { cues.beats() } >= 1 }
+      check(EngineConfig.closedReads == closed) { "mute must not cancel pending credential read" }
+      gate.countDown()
+      waitFor("the connection proceeds while muted") { live.field("socket") != null }
     }
   }
   Cues().let { cues ->

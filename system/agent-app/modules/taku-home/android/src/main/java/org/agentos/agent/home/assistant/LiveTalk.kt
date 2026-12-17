@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -57,6 +58,25 @@ internal data class LiveConnectionView(
     .put("timings", timings?.let { JSONObject(it.toString()) } ?: JSONObject.NULL)
 }
 
+/** Provider capability declaration (Spec B 2.1): replaces duplicate provider string sets. */
+internal data class LiveCapabilities(val screenShare: Boolean = false) {
+  fun json() = JSONObject().put("screenShare", screenShare)
+  companion object {
+    fun forProvider(provider: String?) = LiveCapabilities(screenShare = provider == "moss-live")
+  }
+}
+
+/** One entry in the active call's live transcript (Spec B 2.2 / 2.8). */
+internal data class LiveTranscriptEntry(
+  val id: String,
+  val role: String, // "assistant" | "user"
+  val text: String,
+  val final: Boolean,
+  val at: Long,
+) {
+  fun json() = JSONObject().put("id", id).put("role", role).put("text", text).put("final", final).put("at", at)
+}
+
 internal data class LiveTalkSnapshot(
   val sessionId: String,
   val threadId: String?,
@@ -64,6 +84,9 @@ internal data class LiveTalkSnapshot(
   val sequence: Long = 0,
   val generation: Long = 0,
   val lifecycle: String = "connecting",
+  /** Wall-clock epoch ms when this call first connected (persists across reconnects; 0 before first connect). */
+  val connectedAt: Long = 0L,
+  val capabilities: LiveCapabilities = LiveCapabilities.forProvider(provider),
   val muted: Boolean = false,
   val capturing: Boolean = false,
   val speech: Boolean = false,
@@ -71,11 +94,14 @@ internal data class LiveTalkSnapshot(
   val responseId: String? = null,
   val input: LiveCaption? = null,
   val output: LiveCaption? = null,
+  val transcript: List<LiveTranscriptEntry> = emptyList(),
   val levels: List<Float> = emptyList(),
   val task: LiveTaskView? = null,
   val error: String? = null,
   /** Last failure code observed in this session; retained across close so GUI and Agent can inspect it. */
   val lastError: String? = null,
+  /** Why the call ended (`user_hangup`, `model_stop`, `idle_timeout`, `call_interrupted`, `connect_failed`), else null. */
+  val endReason: String? = null,
   /** The `ai-setup` service whose setup page fixes [error] (`fal` for a missing fal key), else null. */
   val setup: String? = null,
   val video: LiveVideoView = LiveVideoView(),
@@ -100,12 +126,14 @@ internal data class LiveTalkSnapshot(
 
   fun json() = JSONObject().put("sessionId", sessionId).put("threadId", threadId ?: JSONObject.NULL)
     .put("sequence", sequence).put("generation", generation).put("lifecycle", lifecycle)
+    .put("connectedAt", connectedAt).put("capabilities", capabilities.json())
     .put("provider", provider ?: JSONObject.NULL).put("muted", muted).put("capturing", capturing).put("speech", speech)
     .put("playback", JSONObject().put("state", playback).put("responseId", responseId ?: JSONObject.NULL))
     .put("input", input?.json("itemId") ?: JSONObject.NULL)
     .put("output", output?.json("responseId")?.put("source", "generated") ?: JSONObject.NULL)
+    .put("transcript", JSONArray(transcript.map(LiveTranscriptEntry::json)))
     .put("levels", JSONArray(levels)).put("task", task?.json() ?: JSONObject.NULL).put("error", error ?: JSONObject.NULL)
-    .put("lastError", lastError ?: JSONObject.NULL)
+    .put("lastError", lastError ?: JSONObject.NULL).put("endReason", endReason ?: JSONObject.NULL)
     .put("setup", setup ?: JSONObject.NULL).put("video", video.json()).put("connection", connection.json())
     .put("tasks", JSONArray(tasks.map(LiveTaskView::json))).put("lockScreenMode", lockScreenMode)
     .put("duplex", duplex).put("degradedReason", degradedReason ?: JSONObject.NULL)
@@ -126,6 +154,10 @@ internal class LiveTalk(
   private val endRequested: (() -> Unit)? = null,
   /** Taku Audio's `live.allowLockedReads` setting, as last read; refused until it is known. */
   private val allowLockedRead: () -> Boolean = { false },
+  /** Idle auto-hangup timeout (Spec B 2.1: 10 minutes; overridable in host tests). */
+  private val idleTimeoutMs: Long = IDLE_HANGUP_MS,
+  private val wallClock: () -> Long = System::currentTimeMillis,
+  private val assistScreenshotsEnabled: () -> Boolean = { true },
   /** Reads that setting again, off the main thread: when a session opens and whenever the phone locks. */
   private val refreshLockedRead: () -> Unit = {},
 ) {
@@ -228,8 +260,6 @@ internal class LiveTalk(
     var wake: String? = null
     /** A Hey Taku call: Taku Audio already runs the microphone foreground service, so a refused promotion is no failure. */
     var wakeCall = false
-    /** The new conversation a wake call creates at the user's first words; requests wait for it instead of creating another. */
-    var pendingThread: kotlinx.coroutines.Deferred<String>? = null
     var timing = ConnectTiming("chat")
     var client: AudioClient? = null
     var engineId: String? = null
@@ -246,12 +276,21 @@ internal class LiveTalk(
      */
     var link = 0L
     var everConnected = false
-    /** Automatic reconnects used by this conversation; only a user's reconnect or a stable connection restores them. */
-    var reconnectAttempts = 0
-    /** An automatic reconnect of an established conversation is in progress. */
-    var reconnecting = false
-    /** When the current connection became ready (elapsed realtime), or 0 while not connected. */
+    var needsContextRestore = true
+    /** Wall-clock epoch ms when this call first connected; never reset on reconnect or mute. */
+    var connectedWallAt = 0L
+    /** Elapsed realtime when this call first connected. */
     var connectedAt = 0L
+    /** Set once the connected call's record has been persisted to assistant storage (Spec B 2.8). */
+    var callSaved = false
+    var savePending = false
+    var historyThread: Deferred<String>? = null
+    /** Pending end reason before [close] executes (e.g. `model_stop`, `idle_timeout`). */
+    var pendingEndReason: String? = null
+    /** Live transcript entries for the fullscreen call UI and call record persistence. */
+    val transcript = ArrayList<LiveTranscriptEntry>()
+    /** Idle auto-hangup job (Spec B 2.1: 10 minutes with no speech or running delegated tasks). */
+    var idleJob: Job? = null
     /**
      * The video source the user (GUI or Agent) last chose in this conversation; a replacement connection
      * resumes `screen`. Sharing always starts off, and the model can only turn it off.
@@ -269,7 +308,6 @@ internal class LiveTalk(
     /** `status` replies awaiting the provider's confirmation, by IPC id and by tool call id (see [StatusOffer]). */
     val statusReplies = HashMap<String, StatusOffer>()
     val statusCalls = HashMap<String, StatusOffer>()
-    var reconnectJob: Job? = null
     /** Progress notes awaiting the engine's reply; a refused one is rolled back so it is sent again. */
     val progressNotes = HashMap<String, ProgressNote>()
     var lastNotedVideo: String? = null
@@ -329,21 +367,11 @@ internal class LiveTalk(
   fun begin(threadId: String?, handoff: Boolean = false, entry: String = "chat") {
     val prior = session
     if (!handoff && prior != null && prior.view.open && prior.view.threadId == threadId) {
-      if (prior.view.lifecycle !in setOf("disconnected", "failed")) return
-      if (prior.handoff) return
-      startCue(entry)
-      prior.reconnectJob?.cancel(); prior.reconnectJob = null
-      prior.reconnectAttempts = 0
-      prior.reconnecting = false
-      // A new call after a failed one starts without sharing, like every call.
-      prior.videoIntent = null
-      prior.timing = ConnectTiming(entry)
-      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null,
-        connection = LiveConnectionView(phase = "connecting", timings = it.connection.timings)) }
       return
     }
     startCue(entry)
     close()
+    scope.launch { delivery.recoverCalls() }
     val next = Session(threadId, handoff)
     threadId?.let(next.threads::add)
     next.timing = ConnectTiming(entry)
@@ -362,9 +390,10 @@ internal class LiveTalk(
    */
   fun beginWake(wakeId: String): String? {
     val prior = session
-    if (prior != null && prior.view.open && prior.view.lifecycle !in setOf("disconnected", "failed")) return null
+    if (prior?.view?.open == true) return null
     close()
     val next = Session(null, handoff = false)
+    scope.launch { delivery.recoverCalls() }
     next.wake = wakeId
     next.wakeCall = true
     next.timing = ConnectTiming("wake")
@@ -376,20 +405,14 @@ internal class LiveTalk(
 
   /** A wake call's conversation, created beside the call at the user's first final words and bound once it exists. */
   private fun createWakeThread(s: Session) {
-    if (!s.wakeCall || s.view.threadId != null || s.pendingThread != null) return
+    if (!s.wakeCall || s.view.threadId != null || s.historyThread != null) return
     val started = android.os.SystemClock.elapsedRealtime()
-    val thread = scope.async { delivery.createThread() }
-    s.pendingThread = thread
     scope.launch {
-      // A failed creation leaves the call talking; its first request then creates the conversation.
-      val id = try { thread.await() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-      if (s.pendingThread === thread) s.pendingThread = null
-      if (id == null || session !== s || !s.view.open || s.view.threadId != null) return@launch
-      noteConnectStage(s.view.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
-      s.threads.add(id)
-      // A conversation created just now has no earlier turns to restore.
-      s.preloadThread = id
-      update(s) { it.copy(threadId = id) }
+      try {
+        s.preloadThread = historyThread(s)
+        noteConnectStage(s.view.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
+      } catch (cancelled: CancellationException) { throw cancelled }
+      catch (_: Exception) { /* Retry on delegation or hangup. */ }
     }
   }
 
@@ -415,15 +438,14 @@ internal class LiveTalk(
   /** Connects [sessionId] to the Audio Engine. */
   fun connect(sessionId: String) {
     val s = session?.takeIf { it.view.sessionId == sessionId && it.view.lifecycle == "connecting" && !it.handoff && it.client == null } ?: return
-    s.reconnectJob?.cancel(); s.reconnectJob = null
+    // A fresh locked entry never requests video, including if keyguard appeared before connect.
+    if (locked() && s.view.generation == 0L) s.videoIntent = "none"
     refreshLock()
-    if (s.timing.finished) s.timing = ConnectTiming(if (s.reconnecting) "reconnect" else s.timing.entry)
+    if (s.timing.finished) s.timing = ConnectTiming(s.timing.entry)
     s.timing.connectAt = android.os.SystemClock.elapsedRealtime()
     val generation = s.view.generation + 1
-    val connPhase = if (s.reconnecting) "reconnecting" else "connecting"
-    update(s) { it.copy(generation = generation, error = if (s.reconnecting) it.error else null, setup = null,
-      connection = LiveConnectionView(phase = connPhase, attempt = if (s.reconnecting) s.reconnectAttempts else 0,
-        maxAttempts = if (s.reconnecting) MAX_AUTO_RECONNECT else 0)) }
+    update(s) { it.copy(generation = generation, error = null, setup = null,
+      connection = LiveConnectionView(phase = "connecting")) }
     s.engineSequence = 0
     lateinit var client: AudioClient
     val listener = object : AudioClient.Listener {
@@ -558,21 +580,115 @@ internal class LiveTalk(
   }
 
   /** The model asked to end [s]; a session already replaced or closed is left alone. */
-  private fun end(s: Session) {
+  private fun end(s: Session, reason: String = "model_stop") {
     if (session !== s || !s.view.open) return
-    endRequested?.invoke() ?: close()
+    s.pendingEndReason = reason
+    endRequested?.invoke() ?: close(reason)
   }
 
-  fun close() {
+  fun close(reason: String? = null) {
     val s = session?.takeIf { it.view.open } ?: return
-    s.reconnectJob?.cancel(); s.reconnectJob = null
+    val endReason = reason ?: s.pendingEndReason ?: "user_hangup"
+    s.idleJob?.cancel(); s.idleJob = null
+    if (s.everConnected) persistCallOnce(s, endReason)
     release(s)
     s.handoff = false
     s.handoffText = null
     update(s) { it.copy(lifecycle = "closed", capturing = false, speech = false, playback = "stopped", input = null,
-      output = null, responseId = null, levels = emptyList(), error = null, lastError = it.error ?: it.lastError, setup = null,
+      output = null, responseId = null, levels = emptyList(), error = null, lastError = it.error ?: it.lastError,
+      endReason = endReason, setup = null,
       video = LiveVideoView(), connection = LiveConnectionView(phase = "idle", timings = it.connection.timings)) }
     dropSpare()
+  }
+
+  // Call persistence and delegation share one creation, even if hangup races the first task.
+  private suspend fun historyThread(s: Session): String {
+    s.view.threadId?.takeIf(String::isNotBlank)?.let { return it }
+    val creation = s.historyThread ?: scope.async { delivery.createThread() }.also { s.historyThread = it }
+    val id = try { creation.await() } finally {
+      if (creation.isCancelled && s.historyThread === creation) s.historyThread = null
+    }
+    if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
+    return id
+  }
+
+  private fun persistCallOnce(s: Session, endReason: String) {
+    if (s.callSaved || s.savePending || !s.everConnected) return
+    // A false wake has no chat. Only user speech or a delegated request creates one.
+    if (s.wakeCall && s.view.threadId == null && s.historyThread == null &&
+      s.transcript.none { it.role == "user" && it.final && it.text.isNotBlank() }) return
+    s.savePending = true
+    val startedAt = if (s.connectedWallAt > 0L) s.connectedWallAt else wallClock()
+    val endedAt = wallClock().coerceAtLeast(startedAt)
+    val durationSec = ((endedAt - startedAt) / 1000L).toInt().coerceAtLeast(0)
+    val transcriptJson = JSONArray()
+    for (entry in s.transcript) {
+      if (!entry.final || entry.text.isBlank()) continue
+      transcriptJson.put(JSONObject()
+        .put("role", entry.role)
+        .put("text", entry.text.trim())
+        .put("at", entry.at))
+    }
+    val payload = JSONObject()
+      .put("callId", s.view.sessionId)
+      .put("title", "")
+      .put("startedAt", startedAt)
+      .put("endedAt", endedAt)
+      .put("durationSec", durationSec)
+      .put("provider", s.view.provider.orEmpty())
+      .put("endReason", endReason)
+      .put("transcript", transcriptJson)
+    scope.launch {
+      try {
+        for (attempt in 0..2) {
+          try {
+            val id = historyThread(s)
+            val receipt = delivery.saveCall(payload.put("threadId", id))
+            if (receipt.optString("callId") == s.view.sessionId && receipt.optString("threadId") == id) {
+              s.callSaved = true
+              return@launch
+            }
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            if (failure is GatewayException && failure.code !in setOf("BUSY", "GATEWAY_UNAVAILABLE", "RUNTIME_UNAVAILABLE")) break
+          }
+          if (attempt < 2) delay(250L shl attempt)
+        }
+        android.util.Log.i("LiveTalk", "LIVE_CALL_SAVE_FAILED")
+        if (session === s) update(s) { it.copy(lastError = "LIVE_CALL_SAVE_FAILED") }
+      } finally {
+        s.savePending = false
+      }
+    }
+  }
+
+  /** Resets the 10-minute idle auto-hangup countdown (Spec B 2.1). */
+  private fun resetIdleTimer(s: Session) {
+    if (session !== s || !s.view.open || !s.everConnected || idleTimeoutMs <= 0L) return
+    s.idleJob?.cancel()
+    s.idleJob = scope.launch {
+      delay(idleTimeoutMs)
+      if (session !== s || !s.view.open || !s.everConnected) return@launch
+      val busy = (!s.view.muted && s.view.speech) || s.view.playback == "speaking" ||
+        (listOfNotNull(s.task) + s.background).any { !it.terminal }
+      if (busy) resetIdleTimer(s)
+      else end(s, "idle_timeout")
+    }
+  }
+
+  private fun upsertTranscript(s: Session, id: String, role: String, text: String, final: Boolean) {
+    val clean = text.trim().take(MAX_LIVE_TEXT)
+    if (clean.isEmpty()) return
+    val now = wallClock()
+    val idx = s.transcript.indexOfLast { it.id == id && it.role == role }
+    if (idx >= 0) {
+      val prev = s.transcript[idx]
+      s.transcript[idx] = prev.copy(text = clean, final = prev.final || final)
+    } else {
+      s.transcript.add(LiveTranscriptEntry(id, role, clean, final, now))
+      while (s.transcript.size > MAX_TRANSCRIPT_ENTRIES) s.transcript.removeAt(0)
+    }
   }
 
   fun failHandoff(code: String) {
@@ -582,17 +698,9 @@ internal class LiveTalk(
   fun setMuted(muted: Boolean) {
     val s = session ?: return
     if (s.view.muted == muted) return
-    revokeInput(s)
-    // A mute closes the provider connection (and an unmute opens a new one): its calls end with it.
-    retireLink(s)
-    s.connected = false
-    if (!muted) s.timing = ConnectTiming("unmute")
-    s.handoffText = null
-    s.handoffTextId = null
-    update(s) { it.copy(muted = muted, capturing = false, speech = false, video = LiveVideoView(),
-      lifecycle = if (!muted && s.engineId != null) "connecting" else it.lifecycle,
-      generation = if (!muted && s.engineId != null) it.generation + 1 else it.generation,
-      playback = if (it.playback == "speaking") "interrupted" else it.playback, input = null, levels = emptyList()) }
+    // Spec B 2.1: in-call mute only stops user microphone upload; keep connection, playback and video alive.
+    update(s) { it.copy(muted = muted, capturing = !muted && s.connected,
+      speech = if (muted) false else it.speech) }
     s.engineId?.let { id ->
       s.openMuted = muted
       s.muteId = send(s, "audio.live.mute", JSONObject().put("sessionId", id).put("muted", muted))
@@ -609,13 +717,13 @@ internal class LiveTalk(
   }
 
   private fun release(s: Session) {
+    s.idleJob?.cancel(); s.idleJob = null
     s.snapshots.values.forEach { it.complete(null) }
     s.snapshots.clear()
     s.textReplies.values.forEach { it.complete("SESSION_CHANGED") }
     s.textReplies.clear()
     // The provider connection is released with the engine session: every call waiting on it ended.
     retireLink(s)
-    s.connectedAt = 0L
     revokeInput(s)
     s.connected = false
     s.connecting?.cancel()
@@ -643,12 +751,10 @@ internal class LiveTalk(
 
   private fun disconnect(s: Session, code: String) {
     if (session !== s || !s.view.open) return
-    s.reconnectJob?.cancel(); s.reconnectJob = null
     finishTiming(s, null, code)
-    // The retry budget belongs to the conversation: a handshake that drops again soon after does not
-    // restore it. Only a connection that stayed up for STABLE_CONNECTION_MS (or a user's reconnect) does.
-    val connectedAt = s.connectedAt
-    if (connectedAt > 0L && android.os.SystemClock.elapsedRealtime() - connectedAt >= STABLE_CONNECTION_MS) s.reconnectAttempts = 0
+    // Spec B 2.1: all providers reconnect inside Audio Engine; once engine closes, the call ends.
+    val endReason = if (s.everConnected) "call_interrupted" else "connect_failed"
+    if (s.everConnected) persistCallOnce(s, endReason)
     release(s)
     s.handoff = false
     val text = s.handoffText
@@ -656,36 +762,14 @@ internal class LiveTalk(
     s.handoffTextId = null
     if (text != null) recoverHandoff(text)
     val provider = s.view.provider
-    // MOSS-Live retries inside the Audio Engine with the audio route and foreground service held, and
-    // reports `reconnecting` meanwhile; when it closes, its own retries are already used up.
-    val retryable = code in AUTO_RETRY_ERRORS && provider !in ENGINE_RECONNECT_PROVIDERS && s.everConnected && !s.view.muted &&
-      s.reconnectAttempts < MAX_AUTO_RECONNECT
-    s.reconnecting = retryable
-    if (retryable) {
-      val attempt = ++s.reconnectAttempts
-      val backoffMs = 1_500L shl (attempt - 1)
-      update(s) { it.copy(lifecycle = "connecting", error = code, lastError = code, setup = null, video = LiveVideoView(),
-        connection = LiveConnectionView(phase = "reconnecting", attempt = attempt, maxAttempts = MAX_AUTO_RECONNECT,
-          timings = it.connection.timings),
-        capturing = false, speech = false, playback = if (it.playback == "speaking") "interrupted" else it.playback,
-        input = it.input?.takeIf(LiveCaption::final), levels = emptyList()) }
-      s.reconnectJob = scope.launch {
-        delay(backoffMs)
-        if (session === s && s.view.open && s.view.lifecycle == "connecting" && s.client == null) {
-          s.timing = ConnectTiming("reconnect")
-          connect(s.view.sessionId)
-        }
-      }
-      return
-    }
-    val nextLifecycle = if (code in CONNECTION_ERRORS) "disconnected" else "failed"
-    update(s) { it.copy(lifecycle = nextLifecycle, error = code, lastError = code, video = LiveVideoView(),
-      connection = LiveConnectionView(phase = nextLifecycle, attempt = s.reconnectAttempts,
-        maxAttempts = if (s.reconnectAttempts > 0) MAX_AUTO_RECONNECT else 0, timings = it.connection.timings),
+    update(s) { it.copy(lifecycle = "closed", error = code, lastError = code, endReason = endReason,
+      video = LiveVideoView(),
+      connection = LiveConnectionView(phase = "failed", timings = it.connection.timings),
       setup = provider?.let { accepted -> LiveTalkSetup.service(code, accepted, null) },
-      capturing = false, speech = false, playback = if (it.playback == "speaking") "interrupted" else it.playback,
+      capturing = false, speech = false, playback = "stopped",
       input = it.input?.takeIf(LiveCaption::final), levels = emptyList()) }
     if (provider == null && LiveTalkSetup.missingKey(code)) resolveSetup(s, code)
+    dropSpare()
   }
 
   /**
@@ -698,7 +782,7 @@ internal class LiveTalk(
     scope.launch {
       val settings = withContext(Dispatchers.IO) { LiveTalkSetup.readAudioSettings(context) }
       val service = LiveTalkSetup.service(code, null, settings) ?: return@launch
-      val same = session === s && s.view.open && s.view.generation == generation && s.view.error == code
+      val same = session === s && s.view.lifecycle == "closed" && s.view.generation == generation && s.view.error == code
       if (same) update(s) { it.copy(setup = service) }
     }
   }
@@ -725,7 +809,7 @@ internal class LiveTalk(
           s.timing.engineOpen = result.optJSONObject("connectTiming")
           val provider = (result.opt("profileId") as? String)?.takeIf(String::isNotBlank)
             ?: return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
-          update(s) { it.copy(provider = provider) }
+          update(s) { it.copy(provider = provider, capabilities = LiveCapabilities.forProvider(provider)) }
           syncInitialMute(s, engine)
         }
         s.muteId -> if (!ok) disconnect(s, code)
@@ -863,12 +947,12 @@ internal class LiveTalk(
       val quality = value.optString("quality").ifBlank { "unknown" }
       val queued = value.optLong("uploadQueueBytes", 0L)
       value.optJSONObject("timings")?.let { engine -> engineTiming(s, phase, engine) }
-      // The engine started reconnecting an established conversation by itself. Notes it accepted but
-      // had not sent yet died with the old connection, so every task's progress is shared again once
-      // connected (the regular poll sends it once); replies to notes from before do not roll anything back.
-      if (phase in ENGINE_RECONNECT_PHASES && s.view.provider in ENGINE_RECONNECT_PROVIDERS &&
+      // All providers reconnect inside the Audio Engine (Spec B 2.1). Notes accepted before a drop
+      // died with the old connection, so every task's progress is shared again once connected.
+      if (phase in ENGINE_RECONNECT_PHASES &&
         s.view.lifecycle == "active" && s.view.connection.phase !in ENGINE_RECONNECT_PHASES) {
         s.progressNotes.clear()
+        s.needsContextRestore = true
         (listOfNotNull(s.task) + s.background).forEach { task ->
           task.notedState = null; task.notedProgress = null; task.lastProgressNotedAt = 0L
         }
@@ -877,21 +961,27 @@ internal class LiveTalk(
       }
       // A conversation the engine reconnected by itself is ready again: results its old connection
       // could not confirm are announced now, the ordinary way.
-      val reconnected = phase == "connected" && s.view.provider in ENGINE_RECONNECT_PROVIDERS &&
+      val reconnected = phase == "connected" &&
         s.view.lifecycle == "active" && s.view.connection.phase in ENGINE_RECONNECT_PHASES
       update(s) {
-        val retrying = s.reconnecting && phase != "connected"
         it.copy(connection = LiveConnectionView(
-          phase = if (retrying) "reconnecting" else phase,
-          attempt = if (retrying) s.reconnectAttempts else 0,
-          maxAttempts = if (retrying) MAX_AUTO_RECONNECT else 0,
+          phase = phase,
+          attempt = 0,
+          maxAttempts = 0,
           rttMs = rtt ?: it.connection.rttMs,
           quality = if (quality != "unknown") quality else it.connection.quality,
           uploadQueueBytes = queued,
           timings = it.connection.timings,
         ))
       }
-      if (reconnected) { maybeAnnounce(s); ensureWork(s) }
+      if (reconnected) {
+        if (s.needsContextRestore) {
+          s.needsContextRestore = false
+          if (s.view.lockScreenMode) noteLock(s)
+          restoreContext(s)
+        }
+        maybeAnnounce(s); ensureWork(s)
+      }
       return
     }
     if (kind == "Video") {
@@ -925,18 +1015,25 @@ internal class LiveTalk(
     if (kind == "Mic") {
       val muted = value.getBoolean("muted")
       if (muted == s.view.muted) {
-        s.connected = !muted
-        if (!muted) {
+        val firstConnect = !s.everConnected
+        val wasReconnecting = s.view.connection.phase in ENGINE_RECONNECT_PHASES
+        s.connected = true
+        if (firstConnect) {
           s.everConnected = true
-          s.reconnecting = false
           s.connectedAt = android.os.SystemClock.elapsedRealtime()
-          s.reconnectJob?.cancel(); s.reconnectJob = null
+          s.connectedWallAt = wallClock()
+          if (!s.wakeCall && s.view.threadId.isNullOrBlank()) scope.launch {
+            try { historyThread(s) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Retry on delegation or hangup. */ }
+          }
         }
         s.connecting?.cancel()
-        update(s) { it.copy(lifecycle = "active", capturing = !muted, error = null,
-          connection = if (!muted) it.connection.copy(phase = "connected", attempt = 0, maxAttempts = 0)
-            else it.connection.copy(phase = "idle", attempt = 0, maxAttempts = 0)) }
-        if (!muted) {
+        update(s) { it.copy(lifecycle = "active", connectedAt = s.connectedWallAt, capturing = !muted, error = null,
+          connection = it.connection.copy(phase = "connected", attempt = 0, maxAttempts = 0)) }
+        resetIdleTimer(s)
+        if (firstConnect || wasReconnecting || s.needsContextRestore) {
+          s.needsContextRestore = false
           s.afterInput = ""
           s.announcement = null
           s.handoffText?.takeIf { s.handoffTextId == null }?.let { text ->
@@ -950,22 +1047,25 @@ internal class LiveTalk(
       }
       return
     }
-    if (s.view.muted || !s.connected) return
+    if (!s.connected) return
     s.activity++
     when (kind) {
       "Speech" -> {
         val active = value.getBoolean("active")
-        if (active) {
+        if (active && !s.view.muted) {
           s.awaitingResponse = true
+          resetIdleTimer(s)
         }
-        update(s) { it.copy(speech = active) }
+        update(s) { it.copy(speech = if (it.muted) false else active) }
       }
       "Input" -> {
         val caption = LiveCaption(value.getString("itemId"), value.getString("text"), value.getBoolean("final"))
         val key = "${s.view.generation}:${caption.id}"
         if (key in s.seenInputs) return
+        if (!s.view.muted) resetIdleTimer(s)
         s.awaitingResponse = true
-        update(s) { it.copy(input = caption) }
+        upsertTranscript(s, key, "user", caption.text, caption.final)
+        update(s) { it.copy(input = caption, transcript = s.transcript.toList()) }
         if (caption.final && caption.text.isNotBlank()) {
           s.afterInput = caption.id
           s.seenInputs.add(key)
@@ -976,11 +1076,14 @@ internal class LiveTalk(
       }
       "Output" -> {
         val caption = LiveCaption(value.getString("responseId"), value.getString("text"), value.getBoolean("final"))
-        update(s) { it.copy(output = caption) }
+        resetIdleTimer(s)
+        upsertTranscript(s, "${s.view.generation}:${caption.id}", "assistant", caption.text, caption.final)
+        update(s) { it.copy(output = caption, transcript = s.transcript.toList()) }
       }
       "Playback" -> {
         val id = value.getString("responseId")
         val state = value.getString("state")
+        if (state == "speaking" || state == "stopped") resetIdleTimer(s)
         update(s) { it.copy(responseId = id, playback = state) }
         if (state == "stopped") {
           s.view.output?.takeIf { it.id == id && it.final }?.let { remember(s, "model", it.text) }
@@ -1101,10 +1204,10 @@ internal class LiveTalk(
       action == "video" -> stopVideoTool(s, call)
       // "Be quiet" ends at once with no receipt, so the model has nothing to answer; a goodbye
       // gets its receipt and a short, bounded wind-down.
-      silentStop -> end(s)
+      silentStop -> end(s, "model_stop")
       action == "stop" -> {
         toolReply(s, call, "applied", "Ending Live Talk.")
-        scope.launch { delay(STOP_GRACE_MS); end(s) }
+        scope.launch { delay(STOP_GRACE_MS); end(s, "model_stop") }
       }
       requested != null && owned == null -> toolReply(s, call, "notSent", "No task of this Live Talk session has that taskId.")
       action == "submit" && prior != null -> toolReply(s, call, "notSent", "Another voice request is still being sent. Try again after its receipt.")
@@ -1181,7 +1284,7 @@ internal class LiveTalk(
   }
 
   private fun current(s: Session, command: Command): Boolean =
-    session === s && s.view.open && !s.view.muted && command.permit.valid && s.version == command.version
+    session === s && s.view.open && command.permit.valid && s.version == command.version
 
   private suspend fun process(s: Session, command: Command) {
     if (!current(s, command)) return
@@ -1243,14 +1346,9 @@ internal class LiveTalk(
     // finished in its own conversation while an older one still runs in the session's.
     val parallel = command.action == "submit" && s.view.threadId != null &&
       (listOfNotNull(s.task) + s.background).any { !it.terminal && it.request.threadId == s.view.threadId }
-    // A wake call's conversation is still being created: wait for it instead of creating a second one.
-    val pending = if (thread == null && !parallel && s.view.threadId == null) s.pendingThread else null
-    val awaited = pending?.let { try { it.await() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } }
-    if (pending != null && !current(s, command)) return
-    val id = thread ?: if (parallel) delivery.createThread() else s.view.threadId ?: awaited ?: delivery.createThread()
+    val id = thread ?: if (parallel) delivery.createThread() else historyThread(s)
     s.threads.add(id)
     if (!current(s, command)) return
-    if (thread == null && !parallel && s.view.threadId == null) update(s) { it.copy(threadId = id) }
     if (s.view.speech || s.awaitingResponse) return
     val next = Task(LiveRequest(s.view.sessionId, id, command.callId, command.version, inputs))
     next.providerTask = (command.args.opt("asyncTask") as? String)?.takeIf(String::isNotBlank) ?: command.target?.providerTask
@@ -1290,7 +1388,7 @@ internal class LiveTalk(
       commandReply(s, command, "blocked", UNLOCK_MESSAGE, "UNLOCK_REQUIRED")
       return
     }
-    if (session === s && s.view.open && permit.valid && s.connected && !s.view.muted) {
+    if (session === s && s.view.open && permit.valid && s.connected) {
       // An accepted async call (taku_agent_submit) gets no receipt: the model already said it is on it
       // and ended its turn. The call is answered with the task's outcome (see asyncReply).
       if (command.args.optBoolean("async") && receipt.accepted) {
@@ -1371,7 +1469,8 @@ internal class LiveTalk(
     showTask(s, task, task.state)
     noteProgress(s, task)
     maybeAnnounce(s)
-    return !task.terminal || task.withheld || s.connected && !s.view.muted && task.unreported
+    // Muting stops only the user's microphone: the AI still reports finished tasks (Spec B 2.1).
+    return !task.terminal || task.withheld || s.connected && task.unreported
   }
 
   /**
@@ -1403,12 +1502,16 @@ internal class LiveTalk(
     require(source in VIDEO_SOURCES)
     val s = session ?: return
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
-    if (source != "none" && (!s.connected || s.view.muted)) throw AssistantException("LIVE_CONNECTING", "Resume Live Talk before sharing video")
-    if (s.view.provider !in VIDEO_PROVIDERS) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
+    if (source != "none" && !s.connected) throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect before sharing video")
+    if (!s.view.capabilities.screenShare) throw AssistantException("VIDEO_UNSUPPORTED", "The selected Live Talk provider does not support video")
+    if (source != "none" && !assistScreenshotsEnabled()) {
+      throw AssistantException("SCREENSHOTS_OFF", "System screenshots are disabled in Settings")
+    }
     s.videoIntent = source
     if (source != "none") s.client?.promoteForeground()
     // Reflect switching immediately so GUI and Agent see feedback without waiting for MediaCodec setup.
-    update(s) { it.copy(video = LiveVideoView(source, active = false, masked = false, reason = null, phase = if (source == "none") "off" else "switching")) }
+    val nextPhase = if (source == "none" && s.view.video.source == "none" && !s.view.video.active) "off" else "switching"
+    update(s) { it.copy(video = LiveVideoView(source, active = false, masked = false, reason = null, phase = nextPhase)) }
     s.videoId = send(s, "audio.live.video", JSONObject().put("sessionId", engine).put("source", source))
   }
 
@@ -1423,7 +1526,7 @@ internal class LiveTalk(
       throw AssistantException("INVALID_ARGUMENT", "text must contain 1..$MAX_LIVE_TEXT characters")
     val s = session?.takeIf { it.view.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk is not open")
     val engine = s.engineId ?: throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect")
-    if (!s.connected || s.view.muted) throw AssistantException("LIVE_CONNECTING", "Resume Live Talk before sending text")
+    if (!s.connected) throw AssistantException("LIVE_CONNECTING", "Wait for Live Talk to connect before sending text")
     val waiter = kotlinx.coroutines.CompletableDeferred<String?>()
     val id = send(s, "audio.live.text", JSONObject().put("sessionId", engine).put("text", trimmed))
       ?: throw AssistantException("ENGINE_UNAVAILABLE", "Taku Audio is not reachable")
@@ -1455,7 +1558,7 @@ internal class LiveTalk(
   /** Keeps MOSS-Live silently informed about actual screen visibility without prompting speech. */
   private fun noteVideo(s: Session, video: LiveVideoView) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
+    if (!s.connected || !s.view.capabilities.screenShare) return
     if (video.phase == "switching" || video.reason == "RECONNECTING") return
     val key = "${video.source}:${video.active}:${video.masked}:${video.phase}:${video.reason.orEmpty()}"
     if (s.lastNotedVideo == key) return
@@ -1478,7 +1581,7 @@ internal class LiveTalk(
    */
   private fun noteProgress(s: Session, task: Task) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
+    if (!s.connected || !s.view.capabilities.screenShare) return
     // The engine is reconnecting by itself: nothing reaches the model now. The next poll after it is
     // connected again sends what changed meanwhile.
     if (s.view.connection.phase in ENGINE_RECONNECT_PHASES) return
@@ -1567,7 +1670,7 @@ internal class LiveTalk(
 
   private fun noteLock(s: Session) {
     val engine = s.engineId ?: return
-    if (!s.connected || s.view.muted || s.view.provider !in VIDEO_PROVIDERS) return
+    if (!s.connected) return
     send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", if (s.view.lockScreenMode)
       "The phone is now locked. Conversation can continue. " +
         "Task status and history require the user's locked-read setting. " +
@@ -1612,7 +1715,7 @@ internal class LiveTalk(
    */
   private fun restoreContext(s: Session) {
     val engine = s.engineId ?: return
-    if (session !== s || !s.view.open || !s.connected || s.view.muted) return
+    if (session !== s || !s.view.open || !s.connected) return
     s.restoreDeferred = privateReadsBlocked()
     if (s.restoreDeferred) return
     val notes = ArrayList<String>()
@@ -1627,7 +1730,7 @@ internal class LiveTalk(
       }
     }
     val tasks = (s.completed + s.background + listOfNotNull(s.task)).filter { it.receipt?.taskId != null }
-    if (tasks.isNotEmpty() && s.view.provider in VIDEO_PROVIDERS) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
+    if (tasks.isNotEmpty()) notes.add(tasks.joinToString("\n", "Delegated Taku Agent tasks of this Live Talk (query status or history scope=task by taskId):\n") {
       "${it.receipt?.taskId}: ${it.state.replace('_', ' ')}"
     }.take(CONTEXT_CHUNK))
     for (note in notes) send(s, "audio.live.context", JSONObject().put("sessionId", engine).put("text", note)) ?: return
@@ -1755,7 +1858,7 @@ internal class LiveTalk(
     // Only results the reply carries whole count as reported once confirmed; a shortened one is still announced.
     val delivered = summary.complete.filter { it.terminal && !it.result.isNullOrBlank() && it.unreported }.map { it to it.outcomeKey }
     val id = toolReply(s, callId, "status", summary.text) ?: return
-    if (delivered.isEmpty() || s.view.provider !in VIDEO_PROVIDERS) return
+    if (delivered.isEmpty() || !s.view.capabilities.screenShare) return
     holdOffer(s, id, StatusOffer(callId, delivered))
   }
 
@@ -2012,7 +2115,7 @@ internal class LiveTalk(
 
   private fun maybeAnnounce(s: Session) {
     val engine = s.engineId ?: return
-    if (session !== s || !s.connected || s.view.muted || s.view.speech || s.awaitingResponse || s.view.playback == "speaking" ||
+    if (session !== s || !s.connected || s.view.speech || s.awaitingResponse || s.view.playback == "speaking" ||
       s.command != null || s.announcement != null) return
     // The session's own task first; then a background task's outcome, each announced once.
     val locked = locked()
@@ -2058,7 +2161,7 @@ internal class LiveTalk(
   private fun toolReply(s: Session, callId: String, state: String, message: String, code: String? = null, page: JSONObject? = null,
     link: Long? = null): String? {
     val engine = s.engineId ?: return null
-    if (!s.connected || s.view.muted || link != null && link != s.link || callId in s.endedCalls) return null
+    if (!s.connected || link != null && link != s.link || callId in s.endedCalls) return null
     val result = JSONObject().put("state", state).put("message", message).apply { code?.let { put("code", it) }; page?.let { put("page", it) } }
     return send(s, "audio.live.tool", JSONObject().put("sessionId", engine).put("callId", callId).put("result", result.toString()))
   }
@@ -2067,12 +2170,11 @@ internal class LiveTalk(
 
   companion object {
     val VIDEO_SOURCES = setOf("none", "screen")
-    /** Providers whose engine driver accepts video and silent context. */
-    private val VIDEO_PROVIDERS = setOf("moss-live")
     /** Connection phases during which an engine-side reconnect is still in progress. */
     private val ENGINE_RECONNECT_PHASES = setOf("connecting", "handshaking", "reconnecting")
-    /** Providers whose Audio Engine driver reconnects by itself; Live Talk only shows its state. */
-    private val ENGINE_RECONNECT_PROVIDERS = setOf("moss-live")
+    /** Idle auto-hangup timeout (Spec B 2.1: 10 minutes without speech or active delegated tasks). */
+    const val IDLE_HANGUP_MS = 10 * 60 * 1_000L
+    private const val MAX_TRANSCRIPT_ENTRIES = 400
     const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (MOSS-Live, Grok Voice via fal, or Google Gemini Live). With MOSS-Live it also sends your screen while you share it."
     private const val RESPONSE_GRACE_MS = 8_000L
     /** A polite stop lets its receipt reach the model before Live Talk closes; never longer. */
@@ -2105,7 +2207,6 @@ internal class LiveTalk(
     /** Characters of task states and results one `status` reply carries. */
     private const val STATUS_TEXT_LIMIT = 3_600
     private const val SNAPSHOT_TIMEOUT_MS = 2_500L
-    private const val MAX_AUTO_RECONNECT = 3
     /** How long a prewarmed engine connection waits to be adopted before it is closed. */
     private const val SPARE_IDLE_MS = 15_000L
     /**
@@ -2117,13 +2218,9 @@ internal class LiveTalk(
     private const val MAX_ENDED_CALLS = 64
     /** How long a `status` reply's results wait for the provider's confirmation before they are announced anyway. */
     private const val STATUS_CONFIRM_MS = 10_000L
-    /** A connection that stays up this long restores the conversation's automatic reconnect budget. */
-    private const val STABLE_CONNECTION_MS = 60_000L
     /** Typed text Live Talk accepts; the Audio Engine's `audio.live.text` limit. */
     const val MAX_LIVE_TEXT = 12_000
     private const val TEXT_REPLY_TIMEOUT_MS = 5_000L
-    private val AUTO_RETRY_ERRORS = setOf("NETWORK_FAILED", "PROVIDER_DISCONNECTED", "SESSION_EXPIRED", "CONNECT_TIMEOUT")
-    private val CONNECTION_ERRORS = setOf("NETWORK_FAILED", "ENGINE_UNAVAILABLE", "QUEUE_BACKLOG", "CONNECT_TIMEOUT", "PROVIDER_DISCONNECTED", "SESSION_EXPIRED")
     private val RETRYABLE_REPLACEMENT = setOf("LIVE_TASK_STARTING", "GATEWAY_UNAVAILABLE", "RUNTIME_UNAVAILABLE")
   }
 }

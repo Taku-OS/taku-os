@@ -34,7 +34,8 @@ compile_jvm "$OUT/classes" "$JSON_JAR:$COROUTINES" \
   "$MODULE/tests/live-talk/LiveTalkHistoryTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkAsyncTest.kt" \
   "$MODULE/tests/live-talk/LiveTalkUserRequestTest.kt" \
-  "$MODULE/tests/live-talk/LiveWakeTest.kt"
+  "$MODULE/tests/live-talk/LiveWakeTest.kt" \
+  "$MODULE/tests/live-talk/LiveTalkCallModelTest.kt"
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkReportingTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkInterleavingTestKt
@@ -50,12 +51,15 @@ compile_jvm "$OUT/classes" "$JSON_JAR:$COROUTINES" \
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkAsyncTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkUserRequestTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveWakeTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.assistant.LiveTalkCallModelTestKt
 # CON509-M3: the real Grok driver feeding the real LiveTalk, against the Audio Engine's socket/media fakes.
 AUDIO="$ROOT/system/audio-engine"
 rm -rf "$OUT/chain-classes"; mkdir -p "$OUT/chain-classes"
 compile_jvm "$OUT/chain-classes" "$OUT/classes:$JSON_JAR:$COROUTINES" -Xfriend-paths="$OUT/classes" -nowarn \
   "$AUDIO"/tests/live-driver/fakes/*.kt "$AUDIO"/tests/live-driver-basic/fakes/*.kt \
   "$AUDIO"/contract/org/agentos/audio/*.kt "$AUDIO/src/org/agentos/audio/MossWireProtocol.kt" "$AUDIO/src/org/agentos/audio/GrokLiveDriver.kt" \
-  "$AUDIO/src/org/agentos/audio/LiveDuplex.kt" "$AUDIO/src/org/agentos/audio/LiveGreeting.kt" "$AUDIO/src/org/agentos/audio/WakePolicy.kt" \
+  "$AUDIO/src/org/agentos/audio/LiveDuplex.kt" "$AUDIO/src/org/agentos/audio/LiveLink.kt" \
+  "$AUDIO/src/org/agentos/audio/LiveDevicePrivacy.kt" "$AUDIO/src/org/agentos/audio/LiveConnectCuePolicy.kt" \
+  "$AUDIO/src/org/agentos/audio/LiveGreeting.kt" "$AUDIO/src/org/agentos/audio/WakePolicy.kt" \
   "$MODULE/tests/live-provider-chain/GrokStopChainTest.kt"
 "$JDK/bin/java" -cp "$OUT/chain-classes:$OUT/classes:$JSON_JAR:$COROUTINES:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.audio.GrokStopChainTestKt

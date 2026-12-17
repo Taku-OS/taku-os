@@ -15,7 +15,7 @@ private fun step(state: State, input: Input, expect: State, vararg effects: Effe
 fun main() {
     val budget = LiveLink.RETRY_BUDGET_MS
     check((1..7).map(LiveLink::backoffMs) == listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 32_000L))
-    check(LiveLink.initial(false) == State.Connecting(false) && LiveLink.initial(true) == State.Paused)
+    check(LiveLink.initial(false) == State.Connecting(false) && LiveLink.initial(true) == State.Connecting(false))
 
     // First connect of a lease: success, and failures are reported at once (no silent retries).
     step(State.Connecting(false), Input.Ready(0), State.Connected)
@@ -26,13 +26,9 @@ fun main() {
     step(State.Connecting(true), Input.Lost("PROVIDER_BILLING", 0), State.Ended("PROVIDER_BILLING"), Effect.End("PROVIDER_BILLING"))
     println("PASS LiveLink connecting: first-connect failures end; established connects retry transient losses")
 
-    // Mute.
-    step(State.Connected, Input.Mute, State.Paused)
-    step(State.Retrying(2, 5_000, budget), Input.Mute, State.Paused)
-    step(State.Paused, Input.Unmute, State.Connecting(true))
-    step(State.Connected, Input.Unmute, State.Connected)
-    step(State.Paused, Input.Lost("NETWORK_FAILED", 0), State.Paused)
-    println("PASS LiveLink mute: mute and unmute move the link; stale losses are ignored")
+    // Custom deadline on ProviderClosing (e.g., Gemini goAway timeLeft).
+    step(State.Connected, Input.ProviderClosing(true, 1_000, deadline = 9_000), State.Rotating(9_000))
+    println("PASS LiveLink custom deadline: provider goAway deadline honored")
 
     // Provider rotation (session.closing reconnect=true): switch when quiet or at the deadline.
     step(State.Connected, Input.ProviderClosing(false, 0), State.Connected)
@@ -92,11 +88,9 @@ fun main() {
 
     // Ended absorbs everything.
     val ended = State.Ended("X")
-    listOf(Input.Ready(0), Input.Mute, Input.Unmute, Input.ProviderClosing(true, 0), Input.Lost("NETWORK_FAILED", 0), Input.Tick(0, true))
+    listOf(Input.Ready(0), Input.ProviderClosing(true, 0), Input.Lost("NETWORK_FAILED", 0), Input.Tick(0, true))
         .forEach { step(ended, it, ended) }
     // Inputs a state does not use leave it unchanged.
-    step(State.Paused, Input.Tick(0, true), State.Paused)
-    step(State.Paused, Input.Ready(0), State.Paused)
     step(State.Connected, Input.Tick(0, true), State.Connected)
     step(State.Retrying(1, 1, 2), Input.ProviderClosing(true, 0), State.Retrying(1, 1, 2))
     println("PASS LiveLinkTest: every state x input transition")
