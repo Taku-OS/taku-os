@@ -990,6 +990,7 @@ final class NativeBridge {
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"content_wellbeing"))return "Confirm Taku system app budget action "+(args==null?"":args.optString("action"))+" for "+(args==null?"":args.optString("packageName"))+" with the displayed settings? This does not change Instagram recommendations.";
+  if(matchesTool(tool,"crop_subject_image"))return "Allow saving this image crop in the local 3D workspace?";
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
@@ -1310,7 +1311,8 @@ final class NativeBridge {
   PhoneVault.PreparedFill preparedVault=vaultCalls.remove(params);
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
-  boolean turnBound = outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+  boolean subjectCrop = matchesTool(tool,"crop_subject_image");
+  boolean turnBound = subjectCrop || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);
@@ -1328,7 +1330,14 @@ final class NativeBridge {
     }
     if(changes.isEmpty()){
      if(!outboundAllowed)result=PhoneNativeTools.rejected(params,"This conversation does not authorize requesting web resources");
-     else if(surf!=null)result=PhoneSurf.execute(surf,approved);
+     else if(subjectCrop){
+      try(CleanupWork.Held held=lock()){
+       if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
+       String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+       if("readOnly".equals(mode)||("ask".equals(mode)&&!approved))throw new IOException("PERMISSION_DENIED");
+      }
+      result=dispatch.run();
+     }else if(surf!=null)result=PhoneSurf.execute(surf,approved);
      else if(preparedVault!=null){
       boolean alwaysAllow=params.optBoolean("_vaultAlwaysAllow",false);
       result=PhoneVault.executeFill(preparedVault,approved,alwaysAllow);
