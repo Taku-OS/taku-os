@@ -209,6 +209,39 @@ public class StlExportsTest {
         assertEquals("MODEL_UNAVAILABLE", call("export", null).getString("code"));
     }
 
+    // The page refuses a model over the triangle limit before streaming anything; any other failure
+    // to cut the model is a build failure with the page's reason.
+    @Test public void thePageReportsWhyItCouldNotCutTheModel() throws Exception {
+        WebView page = ready();
+        JSONObject dense = exportForAgent(page);
+        bridge(page, "stlFailed", token(page), "too_large", "too_large");
+        JSONObject tooLarge = settle(dense);
+        assertEquals("TOO_LARGE", tooLarge.getString("code"));
+        assertEquals(StlSaver.MAX_TRIANGLES, tooLarge.getInt("limit"));
+
+        JSONObject broken = exportForAgent(page);
+        bridge(page, "stlFailed", token(page), "build", "Model not loaded");
+        JSONObject buildFailed = settle(broken);
+        assertEquals("BUILD_FAILED", buildFailed.getString("code"));
+        assertEquals("Model not loaded", buildFailed.getString("message"));
+        assertTrue(downloads.deleted().isEmpty());
+    }
+
+    // MediaStore can fail unchecked while publishing: the export still settles, its row goes, and
+    // the next export can start.
+    @Test public void aPublishThatThrowsSettlesTheExportAndRemovesItsRow() throws Exception {
+        WebView page = ready();
+        JSONObject request = exportForAgent(page);
+        String token = token(page);
+        assertTrue(chunk(page, token, stl()));
+        downloads.updateThrows = true;
+        bridge(page, "stlEnd", token, 134.0);
+        JSONObject failed = settle(request);
+        assertEquals("SAVE_FAILED", failed.getString("code"));
+        assertEquals(List.of(Downloads.row(1)), downloads.deleted());
+        assertTrue(call("export", null).getBoolean("ok"));
+    }
+
     // The result is the pipeline's: a cancelled export is VIEWER_CLOSED, a published one saved.
     @Test public void aPageLostDuringAnAgentExportClosesItUnlessItWasPublished() throws Exception {
         WebView page = ready();

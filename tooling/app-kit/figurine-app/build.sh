@@ -101,7 +101,10 @@ if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
     name=${staged##*/}
     name=${name%.apk}
     [ "$staged" = "$READY/$name.apk" ] && figurine_id "${name#"$PACKAGE_PREFIX"}" || continue
-    printf '%s\n' "$INSTALLED" | grep -qxF "package:$name" || rm -f "$staged"
+    # grep exits 1 only when the package is not installed; any other failure keeps the APK.
+    status=0
+    printf '%s\n' "$INSTALLED" | grep -qxF "package:$name" || status=$?
+    if [ "$status" -eq 1 ]; then rm -f "$staged"; fi
   done
 fi
 PROJECT="$root/light-app-lab/generated/$PACKAGE"

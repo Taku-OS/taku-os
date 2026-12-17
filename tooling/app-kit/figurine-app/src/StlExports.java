@@ -106,7 +106,7 @@ final class StlExports {
                 byte[] bytes = Base64.decode(base64, Base64.NO_WRAP);
                 export.saver.write(bytes, bytes.length);
                 return true;
-            } catch (IOException | IllegalArgumentException e) {
+            } catch (IOException | RuntimeException e) {
                 settle(token, failure(e));
                 return false;
             }
@@ -124,15 +124,20 @@ final class StlExports {
             try {
                 export.saver.finish(length);
                 settle(token, result(true, "uri", export.saver.uri().toString()));
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                // MediaStore may throw unchecked; the export still settles and its pending row goes.
                 settle(token, failure(e));
             }
         });
     }
 
-    void failed(Page page, String token, String message) {
+    /** The page could not cut the model: too many triangles ("too_large") or any other [error]. */
+    void failed(Page page, String token, String error, String message) {
         run(() -> {
-            if (find(page, token) != null) settle(token, result(false, "error", "build", "message", message));
+            if (find(page, token) == null) return;
+            settle(token, "too_large".equals(error)
+                    ? failure(new StlSaver.Failure("too_large"))
+                    : result(false, "error", "build", "message", message));
         });
     }
 

@@ -192,8 +192,8 @@ public final class MainActivity extends Activity implements AgentExports.Viewer 
             exports.end(page, token, (long) length);
         }
 
-        @JavascriptInterface public void stlFailed(String token, String message) {
-            exports.failed(page, token, message);
+        @JavascriptInterface public void stlFailed(String token, String error, String message) {
+            exports.failed(page, token, error, message);
         }
     }
 
