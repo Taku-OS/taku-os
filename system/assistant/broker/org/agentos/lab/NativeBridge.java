@@ -139,6 +139,16 @@ final class NativeBridge {
  static final Map<Integer,Call> calls=new ConcurrentHashMap<>();
  static final Map<String,JSONObject> requests=new LinkedHashMap<>();
  static final Map<String,JSONObject> state=new LinkedHashMap<>();
+ private static final Map<String,TurnMedia> turnMedia=new ConcurrentHashMap<>();
+ // Bind the same localImage items the server accepted before it can dispatch a deferred tool.
+ static void taskImages(String thread,String turn,JSONArray input){
+  turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia()).submitted(input);
+ }
+ static TurnMedia media(JSONObject params)throws IOException {
+  TurnMedia media=turnMedia.get(params.optString("threadId")+"\n"+params.optString("turnId"));
+  if(media==null)throw new IOException("TURN_NOT_ACTIVE");
+  return media;
+ }
  static final Map<String,String> phonePermissions=new HashMap<>();
  static final Map<String,Set<Thread>> phoneWorkers=new HashMap<>();
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();
@@ -158,6 +168,7 @@ final class NativeBridge {
  private static void markPhoneTurnStopped(String thread, String turn) throws JSONException {
   revokeTurnSwipe(thread, turn);
   MemoryChoice.ended(thread,turn);
+  turnMedia.remove(thread+"\n"+turn);
   state.computeIfAbsent(thread, key -> new JSONObject()).put("phoneStoppedTurnId", turn);
  }
  private static final Map<JSONObject,ShortcutEngine.PreparedModelRun> shortcutCalls=new WeakHashMap<>();
@@ -491,7 +502,29 @@ final class NativeBridge {
  static void tick()throws Exception {if(initializing||CodexAppServer.booting||draining)return;draining=true;try{drainInbox();}finally{draining=false;}}
  private static boolean draining;
  private static void drainInbox()throws Exception {for(int n=0;n<4;n++){Call call=inbox.poll();if(call==null)break;if(call.result.isDone())continue;try{if(call.method.equals("taku/modelConnection")){call.result.complete(ModelConnection.control(call.params));continue;}if(call.method.equals("taku/liveTask")){call.result.complete(CodexAppServer.liveTask(call.params));continue;}if(call.method.equals("thread/start")&&!RuntimeManager.isActiveCodex()){call.result.complete(RuntimeManager.createAcpThread());continue;}if(Set.of("turn/start","turn/steer","thread/realtime/start").contains(call.method)&&call.params!=null&&!DedicatedScreensOnDevice.shared().agentAdmitted(call.params.optString("threadId")))throw new IOException("SCREEN_AGENT_PAUSED");initializing=true;CodexAppServer server;try{server=CodexAppServer.shared();}finally{initializing=false;}if(call.method.equals("thread/start")){JSONObject p=call.params;if(p==null)p=new JSONObject();if(!p.has("cwd"))p.put("cwd","/data/local/agentos/work");if(!p.has("approvalPolicy"))p.put("approvalPolicy","never");if(!p.has("sandbox"))p.put("sandbox","danger-full-access");if(!p.has("dynamicTools"))p.put("dynamicTools",toolDefinitions());call.params=p;}server.nativeRequest(call);}catch(Exception e){admissions.failedBeforeSend(call.admission);call.result.completeExceptionally(e);}}}
- static boolean complete(JSONObject response)throws Exception {int id=response.optInt("id",-1);Call c=calls.remove(id);if(c==null)return false;c.responseReceived=true;if(response.has("error")){JSONObject error=response.getJSONObject("error");if(c.method.equals("turn/steer")&&error.optInt("code")==-32600&&error.optString("message").equals("no active turn to steer"))c.result.completeExceptionally(new SteerNotSubmitted());else c.result.completeExceptionally(new IOException(error.optString("message","The native interface returned an error")));return true;}JSONObject result=response.optJSONObject("result");if(result==null)result=new JSONObject().put("value",response.opt("result"));if(!c.cleanup){if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);observe(c.method,c.params,result);}c.result.complete(result);return true;}
+ static boolean complete(JSONObject response)throws Exception {
+  Call c=calls.remove(response.optInt("id",-1));
+  if(c==null)return false;
+  c.responseReceived=true;
+  if(response.has("error")){
+   JSONObject error=response.getJSONObject("error");
+   if(c.method.equals("turn/steer")&&error.optInt("code")==-32600&&error.optString("message").equals("no active turn to steer"))
+    c.result.completeExceptionally(new SteerNotSubmitted());
+   else c.result.completeExceptionally(new IOException(error.optString("message","The native interface returned an error")));
+   return true;
+  }
+  JSONObject result=response.optJSONObject("result");
+  if(result==null)result=new JSONObject().put("value",response.opt("result"));
+  if(!c.cleanup){
+   if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);
+   observe(c.method,c.params,result);
+   if(c.userWords && "turn/steer".equals(c.method)){
+    TurnMedia media=turnMedia.get(c.params.optString("threadId")+"\n"+c.params.optString("expectedTurnId"));
+    if(media!=null)media.submitted(c.params.optJSONArray("input"));
+   }
+  }
+  c.result.complete(result);return true;
+ }
  static void observe(String method,JSONObject params,JSONObject result)throws Exception { try(CleanupWork.Held observeHeld=lock()){
   CodexAppServer.shared.rememberModel(method,params,result);
   if(method.equals("turn/start")&&params!=null)CodexAppServer.shared.nativeTurnStarted(params.optString("threadId"));
@@ -581,12 +614,14 @@ final class NativeBridge {
     enqueue(new Call("turn/interrupt", new JSONObject().put("threadId", thread).put("turnId", turn)));
     tellParentIfClosed(thread);
    } else {
+    turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia());
     PhoneNativeTools.bookingTurnStarted(thread, turn);
     if (start == WorkspaceAdmissions.TurnStart.HANDBACK) s.put("workspaceCloseSuppressedTurn", turn);
     DedicatedScreensOnDevice.shared().nativeTurnStarted(thread, turn, start == WorkspaceAdmissions.TurnStart.HANDBACK);
    }
   }
   if(method.equals("turn/completed")){JSONObject completed=p.getJSONObject("turn");String turn=completed.getString("id");PhoneGestures.endTurn(thread,turn);cancelPhoneWorkers(thread,turn);
+   turnMedia.remove(thread+"\n"+turn);
    PhoneNativeTools.actionTurnEnded(thread,turn);
    phonePolicyChanges.remove(thread+"\n"+turn);
    boolean current=turn.equals(s.optString("activeTurnId"));
@@ -1592,6 +1627,7 @@ final class NativeBridge {
   acpReplies.values().forEach(reply -> reply.completeExceptionally(new IOException("RUNTIME_CLOSED")));
   acpReplies.clear();
   pendingServiceCalls.clear();
+  turnMedia.clear();
   TakuServices.shared().releaseAllStages();
   vaultCalls.clear();
   VaultSecretScrubber.clearAll();

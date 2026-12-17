@@ -57,8 +57,10 @@ public final class CodexAppServer implements AutoCloseable {
         final int requestId;
         final File directory;
         final String taskId, threadId;
+        final JSONArray input;
         final ArrayDeque<JSONObject> deferred = new ArrayDeque<>();
-        TaskStart(int requestId, File directory, String taskId, String threadId) {
+        TaskStart(int requestId, File directory, String taskId, String threadId, JSONArray input) {
+            this.input = input;
             this.requestId = requestId;
             this.directory = directory;
             this.taskId = taskId;
@@ -73,6 +75,7 @@ public final class CodexAppServer implements AutoCloseable {
                     || value.has("threadId") && !threadId.equals(value.getString("threadId"))
                     || value.has("turnId") && !turn.equals(value.getString("turnId"))) throw new IOException("SOURCE_CHANGED");
             TaskBroker.write(file, value.put("taskId", taskId).put("threadId", threadId).put("turnId", turn).toString());
+            NativeBridge.taskImages(threadId, turn, input);
             return turn;
         }
     }
@@ -611,7 +614,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     private JSONObject startTaskTurn(File directory, JSONObject task, JSONObject params) throws Exception {
         int id = request("turn/start", params);
-        taskStart = new TaskStart(id, directory, task.getString("id"), params.getString("threadId"));
+        taskStart = new TaskStart(id, directory, task.getString("id"), params.getString("threadId"), params.optJSONArray("input"));
         try {
             return awaitResponse("turn/start", params, id);
         } finally {
