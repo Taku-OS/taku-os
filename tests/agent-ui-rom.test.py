@@ -63,6 +63,12 @@ class AgentUiInputContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'file set differs'):
             UI['validate_inputs'](self.root)
 
+    def test_live_sources_and_packaged_notices_are_apk_inputs(self):
+        names = ['system/taku-live/src/main/' + suffix for suffix in (
+            'java/org/agentos/live/Live.kt', 'res/values/strings.xml', 'assets/webrtc-NOTICES.md')]
+        self.assertEqual(UI['source_paths'](names + ['system/taku-live/src/test/java/LiveTest.kt']),
+                         sorted(names))
+
     def test_changed_source_requires_a_new_apk(self):
         (self.app / 'package-lock.json').write_text('{"lockfileVersion":4}')
         with self.assertRaisesRegex(ValueError, 'source differs'):
