@@ -17,9 +17,9 @@ function receiptOf(line: string): LocalAppReceipt | undefined {
   return undefined;
 }
 
-/** The start of a receipt that is still being written. */
-const isPartialReceipt = (line: string) => !!line && receipts.some(({prefix}) =>
-  prefix.startsWith(line) || (line.startsWith(prefix) && /^[a-f0-9]{0,31}$/.test(line.slice(prefix.length))));
+/** A receipt, or the start of one, on a line nothing has followed yet: no newline, no space. */
+const isReceiptInProgress = (line: string) => !!line && receipts.some(({prefix}) =>
+  prefix.startsWith(line) || (line.startsWith(prefix) && /^[a-f0-9]{0,32}$/.test(line.slice(prefix.length))));
 
 interface MarkdownNode {type: string; position?: {start: {line: number}; end: {line: number}}; children?: MarkdownNode[]}
 
@@ -28,22 +28,33 @@ function verbatimAt(node: MarkdownNode, line: number): boolean {
   if (!node.position || node.position.start.line > line || node.position.end.line < line) return false;
   return node.type === 'code' || node.type === 'html' || !!node.children?.some(child => verbatimAt(child, line));
 }
+const lastLineIsVerbatim = (text: string) => verbatimAt(fromMarkdown(text), text.split('\n').length);
+
+/** A reply's complete trailing receipt and where it starts, unless its last line is not one. */
+function trailingReceipt(text: string): {start: number; localApp: LocalAppReceipt} | undefined {
+  const trimmed = text.trimEnd();
+  const start = trimmed.lastIndexOf('\n') + 1;
+  const localApp = receiptOf(trimmed.slice(start));
+  return localApp && !lastLineIsVerbatim(trimmed) ? {start, localApp} : undefined;
+}
 
 /**
  * A reply without its trailing app receipt, and the app the receipt names once the reply is
  * complete. The receipt is the reply's last line on its own, whatever block the Markdown above
- * it ends with. While the reply streams, and after it was interrupted, a partial receipt line is
- * hidden too, so what was hidden while streaming never reappears as text.
+ * it ends with. While the reply streams, a complete receipt stays hidden until other text follows
+ * it, and an incomplete line stays hidden only while it could still become one: a newline or space
+ * after it shows it as written. A finished or interrupted reply hides only a complete receipt, so
+ * no ordinary text is ever taken for one.
  */
 export function localAppReply(text: string, active: boolean, interrupted: boolean): {text: string; localApp?: LocalAppReceipt} {
-  const trimmed = text.trimEnd();
-  const lastLineStart = trimmed.lastIndexOf('\n') + 1;
-  const lastLine = trimmed.slice(lastLineStart);
-  const localApp = receiptOf(lastLine);
-  const partial = (active || interrupted) && isPartialReceipt(lastLine);
-  if (!localApp && !partial) return {text};
-  if (verbatimAt(fromMarkdown(trimmed), trimmed.split('\n').length)) return {text};
-  const body = text.slice(0, lastLineStart);
-  if (active) return {text: body};
-  return localApp && !interrupted ? {text: body.trimEnd(), localApp} : {text: body.trimEnd()};
+  const receipt = trailingReceipt(text);
+  if (active) {
+    if (receipt) return {text: text.slice(0, receipt.start)};
+    const lineStart = text.lastIndexOf('\n') + 1;
+    if (!isReceiptInProgress(text.slice(lineStart)) || lastLineIsVerbatim(text)) return {text};
+    return {text: text.slice(0, lineStart)};
+  }
+  if (!receipt) return {text};
+  const body = text.slice(0, receipt.start).trimEnd();
+  return interrupted ? {text: body} : {text: body, localApp: receipt.localApp};
 }
