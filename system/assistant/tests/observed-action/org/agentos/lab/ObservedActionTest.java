@@ -404,6 +404,46 @@ public final class ObservedActionTest {
         PhoneVaultProvider.handler = null;
     }
 
+    /**
+     * A screen Taku Vault filled stays masked. Here masking always fails (android.jar's Bitmap is a
+     * stub), so any frame that would leave unmasked is refused instead.
+     */
+    static void vaultMasks() throws Exception {
+        startTurn();
+        VaultSecretScrubber.registerDisplayMask(7, VaultSecretScrubber.ownerKey(thread, turn),
+                List.of(new VaultSecretScrubber.RedactionRect(20, 30, 40, 10)));
+        try {
+            int before = injections;
+            JSONObject tapped = PhoneNativeTools.execute(call("tap", options(new JSONObject().put("x", 100).put("y", 200))));
+            check(tapped.getBoolean("success"), "a performed tap is not reported as failed: " + tapped);
+            states(tapped, "dispatched", "unavailable");
+            check(body(tapped).getString("error").equals("VAULT_REDACTION_FAILED") && !body(tapped).has("frame")
+                    && injections == before + 1, "the unmaskable picture is withheld, the tap receipt kept");
+
+            // A launch that never happens leaves the filled screen showing, so its mask stays.
+            try {
+                JSONObject refused = PhoneNativeTools.execute(call("open_url",
+                        new JSONObject().put("packageName", DiningBookingInput.PACKAGE).put("url", "javascript:alert(1)")));
+                check(!refused.getBoolean("success"), "an invalid address is refused: " + refused);
+            } catch (IOException expected) {
+                check(expected.getMessage().equals("INVALID_WEB_URL"), expected.toString());
+            }
+            try {
+                PhoneNativeTools.execute(call("observe_background", new JSONObject().put("mode", "compact")));
+                throw new AssertionError("an unmasked frame left the screen after a failed launch");
+            } catch (IOException expected) {
+                check(NativeBridge.publicError(expected).equals("VAULT_REDACTION_FAILED"),
+                        "callers see the documented code: " + NativeBridge.publicError(expected));
+            }
+
+            JSONObject crop = PhoneNativeTools.cropCardImage(7, "raw frame".getBytes(), new JSONArray().put(0).put(0).put(100).put(100));
+            check(!crop.getBoolean("success") && crop.getJSONArray("contentItems").getJSONObject(0).getString("text")
+                    .equals("VAULT_REDACTION_FAILED"), "a card crop is cut from the masked frame or refused: " + crop);
+        } finally {
+            VaultSecretScrubber.clearTurn(thread, null);
+        }
+    }
+
     static void run() throws Exception {
         TaskBroker.TASKS = new File(TaskBroker.ROOT,"tasks");
         File task = new File(TaskBroker.TASKS,"1234567890123");
@@ -415,6 +455,7 @@ public final class ObservedActionTest {
         swipeDuringBridgeContention();
         swipeDuringTakeover();
         vaultNativeFill();
+        vaultMasks();
         startTurn();
         NativeBridge.setPhonePermission(thread,"readOnly");
         inspectImage(PhoneNativeTools.execute(call("observe_background",new JSONObject().put("mode","compact"))),"image/jpeg");

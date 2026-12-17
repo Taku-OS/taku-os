@@ -34,6 +34,8 @@ public final class VaultImageRedactionTest {
             throw new AssertionError(message + ": returned " + new String(out));
         } catch (IOException error) {
             check("VAULT_REDACTION_FAILED".equals(error.getMessage()), message + ": " + error.getMessage());
+            // Callers report the deepest cause, so a cause would replace the documented code.
+            check(error.getCause() == null, message + ": carries no cause");
         }
     }
 
@@ -69,10 +71,13 @@ public final class VaultImageRedactionTest {
         refused("A masked picture that cannot be encoded");
         check(Bitmap.recycled == 1, "The picture is released when encoding fails");
 
-        // Clearing the screen ends its mask.
-        VaultSecretScrubber.clearDisplay(DISPLAY);
+        // A turn ending keeps the mask; only the end of the conversation drops it.
+        VaultSecretScrubber.clearTurn("thread", "turn");
         reset(BitmapFactory.Decode.THROWS);
-        check(VaultSecretScrubber.redactImage(DISPLAY, "image/jpeg", FRAME) == FRAME, "A released screen keeps its frame");
+        refused("A screen whose filling turn ended");
+        VaultSecretScrubber.clearTurn("thread", null);
+        reset(BitmapFactory.Decode.THROWS);
+        check(VaultSecretScrubber.redactImage(DISPLAY, "image/jpeg", FRAME) == FRAME, "An ended conversation's screen keeps its frame");
         System.out.println("VaultImageRedactionTest passed (" + checks + " checks)");
     }
 }
