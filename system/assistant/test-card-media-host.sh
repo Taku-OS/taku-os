@@ -1,5 +1,5 @@
 #!/bin/bash
-# Card image rules, local subject crops for 3D generation and the generated preview cache.
+# Card image rules and local subject crops for 3D generation.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh

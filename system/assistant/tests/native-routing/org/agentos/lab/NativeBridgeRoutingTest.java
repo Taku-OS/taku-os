@@ -112,10 +112,8 @@ public final class NativeBridgeRoutingTest {
         }
         NativeBridge.setPhonePermission(thread,"readOnly");
         int id = 6020;
-        for (String name : java.util.List.of("crop_subject_image","register_generated_preview")) {
-            NativeBridge.request(server, call(++id, thread, turn, name, new JSONObject()));
-            check(!server.replies.get(id).getBoolean("success"), name + " blocked in read-only mode");
-        }
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.get(id).getBoolean("success"), "crop_subject_image blocked in read-only mode");
         NativeBridge.setPhonePermission(thread,"ask");
         NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
         check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");

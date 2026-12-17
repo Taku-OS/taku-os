@@ -840,7 +840,6 @@ final class NativeBridge {
  private static String phoneApprovalReason(String tool,JSONObject args){
   if(matchesTool(tool,"content_wellbeing"))return "Confirm Taku system app budget action "+(args==null?"":args.optString("action"))+" for "+(args==null?"":args.optString("packageName"))+" with the displayed settings? This does not change Instagram recommendations.";
   if(matchesTool(tool,"crop_subject_image"))return "Allow saving this image crop in the local 3D workspace?";
-  if(matchesTool(tool,"register_generated_preview"))return "Allow saving this generated preview for a chat card?";
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
@@ -1053,14 +1052,8 @@ final class NativeBridge {
     }
    }
    try(CleanupWork.Held held=lock()){if(!phoneTurnActive(params))return null;}
-   JSONObject result=TakuServiceTools.run(TakuServices.shared(),name,input,false,"",cancelled);
-   if(name.equals("call"))recordDownload(params,input,result);
-   return PhoneNativeTools.text(result.toString());
+   return PhoneNativeTools.text(TakuServiceTools.run(TakuServices.shared(),name,input,false,"",cancelled).toString());
   });
- }
- private static void recordDownload(JSONObject params,JSONObject call,JSONObject result){
-  TurnMedia media=turnMedia.get(params.optString("threadId")+"\n"+params.optString("turnId"));
-  if(media!=null)media.downloaded(GeneratedFiles.DEVICE,call,result);
  }
  /** The user confirmed a taku_service card via trusted UI: execute the exact pinned call shown on the card. */
  static void serviceConfirmed(CodexAppServer server,Object id,JSONObject params,PendingServiceCall pending,JSONObject note) {
@@ -1083,7 +1076,6 @@ final class NativeBridge {
     }
     if(liveRefusal!=null)return PhoneNativeTools.failure(TakuServiceTools.handedOver(liveRefusal,note));
     JSONObject result=TakuServices.shared().control(call,cancelled);
-    recordDownload(params,call,result);
     return PhoneNativeTools.text((note==null?result:result.put("handedOver",note)).toString());
    }catch(Exception error){return PhoneNativeTools.failure(TakuServiceTools.handedOver(TakuServiceTools.failure(error),note));}
    finally{if(!stageId.isEmpty())TakuServices.shared().releaseStage(stageId);}
@@ -1164,8 +1156,8 @@ final class NativeBridge {
   PhoneVault.PreparedFill preparedVault=vaultCalls.remove(params);
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
-  boolean generatedMedia = matchesTool(tool,"crop_subject_image") || matchesTool(tool,"register_generated_preview");
-  boolean turnBound = generatedMedia || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+  boolean subjectCrop = matchesTool(tool,"crop_subject_image");
+  boolean turnBound = subjectCrop || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);
   Thread worker=new Thread(()->{
@@ -1182,7 +1174,7 @@ final class NativeBridge {
     }
     if(changes.isEmpty()){
      if(!outboundAllowed)result=PhoneNativeTools.rejected(params,"This conversation does not authorize requesting web resources");
-     else if(generatedMedia){
+     else if(subjectCrop){
       try(CleanupWork.Held held=lock()){
        if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
        String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");

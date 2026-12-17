@@ -21,7 +21,7 @@ import org.json.JSONObject;
 
 /**
  * Card images the agent supplies: a picture cropped from
- * its execution screen, a generated preview, or a public page's cover. Each is re-encoded as a
+ * its execution screen or a public page's cover. Each is re-encoded as a
  * JPEG under runtime/card-media/<kind>/<sha256>.jpg, served to the app by the system gateway, and
  * named in cards by a taku-media:// handle. The model never writes an image URL into a card.
  */
@@ -47,17 +47,6 @@ final class CardMedia {
         } finally { piece.recycle(); }
     }
 
-    static JSONObject generatedPreview(GeneratedFiles files, TurnMedia turn, String path) throws Exception {
-        Bitmap preview = region(files.image(turn.preview(path)), null, FETCH_PX);
-        byte[] jpeg;
-        try { jpeg = encode(preview, FETCH_PX, 85); } finally { preview.recycle(); }
-        String hash = sha256(jpeg);
-        long now = System.currentTimeMillis();
-        store("cache", hash, jpeg, new JSONObject().put("kind", "cache").put("source", "Hyper3D")
-                .put("createdAt", now).put("expiresAt", now + FETCH_TTL_MS));
-        return new JSONObject().put("image", CardMediaPolicy.handle("cache", hash));
-    }
-
     // ImageDecoder applies EXIF orientation and decodes the first frame of animated WebP.
     // Crop coordinates refer to the scaled image. Bound its scratch space even for a tiny subject.
     private static Bitmap region(byte[] bytes, JSONArray box, int longest) throws IOException {
@@ -67,16 +56,14 @@ final class CardMedia {
                 try {
                     if (w < 1 || h < 1 || w > 16384 || h > 16384 || (long) w * h > 64_000_000)
                         throw new IOException("INVALID_IMAGE_SIZE");
-                    int[] edges = box == null ? new int[]{0, 0, w, h} : CardMediaPolicy.subjectRect(box, w, h);
+                    int[] edges = CardMediaPolicy.subjectRect(box, w, h);
                     int side = Math.max(edges[2] - edges[0], edges[3] - edges[1]);
                     double scale = Math.min(1, Math.min(longest / (double) side, Math.sqrt(16_777_216.0 / w / h)));
                     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                     decoder.setTargetSize(Math.max(1, (int) Math.round(w * scale)), Math.max(1, (int) Math.round(h * scale)));
-                    if (box != null) {
-                        for (int i = 0; i < edges.length; i++) edges[i] = (int) Math.round(edges[i] * scale);
-                        if (Math.min(edges[2] - edges[0], edges[3] - edges[1]) < 16) throw new IOException("IMAGE_BOX_TOO_SMALL");
-                        decoder.setCrop(new Rect(edges[0], edges[1], edges[2], edges[3]));
-                    }
+                    for (int i = 0; i < edges.length; i++) edges[i] = (int) Math.round(edges[i] * scale);
+                    if (Math.min(edges[2] - edges[0], edges[3] - edges[1]) < 16) throw new IOException("IMAGE_BOX_TOO_SMALL");
+                    decoder.setCrop(new Rect(edges[0], edges[1], edges[2], edges[3]));
                 } catch (IOException invalid) { throw new UncheckedIOException(invalid); }
             });
         } catch (UncheckedIOException invalid) { throw invalid.getCause(); }

@@ -14,7 +14,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.*;
 
-/** Path and file identity checks for the pictures a turn submits or a 3D download saves. */
+/** Path and file identity checks for the pictures a turn submits and the subject crops it saves. */
 final class GeneratedFiles {
     static final GeneratedFiles DEVICE = new GeneratedFiles(Paths.get("/data/local/agentos"));
     private static final long IMAGE_LIMIT = 16L << 20;
@@ -53,13 +53,6 @@ final class GeneratedFiles {
                 || root.relativize(source).toString().matches("runtime/tasks/[0-9]{1,20}/context[.]png"));
         if (!attached) throw new IOException("PATH_NOT_ALLOWED");
         return inspect(source, 24L << 20);
-    }
-
-    /** A PNG, JPEG or WebP saved under work/3d by a 3D download. */
-    FileRef generatedImage(String raw) throws IOException {
-        Path file = path(raw);
-        if (!file.startsWith(generated) || !raw.matches("(?i).+[.](png|jpe?g|webp)")) throw new IOException("PATH_NOT_ALLOWED");
-        return inspect(file, IMAGE_LIMIT);
     }
 
     record FileRef(Path path, Object key, long size, FileTime modified) {}

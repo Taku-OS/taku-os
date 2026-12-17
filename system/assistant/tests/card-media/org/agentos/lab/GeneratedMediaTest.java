@@ -4,7 +4,6 @@ import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -83,49 +82,6 @@ public final class GeneratedMediaTest {
         refused(() -> CardMedia.cropSubject(files,reference.toString(),submitted,new JSONArray("[0,0,1,1]")),
                 "PATH_NOT_ALLOWED");
 
-        Path job = Files.createDirectories(work.resolve("3d/job-1"));
-        Path model = Files.write(job.resolve("base_basic_pbr.glb"), new byte[]{1,2,3});
-        Path preview = Files.copy(capture, job.resolve("preview.png"));
-        Path linked = Files.createSymbolicLink(job.resolve("linked.png"), preview);
-        Path linkedDir = Files.createSymbolicLink(work.resolve("3d/other"), job);
-        denied(() -> files.generatedImage(linked.toString()), "preview symlink");
-        denied(() -> files.generatedImage(linkedDir + "/preview.png"), "preview directory symlink");
-        denied(() -> files.generatedImage(work + "/3d/job-1/../job-1/preview.png"), "traversal");
-        denied(() -> files.generatedImage(temp.toString()), "tmp preview");
-        denied(() -> files.generatedImage(model.toString()), "GLB as image");
-        denied(() -> files.generatedImage(Files.createDirectories(job.resolve("directory.png")).toString()), "directory");
-        Path big = job.resolve("large.webp");
-        try (RandomAccessFile out = new RandomAccessFile(big.toFile(), "rw")) {
-            denied(() -> files.generatedImage(big.toString()), "empty");
-            out.setLength((16L << 20) + 1);
-            denied(() -> files.generatedImage(big.toString()), "oversize");
-        }
-
-        TurnMedia media = new TurnMedia();
-        JSONObject call = new JSONObject().put("service","hyper3d").put("path","/download");
-        JSONObject result = new JSONObject().put("saved",new JSONArray().put(new JSONObject()
-                .put("path",preview.toString()).put("bytes",Files.size(preview))));
-        media.downloaded(files, new JSONObject().put("service","other").put("path","/download"), result);
-        denied(() -> media.preview(preview.toString()), "foreign service");
-        media.downloaded(files,call,result);
-        denied(() -> new TurnMedia().preview(preview.toString()), "foreign turn");
-        String handle = CardMedia.generatedPreview(files,media,preview.toString()).getString("image");
-        check(handle.matches("taku-media://cache/[a-f0-9]{64}"), "Cache handle");
-        String hash = handle.substring(handle.lastIndexOf('/')+1);
-        Path cache = CardMedia.ROOT.toPath().resolve("cache/" + hash);
-        byte[] jpeg = Files.readAllBytes(Path.of(cache + ".jpg"));
-        check((jpeg[0] & 255) == 255 && (jpeg[1] & 255) == 216 && CardMedia.sha256(jpeg).equals(hash),
-                "JPEG content-addressed storage");
-        check(ImageIO.read(Path.of(cache + ".jpg").toFile()).getWidth() == 1024, "Card dimensions");
-        String meta = Files.readString(Path.of(cache + ".json"));
-        check(new JSONObject(meta).getLong("expiresAt") > System.currentTimeMillis()
-                && !meta.contains(base.toString()), "Cache expiry and no private path");
-        Files.delete(preview);
-        Files.writeString(preview,"unreadable");
-        denied(() -> CardMedia.generatedPreview(files,media,preview.toString()), "replaced download");
-        result.getJSONArray("saved").getJSONObject(0).put("bytes",Files.size(preview));
-        media.downloaded(files,call,result);
-        denied(() -> CardMedia.generatedPreview(files,media,preview.toString()), "not an image");
         System.out.println("GeneratedMediaTest: " + checks + " checks passed (host pixel fixtures)");
     }
 }
