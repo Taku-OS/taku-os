@@ -17,6 +17,7 @@ public final class NativeTurnSkillsTest {
     private static final String MUSIC_WIDGETS = "taku-music-widgets";
     private static final String HIGGSFIELD = "taku-higgsfield";
     private static final String HYPER3D = "taku-hyper3d";
+    private static final String FIGURINE = "taku-figurine-3d";
     private static final String SPOTIFY = "taku-spotify";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
@@ -24,7 +25,7 @@ public final class NativeTurnSkillsTest {
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
-            "taku-tiktok", HYPER3D, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
+            "taku-tiktok", HYPER3D, FIGURINE, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -60,7 +61,7 @@ public final class NativeTurnSkillsTest {
     }
     private static String document(String name) throws IOException {
         if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)
-                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(SPOTIFY)) {
+                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(FIGURINE) || name.equals(SPOTIFY)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -549,6 +550,7 @@ public final class NativeTurnSkillsTest {
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(MUSIC_WIDGETS);
             installBuiltinOnNativeTurn(HYPER3D);
+            installBuiltinOnNativeTurn(FIGURINE);
             installBuiltinOnNativeTurn(SPOTIFY);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
                 for (boolean existing : new boolean[]{false, true})
