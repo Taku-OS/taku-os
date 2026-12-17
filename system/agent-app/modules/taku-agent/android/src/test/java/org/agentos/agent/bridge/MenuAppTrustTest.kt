@@ -1,6 +1,8 @@
 package org.agentos.agent.bridge
 
+import java.io.IOException
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,6 +20,15 @@ class MenuAppTrustTest {
     assertFalse(accepts(signer = byteArrayOf(9)))
     assertFalse(accepts(expected = null))
     assertFalse(accepts(signer = null))
-    assertFalse(MenuAppTrust.accepts(name, { throw SecurityException() }, { cert }, { cert }))
+  }
+
+  @Test fun aCertificateThatCannotBeReadNowIsNotAVerdict() {
+    assertThrows(SecurityException::class.java) { MenuAppTrust.accepts(name, { throw SecurityException() }, { cert }, { cert }) }
+    assertThrows(IOException::class.java) {
+      MenuAppTrust.accepts(name, { MenuAppTrust.INSTALLER }, { cert }, { throw IOException("Installer restarting") })
+    }
+    assertThrows(IllegalStateException::class.java) {
+      MenuAppTrust.accepts(name, { MenuAppTrust.INSTALLER }, { throw IllegalStateException() }, { cert })
+    }
   }
 }
