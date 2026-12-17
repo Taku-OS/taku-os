@@ -90,3 +90,14 @@ test('a replay keeps an unchanged version, swaps a corrected one, and removes an
   const stopped = retainSessionBlocks(plain(`${body}\n${marker}`, 'interrupted'), next);
   assert.equal(stopped.blocks[0].parts[0].webApp, undefined);
 });
+
+test('a failed main reply cannot open a menu or web app even when the turn completes', () => {
+  for (const tail of [marker, 'taku-menu-app:org.agentos.localapp.menu.m' + 'a'.repeat(32)]) {
+    const reply = mainReply('thread', 'notes', 1, 'failed', {readableText: body + '\n' + tail});
+    const part = rich(reply).parts[0];
+    assert.equal(part.text, body);
+    assert.equal(part.card, undefined);
+    assert.equal(part.webApp, undefined);
+    assert.equal(part.menuAppPackage, undefined);
+  }
+});
