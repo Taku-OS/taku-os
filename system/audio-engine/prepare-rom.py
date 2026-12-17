@@ -51,6 +51,11 @@ def installed_model_name(name):
     return name
 
 
+DESIGN_SYSTEM = ('system/design-system/res', 'system/design-system/generated/android/res',
+                 'system/design-system/generated/android/src', 'system/design-system/android/src',
+                 'system/design-system/android/glass')
+
+
 def source_names(root):
     module = root / PREFIX
     names = [str(p.relative_to(root)) for folder in ('src', 'contract', 'client', 'res', 'models', 'network', 'permissions')
@@ -60,6 +65,8 @@ def source_names(root):
                                    'prepare-rom.py', 'verify-rom.py')]
     names += [VOICES_BLUEPRINT]
     names += ['scripts/android-env.sh', 'scripts/kotlin-env.sh', 'scripts/aosp-test-keys.py', 'system/ai/rom_formats.py']
+    # The shared design system build.sh compiles into the APK (TAKU-579).
+    names += [str(p.relative_to(root)) for folder in DESIGN_SYSTEM for p in (root / folder).rglob('*') if p.is_file()]
     return sorted(names)
 
 

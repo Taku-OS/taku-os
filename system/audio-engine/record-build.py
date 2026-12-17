@@ -17,12 +17,19 @@ def sha(path):
     return checksum.hexdigest()
 
 
+DESIGN_SYSTEM = ('system/design-system/res', 'system/design-system/generated/android/res',
+                 'system/design-system/generated/android/src', 'system/design-system/android/src',
+                 'system/design-system/android/glass')
+
+
 def sources():
     paths = [p for folder in ('src', 'client', 'contract', 'res', 'network', 'models')
              for p in (HERE / folder).rglob('*') if p.is_file()
              and p.name != 'rom-files.mk' and '__pycache__' not in p.parts]
     paths += [HERE / n for n in ('AndroidManifest.xml', 'build.sh', 'record-build.py')]
     paths += [ROOT / 'scripts' / n for n in ('android-env.sh', 'kotlin-env.sh', 'aosp-test-keys.py')]
+    # The shared design system build.sh compiles into the APK (TAKU-579).
+    paths += [p for folder in DESIGN_SYSTEM for p in (ROOT / folder).rglob('*') if p.is_file()]
     return {str(p.relative_to(ROOT)): sha(p) for p in sorted(paths)}
 
 
