@@ -104,6 +104,15 @@ final class TakuServices {
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     // The turn's cancel flag offers no callback, so a download lease samples it at this interval.
     private static final long LEASE_WATCH_MS = 100L;
+    // Behind the proxy, artifact hosts resolve over DNS-over-HTTPS. An IP-literal resolver needs no
+    // lookup of its own, and its certificate covers that address.
+    private static final String DOH_RESOLVER = "https://1.1.1.1/dns-query";
+    private static final byte[] DOH_RESOLVER_ADDRESS = {1, 1, 1, 1};
+    private static final Pattern DOH_IPV4 = Pattern.compile(
+            "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
+    private static final int MAX_DOH_ANSWER_BYTES = 64 * 1024;
+    private static final int DNS_NXDOMAIN = 3;
+    private static final int DNS_TYPE_A = 1;
     private static final int READ_TIMEOUT_MS = 150_000;
     private static final int DOCS_TIMEOUT_MS = 30_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -131,7 +140,7 @@ final class TakuServices {
             });
 
     // Separate from DEADLINE_WATCHER: sampling a cancel flag may wait on a lock, and must never
-    // delay the deadline aborts of gateway requests.
+    // delay any deadline abort.
     private static final ScheduledExecutorService LEASE_WATCHER =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "taku-service-lease");
@@ -2374,7 +2383,7 @@ final class TakuServices {
                     InputStream body;
                     long expectedBytes;
                     try {
-                        conn = openDownloadConnection(current, lease, deadlineNanos, cancelled);
+                        conn = openDownloadConnection(current, lease, deadlineNanos);
                         int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
                         conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
                         conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
@@ -2428,7 +2437,7 @@ final class TakuServices {
     }
 
     private HttpURLConnection openDownloadConnection(
-            URI uri, DownloadLease lease, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
+            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
@@ -2449,13 +2458,13 @@ final class TakuServices {
         } catch (IOException invalid) {
             throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
+        LeasedSockets sockets = new LeasedSockets(
+                lease, proxy == null ? null : (InetSocketAddress) proxy.address(), deadlineNanos);
         // Behind FlClash, local DNS answers are synthetic 198.18.0.0/15 addresses. The broker then
         // resolves through the proxy itself and asks the proxy to tunnel to the address it validated.
-        ProxyTunnel tunnel = proxy == null
-                ? null : new ProxyTunnel((InetSocketAddress) proxy.address(), lease, deadlineNanos);
-        InetAddress[] resolved = tunnel == null
+        InetAddress[] resolved = proxy == null
                 ? lookupSystemDns(host, deadlineNanos)
-                : tunnel.resolve(host, downloadConnector);
+                : lookupThroughProxy(host, sockets, lease, deadlineNanos);
         if (resolved == null || resolved.length == 0) {
             throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
         }
@@ -2469,11 +2478,64 @@ final class TakuServices {
             }
             addresses.add(addr);
         }
-        checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-        HttpURLConnection conn = downloadConnector.open(
-                uri, addresses, tunnel == null ? SocketFactory.getDefault() : tunnel);
+        HttpURLConnection conn = downloadConnector.open(uri, addresses, sockets);
         lease.register(conn::disconnect);
         return conn;
+    }
+
+    /**
+     * Looks up IPv4 addresses over DNS-over-HTTPS on the calling thread, through the download's own
+     * leased sockets, so the lookup shares its lease and deadline.
+     */
+    private InetAddress[] lookupThroughProxy(
+            String host, LeasedSockets sockets, DownloadLease lease, long deadlineNanos) throws Exception {
+        URI query = URI.create(DOH_RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
+        HttpURLConnection conn = downloadConnector.open(
+                query, List.of(InetAddress.getByAddress("1.1.1.1", DOH_RESOLVER_ADDRESS)), sockets);
+        try {
+            lease.register(conn::disconnect);
+            int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
+            conn.setConnectTimeout(remainingMs);
+            conn.setReadTimeout(remainingMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Accept", "application/dns-json");
+            int status = conn.getResponseCode();
+            if (status != 200) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup returned HTTP " + status);
+            byte[] body;
+            try (InputStream in = conn.getInputStream()) {
+                body = in.readNBytes(MAX_DOH_ANSWER_BYTES + 1);
+            }
+            if (body.length > MAX_DOH_ANSWER_BYTES) {
+                throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is too large");
+            }
+            JSONObject answer;
+            try {
+                answer = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            } catch (JSONException malformed) {
+                throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is malformed");
+            }
+            int rcode = answer.optInt("Status", -1);
+            if (rcode == DNS_NXDOMAIN) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            if (rcode != 0) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup failed with DNS status " + rcode);
+            List<InetAddress> addresses = new ArrayList<>();
+            JSONArray records = answer.optJSONArray("Answer");
+            for (int i = 0; records != null && i < records.length(); i++) {
+                JSONObject record = records.optJSONObject(i);
+                String data = record == null ? "" : record.optString("data");
+                if (record != null && record.optInt("type") == DNS_TYPE_A && DOH_IPV4.matcher(data).matches()) {
+                    String[] octets = data.split("\\.");
+                    byte[] raw = new byte[4];
+                    for (int b = 0; b < 4; b++) raw[b] = (byte) Integer.parseInt(octets[b]);
+                    addresses.add(InetAddress.getByAddress(host, raw));
+                }
+            }
+            if (addresses.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            return addresses.toArray(new InetAddress[0]);
+        } catch (IOException error) {
+            throw lease.classify(error, "Artifact DNS-over-HTTPS lookup failed");
+        } finally {
+            conn.disconnect();
+        }
     }
 
     /** System DNS cannot be interrupted, so it runs on a helper thread bounded by the deadline. */
@@ -4339,34 +4401,53 @@ final class TakuServices {
     }
 
     /**
-     * The single guard for everything one artifact download opens: its connections and, behind the
-     * proxy, the raw tunnel sockets, all closed when the download ends. Cancellation or the deadline
-     * aborts it once; the abort closes
-     * every registered resource, and a resource registered afterwards is closed and refused, so no
-     * connection can start after the download was abandoned. The abort reason then outranks
-     * whatever I/O error the abort caused.
+     * The single guard for everything one artifact download opens: its connections and every raw
+     * socket, all closed when the download ends. Each resource registers right before it connects,
+     * and registration reads the cancel flag and the deadline itself, so a stop between two watcher
+     * samples still refuses the connection. A cancellation or the deadline aborts the lease once:
+     * the abort closes every registered resource and refuses later ones, and its reason outranks
+     * whatever I/O error it caused.
      */
     private static final class DownloadLease implements AutoCloseable {
+        private final long deadlineNanos;
+        private final BooleanSupplier cancelled;
         private final List<Closeable> resources = new ArrayList<>();
-        private final ScheduledFuture<?> watcher;
+        private final ScheduledFuture<?> deadlineAbort;
+        private final ScheduledFuture<?> cancelWatch;
         private Failure abortedWith;
 
         DownloadLease(long deadlineNanos, BooleanSupplier cancelled) {
-            watcher = LEASE_WATCHER.scheduleAtFixedRate(() -> {
-                if (cancelled != null && cancelled.getAsBoolean()) {
-                    abort(new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped before the request completed"));
-                } else if (System.nanoTime() >= deadlineNanos) {
-                    abort(new Failure("TIMEOUT", "Artifact download timed out"));
-                }
+            this.deadlineNanos = deadlineNanos;
+            this.cancelled = cancelled;
+            deadlineAbort = DEADLINE_WATCHER.schedule(() -> abort(timedOut()),
+                    Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+            // A blocking cancel flag delays only cancellations, never the deadline abort above.
+            cancelWatch = cancelled == null ? null : LEASE_WATCHER.scheduleWithFixedDelay(() -> {
+                if (cancelled.getAsBoolean()) abort(stopped());
             }, LEASE_WATCH_MS, LEASE_WATCH_MS, TimeUnit.MILLISECONDS);
         }
 
-        synchronized void register(Closeable resource) throws Failure {
-            if (abortedWith != null) {
-                closeQuietly(resource);
-                throw new Failure(abortedWith.code, abortedWith.getMessage());
+        void register(Closeable resource) throws Failure {
+            if (cancelled != null && cancelled.getAsBoolean()) {
+                abort(stopped());
+            } else if (System.nanoTime() >= deadlineNanos) {
+                abort(timedOut());
             }
-            resources.add(resource);
+            synchronized (this) {
+                if (abortedWith != null) {
+                    closeQuietly(resource);
+                    throw new Failure(abortedWith.code, abortedWith.getMessage());
+                }
+                resources.add(resource);
+            }
+        }
+
+        private static Failure stopped() {
+            return new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped before the request completed");
+        }
+
+        private static Failure timedOut() {
+            return new Failure("TIMEOUT", "Artifact download timed out");
         }
 
         private synchronized void abort(Failure reason) {
@@ -4379,7 +4460,7 @@ final class TakuServices {
         synchronized Failure classify(IOException error, String context) {
             if (abortedWith != null) return new Failure(abortedWith.code, abortedWith.getMessage());
             if (error instanceof Failure) return (Failure) error;
-            if (error instanceof SocketTimeoutException) return new Failure("TIMEOUT", "Artifact download timed out");
+            if (error instanceof SocketTimeoutException) return timedOut();
             return new Failure("DOWNLOAD_FAILED", context + ": " + safeMessage(error));
         }
 
@@ -4413,95 +4494,37 @@ final class TakuServices {
             }
         }
 
-        /** Ends the download: stops watching and closes whatever is still open, e.g. a failed tunnel. */
+        /** Ends the download: stops both timers and closes whatever is still open, e.g. a failed tunnel. */
         @Override
         public synchronized void close() {
-            watcher.cancel(false);
+            deadlineAbort.cancel(false);
+            if (cancelWatch != null) cancelWatch.cancel(false);
             for (Closeable resource : resources) closeQuietly(resource);
         }
     }
 
     /**
-     * Asks the loopback HTTP proxy for tunnels to addresses the broker validated: it sends
-     * {@code CONNECT <IP literal>:443}, never a name, while TLS still sends and verifies the
-     * artifact host name. The proxy is trusted; a proxy configured to rewrite destinations (such as
-     * sniffing with override-destination) decides the final address itself.
+     * Creates every raw socket of an artifact download under its lease. Without a proxy a socket
+     * connects to the validated address itself. Behind the loopback HTTP proxy it sends
+     * {@code CONNECT <IP literal>:443}, never a name, while TLS still sends and verifies the artifact
+     * host name. The proxy is trusted; a proxy configured to rewrite destinations (such as sniffing
+     * with override-destination) decides the final address itself.
      */
-    private static final class ProxyTunnel extends SocketFactory {
-        // An IP-literal resolver needs no lookup of its own, and its certificate covers that address.
-        private static final String RESOLVER = "https://1.1.1.1/dns-query";
-        private static final byte[] RESOLVER_ADDRESS = {1, 1, 1, 1};
-        private static final Pattern IPV4 = Pattern.compile(
-                "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
-        private static final int MAX_ANSWER_BYTES = 64 * 1024;
+    private static final class LeasedSockets extends SocketFactory {
         private static final int MAX_PROXY_REPLY_BYTES = 8 * 1024;
-        private static final int DNS_NXDOMAIN = 3;
-        private static final int DNS_TYPE_A = 1;
-        private final InetSocketAddress proxy;
         private final DownloadLease lease;
+        private final InetSocketAddress proxy;
         private final long deadlineNanos;
 
-        ProxyTunnel(InetSocketAddress proxy, DownloadLease lease, long deadlineNanos) {
-            this.proxy = proxy;
+        LeasedSockets(DownloadLease lease, InetSocketAddress proxy, long deadlineNanos) {
             this.lease = lease;
+            this.proxy = proxy;
             this.deadlineNanos = deadlineNanos;
-        }
-
-        /**
-         * Looks up IPv4 addresses over DNS-over-HTTPS on the calling thread, through a tunnel of
-         * this factory, so the lookup shares the download's lease and deadline.
-         */
-        InetAddress[] resolve(String host, DownloadConnector connector) throws Exception {
-            URI query = URI.create(RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
-            HttpURLConnection conn = connector.open(
-                    query, List.of(InetAddress.getByAddress("1.1.1.1", RESOLVER_ADDRESS)), this);
-            try {
-                lease.register(conn::disconnect);
-                int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
-                conn.setConnectTimeout(remainingMs);
-                conn.setReadTimeout(remainingMs);
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestProperty("Accept", "application/dns-json");
-                int status = conn.getResponseCode();
-                if (status != 200) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup returned HTTP " + status);
-                byte[] body;
-                try (InputStream in = conn.getInputStream()) {
-                    body = in.readNBytes(MAX_ANSWER_BYTES + 1);
-                }
-                if (body.length > MAX_ANSWER_BYTES) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is too large");
-                JSONObject answer;
-                try {
-                    answer = new JSONObject(new String(body, StandardCharsets.UTF_8));
-                } catch (JSONException malformed) {
-                    throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is malformed");
-                }
-                int rcode = answer.optInt("Status", -1);
-                if (rcode == DNS_NXDOMAIN) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
-                if (rcode != 0) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup failed with DNS status " + rcode);
-                List<InetAddress> addresses = new ArrayList<>();
-                JSONArray records = answer.optJSONArray("Answer");
-                for (int i = 0; records != null && i < records.length(); i++) {
-                    JSONObject record = records.optJSONObject(i);
-                    String data = record == null ? "" : record.optString("data");
-                    if (record != null && record.optInt("type") == DNS_TYPE_A && IPV4.matcher(data).matches()) {
-                        String[] octets = data.split("\\.");
-                        byte[] raw = new byte[4];
-                        for (int b = 0; b < 4; b++) raw[b] = (byte) Integer.parseInt(octets[b]);
-                        addresses.add(InetAddress.getByAddress(host, raw));
-                    }
-                }
-                if (addresses.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
-                return addresses.toArray(new InetAddress[0]);
-            } catch (IOException error) {
-                throw lease.classify(error, "Artifact DNS-over-HTTPS lookup failed");
-            } finally {
-                conn.disconnect();
-            }
         }
 
         @Override
         public Socket createSocket() {
-            return new TunnelSocket();
+            return new LeasedSocket();
         }
 
         @Override
@@ -4522,28 +4545,32 @@ final class TakuServices {
 
         @Override
         public Socket createSocket(String host, int port) throws IOException {
-            throw new SocketException("Artifact tunnels accept only validated addresses");
+            throw new SocketException("Artifact sockets accept only validated addresses");
         }
 
         @Override
         public Socket createSocket(String host, int port, InetAddress localAddress, int localPort)
                 throws IOException {
-            throw new SocketException("Artifact tunnels accept only validated addresses");
+            throw new SocketException("Artifact sockets accept only validated addresses");
         }
 
-        private final class TunnelSocket extends Socket {
+        private final class LeasedSocket extends Socket {
             @Override
             public void connect(SocketAddress endpoint, int timeout) throws IOException {
                 if (!(endpoint instanceof InetSocketAddress) || ((InetSocketAddress) endpoint).isUnresolved()) {
-                    throw new SocketException("Artifact tunnels accept only validated addresses");
+                    throw new SocketException("Artifact sockets accept only validated addresses");
+                }
+                lease.register(this);
+                int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
+                int budgetMs = timeout > 0 ? Math.min(timeout, remainingMs) : remainingMs;
+                if (proxy == null) {
+                    super.connect(endpoint, budgetMs);
+                    return;
                 }
                 InetSocketAddress target = (InetSocketAddress) endpoint;
                 String literal = target.getAddress().getHostAddress();
                 String authority = (target.getAddress() instanceof Inet6Address ? "[" + literal + "]" : literal)
                         + ":" + target.getPort();
-                lease.register(this);
-                int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-                int budgetMs = timeout > 0 ? Math.min(timeout, remainingMs) : remainingMs;
                 super.connect(proxy, budgetMs);
                 int readTimeout = getSoTimeout();
                 setSoTimeout(budgetMs);

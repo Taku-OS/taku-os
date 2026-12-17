@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import javax.net.SocketFactory;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
@@ -702,9 +703,13 @@ public final class TakuServicesTest {
         final Map<String, String> dns = new ConcurrentHashMap<>();
         final Map<String, String> origins = new ConcurrentHashMap<>();
         final Set<String> refused = ConcurrentHashMap.newKeySet();
-        /** CONNECT targets that get a reset, no reply at all, or non-TLS bytes after the tunnel opens. */
+        /**
+         * CONNECT targets that get a reset, no reply at all, an open tunnel that then stays silent,
+         * or non-TLS bytes after the tunnel opens.
+         */
         final Set<String> reset = ConcurrentHashMap.newKeySet();
         final Set<String> stalled = ConcurrentHashMap.newKeySet();
+        final Set<String> silent = ConcurrentHashMap.newKeySet();
         final Set<String> brokenTls = ConcurrentHashMap.newKeySet();
         /** null, or how the resolver misbehaves after TLS: "503" or "hang". */
         volatile String dnsFault;
@@ -749,6 +754,10 @@ public final class TakuServicesTest {
                 }
                 socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                 boolean resolver = "1.1.1.1:443".equals(target);
+                if (silent.contains(target)) {
+                    awaitClientClose(socket, target);
+                    return null;
+                }
                 if (brokenTls.contains(target)) {
                     log.add(target + " broken tls");
                     socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -790,13 +799,16 @@ public final class TakuServicesTest {
                     + body.length + "\r\n\r\n" + answer;
         }
 
-        /** Holds a connection without answering until the client closes it or 5s pass. */
+        /** Holds a connection without answering until the client closes it or stays silent for 5s. */
         private void awaitClientClose(Socket socket, String target) throws IOException {
             Runnable hook = onStall;
             if (hook != null && !(socket instanceof SSLSocket)) hook.run();
             socket.setSoTimeout(5000);
             try {
-                socket.getInputStream().read();
+                InputStream in = socket.getInputStream();
+                while (in.read() >= 0) {
+                    // Drain whatever the client sends until it closes the connection.
+                }
                 log.add(target + " closed by client");
             } catch (java.net.SocketTimeoutException open) {
                 log.add(target + " still open");
@@ -823,32 +835,37 @@ public final class TakuServicesTest {
 
     /**
      * Stands in for Android's pinned connector on the JVM: it connects a socket from {@code sockets}
-     * to the first validated address and speaks HTTPS with the URL host as TLS server name.
+     * to the first validated address and speaks HTTPS with the URL host as TLS server name. It sets
+     * no read timeout, so only the download lease can end a stalled exchange. {@code beforeSocket}
+     * runs between creating and connecting the raw socket.
      */
     private static final class SocketFactoryHttps extends HttpURLConnection {
         private final InetAddress address;
         private final SocketFactory sockets;
+        private final Runnable beforeSocket;
         private final Map<String, String> headers = new HashMap<>();
         private SSLSocket tls;
         private InputStream body;
         private int status;
 
-        SocketFactoryHttps(URI uri, List<InetAddress> addresses, SocketFactory sockets) throws IOException {
+        SocketFactoryHttps(URI uri, List<InetAddress> addresses, SocketFactory sockets, Runnable beforeSocket)
+                throws IOException {
             super(uri.toURL());
             this.address = addresses.get(0);
             this.sockets = sockets;
+            this.beforeSocket = beforeSocket;
         }
 
         @Override
         public void connect() throws IOException {
             if (connected) return;
             Socket raw = sockets.createSocket();
+            if (beforeSocket != null) beforeSocket.run();
             raw.connect(new InetSocketAddress(address, 443), getConnectTimeout());
             tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, url.getHost(), 443, true);
             SSLParameters parameters = tls.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             tls.setSSLParameters(parameters);
-            tls.setSoTimeout(getReadTimeout());
             tls.getOutputStream().write(("GET " + url.getFile() + " HTTP/1.1\r\nHost: " + url.getHost()
                     + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             body = new java.io.BufferedInputStream(tls.getInputStream());
@@ -917,11 +934,8 @@ public final class TakuServicesTest {
             check(proxy.log.equals(List.of("worker.example.com:443 worker.example.com GET /service/docs.md HTTP/1.1")),
                     "the fixed gateway host is tunnelled by name");
             AtomicReference<Runnable> beforeConnect = new AtomicReference<>();
-            TakuServices.DownloadConnector connector = (uri, addresses, sockets) -> {
-                Runnable hook = beforeConnect.getAndSet(null);
-                if (hook != null) hook.run();
-                return new SocketFactoryHttps(uri, addresses, sockets);
-            };
+            TakuServices.DownloadConnector connector = (uri, addresses, sockets) ->
+                    new SocketFactoryHttps(uri, addresses, sockets, beforeConnect.getAndSet(null));
             TakuServices local = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
                     temp.resolve("local-stage").toFile(), false, null, connector,
                     TakuServices.DEFAULT_STAGE_TTL_NANOS, network);
@@ -1016,26 +1030,76 @@ public final class TakuServicesTest {
             proxy.onStall = null;
             proxy.stalled.clear();
 
-            // The cancel lands after the lookup started but before its socket exists.
+            // The cancel lands after the resolver socket is created and the download continues at
+            // once, before any watcher sample: the socket's registration must still refuse it.
             proxy.connects.clear();
             AtomicBoolean stopBeforeSocket = new AtomicBoolean(false);
-            beforeConnect.set(() -> {
-                stopBeforeSocket.set(true);
-                try {
-                    Thread.sleep(300);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                }
-            });
+            beforeConnect.set(() -> stopBeforeSocket.set(true));
             long raceStart = System.nanoTime();
             expectFailure(() -> local.control(request, stopBeforeSocket::get), "TURN_NOT_ACTIVE",
-                    "a cancel before the resolver socket exists stops the download");
+                    "a cancel right before the resolver socket connects stops the download");
             check(proxy.connects.isEmpty(), "no CONNECT reaches the proxy after that cancel: " + proxy.connects);
-            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - raceStart) < 800,
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - raceStart) < 500,
                     "the cancelled download returns without waiting on a connection");
             gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\",\"name\":\"m.glb\"}]}";
             check(local.control(new JSONObject(request.toString()).put("saveDir", output.resolve("after-race").toString()))
                     .getJSONArray("saved").length() == 1, "the next download right after that cancel succeeds");
+
+            // Another download's cancel check blocks the shared cancel watcher; this deadline must not wait for it.
+            proxy.dns.put("slow.example.com", "151.101.9.9");
+            proxy.stalled.add("151.101.9.9:443");
+            proxy.silent.add("93.184.216.34:443");
+            proxy.connects.clear();
+            AtomicReference<Thread> otherThread = new AtomicReference<>();
+            AtomicBoolean deadlineChecked = new AtomicBoolean(false);
+            BooleanSupplier blockingCancelCheck = () -> {
+                while (Thread.currentThread() != otherThread.get() && !deadlineChecked.get()) {
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                return deadlineChecked.get();
+            };
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://slow.example.com/file\"}]}";
+            Future<String> other = gateway.executor.submit(() -> {
+                otherThread.set(Thread.currentThread());
+                try {
+                    local.control(new JSONObject(request.toString()).put("deadlineMs", 8000)
+                            .put("saveDir", output.resolve("other").toString()), blockingCancelCheck);
+                    return "succeeded";
+                } catch (TakuServices.Failure failure) {
+                    return failure.code;
+                }
+            });
+            long connectWait = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!proxy.connects.contains("151.101.9.9:443") && System.nanoTime() < connectWait) Thread.sleep(10);
+            check(proxy.connects.contains("151.101.9.9:443"), "the other download is waiting on its tunnel");
+            Thread.sleep(2 * 100 + 50); // let the shared cancel watcher enter the blocking check
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://cdn.example.com/start\"}]}";
+            long isolatedStart = System.nanoTime();
+            expectFailure(() -> local.control(new JSONObject(request.toString()).put("deadlineMs", 1000)), "TIMEOUT",
+                    "a silent tunnel ends at deadlineMs while another cancel check blocks");
+            long isolatedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - isolatedStart);
+            deadlineChecked.set(true);
+            check(isolatedMs < 1300, "the deadline abort does not wait for another download's cancel check ("
+                    + isolatedMs + " ms)");
+            check("TURN_NOT_ACTIVE".equals(other.get(5, TimeUnit.SECONDS)), "the other download ends when cancelled");
+            proxy.stalled.clear();
+            proxy.silent.clear();
+
+            // Direct downloads create their sockets through the same lease.
+            TakuServices direct = new TakuServices(gateway.base(), supplier, List.of(work.toFile()),
+                    temp.resolve("direct-stage").toFile(), true,
+                    host -> new InetAddress[]{InetAddress.getByAddress(host, new byte[]{127, 0, 0, 1})},
+                    connector, TakuServices.DEFAULT_STAGE_TTL_NANOS, new PhoneNetwork(temp.resolve("no-proxy").toFile()));
+            gateway.customDownloadManifest = "{\"list\":[{\"url\":\"https://direct.example.com/file\"}]}";
+            AtomicBoolean stopDirect = new AtomicBoolean(false);
+            beforeConnect.set(() -> stopDirect.set(true));
+            expectFailure(() -> direct.control(request, stopDirect::get), "TURN_NOT_ACTIVE",
+                    "a cancel right before a direct socket connects stops the download");
 
             proxy.dnsFault = "hang";
             proxy.log.clear();
