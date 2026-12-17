@@ -328,16 +328,36 @@ public class FigurineInputTest {
         }
     }
 
-    // The triangle with one embedded texture after its 80 bytes of geometry.
-    private static byte[] textured(byte[] image) throws Exception {
+    // Together the textures decode to at most 16 megapixels: four 2048×2048 maps, one more than Hyper3D's
+    // three, fill it; a fifth is refused though each map alone is valid and all five compress to little.
+    @Test public void boundsWhatTheTexturesDecodeToTogether() throws Exception {
+        byte[] map = png(2048, 2048);
+        Files.write(model, textured(map, map, map, map));
+        FigurineInput.checkModel(model);
+        Files.write(model, textured(map, map, map, map, map));
+        assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+    }
+
+    // The triangle with its embedded textures, each in a view of its own, after its 80 bytes of geometry.
+    private static byte[] textured(byte[]... images) throws Exception {
         JSONObject scene = scene();
-        at(scene, "buffers", 0).put("byteLength", 80 + image.length);
-        scene.getJSONArray("bufferViews").put(new JSONObject().put("buffer", 0).put("byteOffset", 80).put("byteLength", image.length));
-        scene.put("images", new JSONArray().put(new JSONObject().put("bufferView", 3).put("mimeType", "image/png")));
-        int binary = (80 + image.length + 3) / 4 * 4;
+        JSONArray views = scene.getJSONArray("bufferViews"), entries = new JSONArray();
+        int length = 80;
+        for (byte[] image : images) {
+            entries.put(new JSONObject().put("bufferView", views.length()).put("mimeType", "image/png"));
+            views.put(new JSONObject().put("buffer", 0).put("byteOffset", length).put("byteLength", image.length));
+            length += image.length;
+        }
+        at(scene, "buffers", 0).put("byteLength", length);
+        scene.put("images", entries);
+        int binary = (length + 3) / 4 * 4;
         byte[] bytes = glb(scene, binary), geometry = triangle();
         System.arraycopy(geometry, geometry.length - 80, bytes, bytes.length - binary, 80);
-        System.arraycopy(image, 0, bytes, bytes.length - binary + 80, image.length);
+        int at = bytes.length - binary + 80;
+        for (byte[] image : images) {
+            System.arraycopy(image, 0, bytes, at, image.length);
+            at += image.length;
+        }
         return bytes;
     }
 

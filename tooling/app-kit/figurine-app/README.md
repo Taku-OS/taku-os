@@ -36,7 +36,9 @@ arguments. Execution requires Android API 36+.
     `byteStride`. Each accessor's and view's offset is a multiple of the component size, and the
     accessor's count times its element size fits its view. GLTFLoader copies each named view whole,
     so together they may hold at most 56 MiB;
-  - every texture an image Android can read of at most 4096×4096 pixels; only its header is read.
+  - every texture an image Android can read of at most 4096×4096 pixels, and all of them together
+    at most 16 megapixels, the 64 MiB of RGBA one 4096×4096 texture decodes to. Hyper3D's three
+    2048×2048 maps take 12.6 megapixels. Only each texture's header is read.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
   megapixels. The builder re-encodes it for the compare card in the viewer.
 
