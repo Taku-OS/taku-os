@@ -937,9 +937,9 @@ public final class TakuServicesTest {
                     && caseGlance.getString("effects").equals("Uploads 1 image · Saves to this phone"),
                     "glance names the service, tier, upload count and local save: " + caseGlance);
             JSONObject caseEstimate = caseGlance.getJSONObject("estimate");
-            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 Credits")
-                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 Credits (~$0.30)");
-            check(caseRows.getJSONObject(0).getString("value").equals("108 Credits (~$0.30)")
+            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 credits")
+                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 credits (~$0.30)");
+            check(caseRows.getJSONObject(0).getString("value").equals("108 credits (~$0.30)")
                     && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
             services.releaseStage(casePrep.stageId);
 
@@ -986,9 +986,9 @@ public final class TakuServicesTest {
             TakuServices.PreparedCall freeStatus = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/status")
                     .put("body", new JSONObject().put("subscription_key", "sk-1")));
-            check(freeStatus.estimate().credits().equals("0 Credits") && freeStatus.estimate().usd().isEmpty()
-                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("0 Credits"),
-                    "free endpoints estimate 0 Credits");
+            check(freeStatus.estimate().credits().equals("Free (0 credits)") && freeStatus.estimate().usd().isEmpty()
+                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("Free (0 credits)"),
+                    "free endpoints are Free (0 credits)");
 
             // Mutating/injecting requestId after confirmation MUST fail with STALE_CONFIRMATION (R4 #10)
             expectFailure(() -> services.control(new JSONObject(rodinStagedInput.toString())
