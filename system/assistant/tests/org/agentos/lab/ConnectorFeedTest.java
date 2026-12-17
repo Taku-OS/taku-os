@@ -365,12 +365,14 @@ public final class ConnectorFeedTest {
             connectors.attach(cards);
             long calendarStart = now[0] + 10 * 60_000L;
             gateway.event("gmail", "cr_gmail", "GMAIL_NEW_GMAIL_MESSAGE", MESSAGE, gmail("18f0a1b2c3d4e5f6", "Quarterly report", "Ada Lovelace <ada@example.com>", "Numbers attached.\nPlease   review by Friday."), now[0]);
-            gateway.event("slack", "cr_slack", "SLACK_DIRECT_MESSAGE_RECEIVED", MESSAGE, new JSONObject().put("channel", "D024BE91L").put("user", "U123").put("user_name", "Grace")
-                    .put("text", "Can you look at the deploy?").put("ts", "1.2"), now[0]);
-            gateway.event("googlecalendar", "cr_cal", "GOOGLECALENDAR_EVENT_STARTING_SOON_TRIGGER", MESSAGE, new JSONObject().put("event_id", "evt_1").put("summary", "Design review")
-                    .put("start_time", Instant.ofEpochMilli(calendarStart).toString()).put("location", "Room 4").put("html_link", "https://calendar.google.com/calendar/event?eid=abc"), now[0]);
-            gateway.event("notion", "cr_notion", "NOTION_PAGE_CREATED", MESSAGE, new JSONObject().put("id", "3f1c2b6a-0000-4000-8000-000000000001").put("url", "https://www.notion.so/Launch-plan-3f1c")
-                    .put("properties", new JSONObject().put("Name", new JSONObject().put("type", "title").put("title", new JSONArray().put(new JSONObject().put("plain_text", "Launch plan"))))), now[0]);
+            gateway.event("slack", "cr_slack", "SLACK_DIRECT_MESSAGE_RECEIVED", MESSAGE, new JSONObject().put("channel", "D024BE91L").put("channel_type", "im").put("user", "U0123ABCD").put("team_id", "T0123ABCD")
+                    .put("bot_id", "").put("text", "Can you look at the deploy?").put("ts", "1765958400.000200"), now[0]);
+            gateway.event("googlecalendar", "cr_cal", "GOOGLECALENDAR_EVENT_STARTING_SOON_TRIGGER", MESSAGE, new JSONObject().put("event_id", "evt_1").put("calendar_id", "primary").put("summary", "Design review")
+                    .put("start_time", Instant.ofEpochMilli(calendarStart).toString()).put("start_timestamp", calendarStart / 1000).put("minutes_until_start", 10).put("countdown_window_minutes", 15)
+                    .put("location", "Room 4").put("html_link", "https://calendar.google.com/calendar/event?eid=abc").put("hangout_link", "https://meet.google.com/abc-defg-hij"), now[0]);
+            gateway.event("notion", "cr_notion", "NOTION_PAGE_CREATED", MESSAGE, new JSONObject().put("page_id", "3f1c2b6a-0000-4000-8000-000000000001").put("event_id", "ne_1").put("event_type", "page.created")
+                    .put("timestamp", Instant.ofEpochMilli(now[0]).toString()).put("workspace_id", "ws_1").put("workspace_name", "Acme")
+                    .put("data", new JSONObject().put("parent", new JSONObject().put("type", "page_id"))).put("authors", new JSONArray().put(new JSONObject().put("id", "u1").put("type", "person"))), now[0]);
             connectors.pull(event -> {});
             check(feed.cards.size() == 4 && feed.of("gmail") == 1 && feed.of("slack") == 1 && feed.of("google-calendar") == 1 && feed.of("notion") == 1, "each of the four triggers makes one card");
             JSONObject mail = feed.only("gmail"), dm = feed.only("slack"), meeting = feed.only("google-calendar"), page = feed.only("notion");
@@ -385,14 +387,24 @@ public final class ConnectorFeedTest {
             check(mail.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("url").equals("https://mail.google.com/mail/#all/18f0a1b2c3d4e5f6")
                     && mail.getJSONObject("actions").getJSONObject("go").getJSONObject("intent").getString("type").equals("ask-taku")
                     && mail.getJSONObject("actions").getJSONObject("go").getJSONObject("intent").getString("prompt").contains("thread ID 18f0a1b2c3d4e5f6"), "it opens the thread, or hands it to Taku with the thread's ID");
-            check(dm.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("title").getJSONObject("props").getString("text").equals("Direct message from Grace")
-                    && dm.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("url").equals("https://slack.com/app_redirect?channel=D024BE91L"), "a direct message card");
+            check(dm.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("title").getJSONObject("props").getString("text").equals("New direct message")
+                    && dm.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("from").getJSONObject("props").getString("text").equals("Slack")
+                    && dm.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("url").equals("https://slack.com/app_redirect?channel=D024BE91L&team=T0123ABCD")
+                    && !dm.toString().contains("U0123ABCD"), "a direct message card: the service gives the sender only as an ID, which the card does not show");
+            check(cards.item(new JSONObject().put("app", "slack").put("appName", "Slack").put("trigger", "SLACK_DIRECT_MESSAGE_RECEIVED").put("eventId", "n").put("receivedAt", now[0])
+                    .put("payload", new JSONObject().put("channel", "D024BE91L").put("user_name", "Grace").put("text", "hi")), now[0]).getString("who").equals("Grace"), "a sender's name is used when an event has one");
             check(meeting.getLong("expiresAt") == calendarStart + ConnectorFeed.MEETING_AFTER_START_MS && meeting.getDouble("rank") > mail.getDouble("rank")
                     && meeting.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("detail").getJSONObject("props").getString("text").equals("Starts at 08:10 · Room 4")
                     && meeting.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("url").startsWith("https://calendar.google.com/"),
                     "an event card: when and where, above messages, gone half an hour after it starts");
-            check(page.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("title").getJSONObject("props").getString("text").equals("Launch plan")
-                    && page.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("url").equals("https://www.notion.so/Launch-plan-3f1c"), "a page card reads the title property");
+            check(page.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("title").getJSONObject("props").getString("text").equals("New page")
+                    && page.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("detail").getJSONObject("props").getString("text").equals("New page in Notion · Acme")
+                    && page.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("url").equals("https://www.notion.so/3f1c2b6a000040008000000000000001"),
+                    "a page card: the event has the page's ID and workspace only, so the link is made from the ID");
+            JSONObject titled = cards.item(new JSONObject().put("app", "notion").put("appName", "Notion").put("trigger", "NOTION_PAGE_CREATED").put("eventId", "n").put("receivedAt", now[0])
+                    .put("payload", new JSONObject().put("id", "page-9").put("url", "https://www.notion.so/Launch-plan-3f1c")
+                            .put("properties", new JSONObject().put("Name", new JSONObject().put("type", "title").put("title", new JSONArray().put(new JSONObject().put("plain_text", "Launch plan")))))), now[0]);
+            check(titled.getString("title").equals("Launch plan") && titled.getString("link").equals("https://www.notion.so/Launch-plan-3f1c"), "a title property and an address are used when an event has them");
             for (JSONObject card : feed.cards.values()) {
                 JSONObject elements = card.getJSONObject("ui").getJSONObject("spec").getJSONObject("elements"), actions = card.getJSONObject("actions");
                 for (Iterator<String> names = elements.keys(); names.hasNext(); ) {
@@ -425,6 +437,16 @@ public final class ConnectorFeedTest {
             check(cards.accept(account, new JSONObject().put("app", "gmail").put("appName", "Gmail").put("trigger", "GMAIL_NEW_GMAIL_MESSAGE").put("eventId", "wh_" + reply)
                     .put("receivedAt", now[0]).put("payload", gmail("18f0a1b2c3d4e5f6", "Re: Quarterly report", "Grace", "Looks right to me."))).equals("duplicate")
                     && feed.calls.size() == published, "an event offered twice publishes once");
+
+            // The same event reported as starting soon again says nothing new; a moved event does.
+            JSONObject soon = new JSONObject().put("app", "google-calendar").put("appName", "Google Calendar").put("trigger", "GOOGLECALENDAR_EVENT_STARTING_SOON_TRIGGER").put("receivedAt", now[0]);
+            JSONObject soonData = new JSONObject().put("event_id", "evt_1").put("summary", "Design review").put("start_timestamp", calendarStart / 1000).put("location", "Room 4");
+            int before = feed.calls.size();
+            check(cards.accept(account, new JSONObject(soon.toString()).put("eventId", "again").put("payload", soonData)).equals("duplicate") && feed.calls.size() == before,
+                    "an event reported as starting soon a second time publishes nothing (the start is read from start_timestamp too)");
+            check(cards.accept(account, new JSONObject(soon.toString()).put("eventId", "moved").put("payload", new JSONObject(soonData.toString()).put("start_timestamp", calendarStart / 1000 + 300))).equals("updated")
+                    && feed.only("google-calendar").getLong("expiresAt") == calendarStart + 300_000L + ConnectorFeed.MEETING_AFTER_START_MS, "an event that moved replaces its card");
+            cards.accept(account, new JSONObject(soon.toString()).put("eventId", "back").put("payload", soonData));
 
             // What makes no card.
             String[][] none = {

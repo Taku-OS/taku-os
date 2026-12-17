@@ -155,7 +155,7 @@
       "surface": "card",
       "span": "full"
     },
-    "summary": "Direct message from Grace",
+    "summary": "New direct message",
     "createdAt": 1797494400000,
     "pinned": false,
     "pin": {
@@ -164,7 +164,7 @@
         "kind": "pixel"
       },
       "label": "Slack",
-      "detail": "Direct message from Grace"
+      "detail": "New direct message"
     },
     "ui": {
       "catalog": "taku-feed-1",
@@ -234,7 +234,7 @@
             "props": {
               "tone": "tertiary",
               "variant": "body-sm-medium",
-              "text": "Grace"
+              "text": "Slack"
             }
           },
           "title": {
@@ -243,7 +243,7 @@
             "props": {
               "tone": "primary",
               "variant": "body-lg-medium",
-              "text": "Direct message from Grace",
+              "text": "New direct message",
               "lines": 2
             }
           },
@@ -285,14 +285,14 @@
         "label": "Ask Taku",
         "intent": {
           "type": "ask-taku",
-          "prompt": "Read my recent direct messages with Grace in Slack (channel D024BE91L) with the Slack connector, then tell me what needs an answer and draft one."
+          "prompt": "Read the recent messages of this direct-message conversation in Slack (channel D024BE91L) with the Slack connector, then tell me who wrote, what needs an answer, and draft one."
         }
       },
       "open": {
         "label": "Open",
         "intent": {
           "type": "open-url",
-          "url": "https://slack.com/app_redirect?channel=D024BE91L"
+          "url": "https://slack.com/app_redirect?channel=D024BE91L&team=T0123ABCD"
         }
       }
     },
@@ -429,7 +429,7 @@
       "surface": "card",
       "span": "full"
     },
-    "summary": "Launch plan · New page in Notion",
+    "summary": "New page · New page in Notion · Acme",
     "createdAt": 1797494400000,
     "pinned": false,
     "pin": {
@@ -438,7 +438,7 @@
         "kind": "pixel"
       },
       "label": "Notion",
-      "detail": "Launch plan"
+      "detail": "New page"
     },
     "ui": {
       "catalog": "taku-feed-1",
@@ -482,7 +482,7 @@
             "props": {
               "tone": "tertiary",
               "variant": "body-md",
-              "text": "New page in Notion",
+              "text": "New page in Notion · Acme",
               "lines": 2
             }
           },
@@ -492,7 +492,7 @@
             "props": {
               "tone": "primary",
               "variant": "body-lg-medium",
-              "text": "Launch plan",
+              "text": "New page",
               "lines": 2
             }
           },
@@ -534,14 +534,14 @@
         "label": "Summarize it",
         "intent": {
           "type": "ask-taku",
-          "prompt": "Read this new Notion page with the Notion connector and summarize it for me: Launch plan (page ID 3f1c2b6a-0000-4000-8000-000000000001)."
+          "prompt": "Read this new Notion page with the Notion connector (page ID 3f1c2b6a-0000-4000-8000-000000000001), then tell me its title and summarize it."
         }
       },
       "open": {
         "label": "Open",
         "intent": {
           "type": "open-url",
-          "url": "https://www.notion.so/Launch-plan-3f1c"
+          "url": "https://www.notion.so/3f1c2b6a000040008000000000000001"
         }
       }
     },

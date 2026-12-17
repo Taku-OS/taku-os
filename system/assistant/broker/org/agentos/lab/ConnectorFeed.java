@@ -37,8 +37,11 @@ import org.json.JSONObject;
  * bus as source {@code connector}.
  *
  * The app's data has no schema Taku controls, so each field is looked up under the names the
- * service is known to use and the card is built from whatever was found; an event without the ID
- * that names its thread, conversation, event or page makes no card. What is kept
+ * service documents for the trigger and the card is built from whatever was found; an event
+ * without the ID that names its thread, conversation, event or page makes no card. Two triggers
+ * say little: a Slack direct message names its sender only by user ID, and a new Notion page comes
+ * with its ID and workspace but neither title nor link. Their cards say so plainly (the link is
+ * made from the ID) and leave the rest to the hand-off to Taku, which reads the item itself. What is kept
  * ({@code feed.json}, owner-only, one account's) is what a card shows, so that it can be published
  * again after a failed attempt.
  */
@@ -106,6 +109,9 @@ final class ConnectorFeed {
             String id = item.getString("cardId");
             JSONObject before = items.optJSONObject(id);
             if (before != null && before.optString("state").equals(item.getString("state"))) return "duplicate";
+            // The same event reported as starting soon again, at the same time: nothing new, and a card the user removed stays removed.
+            if (before != null && item.getString("kind").equals(MEETING) && before.optLong("startsAt") == item.getLong("startsAt")
+                    && before.optString("title").equals(item.getString("title")) && before.optString("text").equals(item.getString("text"))) return "duplicate";
             if (before != null && before.optBoolean("shown")) item.put("shown", true);
             items.put(id, item);
             publish(items, item);
@@ -266,7 +272,8 @@ final class ConnectorFeed {
                 who = text(data, "user_name", "username", "user_profile.real_name", "user_profile.display_name", "user.real_name", "user.name");
                 text = text(data, "text", "message", "message.text");
                 title = "";
-                if (key.matches("[A-Z0-9]{6,20}")) link = "https://slack.com/app_redirect?channel=" + key;
+                String team = text(data, "team_id", "team");
+                if (key.matches("[A-Z0-9]{6,20}")) link = "https://slack.com/app_redirect?channel=" + key + (team.matches("[A-Z0-9]{6,20}") ? "&team=" + team : "");
                 break;
             }
             case CALENDAR_SOON: {
@@ -274,7 +281,7 @@ final class ConnectorFeed {
                 key = text(data, "event_id", "eventId", "id", "event.id");
                 title = text(data, "summary", "title", "event.summary");
                 text = text(data, "location", "event.location");
-                startsAt = instant(text(data, "start_time", "start.dateTime", "start.date_time", "start.date", "start", "startTime", "event.start.dateTime"));
+                startsAt = instant(text(data, "start_time", "start_timestamp", "start.dateTime", "start.date_time", "start.date", "start", "startTime", "event.start.dateTime"));
                 long endsAt = instant(text(data, "end_time", "end.dateTime", "end.date_time", "end", "endTime", "event.end.dateTime"));
                 expiresAt = endsAt > startsAt && startsAt > 0 ? endsAt : startsAt > 0 ? startsAt + MEETING_AFTER_START_MS : received + MEETING_UNKNOWN_MS;
                 link = https(text(data, "html_link", "htmlLink", "event_url", "event.htmlLink"));
@@ -286,7 +293,10 @@ final class ConnectorFeed {
                 title = text(data, "title", "page.title", "name");
                 if (title.isEmpty()) title = notionTitle(data.optJSONObject("properties") != null ? data.optJSONObject("properties")
                         : data.optJSONObject("page") == null ? null : data.optJSONObject("page").optJSONObject("properties"));
+                text = text(data, "workspace_name");
                 link = https(text(data, "url", "page.url"));
+                // The event names the page only by ID, which is enough for its address.
+                if (link.isEmpty() && key.matches("[0-9a-fA-F-]{32,36}")) link = "https://www.notion.so/" + key.replace("-", "");
                 break;
             }
         }
@@ -312,7 +322,7 @@ final class ConnectorFeed {
             Object value = data;
             for (String step : path.split("\\.")) value = value instanceof JSONObject object ? object.opt(step) : null;
             if (value instanceof String string && !string.isBlank()) return string.trim();
-            if (value instanceof Integer || value instanceof Long) return value.toString();
+            if (value instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue())) return Long.toString(number.longValue());
         }
         return "";
     }
@@ -411,14 +421,14 @@ final class ConnectorFeed {
                                 + " connector, then tell me what it needs from me and draft a reply if one is needed. Subject: " + heading + ". From: " + who + ".";
                 break;
             case MESSAGE:
-                if (who.isEmpty()) who = zh ? "有人" : "Someone";
-                heading = zh ? who + " 发来私信" : "Direct message from " + who;
-                quoteLabel = who;
+                // The service names the sender only by ID: the card does not guess a name.
+                heading = who.isEmpty() ? (zh ? "新私信" : "New direct message") : zh ? who + " 发来私信" : "Direct message from " + who;
+                quoteLabel = who.isEmpty() ? app : who;
                 goLabel = zh ? "问 Taku" : "Ask Taku";
                 prompt = zh
-                        ? "用 " + app + " 连接器读取我和" + who + "最近的私信（频道 " + key + "），告诉我哪些需要回复，并帮我起草。"
-                        : "Read my recent direct messages with " + who + " in " + app + " (channel " + key + ") with the " + app
-                                + " connector, then tell me what needs an answer and draft one.";
+                        ? "用 " + app + " 连接器读取这个私信会话（频道 " + key + "）最近的消息，告诉我是谁发的、哪些需要回复，并帮我起草。"
+                        : "Read the recent messages of this direct-message conversation in " + app + " (channel " + key + ") with the " + app
+                                + " connector, then tell me who wrote, what needs an answer, and draft one.";
                 break;
             case MEETING: {
                 rank = RANK_MEETING;
@@ -440,12 +450,13 @@ final class ConnectorFeed {
             default:
                 rank = RANK_PAGE;
                 glyph = "list";
-                heading = title.isEmpty() ? (zh ? "无标题" : "Untitled") : title;
-                detail = zh ? app + " 中新建了页面" : "New page in " + app;
+                heading = title.isEmpty() ? (zh ? "新页面" : "New page") : title;
+                detail = (zh ? app + " 中新建了页面" : "New page in " + app) + (text.isEmpty() ? "" : " · " + text);
                 goLabel = zh ? "帮我总结" : "Summarize it";
                 prompt = zh
-                        ? "用 " + app + " 连接器读取这个新页面并为我总结：" + heading + "（页面 ID " + key + "）。"
-                        : "Read this new " + app + " page with the " + app + " connector and summarize it for me: " + heading + " (page ID " + key + ").";
+                        ? "用 " + app + " 连接器读取这个新页面（页面 ID " + key + "），告诉我它的标题并为我总结。"
+                        : "Read this new " + app + " page with the " + app + " connector (page ID " + key + "), then tell me its title and summarize it.";
+                text = "";
                 break;
         }
         JSONObject elements = new JSONObject(), header = new JSONObject().put("icon", ICON).put("title", app);
