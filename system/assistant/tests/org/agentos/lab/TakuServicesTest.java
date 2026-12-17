@@ -907,7 +907,7 @@ public final class TakuServicesTest {
             check(Files.exists(stagingDir.resolve(stagedPrep.stageId)), "broker staging folder created");
 
             // Card shows full source path, contentType, full 64-char hash, explicit requestId, and escapes bidi override (#7, R3 #5, R4 #10)
-            JSONObject card = PhoneConfirmation.validate(TakuServiceTools.card(stagedPrep));
+            JSONObject card = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(stagedPrep));
             check(card.toString().contains(samplePng.toString()), "card shows real canonical source path");
             check(card.toString().contains("sha256:" + stagedPrep.files.get(0).sha256)
                     && stagedPrep.files.get(0).sha256.length() == 64, "card shows full 64-char SHA-256 digest");
@@ -2369,7 +2369,7 @@ public final class TakuServicesTest {
                     .put("path", "/autocomplete")
                     .put("query", new JSONObject().put("q", "tokyo"));
             TakuServices.PreparedCall getPrep = services.prepareCall(paidGet);
-            JSONObject getCard = PhoneConfirmation.validate(TakuServiceTools.card(getPrep));
+            JSONObject getCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(getPrep));
             check(getCard.toString().contains("tokyo"), "paid GET card shows full query parameters (#7)");
 
             gateway.dropGetPaid = true;
@@ -2418,7 +2418,7 @@ public final class TakuServicesTest {
                             .put("literal_empty", "(empty)")
                             .put("space_param", "   ")
                             .put(longKey, "longVal")));
-            JSONObject collideCard = PhoneConfirmation.validate(TakuServiceTools.card(collidePrep));
+            JSONObject collideCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(collidePrep));
             String cardText = collideCard.toString();
             check(cardText.contains("Query.query") && cardText.contains("qval")
                     && cardText.contains("Field.query") && cardText.contains("fval")

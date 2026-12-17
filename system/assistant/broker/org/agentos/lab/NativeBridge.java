@@ -807,8 +807,8 @@ final class NativeBridge {
      server.nativeReply(event.get("id"),PhoneNativeTools.failure("Wait for the user to answer the current question before asking for another choice"));return;
     }
     JSONObject snapshot=new JSONObject(params.toString());
-    try { if(confirmation)snapshot.put("arguments",PhoneConfirmation.validate(params.getJSONObject("arguments")));else PhoneAskUser.validate(params.getJSONObject("arguments")); }
-    catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(confirmation?"A confirmation card requires a clear title, summary, 1 to 8 facts, and a confirmation button":"A question must be within 160 characters and contain 1 to 3 clear options"));return; }
+    try { if(confirmation)snapshot.put("arguments",PhoneConfirmation.validate(PhoneConfirmation.Origin.STANDARD,params.getJSONObject("arguments")));else PhoneAskUser.validate(params.getJSONObject("arguments")); }
+    catch(Exception invalid) { server.nativeReply(event.get("id"),PhoneNativeTools.failure(confirmation?"A confirmation card requires a clear title, summary, 1 to "+PhoneConfirmation.Origin.STANDARD.maxFields+" facts, and a confirmation button":"A question must be within 160 characters and contain 1 to 3 clear options"));return; }
     JSONObject shown=params.getJSONObject("arguments");
     DedicatedScreensOnDevice.shared().asked(params.optString("threadId"),shown.optString(confirmation?"title":"question"),shown.optString("returnTo"));
     queuePhoneCard(event.get("id"),confirmation?"phone/confirmAction":"phone/askUser",snapshot);return;
@@ -1033,7 +1033,7 @@ final class NativeBridge {
      JSONObject toolArguments=ConnectorTools.toolArguments(input);
      // The confirmation is for this account and this connection; connectorConfirmed runs it for no other.
      Connectors.Target target=Connectors.shared().target(app.id);
-     JSONObject card=PhoneConfirmation.validate(ConnectorTools.card(app,tool,risk,toolArguments,target.label));
+     JSONObject card=PhoneConfirmation.validate(PhoneConfirmation.Origin.STANDARD,ConnectorTools.card(app,tool,risk,toolArguments,target.label));
      try(CleanupWork.Held held=lock()){
       if(!phoneTurnActive(params))return null;
       if(hasPhoneQuestion(params.optString("threadId")))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
@@ -1149,7 +1149,7 @@ final class NativeBridge {
      try{
       String refusal=TakuServiceTools.refusal(mode,prepared);
       if(refusal!=null)return PhoneNativeTools.failure(refusal);
-      JSONObject card=PhoneConfirmation.validate(TakuServiceTools.card(prepared));
+      JSONObject card=PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE,TakuServiceTools.card(prepared));
       try(CleanupWork.Held held=lock()){
        if(!phoneTurnActive(params))return null;
        String liveMode=phonePermissions.getOrDefault(threadId,"full");
@@ -1446,7 +1446,7 @@ final class NativeBridge {
     voucherDecision="memory:"+choice;
     payload=new JSONObject().put("optionIndex",choice);
    }else if(takuService!=null){
-    String decision=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload).getString("decision");
+    String decision=PhoneConfirmation.answer(PhoneConfirmation.Origin.of(params),params.getJSONObject("arguments"),payload).getString("decision");
     if(decision.equals("confirm")){
      if(!pendingServiceCalls.containsKey(key))throw new IOException("The request has ended. Check the latest task status");
      verifiedServiceTarget=r;
@@ -1498,7 +1498,7 @@ final class NativeBridge {
     PhoneVault.PreparedFill declinedVault=vaultCalls.remove(params);if(declinedVault!=null)PhoneVault.recordDenied(declinedVault);
    }
   }else if(method.equals("phone/confirmAction")) {
-   JSONObject answer=PhoneConfirmation.answer(params.getJSONObject("arguments"),payload)
+   JSONObject answer=PhoneConfirmation.answer(PhoneConfirmation.Origin.of(params),params.getJSONObject("arguments"),payload)
      .put("confirmationId",key).put("threadId",params.optString("threadId")).put("turnId",params.optString("turnId"));
    JSONObject connector=params.optJSONObject("connector");
    JSONObject takuService=params.optJSONObject("takuService");
