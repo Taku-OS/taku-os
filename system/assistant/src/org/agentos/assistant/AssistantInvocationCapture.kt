@@ -28,13 +28,8 @@ internal object AssistantInvocationCapture {
     @JvmStatic
     fun clear() { screenshots.clear() }
 
-    /** Drops the held capture once assistant screenshots are turned off. */
-    private fun enforcePolicy(context: Context) { if (!screenshotsAllowed(context)) clear() }
-
-    private fun current(context: Context): InvocationScreenshots.Invocation<Bitmap>? {
-        enforcePolicy(context)
-        return screenshots.current()
-    }
+    private fun current(context: Context): InvocationScreenshots.Invocation<Bitmap>? =
+        screenshots.current { screenshotsAllowed(context) }
 
     @Synchronized
     fun receive(context: Context, input: JSONObject, extras: Bundle?): JSONObject {
@@ -47,7 +42,9 @@ internal object AssistantInvocationCapture {
                     if (!observingPolicy) {
                         context.applicationContext.contentResolver.registerContentObserver(
                             Settings.Secure.getUriFor("assist_screenshot_enabled"), false, object : ContentObserver(main) {
-                                override fun onChange(selfChange: Boolean) = enforcePolicy(context)
+                                override fun onChange(selfChange: Boolean) {
+                                    if (!screenshotsAllowed(context)) clear()
+                                }
                             })
                         observingPolicy = true
                     }
@@ -105,8 +102,7 @@ internal object AssistantInvocationCapture {
      */
     fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String? = null) {
         sweep(context)
-        enforcePolicy(context)
-        screenshots.reserve(requestId, options, invocationId) { image -> save(context, requestId, image) }
+        screenshots.reserve(requestId, options, invocationId, { screenshotsAllowed(context) }) { image -> save(context, requestId, image) }
     }
 
     /** Stores [image] as the screenshot of [requestId]; a failure leaves no file behind. */
@@ -132,10 +128,7 @@ internal object AssistantInvocationCapture {
      * screenshot automatically (read through `manageSystemAi` `readComposerScreenshots`).
      */
     @JvmStatic
-    fun grantPending(context: Context): Boolean {
-        enforcePolicy(context)
-        return screenshots.grantPending()
-    }
+    fun grantPending(context: Context): Boolean = screenshots.grantPending { screenshotsAllowed(context) }
 
     fun check(context: Context, request: JSONObject) {
         val options = request.optJSONObject("options") ?: return
