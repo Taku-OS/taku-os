@@ -155,13 +155,9 @@ final class NotebookPlaces {
     }
 
     private static boolean inLocality(NotebookArrivalIntent.Hint hint, Address address) {
-        String locality = normalize(hint.locality());
-        if (locality.isEmpty()) return true;
-        for (String area : new String[]{address.getSubLocality(), address.getLocality(), address.getSubAdminArea(),
-                address.getAdminArea(), address.getCountryName()}) {
-            if (locality.equals(normalize(area))) return true;
-        }
-        return false;
+        return PlaceLocality.matches(hint.locality(), address.getSubLocality(), address.getLocality(),
+                address.getSubAdminArea(), address.getAdminArea(), address.getCountryName(),
+                PlaceLocality.administrativeAlias(address.getCountryCode(), address.getAdminArea()));
     }
 
     private static String street(Address address) {
