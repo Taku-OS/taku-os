@@ -15,6 +15,30 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 2. **Prepare input photos (for image-to-3D)**:
    - Allowed broker upload roots are `/data/local/agentos/work` and `/data/local/agentos/tmp` (at most 8 files, 24 MiB total, no symlinks).
    - Copy or stage album photos under `/data/local/agentos/work/3d/input/` via `content read` first and inspect them with `view_image` to confirm the subject.
+   - For a photo the user attached in chat, cut the subject out with `crop_subject_image` instead (see below), then pass the returned `path` to `/rodin`.
+
+### Cropping a subject from an attached photo (`crop_subject_image`)
+
+Cropping is local and free: it decodes the attached photo, cuts the box, and saves a JPEG under `/data/local/agentos/work/3d/input/`. Nothing leaves the device and no credits are charged. The paid upload is a separate step: `taku_service.call` with `/rodin` stages the crop and shows its own confirmation card with cost and file digest.
+
+```json
+{"path": "image:1", "box": [0.22, 0.10, 0.78, 0.95]}
+```
+
+- **Which photo (`path`)**: `image:1` … `image:9` name the pictures submitted with the current turn, in the order they were attached; or pass the exact local path of one of those pictures. Album `photo:` ids, files under `work/` or `tmp/`, earlier crops, and pictures from earlier turns are refused. To crop a library photo, ask the user to attach it.
+- **Box**: normalized `[left, top, right, bottom]` edges from 0 to 1 on the original photo as it appears upright (EXIF orientation is applied before cropping). Look at the photo with `view_image` first and leave a little margin around the subject. Each side must cover at least 24 pixels of the original photo.
+- **Result**: `{"path": "/data/local/agentos/work/3d/input/….jpg", "width": 1050, "height": 700}`. The crop keeps full resolution up to 2048 pixels on the longer side (larger crops are scaled down). Inspect it with `view_image` before submitting it.
+- **Mode**: `full` crops immediately. `ask` shows "Allow saving this image crop in the local 3D workspace?"; the crop runs only after the user allows it, and a decline saves nothing. `readOnly` refuses with `PERMISSION_DENIED`; switching to `readOnly` while the card waits also refuses.
+- **Lifetime**: attached pictures are croppable only during the turn they were submitted in. Once the turn ends, `image:N` no longer resolves; in a later turn ask the user to attach the photo again. A saved crop file stays in `work/3d/input/` and can still be uploaded later.
+- **Image steers**: when the user sends a new message with pictures during the turn and the runtime accepts it, those pictures replace the turn's list: `image:1` now means the first newly attached picture. A message without pictures keeps the list. A crop that was already requested (for example while its `ask` card waits) still uses the picture it named when it was called.
+- **Errors**:
+  - `IMAGE_NOT_ATTACHED`: no picture with that number in this turn. Ask the user to attach the photo.
+  - `PATH_NOT_ALLOWED`: the path is not a picture submitted with this turn, or the attached file was empty, larger than 24 MiB, or not a regular file when the user sent it. Use `image:N`, or ask for a different photo.
+  - `ARTIFACT_CHANGED`: the attached file was replaced or modified after the user sent it. Ask the user to attach the photo again in a new message, then crop the new `image:N`.
+  - `INVALID_IMAGE_BOX`: `box` is missing or is not four numbers between 0 and 1.
+  - `IMAGE_BOX_TOO_SMALL`: the box is narrower or shorter than 24 pixels of the original photo, or right/bottom are not greater than left/top. Widen it around the subject.
+  - `INVALID_IMAGE_SIZE`: the photo is over 16384 pixels on a side or over 64 megapixels. A photo the decoder cannot read fails with the decoder's message. Ask for a different photo.
+  - `TURN_NOT_ACTIVE`: the turn ended before the crop ran. Ask the user to attach the photo again.
 3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30 for `Gen-2.5-High` without add-ons)**:
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
