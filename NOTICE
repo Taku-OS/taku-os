@@ -52,7 +52,8 @@ from the user's existing signing cache and never used as production identity.
 Taku Memory uses commonmark-java 0.30.1 (BSD-2-Clause). The build downloads
 the parser from Maven Central and checks the SHA-256 in
 system/assistant/markdown-dependencies.json. The parser's license ships in
-system/memory/assets/licenses/commonmark.txt.
+system/memory/assets/licenses/commonmark.txt. Taku Agent links the same version
+from Maven Central through its Gradle build (system/agent-app/modules/taku-home).
 
 Native GenUI uses the Kotlin standard library (Apache-2.0), developed by the
 Kotlin Team at JetBrains. Its upstream license and notice are packaged in the
