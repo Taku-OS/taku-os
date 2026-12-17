@@ -28,6 +28,7 @@ figurine-app/res/mipmap-anydpi-v26/ic_launcher.xml
 figurine-app/res/values/figurine_theme.xml
 figurine-app/src/FigurineInput.java
 figurine-app/src/MainActivity.java
+figurine-app/src/StlExports.java
 figurine-app/src/StlSaver.java
 figurine-app/src/ViewerAssets.java
 figurine-app/template/index.html

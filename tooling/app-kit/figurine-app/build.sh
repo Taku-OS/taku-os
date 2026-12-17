@@ -31,7 +31,8 @@ esac
 
 set -- "$KIT/src/FigurineInput.java"
 for prerequisite in "$@" "$KIT/AndroidManifest.xml" "$KIT/src/MainActivity.java" \
-  "$KIT/src/ViewerAssets.java" "$KIT/src/StlSaver.java" "$KIT/res/mipmap-anydpi-v26/ic_launcher.xml" \
+  "$KIT/src/ViewerAssets.java" "$KIT/src/StlSaver.java" "$KIT/src/StlExports.java" \
+  "$KIT/res/mipmap-anydpi-v26/ic_launcher.xml" \
   "$KIT/res/values/figurine_theme.xml" "$KIT/res/drawable/figurine_icon_foreground.xml" \
   "$KIT/res/drawable-nodpi/figurine_icon_background.png" "$KIT/res/drawable-nodpi/figurine_icon_plinth.png" \
   "$KIT/res/drawable-nodpi/figurine_icon_subject.png" "$KIT/res/drawable-nodpi/figurine_icon_monochrome.png" \
@@ -126,7 +127,7 @@ CLASSPATH="$PROJECT/validation/dex/classes.dex" app_process /system/bin \
 sed -e "s/package=\"org\.agentos\.generated\.figurine\"/package=\"$PACKAGE\"/" \
   -e "s/android:targetSdkVersion=\"[0-9][0-9]*\"/android:targetSdkVersion=\"$TARGET_SDK\"/" \
   "$KIT/AndroidManifest.xml" > "$PROJECT/AndroidManifest.xml"
-for source in MainActivity ViewerAssets StlSaver; do
+for source in MainActivity ViewerAssets StlSaver StlExports; do
   sed "s/^package org\.agentos\.generated\.figurine;/package $PACKAGE;/" \
     "$KIT/src/$source.java" > "$PROJECT/src/$source.java"
 done
