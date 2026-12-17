@@ -916,6 +916,79 @@ public final class TakuServicesTest {
                     "card displays explicit requestId");
             check(!card.toString().contains("\u202E"), "card escapes bidi override");
 
+            // The Hyper3D case's seven details (five fields, the image, the save folder) each keep a row of their own.
+            Path tempuraDir = Files.createDirectories(allowedDir.resolve("3d/tempura"));
+            TakuServices.PreparedCall casePrep = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("tier", "Gen-2.5-High").put("geometry_file_format", "glb")
+                            .put("material", "PBR").put("mesh_mode", "Raw").put("prompt", "A tempura-shaped plush character"))
+                    .put("files", new JSONArray().put(new JSONObject().put("field", "images").put("path", samplePng.toString())))
+                    .put("saveDir", tempuraDir.toString()), true, () -> false);
+            JSONArray caseRows = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(casePrep)).getJSONArray("fields");
+            List<String> caseLabels = new ArrayList<>();
+            for (int i = 0; i < caseRows.length(); i++) caseLabels.add(caseRows.getJSONObject(i).getString("label"));
+            check(caseLabels.size() == 9 && caseLabels.subList(0, 2).equals(List.of("Estimated cost", "Endpoint"))
+                    && caseLabels.containsAll(List.of("Field.tier", "Field.geometry_file_format", "Field.material",
+                            "Field.mesh_mode", "Field.prompt", "Files", "Save to"))
+                    && !caseLabels.contains("Other details"), "seven request details each have their own card row: " + caseLabels);
+            // The collapsed card's glance and estimate come from the same prepared call.
+            JSONObject caseGlance = TakuServiceTools.glance(casePrep);
+            check(caseGlance.getString("service").equals("Hyper3D") && caseGlance.getString("tier").equals("Gen-2.5-High")
+                    && caseGlance.getString("effects").equals("Uploads 1 image · Saves to this phone"),
+                    "glance names the service, tier, upload count and local save: " + caseGlance);
+            JSONObject caseEstimate = caseGlance.getJSONObject("estimate");
+            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 Credits")
+                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 Credits (~$0.30)");
+            check(caseRows.getJSONObject(0).getString("value").equals("108 Credits (~$0.30)")
+                    && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
+            services.releaseStage(casePrep.stageId);
+
+            // The glance names uploads by their staged bytes: an image name or a declared image type is not an image.
+            JSONObject realPng = new JSONObject().put("field", "images").put("path", samplePng.toString());
+            JSONObject namedPng = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("photo.png"), "not a picture".getBytes(StandardCharsets.UTF_8)).toString());
+            JSONObject declaredJpeg = new JSONObject().put("field", "images").put("contentType", "image/jpeg")
+                    .put("path", Files.write(allowedDir.resolve("notes.txt"), "plain text".getBytes(StandardCharsets.UTF_8)).toString());
+            JSONObject unnamedJpeg = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("scan.bin"), new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xe0, 0, 16}).toString());
+            JSONObject unnamedWebp = new JSONObject().put("field", "images")
+                    .put("path", Files.write(allowedDir.resolve("frame.dat"), new byte[]{'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}).toString());
+            Object[][] uploads = {
+                    {new JSONArray().put(namedPng), "Uploads 1 file"},
+                    {new JSONArray().put(declaredJpeg), "Uploads 1 file"},
+                    {new JSONArray().put(realPng).put(namedPng), "Uploads 2 files"},
+                    {new JSONArray().put(unnamedJpeg).put(unnamedWebp), "Uploads 2 images"}};
+            for (Object[] upload : uploads) {
+                TakuServices.PreparedCall uploadPrep = services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                        .put("fields", new JSONObject().put("prompt", "lamp")).put("files", upload[0]), true, () -> false);
+                String effects = TakuServiceTools.glance(uploadPrep).getString("effects");
+                services.releaseStage(uploadPrep.stageId);
+                check(effects.equals(upload[1]), "upload noun follows the staged bytes: " + effects + " for " + upload[0]);
+            }
+
+            TakuServices.PreparedCall textOnly = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "A tempura plush")));
+            JSONObject textGlance = TakuServiceTools.glance(textOnly);
+            check(textGlance.getString("tier").isEmpty() && textGlance.getString("effects").isEmpty()
+                    && textGlance.getJSONObject("estimate").getString("credits").equals("Unavailable")
+                    && textGlance.getJSONObject("estimate").getString("usd").isEmpty(),
+                    "Rodin without the standard tier has no tier, no effects and no known estimate");
+            for (JSONObject nonstandard : new JSONObject[]{
+                    new JSONObject().put("tier", "Gen-2").put("prompt", "lamp"),
+                    new JSONObject().put("tier", "Gen-2.5-High").put("addons", "HighPack").put("prompt", "lamp")}) {
+                TakuServices.PreparedCall prep = services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("fields", nonstandard));
+                check(prep.estimate().credits().equals("Unavailable"), "other tiers and add-ons have no known estimate: " + nonstandard);
+            }
+            TakuServices.PreparedCall freeStatus = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", new JSONObject().put("subscription_key", "sk-1")));
+            check(freeStatus.estimate().credits().equals("0 Credits") && freeStatus.estimate().usd().isEmpty()
+                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("0 Credits"),
+                    "free endpoints estimate 0 Credits");
+
             // Mutating/injecting requestId after confirmation MUST fail with STALE_CONFIRMATION (R4 #10)
             expectFailure(() -> services.control(new JSONObject(rodinStagedInput.toString())
                     .put("requestId", "req-forged-different")
@@ -2428,6 +2501,7 @@ public final class TakuServicesTest {
                     && cardText.contains("Field.space_param") && cardText.contains("\\\\u0020")
                     && cardText.contains("Field." + longKey) && cardText.contains("longVal"),
                     "confirmation card preserves all colliding raw keys, sources, escaped empty/whitespace values, and long keys");
+            check(!cardText.contains("Other details"), "nine colliding parameters each keep a row of their own");
 
             // Distinct whitespace / empty / bidi values MUST render distinctly on confirmation cards (R3 #5)
             TakuServices.PreparedCall singleSpace = services.prepareCall(new JSONObject()

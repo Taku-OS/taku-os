@@ -80,9 +80,19 @@ public final class PhoneConfirmationTest {
             invalid.getJSONArray("fields").getJSONObject(0).put(key,"x".repeat(limit));PhoneConfirmation.validate(Origin.STANDARD,invalid);checks++;
             invalid.getJSONArray("fields").getJSONObject(0).put(key,"x".repeat(limit+1));rejects(invalid,response("confirm"));
         }
+        // A card holds as many facts as its origin allows, when shown and when answered.
         JSONArray many=new JSONArray();for(int i=0;i<8;i++)many.put(args.getJSONArray("fields").getJSONObject(0));
         check(PhoneConfirmation.validate(Origin.STANDARD,copy(args).put("fields",many)).getJSONArray("fields").length()==8,"Eight fields accepted");
         many.put(args.getJSONArray("fields").getJSONObject(0));rejects(copy(args).put("fields",many),response("confirm"));
+        check(PhoneConfirmation.answer(Origin.TAKU_SERVICE,copy(args).put("fields",many),response("confirm")).getJSONObject("snapshot")
+            .getJSONArray("fields").length()==9,"A taku_service card answers with more than eight fields");
+        while(many.length()<24)many.put(args.getJSONArray("fields").getJSONObject(0));
+        check(PhoneConfirmation.validate(Origin.TAKU_SERVICE,copy(args).put("fields",many)).getJSONArray("fields").length()==24,"Twenty-four taku_service fields accepted");
+        many.put(args.getJSONArray("fields").getJSONObject(0));
+        try {PhoneConfirmation.answer(Origin.TAKU_SERVICE,copy(args).put("fields",many),response("confirm"));throw new AssertionError("Accepted 25 taku_service fields");}
+        catch(IllegalArgumentException expected){checks++;}
+        check(Origin.of(new JSONObject().put("takuService",new JSONObject().put("confirmedByBroker",true)))==Origin.TAKU_SERVICE,"The broker's marker makes a taku_service card");
+        check(Origin.of(new JSONObject().put("arguments",copy(args)))==Origin.STANDARD,"Any other pending card is standard");
         JSONObject invalidStyle=copy(args);invalidStyle.getJSONArray("fields").getJSONObject(0).put("style","html");rejects(invalidStyle,response("confirm"));
         for(Object decision:new Object[]{"accept","confirmed","",1,true,JSONObject.NULL})rejects(args,new JSONObject().put("decision",decision));
         rejects(args,new JSONObject());rejects(args,null);rejects(null,response("confirm"));
