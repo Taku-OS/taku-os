@@ -33,6 +33,10 @@ public final class FigurineInput {
     private static final int REFERENCE_EDGE = 1600;
     // A 4096×4096 texture already decodes to 64 MiB of RGBA; a figurine needs none larger.
     private static final int TEXTURE_EDGE = 4096;
+    // The viewer decodes every texture to RGBA before uploading it, so the textures together may
+    // decode to no more than the one largest texture alone: 16 megapixels, 64 MiB. Hyper3D's PBR
+    // output is three 2048×2048 maps, 12.6 megapixels.
+    private static final long TEXTURE_PIXELS = (long) TEXTURE_EDGE * TEXTURE_EDGE;
     private static final int TITLE_LIMIT = 40;
 
     public static void main(String[] args) {
@@ -127,13 +131,14 @@ public final class FigurineInput {
 
     /**
      * GLTFLoader copies the whole buffer view an accessor or image names, so each names a view of its
-     * own inside the buffer, and the views they name hold at most the model budget together.
+     * own inside the buffer, and the views they name hold at most the model budget together. The
+     * textures are bounded by what they decode to, not by their compressed bytes.
      */
     private static void checkViews(JSONObject gltf, ByteBuffer data) throws JSONException {
         JSONArray views = gltf.getJSONArray("bufferViews"), accessors = gltf.getJSONArray("accessors");
         JSONArray images = gltf.optJSONArray("images");
         Set<Integer> named = new HashSet<>();
-        long held = 0;
+        long held = 0, pixels = 0;
         for (int i = 0; i < accessors.length(); i++) {
             JSONObject accessor = accessors.getJSONObject(i);
             require(!accessor.has("sparse"), "The model must be a static mesh");
@@ -146,10 +151,12 @@ public final class FigurineInput {
             JSONObject image = images.getJSONObject(i);
             require(!image.has("uri"), "The model needs embedded textures");
             JSONObject view = ownView(views, named, image, data.capacity());
-            checkTexture(data.slice((int) integer(view, "byteOffset", 0), (int) integer(view, "byteLength")));
+            pixels = Math.addExact(pixels,
+                    texturePixels(data.slice((int) integer(view, "byteOffset", 0), (int) integer(view, "byteLength"))));
             held += integer(view, "byteLength");
         }
         require(held <= MODEL_LIMIT, "The model's buffer views hold more than 56 MiB");
+        require(pixels <= TEXTURE_PIXELS, "The model's textures together decode to more than 64 MiB");
     }
 
     /** The tightly packed buffer view [user] names, which no other accessor or image may name. */
@@ -325,14 +332,15 @@ public final class FigurineInput {
         return (Integer) value;
     }
 
-    /** Reads only the texture's header, never its pixels, to bound what the viewer decodes. */
-    private static void checkTexture(ByteBuffer image) {
+    /** The pixels the viewer decodes for one texture, read from its header alone. */
+    private static long texturePixels(ByteBuffer image) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeStream(new BufferInput(image), null, bounds);
         require(bounds.outWidth > 0 && bounds.outHeight > 0, "A texture could not be read");
         require(bounds.outWidth <= TEXTURE_EDGE && bounds.outHeight <= TEXTURE_EDGE,
                 "A texture is larger than 4096×4096");
+        return (long) bounds.outWidth * bounds.outHeight;
     }
 
     /** Bytes of the mapped model, read in place. */
