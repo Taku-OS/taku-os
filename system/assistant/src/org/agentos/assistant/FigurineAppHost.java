@@ -6,11 +6,13 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Base64;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -19,7 +21,7 @@ import java.util.concurrent.Executors;
 import org.agentos.lab.LocalAppUpload;
 import org.json.JSONObject;
 
-/** Android side of figurine apps: the island reminder, APK labels, the installer and the launch. */
+/** Android side of figurine apps: the island reminder, app labels and icons, the installer and the launch. */
 final class FigurineAppHost implements FigurineApp.Host {
     private static final String TAG = "TakuFigurine";
     private static final int ID = 2808;
@@ -27,6 +29,7 @@ final class FigurineAppHost implements FigurineApp.Host {
     private static final String DISMISS = "org.agentos.assistant.FIGURINE_DISMISS";
     private static final String EXTRA_PACKAGE = "package";
     private static final Uri INSTALLER = Uri.parse("content://org.agentos.localinstaller");
+    private static final int COVER_PX = 144;
     // One install at a time, as the installer itself accepts; a View returns at once.
     private static final ExecutorService INSTALLS = Executors.newSingleThreadExecutor();
     private final Context context;
@@ -37,6 +40,19 @@ final class FigurineAppHost implements FigurineApp.Host {
 
     static JSONObject remind(Context context, JSONObject request) throws Exception {
         return FigurineApp.remind(new FigurineAppHost(context), FigurineApp.READY, request);
+    }
+
+    static JSONObject read(Context context, JSONObject request) throws Exception {
+        return FigurineApp.read(new FigurineAppHost(context), FigurineApp.READY, request);
+    }
+
+    /** The chat card's View: queued once there is an app to open, else FIGURINE_APP_MISSING. */
+    static JSONObject view(Context context, JSONObject request) throws Exception {
+        FigurineAppHost host = new FigurineAppHost(context);
+        String packageName = FigurineApp.packageName(request);
+        FigurineApp.requireAvailable(host, FigurineApp.READY, packageName);
+        view(host, packageName);
+        return new JSONObject().put("package", packageName);
     }
 
     /** The island's View. */
@@ -64,12 +80,33 @@ final class FigurineAppHost implements FigurineApp.Host {
     }
 
     @Override public String label(String packageName, File apk) throws IOException {
+        return application(packageName, apk).loadLabel(context.getPackageManager()).toString();
+    }
+
+    @Override public String cover(String packageName, File apk) {
+        try {
+            byte[] png = AppIcons.png(application(packageName, apk).loadIcon(context.getPackageManager()), COVER_PX);
+            return "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP);
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
+
+    private ApplicationInfo application(String packageName, File apk) throws IOException {
         PackageManager manager = context.getPackageManager();
+        if (apk == null) {
+            try {
+                return manager.getApplicationInfo(packageName, 0);
+            } catch (PackageManager.NameNotFoundException absent) {
+                throw new IOException("FIGURINE_APP_MISSING");
+            }
+        }
         PackageInfo info = manager.getPackageArchiveInfo(apk.getPath(), 0);
         if (info == null || info.applicationInfo == null || !packageName.equals(info.packageName))
             throw new IOException("FIGURINE_APP_INVALID");
+        // Resources of an uninstalled APK resolve from its own file.
         info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = apk.getPath();
-        return info.applicationInfo.loadLabel(manager).toString();
+        return info.applicationInfo;
     }
 
     private static void ensureChannel(NotificationManager manager) {

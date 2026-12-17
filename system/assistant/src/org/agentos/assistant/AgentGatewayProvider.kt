@@ -127,6 +127,8 @@ class AgentGatewayProvider : ContentProvider() {
         val callerUid = Binder.getCallingUid()
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
+            // A figurine app installs for the owner, as the local app installer accepts.
+            method.startsWith("figurine/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
@@ -201,6 +203,8 @@ class AgentGatewayProvider : ContentProvider() {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
             "nativeMatter" -> return matters.nativeAction(input)
             "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
+            "figurine/read" -> return FigurineAppHost.read(context!!, input)
+            "figurine/view" -> return FigurineAppHost.view(context!!, input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
@@ -748,18 +752,11 @@ class AgentGatewayProvider : ContentProvider() {
         }
     }
 
-    /** [packageName]'s launcher icon (adaptive icons included) drawn at 96 px as a PNG. */
+    /** [packageName]'s launcher icon drawn at 96 px as a PNG. */
     private fun appIcon(packageName: String): ByteArray {
         val drawable = try { context!!.packageManager.getApplicationIcon(packageName) }
             catch (_: PackageManager.NameNotFoundException) { throw IOException("APP_NOT_INSTALLED") }
-        val bitmap = android.graphics.Bitmap.createBitmap(APP_ICON_PX, APP_ICON_PX, android.graphics.Bitmap.Config.ARGB_8888)
-        try {
-            drawable.setBounds(0, 0, APP_ICON_PX, APP_ICON_PX)
-            drawable.draw(android.graphics.Canvas(bitmap))
-            return ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        } finally {
-            bitmap.recycle()
-        }
+        return AppIcons.png(drawable, APP_ICON_PX)
     }
 
     @Synchronized

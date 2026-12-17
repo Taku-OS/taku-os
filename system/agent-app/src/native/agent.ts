@@ -2,6 +2,7 @@ import {requireOptionalNativeModule} from 'expo';
 import type {SessionCursor} from '../model/sessionStream';
 import type {ImeGeometry} from '../model/sheetGeometry';
 import {record} from '../model/session';
+import type {LocalAppKind, LocalAppReceipt} from '../model/localAppReply';
 import {createGatewayLoad, isGatewayRead, retryWhileBusy} from './gatewayLoad';
 
 /** The app's gateway calls in flight; background reads wait on it (see gatewayLoad). */
@@ -26,7 +27,7 @@ type AgentNativeModule = {
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
   collapseToIsland(threadId: string): Promise<void>;
   showKeyboard(): Promise<void>;
-  readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
+  readMenuApp(packageName: string): Promise<LocalAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
@@ -45,7 +46,7 @@ type AgentNativeModule = {
 
 /** Where a desktop Continue came from. Only navigation context: the send still asks the gateway. */
 export interface PanelTarget {panelId: string; sourceVersion: number; originThreadId: string; launchId: string}
-export interface MenuAppInfo {title: string; coverUri?: string}
+export interface LocalAppInfo {title: string; coverUri?: string}
 
 const nativeModule = requireOptionalNativeModule<AgentNativeModule>('TakuAgent');
 
@@ -74,7 +75,8 @@ export type AgentAction =
   | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
-  | 'events';
+  | 'events'
+  | 'figurine/read' | 'figurine/view';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
@@ -185,13 +187,23 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
 
-export async function readMenuApp(packageName: string): Promise<MenuAppInfo | null> {
-  return (await requireAgentNative().readMenuApp(packageName)) ?? null;
-}
+const localApps: Record<LocalAppKind, {read(packageName: string): Promise<LocalAppInfo | null>; open(packageName: string): Promise<boolean>}> = {
+  // Its build installed the menu app; the chat verifies its origin and opens it itself.
+  menu: {
+    read: async packageName => (await requireAgentNative().readMenuApp(packageName)) ?? null,
+    open: packageName => requireAgentNative().openMenuApp(packageName),
+  },
+  // A figurine app waits for View: the Assistant installs it through the device's approval card, then opens it.
+  figurine: {
+    read: packageName => callAgent<LocalAppInfo>('figurine/read', {package: packageName}),
+    open: packageName => callAgent('figurine/view', {package: packageName}).then(() => true),
+  },
+};
 
-export async function openMenuApp(packageName: string): Promise<boolean> {
-  return requireAgentNative().openMenuApp(packageName);
-}
+/** The card's title and picture for an app receipt; null or a rejection once the app is gone. */
+export const readLocalApp = ({kind, packageName}: LocalAppReceipt) => localApps[kind].read(packageName);
+/** Opens the app a receipt names; false or a rejection when it cannot. */
+export const openLocalApp = ({kind, packageName}: LocalAppReceipt) => localApps[kind].open(packageName);
 
 /**
  * The conversation whose turn is still running ("" for none). Leaving the chat hands it to the

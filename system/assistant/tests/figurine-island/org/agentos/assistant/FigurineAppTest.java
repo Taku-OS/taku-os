@@ -10,7 +10,7 @@ import java.util.Locale;
 import org.agentos.lab.LocalAppUpload;
 import org.json.JSONObject;
 
-/** Reminder and View against a recording host: no notifications, installer or launcher. */
+/** Reminder, chat card read and View against a recording host: no notifications, installer or launcher. */
 public final class FigurineAppTest implements FigurineApp.Host {
     private static final String PACKAGE = "org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef";
     private static int checks;
@@ -38,7 +38,11 @@ public final class FigurineAppTest implements FigurineApp.Host {
 
     @Override public String label(String packageName, File apk) throws IOException {
         if (unreadable) throw new IOException("FIGURINE_APP_INVALID");
-        return "Nailong";
+        return apk == null ? "Installed Nailong" : "Nailong";
+    }
+
+    @Override public String cover(String packageName, File apk) {
+        return unreadable ? null : apk == null ? "data:installed" : "data:staged";
     }
 
     @Override public void remind(String packageName, FigurineApp.Reminder reminder) throws Exception {
@@ -66,6 +70,7 @@ public final class FigurineAppTest implements FigurineApp.Host {
             Locale.setDefault(Locale.ENGLISH);
             reminders();
             requests(ready);
+            reads(ready);
             views(ready);
         } finally {
             Locale.setDefault(previous);
@@ -107,6 +112,29 @@ public final class FigurineAppTest implements FigurineApp.Host {
         check(host.events.equals(List.of("remind " + PACKAGE + " Nailong is ready")), "The reminder names the APK's label");
         check(apk.isFile(), "A reminder never installs or removes the package");
         apk.delete();
+    }
+
+    private static void reads(File ready) throws Exception {
+        File apk = FigurineApp.apk(ready, PACKAGE);
+        JSONObject request = new JSONObject().put("package", PACKAGE);
+        FigurineAppTest host = new FigurineAppTest();
+        rejected(() -> FigurineApp.read(host, ready, request), "FIGURINE_APP_MISSING");
+        rejected(() -> FigurineApp.requireAvailable(host, ready, PACKAGE), "FIGURINE_APP_MISSING");
+        rejected(() -> FigurineApp.read(host, ready, new JSONObject().put("package", "x")), "INVALID_FIGURINE_PACKAGE");
+
+        Files.write(apk.toPath(), new byte[] {1});
+        check(FigurineApp.read(host, ready, request).similar(new JSONObject().put("title", "Nailong").put("coverUri", "data:staged")),
+                "Before installation the card shows the staged APK's label and icon");
+        FigurineApp.requireAvailable(host, ready, PACKAGE);
+        apk.delete();
+
+        host.alreadyInstalled = true;
+        check(FigurineApp.read(host, ready, request).similar(new JSONObject().put("title", "Installed Nailong").put("coverUri", "data:installed")),
+                "Once installed the card shows the installed app");
+        FigurineApp.requireAvailable(host, ready, PACKAGE);
+        host.unreadable = true;
+        rejected(() -> FigurineApp.read(host, ready, request), "FIGURINE_APP_INVALID");
+        check(host.events.isEmpty(), "Reading never reminds, installs or opens");
     }
 
     private static List<String> view(FigurineAppTest host, File ready) {

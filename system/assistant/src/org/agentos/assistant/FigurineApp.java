@@ -11,9 +11,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * A figurine app the app kit packaged into READY without installing it. The island reminds the
- * user once, best effort; every View goes through view(): an installed app opens, otherwise the
- * local app installer shows its approval card and the app opens once installed. The staged APK
+ * A figurine app the app kit packaged into READY without installing it. The chat's figurine card
+ * is the way to it; the island reminds the user once, best effort. Both Views go through view():
+ * an installed app opens, otherwise the local app installer shows its approval card and the app
+ * opens once installed. The staged APK
  * goes once the app is installed. A declined or failed install keeps it for another View until
  * the app kit's daily sweep.
  */
@@ -35,10 +36,15 @@ final class FigurineApp {
         }
     }
 
-    /** The Android side: the island reminder, APK labels, the installer and the launcher. */
+    /** The Android side: the island reminder, app labels and icons, the installer and the launcher. */
     interface Host {
-        /** The staged APK's own label, so the reminder names exactly what View installs. */
+        /**
+         * The staged [apk]'s own label, so the reminder and card name exactly what View installs;
+         * the installed app's when [apk] is null.
+         */
         String label(String packageName, File apk) throws IOException;
+        /** The same app's icon as a data: URI, or null when it cannot be drawn. */
+        String cover(String packageName, File apk);
         void remind(String packageName, Reminder reminder) throws Exception;
         void cancel(String packageName);
         boolean installed(String packageName);
@@ -77,12 +83,33 @@ final class FigurineApp {
         return new JSONObject().put("package", name);
     }
 
+    /** figurine/read {package}: the chat card's name and icon, FIGURINE_APP_MISSING once the app is gone. */
+    static JSONObject read(Host host, File ready, JSONObject request) throws Exception {
+        String name = packageName(request);
+        File apk = source(host, ready, name);
+        JSONObject app = new JSONObject().put("title", host.label(name, apk));
+        String cover = host.cover(name, apk);
+        return cover == null ? app : app.put("coverUri", cover);
+    }
+
+    /** Before the chat's View is queued, so the card can report an app that is gone. */
+    static void requireAvailable(Host host, File ready, String packageName) throws IOException {
+        source(host, ready, packageName);
+    }
+
+    /** Null for an installed app, else its staged APK. */
+    private static File source(Host host, File ready, String packageName) throws IOException {
+        if (host.installed(packageName)) return null;
+        File apk = apk(ready, packageName);
+        if (!apk.isFile()) throw new IOException("FIGURINE_APP_MISSING");
+        return apk;
+    }
+
     static void view(Host host, File ready, String packageName) {
         host.cancel(packageName);
         try {
-            if (!host.installed(packageName)) {
-                File apk = apk(ready, packageName);
-                if (!apk.isFile()) throw new IOException("FIGURINE_APP_MISSING");
+            File apk = source(host, ready, packageName);
+            if (apk != null) {
                 LocalAppUpload.Result result = host.install(apk, owner(ready, packageName));
                 if (!result.installed()) return;
                 if (!packageName.equals(result.packageName())) throw new IOException("FIGURINE_PACKAGE_CHANGED");

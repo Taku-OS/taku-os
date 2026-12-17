@@ -103,7 +103,7 @@ test('an installed menu app card settles a reply even when there is no visible a
   const view = session([turn([user(), receipt], 'completed')]);
   const submission = reconcileOptimisticSubmission(begin(), view, 200);
   const card = visible(view, submission)[1];
-  assert.equal(card.parts[0].menuAppPackage, packageName);
+  assert.deepEqual(card.parts[0].localApp, {kind: 'menu', packageName});
   assert.equal(card.responsePending, false);
   assert.equal(card.responseErrorKey, undefined);
 });
