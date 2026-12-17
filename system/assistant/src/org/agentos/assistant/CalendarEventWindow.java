@@ -8,8 +8,8 @@ import java.util.List;
  *
  * <p>An instance is due once it starts within {@link #LEAD_MS} (15 minutes) and has not started yet.
  * The next scan is set to the moment the next instance enters that window, so a meeting is normally
- * announced 15 minutes ahead and never later than its start; a scan at most every 30 minutes picks up
- * newly added meetings. The task service deduplicates by event ID and start time, so a repeated scan
+ * announced 15 minutes ahead and never later than its start; JobScheduler content triggers pick up
+ * external edits, with a 30-minute reconciliation fallback. The task service deduplicates by event ID and start time, so a repeated scan
  * announces a meeting once.
  */
 final class CalendarEventWindow {

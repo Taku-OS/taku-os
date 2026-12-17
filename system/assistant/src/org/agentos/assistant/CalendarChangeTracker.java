@@ -20,6 +20,8 @@ final class CalendarChangeTracker {
     }
     static List<Change> diff(Map<Long, Event> before, Map<Long, Event> after) {
         List<Change> out = new ArrayList<>();
+        // A missing snapshot is initialization; an existing empty snapshot is a real baseline.
+        if (before == null) return out;
         for (Event a : before.values()) if (!after.containsKey(a.eventId())) out.add(new Change("cancelled", a, null));
         for (Event b : after.values()) {
             Event a = before.get(b.eventId());

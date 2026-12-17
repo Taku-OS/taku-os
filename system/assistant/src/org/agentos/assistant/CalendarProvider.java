@@ -54,8 +54,13 @@ public final class CalendarProvider extends ContentProvider {
 
     private static JSONObject execute(Context context, String method, JSONObject input) {
         try {
-            JSONObject answer = new JSONObject().put("ok", true).put("result", method.startsWith("departure_")
-                    ? DepartureCoordinator.call(context, method, input) : CalendarStore.call(context, method, input));
+            Object result;
+            if (method.equals("calendar_changes_status")) {
+                if (input.length() != 0) throw new IllegalArgumentException("CALENDAR_ARGUMENT_INVALID");
+                result = CalendarChangeEventPublisher.status(context);
+            } else result = method.startsWith("departure_")
+                    ? DepartureCoordinator.call(context, method, input) : CalendarStore.call(context, method, input);
+            JSONObject answer = new JSONObject().put("ok", true).put("result", result);
             if (method.equals("create") || method.equals("update") || method.equals("delete") || method.equals("respond"))
                 context.sendBroadcast(new Intent(context, CalendarEventSource.class).setAction(CalendarEventSource.SCAN));
             if (answer.toString().getBytes(StandardCharsets.UTF_8).length > 450000)

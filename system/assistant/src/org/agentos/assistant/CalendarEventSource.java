@@ -63,10 +63,14 @@ public final class CalendarEventSource extends BroadcastReceiver {
         ContentUris.appendId(range, now + CalendarEventWindow.LOOKAHEAD_MS);
         try (Cursor row = context.getContentResolver().query(range.build(), INSTANCE, CalendarContract.Instances.VISIBLE + "=1", null,
                 CalendarContract.Instances.BEGIN + " ASC")) {
-            while (row != null && row.moveToNext()) {
+            if (row == null) throw new IllegalStateException("CALENDAR_UNAVAILABLE");
+            while (row.moveToNext()) {
                 CalendarEventWindow.Instance instance = new CalendarEventWindow.Instance(row.getLong(0), row.getLong(1), row.getInt(3) != 0,
                         row.getInt(9) == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED);
                 upcoming.add(instance);
+                // The occurrence (ID + begin), never the event ID alone, owns the reminder.
+                // Metadata is read fresh on its first due scan; later edits do not create a second
+                // first-party reminder for the same occurrence (the broker enforces the same key).
                 if (!CalendarEventWindow.due(instance, now) || published.contains(instance)) continue;
                 try {
                     JSONObject fields = new JSONObject().put("eventId", instance.eventId()).put("begin", instance.begin())

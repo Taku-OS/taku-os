@@ -69,7 +69,7 @@ final class DepartureCoordinator {
             JSONArray snapshot = saved.optJSONArray("snapshot");
             if (snapshot != null) for (int i = 0; i < snapshot.length(); i++) { var e = event(snapshot.getJSONObject(i)); before.put(e.eventId(), e); }
             JSONArray changes = new JSONArray();
-            for (var change : CalendarChangeTracker.diff(before, current)) {
+            for (var change : CalendarChangeTracker.diff(snapshot == null ? null : before, current)) {
                 var e = change.after() == null ? change.before() : change.after();
                 changes.put(new JSONObject().put("kind", change.kind()).put("eventId", e.eventId()).put("observedAt", now));
                 Log.i(TAG, change.kind() + " event=" + e.eventId() + " observedAt=" + now + " reason=" + reason);

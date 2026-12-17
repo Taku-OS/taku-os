@@ -75,10 +75,51 @@ receives meetings approaching within 15 minutes. Payload includes attendees, bou
 conflictCount and conflictTitles. Refresh the event, look up relevant memory agenda, summarize
 what to prepare, surface conflicts and show the real meeting link. The bus only routes events;
 the agent interprets the payload. Do not join or open links merely because a wake occurred.
-The producer scans on lifecycle/clock broadcasts and alarms, with at most 30-minute polling;
-there is no persistent content observer. Writes through this provider request an immediate scan;
-failed publications retry each minute while the meeting is due. Missing meeting links or conflict data
-do not prevent the reminder. Meetings added less than 30 minutes ahead can be missed.
+The producer scans on Android Calendar provider content changes (including external app/cloud-sync
+writes), lifecycle/clock broadcasts and alarms. The shared JobScheduler observer uses 1-second
+debounce / 3-second maximum batching, then requests a scan with a 1-second deadline. These are
+scheduling requests, not a hard latency guarantee: device idle, scheduler load and provider/bus
+outages may delay delivery. A 30-minute reconciliation alarm remains as fallback. Calendar scans
+run independently of departure routing and `departure_config.enabled`. Short-notice online meetings
+need no physical location. Failed publications retry each minute while the meeting is due.
+
+The first-party `calendar` identity is `cal:<eventId>:<begin>`: moving +2h to +8m, or +10m to +6m,
+produces a reminder for the new start when due. Title/location/meetingLink are read fresh at the
+first due scan. Editing metadata after that reminder does not reissue the same occurrence;
+refresh with `get {eventId}` for current details. Returning to an already-announced start remains
+deduplicated by the bus. Missing meeting links or conflict data do not prevent delivery.
+
+### Calendar deltas
+
+A user-authorized binding with source `calendar_change`, matchKey `*` (or `added`, `rescheduled`,
+`location_changed`, `cancelled`), cadence `immediate`, authorization `preauthorized` and permissionMode
+`readOnly` receives mechanically diffed snapshots. The bus does not interpret calendar text.
+Unlike the private first-party `calendar` source, this is a system-published general bus source.
+The first successful scan establishes a baseline without emitting adds for existing events. Changes
+continue while departure cards are disabled. A durable outbox retries failed delivery with the same
+`calendar-change:<sha256>` dedupeKey; later repetitions of the same transition get a new identity.
+
+Payload fields: `kind`, `eventId`, `observedAt` (epoch ms), and nullable `before` / `after` objects.
+Each snapshot contains `eventId`, `title`, `start`, `end`, `location`, `observedAt`, `truncated`.
+The before timestamp is the prior successful observation; the after timestamp is the current one.
+Title and location are clipped to 256 Unicode code points each, preserving surrogate pairs;
+even JSON-escaped worst-case text fits the 8192-byte bus limit. Adds have null before; cancellations
+have null after. A single edit may emit both rescheduled and location_changed. Title-only and
+meetingLink-only edits do not have a delta matchKey; always refresh the event before acting.
+
+Inspect the same publisher state read-only:
+`content call --uri content://org.agentos.assistant.calendar --method calendar_changes_status --arg '{}'`.
+It returns `baselineInitialized`, `lastScanAt`, `reason`, `trackedCount`, `changeCount`, the last scan's
+`changes` (up to 100), `pendingCount`, `lastPublishedAt`, `lastReceipt`, and `error` when available.
+Only an empty argument object is accepted (`CALENDAR_ARGUMENT_INVALID`).
+`CALENDAR_CHANGE_PUBLISH_OR_SCAN_FAILED` means a provider, persistence or bus failure; queued
+messages remain durable. A full 1000-message outbox fails without advancing the snapshot.
+The observer retries failed jobs with Android backoff; reconciliation also retries.
+
+Tracking covers the nearest eligible, visible, non-declined, non-all-day future instance per event
+within 24 hours. `cancelled` means removal from that observed set (delete, decline, hide, or move
+outside the window), not proof of cloud deletion. Simply reaching a meeting's start does not emit
+cancellation. This is Android provider observation, not a Google server push subscription.
 
 ## Any-source schedule extraction and conflict alerts
 
