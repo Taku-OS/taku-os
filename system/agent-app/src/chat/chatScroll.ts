@@ -30,6 +30,11 @@ export interface ChatScrollState {
   pendingSend: boolean;
   anchor: PinnedAnchor | null;
   showToBottom: boolean;
+  /**
+   * A card is changing its height and moves the list with it in the same frames (the taku_service
+   * card's Details). Until it rests, layout changes and the list's own movement are the card's.
+   */
+  cardMotion: boolean;
 }
 
 /**
@@ -45,7 +50,10 @@ export type ChatScrollEvent =
   | {type: 'anchorBound'; userId: string; turnId: string}
   | {type: 'scrolled'; distance: number; byUser: boolean; spacerActive: boolean}
   | {type: 'contentResized'; withinPinSettle: boolean; distance?: number; spacerActive?: boolean}
-  | {type: 'tappedToBottom'};
+  | {type: 'tappedToBottom'}
+  | {type: 'cardMotion'; moving: true}
+  /** The card rests; [distance] is how far the list then is from its end. */
+  | {type: 'cardMotion'; moving: false; distance: number};
 
 export function createChatScrollState(browsing = false): ChatScrollState {
   return {
@@ -53,6 +61,7 @@ export function createChatScrollState(browsing = false): ChatScrollState {
     pendingSend: false,
     anchor: null,
     showToBottom: false,
+    cardMotion: false,
   };
 }
 
@@ -61,6 +70,7 @@ export function sameChatScrollState(a: ChatScrollState, b: ChatScrollState): boo
     a.mode === b.mode &&
     a.pendingSend === b.pendingSend &&
     a.showToBottom === b.showToBottom &&
+    a.cardMotion === b.cardMotion &&
     a.anchor?.userId === b.anchor?.userId &&
     a.anchor?.turnId === b.anchor?.turnId
   );
@@ -130,7 +140,7 @@ export function reduceChatScroll(
 
     case 'sent':
       return {
-        state: {mode: 'pinned', pendingSend: true, anchor: null, showToBottom: false},
+        state: {mode: 'pinned', pendingSend: true, anchor: null, showToBottom: false, cardMotion: state.cardMotion},
         effect: 'none',
       };
 
@@ -141,11 +151,14 @@ export function reduceChatScroll(
           pendingSend: false,
           anchor: {userId: event.userId, turnId: event.turnId},
           showToBottom: false,
+          cardMotion: state.cardMotion,
         },
         effect: 'toPinAnimated',
       };
 
     case 'scrolled': {
+      // The moving card scrolls the list itself; only a finger takes it back.
+      if (state.cardMotion && !event.byUser) return {state, effect: 'none'};
       const dist = Math.max(0, event.distance);
       const showToBottom = dist > SCROLL_LEAVE_DISTANCE;
       if (!event.byUser) {
@@ -182,6 +195,7 @@ export function reduceChatScroll(
     }
 
     case 'contentResized': {
+      if (state.cardMotion) return {state, effect: 'none'};
       if (state.mode === 'following') {
         return {state: state.showToBottom ? {...state, showToBottom: false} : state, effect: 'toBottomInstant'};
       }
@@ -216,6 +230,19 @@ export function reduceChatScroll(
         state: {...state, mode: 'following', pendingSend: false, showToBottom: false},
         effect: 'toBottomAnimated',
       };
+
+    case 'cardMotion': {
+      if (event.moving) return {state: {...state, cardMotion: true}, effect: 'none'};
+      const dist = Math.max(0, event.distance);
+      const showToBottom = dist > SCROLL_LEAVE_DISTANCE;
+      // A pinned turn keeps its pin; otherwise the list stays where the card left it, following
+      // again only when that is the end.
+      if (state.mode === 'pinned') return {state: {...state, cardMotion: false, showToBottom}, effect: 'none'};
+      if (dist <= SCROLL_REJOIN_DISTANCE) {
+        return {state: {...state, cardMotion: false, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
+      }
+      return {state: {...state, cardMotion: false, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
+    }
   }
 }
 

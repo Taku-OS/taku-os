@@ -122,6 +122,36 @@ test('pinned: while the spacer is open late layout re-pins and never shows the t
   assert.equal(state.showToBottom, true);
 });
 
+test('a card moving its height owns the list until it rests, then the list follows only from the end', () => {
+  const moving = reduceChatScroll(createChatScrollState(), {type: 'cardMotion', moving: true}).state;
+  assert.equal(moving.cardMotion, true);
+  // The card scrolls the list and resizes the content itself: no jump to the end in between.
+  let step = reduceChatScroll(moving, {type: 'contentResized', withinPinSettle: false, distance: 260});
+  assert.equal(step.effect, 'none');
+  assert.equal(step.state, moving);
+  step = reduceChatScroll(moving, {type: 'scrolled', distance: 260, byUser: false, spacerActive: false});
+  assert.equal(step.state, moving);
+  // Resting at the end: following again.
+  step = reduceChatScroll(moving, {type: 'cardMotion', moving: false, distance: SCROLL_REJOIN_DISTANCE});
+  assert.deepEqual([step.state.mode, step.state.cardMotion, step.state.showToBottom, step.effect], ['following', false, false, 'none']);
+  // Resting with the opened card's top in view and more below: the list stays and offers the button.
+  step = reduceChatScroll(moving, {type: 'cardMotion', moving: false, distance: SCROLL_LEAVE_DISTANCE + 1});
+  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['browsing', true, 'none']);
+  // A finger mid-motion is the user, as always.
+  step = reduceChatScroll(moving, {type: 'scrolled', distance: SCROLL_LEAVE_DISTANCE + 1, byUser: true, spacerActive: false});
+  assert.deepEqual([step.state.mode, step.state.cardMotion], ['browsing', true]);
+});
+
+test('a pinned turn keeps its pin through a card motion', () => {
+  const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
+  const moving = reduceChatScroll(pinned, {type: 'cardMotion', moving: true}).state;
+  // Late layout would re-pin; the card owns the frame until it rests.
+  assert.equal(reduceChatScroll(moving, {type: 'contentResized', withinPinSettle: false, spacerActive: true}).effect, 'none');
+  const rested = reduceChatScroll(moving, {type: 'cardMotion', moving: false, distance: 0}).state;
+  assert.deepEqual([rested.mode, rested.cardMotion, rested.anchor], ['pinned', false, pinned.anchor]);
+  assert.equal(reduceChatScroll(rested, {type: 'contentResized', withinPinSettle: false, spacerActive: true}).effect, 'toPinAnimated');
+});
+
 test('scroll intent: Android momentum from a programmatic smooth scroll is not the user', () => {
   let intent = createScrollIntent();
   // scrollToEnd({animated: true}) on Android emits onMomentumScrollBegin with no drag.
