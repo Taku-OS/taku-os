@@ -141,3 +141,72 @@ local setup flow.
 `CALENDAR_OAUTH_STATE_EXPIRED` or `CALENDAR_OAUTH_STATE_INVALID` requires a fresh
 `oauth_start`. If configuration or authorization changes while completion is running, the old job
 returns `CALENDAR_OAUTH_SESSION_CHANGED`.
+
+## Automatic departure reminders and immediate calendar changes
+
+The Assistant observes Android Events, Instances, Attendees and Calendars via a
+JobScheduler content trigger (1 s debounce, 3 s maximum batching; OS scheduling
+can defer execution). Boot, unlock and package replacement rearm it. The persisted
+24-hour snapshot reports `added`, `rescheduled`, `location_changed`, `cancelled`;
+`cancelled` also means declined, deleted, started or no longer visible/in-window.
+For recurring series the nearest eligible future instance owns one card per event.
+Cloud edits become observable when the Android calendar sync adapter applies them;
+this is not a push subscription to Google's servers.
+
+Use the authoritative permission-checked Android surface (root/system/shell and
+platform-signed callers only, same boundary as calendar reads and writes):
+
+```sh
+content call --uri content://org.agentos.assistant.calendar --method departure_status
+content call --uri content://org.agentos.assistant.calendar --method departure_list
+content call --uri content://org.agentos.assistant.calendar --method departure_scan
+content call --uri content://org.agentos.assistant.calendar --method departure_config --arg '{"enabled":true,"bufferMinutes":10}'
+content call --uri content://org.agentos.assistant.calendar --method departure_dismiss --arg '{"eventId":123}'
+```
+
+Use the actual event ID. `departure_scan` queues a real scan, returns `queued:true`,
+and neither accepts synthetic coordinates nor route durations. Read `departure_list`
+after `lastScanAt` advances. `departure_config` with no arguments reads the config;
+`enabled` defaults true, `bufferMinutes` is an integer from 0 to 180 (default 10).
+Disabling retracts cards, cancels per-event alarms and stops route queries on the next
+scan. Manual dismiss shares the lifecycle with the Feed Dismiss action; a changed
+start/location/buffer makes a new reminder generation. No calendar event is modified.
+
+`departure_status`: enabled, bufferMinutes, routeSource, trafficIncluded,
+lastScanAt, reason, error, exactAlarms, observerJobId, queued.
+`departure_list`: entries keyed by event ID, changes from the latest successful scan,
+lastScanAt, error. Each entry contains event, generation, status, route, leaveAt,
+refreshAt, bufferMinutes, createdAt and delivery/error fields. `route` includes
+origin {latitude,longitude,accuracyMeters,observedAt,ageMs,mock,provider}, destination,
+resolvedAddress, latitude/longitude, durationMs, distanceMeters, observedAt, source,
+trafficIncluded. All timestamps are epoch milliseconds. Status is scheduled, delivered,
+dismissed or unavailable; error fields must be checked even when the call's `ok` is true.
+
+The first estimate happens when a physical upcoming event is discovered. Monitoring
+begins no later than T-120 minutes or 30 minutes before calculated departure, then
+refreshes every four minutes, and every minute near departure. `leaveAt = start -
+durationMs - bufferMinutes*60000`; an exact alarm triggers at leaveAt when permitted.
+`exactAlarms:false` means Android may defer the inexact fallback. Departure work is
+performed by JobScheduler, so an exact alarm is not a guarantee of exact network or
+UI completion. A 30-minute reconciliation alarm is recovery only, not change detection.
+
+One `travel.departure.<eventId>` Feed card exposes Maps, Uber ride preview and Dismiss.
+Location changes update that ID; moving later retracts premature cards and reschedules.
+Deleting, declining or starting an event retracts its card and notification. Delivery
+uses `travel_departure` with matchKey equal to the decimal event ID and a deterministic
+event/start/location/buffer dedupeKey. Existing subscribed conversations wake according
+to their binding settings. Without bindings the bus returns zero deliveries and stores
+no event; the Feed and Android notification still work. No conversation is subscribed
+automatically. Notification identity is the unique `(travel.departure.<eventId>,1)` pair.
+
+Errors include CALENDAR_PERMISSION_DENIED, DEPARTURE_ARGUMENT_INVALID,
+DEPARTURE_BUFFER_INVALID, DEPARTURE_LOCATION_REQUIRED, DEPARTURE_VIRTUAL_LOCATION,
+DEPARTURE_ADDRESS_UNRESOLVED, DEPARTURE_ROUTE_UNAVAILABLE, DEPARTURE_ROUTE_HTTP_ERROR,
+DEPARTURE_ROUTE_RESPONSE_TOO_LARGE, DEPARTURE_ROUTE_SNAP_TOO_FAR,
+DEPARTURE_ROUTE_STALE, DEPARTURE_DESTINATION_MISMATCH, DEPARTURE_DURATION_INVALID,
+DEPARTURE_COORDINATES_INVALID, DEPARTURE_EVENT_INELIGIBLE,
+DEPARTURE_TOO_MANY_INSTANCES, DEPARTURE_STATE_WRITE_FAILED, DEPARTURE_UNAVAILABLE,
+and LOCATION_DISABLED, LOCATION_FIX_UNAVAILABLE, LOCATION_FIX_STALE,
+LOCATION_MOCK_REJECTED, LOCATION_ACCURACY_UNAVAILABLE. Delivery errors use
+DEPARTURE_FEED_<code>. Network, location and delivery failures retry without invented
+estimates. See taku-google-maps for source limitations and destination verification.

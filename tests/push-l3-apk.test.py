@@ -100,6 +100,16 @@ class DeploymentTest(unittest.TestCase):
                               restore_system=restore_system, no_build=no_build),
                     tool.time.monotonic())
 
+    def test_assistant_version_defaults_to_installed(self):
+        with patch.dict(tool.os.environ, {}, clear=True):
+            self.deploy()
+        self.assertEqual(self.build_env["TAKU_ASSISTANT_VERSION_CODE"], "80")
+
+    def test_assistant_explicit_version_override_is_preserved(self):
+        with patch.dict(tool.os.environ, {"TAKU_ASSISTANT_VERSION_CODE": "129"}):
+            self.deploy()
+        self.assertEqual(self.build_env["TAKU_ASSISTANT_VERSION_CODE"], "129")
+
     def test_push_and_rollback(self):
         self.deploy()
         self.assertEqual(self.installed, "81")

@@ -39,7 +39,14 @@ python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 # appearances and icons. Overlays, so its fonts may repeat the identical copies in res/font.
 "$TOOLS/aapt2" compile --dir ../design-system/res -o out/design-system-res.zip
 "$TOOLS/aapt2" compile --dir ../design-system/generated/android/res -o out/design-system-generated.zip
-"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip \
+version_args=()
+if [ -n "${TAKU_ASSISTANT_VERSION_CODE:-}" ]; then
+  [[ "$TAKU_ASSISTANT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] && [ "$TAKU_ASSISTANT_VERSION_CODE" -le 2100000000 ] || {
+    echo 'TAKU_ASSISTANT_VERSION_CODE must be an integer from 1 to 2100000000.' >&2; exit 2;
+  }
+  version_args=(--version-code "$TAKU_ASSISTANT_VERSION_CODE" --replace-version)
+fi
+"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml ${version_args[@]+"${version_args[@]}"} --java out/generated -A assets -A out/reply-assets out/resources.zip \
  --auto-add-overlay -R out/design-system-res.zip -R out/design-system-generated.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \

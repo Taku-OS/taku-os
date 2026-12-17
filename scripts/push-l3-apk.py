@@ -34,7 +34,7 @@ COMPONENTS = {
     "agent-app": Component("org.agentos.agent", ("system/agent-app/scripts/build-android.sh",),
                            "system/agent-app/out/TakuAgent.apk"),
     "assistant": Component("org.agentos.assistant", ("system/assistant/build.sh", "--apk-only"),
-                           "system/assistant/out/AgentOSAssistant.apk"),
+                           "system/assistant/out/AgentOSAssistant.apk", version_env="TAKU_ASSISTANT_VERSION_CODE"),
     "audio-engine": Component("org.agentos.audio", ("system/audio-engine/build.sh",),
                               "system/audio-engine/out/TakuAudioEngine.apk"),
     "memory": Component("org.agentos.memory", ("system/memory/build.sh",),
@@ -165,7 +165,7 @@ def deploy(args, started):
             if not args.no_build:
                 env = dict(component.env)
                 if component.version_env:
-                    env[component.version_env] = str(installed["versionCode"])
+                    env[component.version_env] = os.environ.get(component.version_env, str(installed["versionCode"]))
                 run("bash", *builder, capture=False, env=env)
             timings["build"] = time.monotonic() - phase
             candidate = ROOT / artifact

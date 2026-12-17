@@ -12,7 +12,11 @@ import org.json.JSONObject;
 public final class CalendarProvider extends ContentProvider {
     private final CalendarJobs jobs = new CalendarJobs();
 
-    @Override public boolean onCreate() { return true; }
+    @Override public boolean onCreate() {
+        CalendarChangeObserverJob.arm(getContext());
+        CalendarChangeObserverJob.request(getContext(), "boot");
+        return true;
+    }
     @Override public Bundle call(String method, String arg, Bundle extras) {
         JSONObject answer;
         try {
@@ -50,7 +54,8 @@ public final class CalendarProvider extends ContentProvider {
 
     private static JSONObject execute(Context context, String method, JSONObject input) {
         try {
-            JSONObject answer = new JSONObject().put("ok", true).put("result", CalendarStore.call(context, method, input));
+            JSONObject answer = new JSONObject().put("ok", true).put("result", method.startsWith("departure_")
+                    ? DepartureCoordinator.call(context, method, input) : CalendarStore.call(context, method, input));
             if (method.equals("create") || method.equals("update") || method.equals("delete") || method.equals("respond"))
                 context.sendBroadcast(new Intent(context, CalendarEventSource.class).setAction(CalendarEventSource.SCAN));
             if (answer.toString().getBytes(StandardCharsets.UTF_8).length > 450000)
