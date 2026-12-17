@@ -1592,15 +1592,16 @@ public final class TakuServicesTest {
                     .put("fields", new JSONObject().put("prompt", "A tempura plush")));
             JSONObject textGlance = TakuServiceTools.glance(textOnly);
             check(textGlance.getString("tier").isEmpty() && textGlance.getString("effects").isEmpty()
-                    && textGlance.getJSONObject("estimate").getString("credits").equals("Unavailable")
+                    && textGlance.getJSONObject("estimate").getString("credits").equals("Billed in Taku credits")
                     && textGlance.getJSONObject("estimate").getString("usd").isEmpty(),
-                    "Rodin without the standard tier has no tier, no effects and no known estimate");
+                    "Rodin without the standard tier has no tier, no effects and no number in its estimate");
             for (JSONObject nonstandard : new JSONObject[]{
                     new JSONObject().put("tier", "Gen-2").put("prompt", "lamp"),
                     new JSONObject().put("tier", "Gen-2.5-High").put("addons", "HighPack").put("prompt", "lamp")}) {
                 TakuServices.PreparedCall prep = services.prepareCall(new JSONObject()
                         .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("fields", nonstandard));
-                check(prep.estimate().credits().equals("Unavailable"), "other tiers and add-ons have no known estimate: " + nonstandard);
+                check(prep.estimate().credits().equals("Billed in Taku credits") && prep.estimate().usd().isEmpty(),
+                        "other tiers and add-ons are billed without a number: " + nonstandard);
             }
             TakuServices.PreparedCall freeStatus = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/status")
@@ -3024,6 +3025,8 @@ public final class TakuServicesTest {
             TakuServices.PreparedCall getPrep = services.prepareCall(paidGet);
             JSONObject getCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.TAKU_SERVICE, TakuServiceTools.card(getPrep));
             check(getCard.toString().contains("tokyo"), "paid GET card shows full query parameters (#7)");
+            check(getCard.getJSONArray("fields").getJSONObject(0).getString("value").equals("Billed in Taku credits"),
+                    "a billable call without a known price keeps the card's billing notice");
 
             gateway.dropGetPaid = true;
             int reqsBeforeGetDrop = gateway.requests.size();
