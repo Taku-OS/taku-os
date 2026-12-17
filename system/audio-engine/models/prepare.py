@@ -13,7 +13,9 @@ cache=root/'out/downloads';cache.mkdir(parents=True,exist_ok=True)
 models=root/'out/model-cache';models.mkdir(parents=True,exist_ok=True)
 # Install payload: exactly manifest.json and the files it lists, rebuilt on every run.
 pack=root/'out/model-pack'
-for role in set(pinned)-{'sdk'}:
+# The Matcha voice goes into the APK's assets, never into the model cache or the payload.
+speech={role for role in pinned if role!='sdk' and not role.startswith('matcha')}
+for role in speech:
     # Older checkouts extracted straight into the payload; keep that work, TTS included, as cache.
     if not (models/role/'tokens.txt').exists() and (pack/role/'tokens.txt').is_file():
         shutil.rmtree(models/role,ignore_errors=True);shutil.move(pack/role,models/role)
@@ -36,6 +38,15 @@ for role,entry in lock.items():
             for name in archive.namelist():
                 if name.startswith('jni/arm64-v8a/') and name.endswith('.so'):
                     target=sdk/'lib/arm64-v8a'/Path(name).name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(archive.read(name))
+    elif role.startswith('matcha'):
+        # The quick bilingual voice ships inside the APK; its espeak-ng-data is identical to Kokoro's.
+        voice=root/'out/assets/matcha';voice.mkdir(parents=True,exist_ok=True)
+        if role=='matcha-vocoder':shutil.copyfile(path,voice/entry['file'])
+        else:
+            with tarfile.open(path,'r:bz2') as archive:
+                for member in archive:
+                    parts=Path(member.name).parts[1:]
+                    if member.isfile() and len(parts)==1:(voice/parts[0]).write_bytes(archive.extractfile(member).read())
     else:
         directory=models/role
         if not (directory/'tokens.txt').exists():
@@ -54,7 +65,7 @@ def link(source,target):
 # Retired models and an unrequested TTS pack stay in the cache, never in the payload.
 if pack.exists(): shutil.rmtree(pack)
 pack.mkdir(parents=True)
-for role in sorted(set(lock)-{'sdk'}):
+for role in sorted(speech&set(lock)):
     shutil.copytree(models/role,pack/role,copy_function=link)
 files=[]
 for path in sorted(pack.rglob('*')):
