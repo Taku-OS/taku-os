@@ -1001,7 +1001,7 @@ final class NativeBridge {
        String liveRefusal=TakuServiceTools.refusal(liveMode,prepared);
        if(liveRefusal!=null)return PhoneNativeTools.failure(liveRefusal);
        if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
-       JSONObject serviceMarker=new JSONObject().put("confirmedByBroker",true);
+       JSONObject serviceMarker=new JSONObject().put("confirmedByBroker",true).put("glance",TakuServiceTools.glance(prepared));
        JSONObject snapshot=new JSONObject(params.toString()).put("arguments",card)
          .put("takuService",serviceMarker);
        DedicatedScreensOnDevice.shared().asked(threadId,card.getString("title"),"");

@@ -22,6 +22,7 @@ import org.json.JSONObject;
 final class TakuServiceTools {
     static final String NAMESPACE = "taku_service";
     private static final int FIELD_CHARS = 500;
+    private static final String ESTIMATE_LABEL = "Estimated cost";
 
     private TakuServiceTools() {}
 
@@ -224,7 +225,7 @@ final class TakuServiceTools {
         String summary = cap(clean("Taku will call /service/" + call.service + call.path + " on your Taku account" + acct + "."), 300);
 
         List<JSONObject> rows = new ArrayList<>();
-        rows.add(row("Estimated cost", call.estimatedCost, "notice"));
+        rows.add(row(ESTIMATE_LABEL, call.estimate().text(), "notice"));
         rows.add(row("Endpoint", clean(call.method + " /service/" + call.service + call.path), "fact"));
         int capacity = PhoneConfirmation.MAX_FIELDS - rows.size();
 
@@ -267,6 +268,46 @@ final class TakuServiceTools {
                 .put("summary", summary)
                 .put("fields", fields)
                 .put("confirmLabel", "Confirm");
+    }
+
+    /**
+     * What the card says before its details, from the same prepared call: the service, the tier the
+     * request asks for, what it uploads and whether it saves to the phone, and the estimate split
+     * into credits and dollars. Empty text means the call has none of that.
+     */
+    static JSONObject glance(TakuServices.PreparedCall call) throws Exception {
+        TakuServices.Estimate estimate = call.estimate();
+        return new JSONObject()
+                .put("service", serviceName(call.service))
+                .put("tier", cap(clean(call.fields.getOrDefault("tier", "")), 60))
+                .put("effects", effects(call))
+                .put("estimate", new JSONObject()
+                        .put("label", ESTIMATE_LABEL)
+                        .put("credits", estimate.credits())
+                        .put("usd", estimate.usd()));
+    }
+
+    private static String serviceName(String id) {
+        switch (id) {
+            case "hyper3d": return "Hyper3D";
+            case "serpapi": return "SerpApi";
+            default: return id.substring(0, 1).toUpperCase(Locale.ROOT) + id.substring(1);
+        }
+    }
+
+    /** "Uploads 1 image · Saves to this phone": what leaves the phone and what lands on it. */
+    private static String effects(TakuServices.PreparedCall call) {
+        List<String> parts = new ArrayList<>();
+        int count = call.files.size();
+        if (count > 0) {
+            // The noun follows the declared content types, which the Files row lists in full.
+            boolean images = call.files.stream()
+                    .allMatch(file -> file.contentType.toLowerCase(Locale.ROOT).startsWith("image/"));
+            String noun = images ? (count == 1 ? "image" : "images") : (count == 1 ? "file" : "files");
+            parts.add("Uploads " + count + " " + noun);
+        }
+        if (call.writesDisk) parts.add("Saves to this phone");
+        return String.join(" · ", parts);
     }
 
     /**

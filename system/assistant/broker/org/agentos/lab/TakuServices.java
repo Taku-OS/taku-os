@@ -217,7 +217,6 @@ final class TakuServices {
         final boolean free;
         final boolean writesDisk;
         final boolean uploadsFiles;
-        final String estimatedCost;
         final String pin;
         final String accountSub;
         final String accountLabel;
@@ -238,7 +237,6 @@ final class TakuServices {
                 String explicitRequestId,
                 String multipartBoundary,
                 boolean free,
-                String estimatedCost,
                 String pin,
                 String accountSub,
                 String accountLabel,
@@ -259,13 +257,31 @@ final class TakuServices {
             this.free = free;
             this.writesDisk = saveDir != null;
             this.uploadsFiles = !files.isEmpty();
-            this.estimatedCost = estimatedCost;
             this.pin = pin;
             this.accountSub = accountSub;
             this.accountLabel = accountLabel;
             this.initialAccessToken = initialAccessToken;
             this.stageId = stageId;
             this.deadlineMs = deadlineMs;
+        }
+
+        /**
+         * What the confirmation card says this call costs. Only the standard Rodin form (tier
+         * Gen-2.5-High, no add-ons, no query) has a known price; other tiers and add-ons can cost
+         * more, so their estimate is unavailable.
+         */
+        Estimate estimate() {
+            if (free) return new Estimate("0 Credits", "");
+            boolean standardRodin = isRodinEndpoint(service, method, path) && query.isEmpty()
+                    && "Gen-2.5-High".equals(fields.get("tier")) && !fields.containsKey("addons");
+            return standardRodin ? new Estimate("108 Credits", "~$0.30") : new Estimate("Unavailable", "");
+        }
+    }
+
+    /** An estimated cost in Taku credits, and in US dollars when the price is known (else empty). */
+    record Estimate(String credits, String usd) {
+        String text() {
+            return usd.isEmpty() ? credits : credits + " (" + usd + ")";
         }
     }
 
@@ -492,12 +508,8 @@ final class TakuServices {
         return "hyper3d".equals(service) && "POST".equals(method) && "/download".equals(path);
     }
 
-    static String estimatedCost(String service, String method, String path) {
-        if (isFreeEndpoint(service, method, path)) return "Free (0 credits)";
-        if ("hyper3d".equals(service) && "POST".equals(method) && "/rodin".equals(path)) {
-            return "108 credits (~$0.30)";
-        }
-        return "Billed in Taku credits";
+    static boolean isRodinEndpoint(String service, String method, String path) {
+        return "hyper3d".equals(service) && "POST".equals(method) && "/rodin".equals(path);
     }
 
     /** Validates endpoint identity and side-effect flags without reading files or fetching tokens. */
@@ -667,7 +679,6 @@ final class TakuServices {
             if (tok.accessToken == null) throw signedOut(tok);
             String accountSub = requireJwtSubject(tok.accessToken);
             String accountLabel = jwtEmail(tok.accessToken);
-            String cost = estimatedCost(service, method, path);
             String pin = computePin(
                     accountSub, service, method, path, query, jsonBody, fields, files, saveDir, explicitRequestId);
             String boundary = "----TakuOSService" + UUID.randomUUID().toString().replace("-", "");
@@ -681,7 +692,7 @@ final class TakuServices {
             }
             return new PreparedCall(
                     service, method, path, query, jsonBody, fields, files, saveDir,
-                    requestId, explicitRequestId, boundary, free, cost, pin, accountSub, accountLabel,
+                    requestId, explicitRequestId, boundary, free, pin, accountSub, accountLabel,
                     tok.accessToken, stageId, deadlineMs);
         } catch (Exception e) {
             if (ownedStageDir != null) deleteTreeQuietly(ownedStageDir);
@@ -715,9 +726,8 @@ final class TakuServices {
         if (!intent.free && !confirmed) {
             throw new Failure(
                     "CONFIRMATION_REQUIRED",
-                    "Calling /service/" + intent.service + intent.path + " ("
-                            + estimatedCost(intent.service, intent.method, intent.path)
-                            + ") spends Taku credits and requires user confirmation via the taku_service tool");
+                    "Calling /service/" + intent.service + intent.path
+                            + " spends Taku credits and requires user confirmation via the taku_service tool");
         }
 
         PreparedCall call = null;
@@ -1877,7 +1887,7 @@ final class TakuServices {
             List<String> incompletePaths,
             String[] capturedTaskUuid) throws Exception {
         boolean artifactEndpoint = isArtifactDownloadEndpoint(call.service, call.method, call.path);
-        boolean isRodinEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/rodin".equals(call.path);
+        boolean rodinEndpoint = isRodinEndpoint(call.service, call.method, call.path);
         boolean isStatusEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/status".equals(call.path);
 
         // Unsolicited HTTP 206 / Content-Range is always partial content and must never be accepted as complete.
@@ -1886,7 +1896,7 @@ final class TakuServices {
         }
 
         if (isBinaryResponseContentType(contentType)) {
-            if (artifactEndpoint || isRodinEndpoint || isStatusEndpoint) {
+            if (artifactEndpoint || rodinEndpoint || isStatusEndpoint) {
                 throw new Failure(
                         "UPSTREAM_ERROR",
                         "Expected JSON response from /service/" + call.service + call.path + ", got " + contentType);
@@ -1987,7 +1997,7 @@ final class TakuServices {
                     .put("saved", saved);
         }
 
-        if (isRodinEndpoint) {
+        if (rodinEndpoint) {
             if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin returned truncated or malformed JSON response");
             }

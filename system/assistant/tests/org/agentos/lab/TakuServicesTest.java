@@ -931,7 +931,39 @@ public final class TakuServicesTest {
                     && caseLabels.containsAll(List.of("Field.tier", "Field.geometry_file_format", "Field.material",
                             "Field.mesh_mode", "Field.prompt", "Files", "Save to"))
                     && !caseLabels.contains("Other details"), "seven request details each have their own card row: " + caseLabels);
+            // The collapsed card's glance and estimate come from the same prepared call.
+            JSONObject caseGlance = TakuServiceTools.glance(casePrep);
+            check(caseGlance.getString("service").equals("Hyper3D") && caseGlance.getString("tier").equals("Gen-2.5-High")
+                    && caseGlance.getString("effects").equals("Uploads 1 image · Saves to this phone"),
+                    "glance names the service, tier, upload count and local save: " + caseGlance);
+            JSONObject caseEstimate = caseGlance.getJSONObject("estimate");
+            check(caseEstimate.getString("label").equals("Estimated cost") && caseEstimate.getString("credits").equals("108 Credits")
+                    && caseEstimate.getString("usd").equals("~$0.30"), "standard Gen-2.5-High Rodin estimates 108 Credits (~$0.30)");
+            check(caseRows.getJSONObject(0).getString("value").equals("108 Credits (~$0.30)")
+                    && caseRows.getJSONObject(0).getString("style").equals("notice"), "the card's notice row states the same estimate");
             services.releaseStage(casePrep.stageId);
+
+            TakuServices.PreparedCall textOnly = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
+                    .put("fields", new JSONObject().put("prompt", "A tempura plush")));
+            JSONObject textGlance = TakuServiceTools.glance(textOnly);
+            check(textGlance.getString("tier").isEmpty() && textGlance.getString("effects").isEmpty()
+                    && textGlance.getJSONObject("estimate").getString("credits").equals("Unavailable")
+                    && textGlance.getJSONObject("estimate").getString("usd").isEmpty(),
+                    "Rodin without the standard tier has no tier, no effects and no known estimate");
+            for (JSONObject nonstandard : new JSONObject[]{
+                    new JSONObject().put("tier", "Gen-2").put("prompt", "lamp"),
+                    new JSONObject().put("tier", "Gen-2.5-High").put("addons", "HighPack").put("prompt", "lamp")}) {
+                TakuServices.PreparedCall prep = services.prepareCall(new JSONObject()
+                        .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("fields", nonstandard));
+                check(prep.estimate().credits().equals("Unavailable"), "other tiers and add-ons have no known estimate: " + nonstandard);
+            }
+            TakuServices.PreparedCall freeStatus = services.prepareCall(new JSONObject()
+                    .put("service", "hyper3d").put("method", "POST").put("path", "/status")
+                    .put("body", new JSONObject().put("subscription_key", "sk-1")));
+            check(freeStatus.estimate().credits().equals("0 Credits") && freeStatus.estimate().usd().isEmpty()
+                    && TakuServiceTools.card(freeStatus).getJSONArray("fields").getJSONObject(0).getString("value").equals("0 Credits"),
+                    "free endpoints estimate 0 Credits");
 
             // Mutating/injecting requestId after confirmation MUST fail with STALE_CONFIRMATION (R4 #10)
             expectFailure(() -> services.control(new JSONObject(rodinStagedInput.toString())

@@ -1105,6 +1105,10 @@ public final class NativeBridgeRoutingTest {
             JSONObject deepSvcMarker = deepPending.getJSONObject("params").getJSONObject("takuService");
             check(!deepSvcMarker.has("call") && !deepSvcMarker.has("pin") && !deepSvcMarker.has("stageId"),
                     "pending takuService snapshot keeps execution call, pin, and stageId broker-private");
+            JSONObject deepGlance = deepSvcMarker.getJSONObject("glance");
+            check(deepGlance.getString("service").equals("Images")
+                    && deepGlance.getJSONObject("estimate").getString("credits").equals("Unavailable"),
+                    "pending takuService card carries the broker's glance of the prepared call");
             check(maxJsonDepth(deepPending) <= 10,
                     "pending confirmation snapshot stays well under 40-level gateway depth limit (depth=" + maxJsonDepth(deepPending) + ")");
             expectedDecision.set("confirm");
