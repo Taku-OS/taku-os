@@ -13,7 +13,7 @@ CORE = 'vendor/taku/image/core/taku-core.mk'
 EMU = 'image/devices/emu64a/product.mk'
 EMU_X86_64 = 'image/emulator/lineage_taku_emu_x86_64.mk'
 ARM64_ONLY = ('taku-appkit-native-tools', 'TakuInputMethod', 'TakuAudioEngine', 'taku-magpie-runtime',
-              'taku-codex-runtime', 'taku-code-mode-host')
+              'taku-codex-runtime', 'taku-code-mode-host', 'taku-acp-runtimes')
 ARM64_ONLY_DEBUG = ('taku-codex-runtime-archive', 'taku-code-mode-runtime-archive')
 FIELDS = (
     'PRODUCT_PACKAGES', 'PRODUCT_PACKAGES_DEBUG', 'PRODUCT_COPY_FILES',

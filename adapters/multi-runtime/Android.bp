@@ -1,0 +1,126 @@
+// Locked Linux/ARM64 prebuilts, staged by prepare-rom.py before the Soong build.
+cc_defaults {
+    name: "taku-acp-linux-arm64-prebuilt",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    system_shared_libs: [],
+    stl: "none",
+    check_elf_files: false,
+    strip: { none: true },
+}
+
+cc_prebuilt_binary {
+    name: "taku-acp-node",
+    defaults: ["taku-acp-linux-arm64-prebuilt"],
+    stem: "taku-node",
+    srcs: ["downloads/rom/node"],
+}
+
+cc_prebuilt_binary {
+    name: "taku-acp-claude-bin",
+    defaults: ["taku-acp-linux-arm64-prebuilt"],
+    stem: "taku-claude",
+    srcs: ["downloads/rom/claude"],
+}
+
+cc_prebuilt_binary {
+    name: "taku-acp-loader",
+    defaults: ["taku-acp-linux-arm64-prebuilt"],
+    stem: "ld-musl",
+    srcs: ["downloads/rom/ld-musl-aarch64.so.1"],
+}
+
+prebuilt_etc {
+    name: "taku-acp-libgcc",
+    src: "downloads/rom/libgcc_s.so.1",
+    filename_from_src: true,
+    sub_dir: "taku-acp/lib",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-acp-libstdcxx",
+    src: "downloads/rom/libstdc++.so.6",
+    filename_from_src: true,
+    sub_dir: "taku-acp/lib",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-acp-modules",
+    src: "downloads/rom/modules.tar.gz",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-acp-module-version",
+    src: "downloads/rom/modules.sha256",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-acp-node-license",
+    src: "downloads/rom/NODE-LICENSE",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-acp-prepare",
+    filename: "taku-prepare-acp",
+    src: "rom-prepare.sh",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-acp-claude-launcher",
+    filename: "claude",
+    src: "rom-launcher.sh",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-acp-claude-acp-launcher",
+    filename: "claude-acp",
+    src: "rom-launcher.sh",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-acp-dsh-launcher",
+    filename: "dsh",
+    src: "rom-launcher.sh",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "taku-acp-dsh-acp-launcher",
+    filename: "dsh-acp",
+    src: "rom-launcher.sh",
+    system_ext_specific: true,
+}
+
+phony {
+    name: "taku-acp-runtimes",
+    required: [
+        "taku-acp-node",
+        "taku-acp-claude-bin",
+        "taku-acp-loader",
+        "taku-acp-libgcc",
+        "taku-acp-libstdcxx",
+        "taku-acp-modules",
+        "taku-acp-module-version",
+        "taku-acp-node-license",
+        "taku-acp-prepare",
+        "taku-acp-claude-launcher",
+        "taku-acp-claude-acp-launcher",
+        "taku-acp-dsh-launcher",
+        "taku-acp-dsh-acp-launcher",
+        "taku-acp-native-addons",
+    ],
+}

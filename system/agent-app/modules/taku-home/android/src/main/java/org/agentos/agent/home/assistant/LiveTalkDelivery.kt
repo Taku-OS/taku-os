@@ -1,6 +1,11 @@
 package org.agentos.agent.home.assistant
 
 import android.content.Context
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.util.AtomicFile
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -55,6 +60,55 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
     LiveHistoryContext.recent(gateway.call("readSession", live(JSONObject().put("threadId", threadId).put("refresh", true))))
   }
 
+  private val pendingCalls = File(context.noBackupFilesDir, "pending-live-calls")
+
+  // Keep one immutable payload per call across BUSY responses, lost receipts and process restarts.
+  suspend fun saveCall(record: JSONObject): JSONObject = withContext(worker) {
+    synchronized(callLock) {
+      val id = UUID.fromString(record.getString("callId"))
+      val file = File(pendingCalls, "$id.json")
+      val pending = AtomicFile(file)
+      if (!file.exists()) {
+        val out = pending.startWrite()
+        try {
+          out.write(record.toString().toByteArray(Charsets.UTF_8))
+          pending.finishWrite(out)
+        } catch (e: Exception) {
+          pending.failWrite(out)
+          throw e
+        }
+      }
+      deliverCall(file, record.getString("threadId"))
+    }
+  }
+
+  suspend fun recoverCalls() = withContext(worker) {
+    pendingCalls.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
+      synchronized(callLock) {
+        if (file.exists()) try {
+          deliverCall(file, JSONObject(file.readText()).getString("threadId"))
+        } catch (e: Exception) {
+          android.util.Log.w("LiveTalk", "Pending call save failed: " + ((e as? GatewayException)?.code ?: "IO"))
+        }
+      }
+    }
+    Unit
+  }
+
+  private fun deliverCall(file: File, threadId: String): JSONObject {
+    try {
+      val receipt = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        gateway.call("live/saveCall", JSONObject(), Bundle().apply { putParcelable("liveCallFile", fd) })
+      }
+      if (receipt.optString("callId") != file.nameWithoutExtension || receipt.optString("threadId") != threadId)
+        throw IOException("INVALID_CALL_RECEIPT")
+      AtomicFile(file).delete()
+      return receipt
+    } catch (failure: GatewayException) {
+      if (failure.code == "THREAD_DELETED") AtomicFile(file).delete()
+      throw failure
+    }
+  }
   /**
    * Marks a `readSession` / `readTaskDetail` as Live Talk's: the gateway then applies Live's locked
    * policy (it may answer `UNLOCK_REQUIRED` while the phone is locked).
@@ -204,6 +258,7 @@ internal class LiveTalkDelivery(context: Context, private val gateway: AgentGate
   }
 
   private companion object {
+    private val callLock = Any()
     const val MAX_PENDING = 32
   }
 }

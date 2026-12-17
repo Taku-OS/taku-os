@@ -151,6 +151,14 @@ def snapshot(preinstall_tryon=False):
     files+=list(audio['sourceInputs'])
     files+= [x['path'] for x in asset_lock['assets']]
     files+=codex_prebuilts
+    acp_assets = [item for item in asset_lock['assets']
+                  if item['path'].startswith('adapters/multi-runtime/downloads/')]
+    if acp_assets:
+        acp = runpy.run_path(str(ROOT/'adapters/multi-runtime/prepare-rom.py'))
+        try:
+            files += acp['staged_paths'](ROOT, acp_assets)
+        except (OSError, ValueError) as error:
+            raise SystemExit('ACP runtime inputs are missing or stale (run prepare-image-assets.py): ' + str(error)) from error
     camera_runtime = ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'
     if camera_runtime.is_file():
         files += runpy.run_path(str(camera_runtime))['snapshot_paths'](ROOT)

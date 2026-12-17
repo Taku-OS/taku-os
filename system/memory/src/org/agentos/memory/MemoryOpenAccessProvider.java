@@ -48,7 +48,9 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
  @Override public Bundle call(String method,String arg,Bundle extras){
   int callerUid=Binder.getCallingUid();
   if(method==null||method.isEmpty())return denied("INVALID_ARGUMENT","Missing memory method");
-  if(!isTrustedCaller(callerUid)){
+  boolean trusted=isTrustedCaller(callerUid);
+  if(!trusted){
+   if("explicitRevokeAll".equals(method))return denied("PERMISSION_DENIED","Only trusted callers can revoke all individual grants");
    if("configure".equals(method)){
     return denied("PERMISSION_DENIED","Memory configuration is restricted to system settings and Agent CLI");
    }
@@ -61,6 +63,17 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
   long identity=Binder.clearCallingIdentity();
   try{
    JSONObject p=arg==null||arg.isEmpty()?new JSONObject():new JSONObject(arg);
+   boolean explicitWrite = "explicitSave".equals(method) || "explicitManage".equals(method)
+           || "explicitRevokeAll".equals(method);
+   if(trusted && (explicitWrite
+      ||"explicitList".equals(method)||"get".equals(method)||"search".equals(method))){
+    MemoryStore store=MemoryStore.get(getContext());
+    JSONObject result=explicitWrite
+        ?store.explicitAction(method,p,false):store.agentQuery(method,p);
+    Bundle b=new Bundle();
+    b.putString("result",new JSONObject().put("ok",true).put("result",result).toString());
+    return b;
+   }
    if(MemoryStore.QUERY_METHODS.contains(method)){
     // This exported API must not inherit the app's own-UID exemption after clearCallingIdentity.
     JSONObject r=MemoryStore.get(getContext()).query(method,p,true,true);

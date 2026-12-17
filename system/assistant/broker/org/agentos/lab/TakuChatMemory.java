@@ -132,7 +132,7 @@ final class TakuChatMemory {
         pending.values().removeIf(p -> now - p.at > STALE_MS);
         if (thread.isEmpty()) return;
         pending.remove(thread);
-        if (!userWords(task) || params.has("outputSchema") || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || idle()) return;
+        if (!userWords(task) || params.has("outputSchema") || MemoryGen.owns(thread) || ownThreads.containsKey(thread)) return;
         String text = task.optString("prompt").trim();
         if (!text.isEmpty()) pending.put(thread, new Pending(text, now));
     }
@@ -152,13 +152,14 @@ final class TakuChatMemory {
         }
         if (!"turn/steer".equals(method) || !userWords) return;
         String thread = params.optString("threadId"), turn = params.optString("expectedTurnId");
-        if (thread.isEmpty() || turn.isEmpty() || MemoryGen.owns(thread) || ownThreads.containsKey(thread) || idle()) return;
+        if (thread.isEmpty() || turn.isEmpty() || MemoryGen.owns(thread) || ownThreads.containsKey(thread)) return;
         String text = typed(params.optJSONArray("input"));
         if (text == null) return;
         // Only once the runtime took it (a refused steer is sent again as a new chat task, recorded then), and only into a
         // turn whose own message was sent: a turn left out (a dining step, memory's own task) keeps its reply out too.
         result.thenAccept(accepted -> {
-            if (replies.containsKey(thread + "\n" + turn)) send(thread, turn, "user", text);
+            MemoryChoice.steered(thread, turn, text);
+            if (!idle() && replies.containsKey(thread + "\n" + turn)) send(thread, turn, "user", text);
         });
     }
 
@@ -178,8 +179,12 @@ final class TakuChatMemory {
         String thread = p.optString("threadId");
         if (method.equals("turn/started")) {
             JSONObject turn = p.optJSONObject("turn");
+            MemoryChoice.ended(thread, "");
             Pending message = pending.remove(thread);
             if (turn == null || message == null || clock.getAsLong() - message.at > STALE_MS) return;
+            // Explicit saves need the current user turn even when automatic capture is off.
+            MemoryChoice.started(thread, turn.optString("id"), message.text);
+            if (idle()) return;
             replies.put(thread + "\n" + turn.optString("id"), "");
             send(thread, turn.optString("id"), "user", message.text);
         } else if (method.equals("item/completed")) {
@@ -190,6 +195,7 @@ final class TakuChatMemory {
         } else if (method.equals("turn/completed")) {
             JSONObject turn = p.optJSONObject("turn");
             if (turn == null) return;
+            MemoryChoice.ended(thread, turn.optString("id"));
             String id = turn.optString("id"), text = replies.remove(thread + "\n" + id);
             if (text == null || text.isEmpty() || !"completed".equals(turn.optString("status")) || idle()) return;
             // Parsing a long framed reply is left to the recorder's thread, not the runtime's event thread.

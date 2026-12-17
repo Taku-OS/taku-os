@@ -26,6 +26,7 @@ final class SessionRemovals implements AutoCloseable {
         void cancel(String session) throws Exception;
         void cleanup(JSONObject resource) throws Exception;
         void forget(Set<String> sessions) throws Exception;
+        default void deleteCalls(String threadId) throws Exception {}
     }
     private interface Change { void apply(JSONObject job) throws Exception; }
     private final File directory;
@@ -305,6 +306,11 @@ final class SessionRemovals implements AutoCloseable {
             if (finalState != State.ABSENT && !nativeReached) {
                 checkpoint(root, id, revision, value -> value.put("targetReached", false));
                 throw new IOException("SESSION_TARGET_UNCONFIRMED");
+            }
+            // Never erase history on submission, an archive, or an unconfirmed deletion.
+            // A failed acknowledgement leaves the durable job in the retry path.
+            if (nativeReached && "delete".equals(job.getString("target"))) {
+                for (String session : sessions) backend.deleteCalls(session);
             }
             backend.forget(sessions);
             boolean finished = checkpoint(root, id, revision, value -> {
