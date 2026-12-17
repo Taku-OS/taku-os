@@ -24,6 +24,7 @@ import org.agentos.design.TakuMenuAction;
 import org.agentos.design.TakuMenuItem;
 import org.agentos.design.TakuOpacity;
 import org.agentos.design.TakuPopupMenu;
+import org.agentos.design.TakuShownMenu;
 import org.agentos.design.TakuRadius;
 import org.agentos.design.TakuSearchField;
 import org.agentos.design.TakuShape;
@@ -102,10 +103,11 @@ final class JavaCaller {
         TakuHeader header = new TakuHeader(context);
         header.setTitle("New side task");
         header.setAction(false, TakuIcon.BURGER, "Menu", v -> { });
-        TakuPopupMenu.show(anchor, Arrays.asList(
+        TakuShownMenu menu = TakuPopupMenu.show(anchor, Arrays.asList(
                 new TakuMenuAction("Rename", TakuIcon.EDIT, false, () -> { }),
                 new TakuMenuAction("Share", TakuIcon.SHARE, false, () -> { }),
                 new TakuMenuAction("Delete", TakuIcon.TRASH, true, () -> { })));
+        if (menu.isShowing()) menu.dismiss();
         TakuToast.show(anchor, TakuToastTone.SUCCESS, "Connection refreshed");
         TakuDialog dialog = new TakuDialog(context);
         dialog.setContent("Delete chat?", "This cannot be undone.", "Cancel", "Delete", () -> dialog.setBusy(true), true, null, "Deleting...");
