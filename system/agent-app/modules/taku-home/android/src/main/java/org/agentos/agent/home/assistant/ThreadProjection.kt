@@ -165,7 +165,7 @@ data class TurnView(
   val failed: Boolean,
   /** Latest agent text: progress commentary while working, the answer once done. */
   val headline: String?,
-  /** The final answer, once known. */
+  /** The final answer, once known; null for an answer that is only an app receipt ([localApp]). */
   val reply: String?,
   val steps: List<Step>,
   val suggestions: List<Suggestion>,
@@ -209,7 +209,8 @@ object ThreadProjection {
     val failed = status == "failed" || status == "errored"
     val app = answer?.let { localAppReply(it, active, interrupted = !active && status != "completed") }
     val readable = app?.text?.takeIf { it.isNotBlank() }
-    val reply = if (!active) readable ?: commentary else null
+    // An answer that is only a receipt has its app as the result, never the progress before it.
+    val reply = if (!active) readable ?: commentary.takeIf { app?.localApp == null } else null
     return TurnView(
       turnId = turn.id, userText = userText, active = active, failed = failed,
       headline = (if (active) readable ?: commentary else reply)?.let(::plainText),

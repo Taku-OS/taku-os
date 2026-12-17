@@ -8,17 +8,24 @@ fun assistantCardListening(s: AssistantState, v: VoiceState): Boolean =
     (v.phase in setOf(VoicePhase.Idle, VoicePhase.Preparing, VoicePhase.Capturing) || v.emptySuccess)
 
 /** Status line for the island and its collapsed pill; never invented beyond what the session reports. */
-fun assistantCardHeadline(s: AssistantState, v: VoiceState): String = when {
+fun assistantCardHeadline(s: AssistantState, v: VoiceState, zh: Boolean = false): String = when {
   s.error != null -> errorText(s.error)
   s.needsUser -> "Taku needs your confirmation to continue."
   v.target == VoiceTarget.Hold && v.phase == VoicePhase.Finalizing -> "Taku is finishing that, one moment."
   s.entry == EntryMode.Voice && v.startingHold -> "Starting microphone…"
   assistantCardListening(s, v) -> "Taku is listening..."
   s.turn?.reply?.isNotBlank() == true && !s.working -> s.turn.reply
+  s.turn?.localApp != null && !s.working -> localAppReady(s.turn.localApp.kind, zh)
   s.turn?.headline != null -> s.turn.headline
   s.working -> s.pending?.let { "“$it”" } ?: s.turn?.userText?.let { "“$it”" } ?: "Taku is working"
   s.entry == EntryMode.Voice -> "Taku is listening..."
   else -> "Taku is here, how can I help you?"
+}
+
+// The chat card's names for the app kinds, with the figurine reminder's "is ready".
+private fun localAppReady(kind: LocalAppKind, zh: Boolean) = when (kind) {
+  LocalAppKind.Menu -> if (zh) "菜单 App 已就绪" else "Menu App is ready"
+  LocalAppKind.Figurine -> if (zh) "3D 手办 已就绪" else "3D Figurine is ready"
 }
 
 private fun errorText(code: String) = when (code) {

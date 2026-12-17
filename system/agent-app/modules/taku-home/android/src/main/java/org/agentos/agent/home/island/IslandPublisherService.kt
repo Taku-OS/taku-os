@@ -259,7 +259,7 @@ class IslandPublisherService : Service() {
       state.working -> "Taku is working"
       else -> "Taku"
     }
-    val body = poll?.body ?: assistantCardHeadline(state, voice)
+    val body = poll?.body ?: assistantCardHeadline(state, voice, zh = resources.configuration.locales[0].language == "zh")
     val listening = assistantCardListening(state, voice)
     val short = if (state.buildingApp) "Building..." else ""
     val actions = Bundle()
