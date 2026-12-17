@@ -86,17 +86,29 @@ public final class BackgroundQuestionTest {
         for(int i=0;i<24;i++)escaped.put(new JSONObject().put("label","\"".repeat(80)).put("value","\u2028\"\\\u0001".repeat(125)).put("style","fact"));
         JSONObject worstCard=params();worstCard.getJSONObject("arguments").put("title","\"".repeat(120)).put("summary","\\".repeat(300)).put("fields",escaped);
         for(Locale locale:new Locale[]{Locale.ENGLISH,Locale.SIMPLIFIED_CHINESE}) {
-            SurfaceSpec worst=BackgroundQuestion.fromPending("phone/confirmAction",worstCard,locale).surface("worst",1);
+            BackgroundQuestion cut=BackgroundQuestion.fromPending("phone/confirmAction",worstCard,locale);
+            SurfaceSpec worst=cut.surface("worst",1);
             check(SurfaceCodec.encode(worst).length()<=SurfaceCodec.MAX_CHARS,"The worst card fits the surface payload");
             String mark=locale.getLanguage().equals("zh")?"…（已截断）":"… (truncated)";
             check(worst.blocks().size()==8 && worst.blocks().stream().allMatch(block->block.text().endsWith(mark)),"Cut texts say they were cut");
+            // A cut card hides part of what confirming authorizes: it is confirmed only on the full card in the app.
+            check(worst.actions().stream().map(SurfaceSpec.Action::id).toList().equals(java.util.List.of("answer-1","answer-2")),"A cut card offers no Confirm");
+            check(cut.response("answer-0",1,1)==null,"A cut card cannot be confirmed");
+            check(cut.response("answer-1",1,1).getString("decision").equals("modify")
+                    && cut.response("answer-2",1,1).getString("decision").equals("cancel"),"A cut card can still be edited or put off");
+            SurfaceSpec widest=cut.surface("w".repeat(80),9007199254740991L);
+            check(SurfaceCodec.encode(widest).length()<=SurfaceCodec.MAX_CHARS && widest.actions().equals(worst.actions())
+                    && widest.blocks().equals(worst.blocks()),"Every surface id and revision shows the same card");
         }
         JSONObject escapedApproval=new JSONObject().put("reason","Allow?").put("approvalDetails",new JSONArray());
         for(int i=0;i<8;i++)escapedApproval.getJSONArray("approvalDetails").put("\"".repeat(2000));
         SurfaceSpec approvalSurface=BackgroundQuestion.fromPending("phone/action/requestApproval",escapedApproval,Locale.ENGLISH).surface("approval",1);
         check(SurfaceCodec.encode(approvalSurface).length()<=SurfaceCodec.MAX_CHARS,"Escaped approval details fit the surface payload");
+        check(approvalSurface.blocks().get(0).text().endsWith("… (truncated)") && approvalSurface.actions().get(0).id().equals("answer-0"),
+            "Cutting approval details keeps the approval's own options");
         check(SurfaceCodec.encode(fullSurface).length()<=SurfaceCodec.MAX_CHARS
                 && fullSurface.blocks().stream().noneMatch(block->block.text().contains("(truncated)")),"A plain 24-fact card is not cut");
+        check(fullSurface.actions().get(0).id().equals("answer-0"),"An uncut card keeps Confirm");
 
         check(BackgroundTaskResult.message("failed","Execution timed out","I am about to book").equals("Execution timed out"),"Failure beats stale progress");
         check(BackgroundTaskResult.message("cancelled","Stopped by you","Booking in progress").equals("Stopped by you"),"Cancellation beats stale progress");

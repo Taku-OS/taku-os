@@ -13,7 +13,10 @@ import org.json.JSONObject;
 final class BackgroundQuestion {
     /** SurfaceSpec's block limit; a block's 2,000 characters hold 3 facts of the longest size. */
     private static final int SURFACE_BLOCKS=8,FACTS_PER_BLOCK=3;
-    private final String method,title,summary,truncated;
+    /** The longest surface id and largest revision SurfaceSpec accepts: the card fits whichever surface shows it. */
+    private static final String WIDEST_ID="x".repeat(80);
+    private static final long LARGEST_REVISION=9007199254740991L;
+    private final String method,title,summary;
     private final List<SurfaceSpec.Action> actions;
     private final List<SurfaceSpec.Block> blocks;
 
@@ -43,7 +46,6 @@ final class BackgroundQuestion {
 
     private BackgroundQuestion(JSONObject vault,boolean chinese) {
         this.method="phone/action/requestApproval";
-        this.truncated=truncationMark(chinese);
         String label=vault.optString("label","Vault item");
         String hint=vault.optString("maskedHint","");
         String dest=vault.optString("destination","");
@@ -68,13 +70,13 @@ final class BackgroundQuestion {
             nextActions.add(new SurfaceSpec.Action("answer-2",chinese?"始终允许此站点":"Always allow site",false));
         }
         nextActions.add(new SurfaceSpec.Action("answer-1",chinese?"拒绝":"Deny",false));
-        this.actions=List.copyOf(nextActions);
-        this.blocks=List.copyOf(nextBlocks);
+        Published published=published(method,title,summary,nextActions,nextBlocks,chinese);
+        this.actions=published.actions();
+        this.blocks=published.blocks();
     }
 
     private BackgroundQuestion(String method,JSONObject args,boolean chinese) throws Exception {
         this.method=method;
-        this.truncated=truncationMark(chinese);
         List<SurfaceSpec.Action> nextActions=new ArrayList<>();
         List<SurfaceSpec.Block> nextBlocks=new ArrayList<>();
         if(method.equals("phone/confirmAction")) {
@@ -113,7 +115,8 @@ final class BackgroundQuestion {
                 }
             }
         }
-        actions=List.copyOf(nextActions);blocks=List.copyOf(nextBlocks);
+        Published published=published(method,title,summary,nextActions,nextBlocks,chinese);
+        actions=published.actions();blocks=published.blocks();
     }
 
     /**
@@ -140,11 +143,28 @@ final class BackgroundQuestion {
     }
 
     SurfaceSpec surface(String id,long revision) {
-        SurfaceSpec bare=SurfaceSpec.choice(id,revision,title,summary,actions).withPlacement("bottom").withInitialState("expanded");
-        return bare.withBlocks(fitted(bare,blocks,truncated));
+        return bare(id,revision,title,summary,actions).withBlocks(blocks);
     }
 
-    private static String truncationMark(boolean chinese) { return chinese?"…（已截断）":"… (truncated)"; }
+    private static SurfaceSpec bare(String id,long revision,String title,String summary,List<SurfaceSpec.Action> actions) {
+        return SurfaceSpec.choice(id,revision,title,summary,actions).withPlacement("bottom").withInitialState("expanded");
+    }
+
+    private record Published(List<SurfaceSpec.Action> actions,List<SurfaceSpec.Block> blocks) {}
+
+    /**
+     * The card as every surface shows it. A cut confirmation card does not show everything that
+     * confirming would authorize, so it offers no Confirm: the user confirms on the full card in the app.
+     */
+    private static Published published(String method,String title,String summary,List<SurfaceSpec.Action> actions,
+            List<SurfaceSpec.Block> blocks,boolean chinese) {
+        List<SurfaceSpec.Block> fitted=fitted(bare(WIDEST_ID,LARGEST_REVISION,title,summary,actions),blocks,
+            chinese?"…（已截断）":"… (truncated)");
+        List<SurfaceSpec.Action> offered=actions;
+        if(method.equals("phone/confirmAction") && !fitted.equals(blocks))
+            offered=actions.stream().filter(action->!action.id().equals("answer-0")).toList();
+        return new Published(List.copyOf(offered),List.copyOf(fitted));
+    }
 
     /**
      * The blocks as published. A surface payload holds at most SurfaceCodec.MAX_CHARS once encoded,
@@ -196,8 +216,8 @@ final class BackgroundQuestion {
 
     JSONObject response(String actionId,long eventRevision,long shownRevision) throws Exception {
         if(eventRevision!=shownRevision || actionId==null || !actionId.matches("answer-[0-2]"))return null;
+        if(actions.stream().noneMatch(action->action.id().equals(actionId)))return null;
         int index=actionId.charAt(7)-'0';
-        if(index>=actions.size())return null;
         if(method.equals("phone/askUser"))return new JSONObject().put("optionIndex",index);
         if(method.equals("phone/confirmAction"))return new JSONObject().put("decision",List.of("confirm","modify","cancel").get(index));
         if(index==2)return new JSONObject().put("decision","accept_always");
