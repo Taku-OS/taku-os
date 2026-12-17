@@ -1,22 +1,14 @@
-# The caller holds the verified toolchain's read lock for this entire subshell.
-build_native_project() (
-  INSTALL_ONLY=false
-  if [ "${1:-}" = --install-only ]; then
-    INSTALL_ONLY=true
-    shift
-  fi
+# The caller holds the verified toolchain's read lock for both functions.
+native_tool() {
+  tool="$1"
+  shift
+  LD_LIBRARY_PATH="$native_lib" "$native_dir/$tool" "$@"
+}
+
+# Compiles a generated project into its unsigned, aligned build/aligned.apk without installing it.
+package_native_project() (
   PROJECT="${1:?Pass the generated application project directory}"
-  if [ "$INSTALL_ONLY" = false ]; then
-    DISPLAY="${TAKU_APP_DISPLAY:?Select the development display explicitly}"
-    case "$DISPLAY" in ''|*[!0-9]*) echo 'Invalid display ID' >&2; exit 2;; esac
-    cmd display get-displays --ids-only | grep -qx "$DISPLAY" || { echo 'Display unavailable' >&2; exit 1; }
-  fi
   export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
-  native_tool() {
-    tool="$1"
-    shift
-    LD_LIBRARY_PATH="$native_lib" "$native_dir/$tool" "$@"
-  }
   cd "$PROJECT"
   mkdir -p build/classes build/dex build/resources
   set -- -I "$toolchain_dir/android.jar" --manifest AndroidManifest.xml -o build/unsigned.apk
@@ -48,6 +40,24 @@ build_native_project() (
   cp build/dex/classes.dex build/classes.dex
   (cd build && native_tool aapt add -f unsigned.apk classes.dex)
   native_tool zipalign -f 4 build/unsigned.apk build/aligned.apk
+)
+
+# Packages the project, submits it for the user's approval and optionally launches it.
+build_native_project() (
+  INSTALL_ONLY=false
+  if [ "${1:-}" = --install-only ]; then
+    INSTALL_ONLY=true
+    shift
+  fi
+  PROJECT="${1:?Pass the generated application project directory}"
+  if [ "$INSTALL_ONLY" = false ]; then
+    DISPLAY="${TAKU_APP_DISPLAY:?Select the development display explicitly}"
+    case "$DISPLAY" in ''|*[!0-9]*) echo 'Invalid display ID' >&2; exit 2;; esac
+    cmd display get-displays --ids-only | grep -qx "$DISPLAY" || { echo 'Display unavailable' >&2; exit 1; }
+  fi
+  package_native_project "$PROJECT"
+  export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"
+  cd "$PROJECT"
   ACTIVITY=$(native_tool aapt dump badging build/aligned.apk | sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p")
   PACKAGE=$(native_tool aapt dump badging build/aligned.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
   test -n "$PACKAGE"

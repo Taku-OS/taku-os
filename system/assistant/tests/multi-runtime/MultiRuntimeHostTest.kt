@@ -426,7 +426,7 @@ object MultiRuntimeHostTest {
             val first = RuntimeManager.attach(runtime, bridge, "thread-acp", "first", saved) { saved = it }
             val sessionId = first.session
             val text = ComposerInput.text("Check device")
-            check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text), "full").outcome == TurnOutcome.DONE)
+            check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text, emptyList()), "full").outcome == TurnOutcome.DONE)
             bridge.revokeToken(first.binding)
             check(callbackTurns.remove() == "first")
             check(runCatching {
@@ -439,7 +439,7 @@ object MultiRuntimeHostTest {
 
             fun run(text: String, mode: String = "full"): RuntimeReply {
                 val input = ComposerInput.text(text)
-                return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input), mode)
+                return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input, emptyList()), mode)
             }
             val reply = run("Check device")
             check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }

@@ -26,6 +26,8 @@ type AgentNativeModule = {
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
   collapseToIsland(threadId: string): Promise<void>;
   showKeyboard(): Promise<void>;
+  checkWebApp(project: string, revision: string): Promise<boolean>;
+  openWebApp(project: string, revision: string): Promise<boolean>;
   readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
@@ -184,6 +186,14 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
   });
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
+
+export async function checkWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().checkWebApp(project, revision);
+}
+
+export async function openWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().openWebApp(project, revision);
+}
 
 export async function readMenuApp(packageName: string): Promise<MenuAppInfo | null> {
   return (await requireAgentNative().readMenuApp(packageName)) ?? null;

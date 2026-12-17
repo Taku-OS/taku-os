@@ -34,6 +34,8 @@ _taku_core_packages := \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \
+    TakuWebPreview \
+    taku-web \
     TakuLocalInstaller \
     taku-appkit-native-tools \
     TakuAssistant \

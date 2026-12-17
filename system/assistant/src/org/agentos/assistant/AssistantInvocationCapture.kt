@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import org.agentos.lab.ComposerInput
 import org.agentos.lab.SensitiveAppPolicy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -144,7 +145,7 @@ internal object AssistantInvocationCapture {
      * invocation, so it stays with the overlay that invocation opened; the agent and the GUI apply
      * the same rule. The claim returns if this request fails before it is sent.
      */
-    fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String? = null) {
+    fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String?, prompt: String) {
         sweep(context)
         if (invocationId == null && !options.optBoolean("includeScreenshot")) return
         var claimed = false
@@ -162,6 +163,12 @@ internal object AssistantInvocationCapture {
             capture
         }
         if (!options.optBoolean("includeScreenshot") && !claimed) return
+        // Claim first so an accepted request consumes its one-shot grant normally.
+        // This also covers steer, which does not pass through CodexAppServer.run.
+        if (ComposerInput.omitStickerClawScreenshot(current.foreground, prompt)) {
+            options.put("includeScreenshot", false)
+            return
+        }
         val image = current.image
         if (image == null) {
             if (claimed) release(requestId)

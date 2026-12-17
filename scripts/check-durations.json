@@ -2,6 +2,7 @@
  "bash system/island/test.sh": 10.6,
  "bash system/proactivity/test.sh": 2.2,
  "bash system/surfaces/test.sh": 2.5,
+ "bash system/web-preview/tests/host.sh": 20.9,
  "node --test tests/*.test.mjs": 1.3,
  "node scripts/check.mjs": 0.0,
  "node tests/go2-follow-drive.test.cjs": 5.8,

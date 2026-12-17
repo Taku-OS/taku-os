@@ -1,0 +1,2 @@
+#!/system/bin/sh
+CLASSPATH=/system_ext/app/TakuWebPreview/TakuWebPreview.apk exec /system/bin/app_process /system/bin org.agentos.webpreview.WebCli "$@"

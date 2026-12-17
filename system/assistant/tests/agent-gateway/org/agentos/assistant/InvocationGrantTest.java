@@ -1,5 +1,6 @@
 package org.agentos.assistant;
 
+import org.agentos.lab.ComposerInput;
 import org.json.JSONObject;
 
 /** The power-key one-shot screenshot grant and the `assistInvocation` `begin` fields it rides on. */
@@ -32,6 +33,18 @@ public final class InvocationGrantTest {
         check(!InvocationGrant.validBegin(begin(now).put("extra", 1)), "unknown fields are refused");
         check(!InvocationGrant.validBegin(new JSONObject().put("operation", "begin").put("capturedAt", "1")), "capturedAt must be a number");
         check(!InvocationGrant.validBegin(new JSONObject().put("operation", "begin")), "capturedAt is required");
+        String whatsapp = "com.whatsapp/.Conversation";
+        String prompt = "用常发的表情包做一个娃娃机";
+        check(ComposerInput.omitStickerClawScreenshot(whatsapp, prompt), "no chat capture for WhatsApp sticker claw");
+        check(ComposerInput.omitStickerClawScreenshot(whatsapp,
+                "Make a claw machine using the stickers you use most often."), "English recents request omits chat capture");
+        check(ComposerInput.omitStickerClawScreenshot("com.whatsapp", "用贴纸做抓 娃娃游戏"), "sticker variants");
+        check(ComposerInput.omitStickerClawScreenshot("com.whatsapp.w4b/.Home", "Build a CLAW machine with my stickers"), "English");
+        check(ComposerInput.omitStickerClawScreenshot("Current app", prompt), "missing foreground cannot expose chat");
+        check(!ComposerInput.omitStickerClawScreenshot("com.whatsapp.other/.Home", prompt), "exact package only");
+        check(!ComposerInput.omitStickerClawScreenshot("com.example/.Viewer", prompt), "other apps unchanged");
+        check(!ComposerInput.omitStickerClawScreenshot(whatsapp, "这张贴纸是什么意思"), "ordinary WhatsApp request");
+        check(!ComposerInput.omitStickerClawScreenshot(whatsapp, "这个娃娃机多少钱"), "unrelated game question");
         System.out.println("PASS InvocationGrantTest");
     }
 
