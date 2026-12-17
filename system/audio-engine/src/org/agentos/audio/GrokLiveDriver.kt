@@ -77,6 +77,7 @@ internal class GrokLiveDriver(
         override fun level(level: Float, frames: Int) = sink.level(level, frames)
         override fun upload(bytes: ByteArray, count: Int) = send(JSONObject().put("type", "input_audio_buffer.append")
             .put("audio", Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP)))
+        override fun uploadBacklog() = socket?.queueSize() ?: 0L
         override fun localSpeechStarted() = beginSpeech(null)
         override fun localSpeechMayEnd() = !providerSpeech
         override fun speechChanged(active: Boolean) { if(!active) deliverTools() }
@@ -111,6 +112,8 @@ internal class GrokLiveDriver(
     /** Silent context for this connection, added between responses so it never splits a turn from its reply. */
     private val pendingContext = ArrayDeque<String>()
     private val speaking get() = io.speaking
+    /** A "Hey Taku" call's first words, or the one-time greeting (claimed at open, used at the first ready). */
+    private val opening = LiveOpening.of(request, SystemClock.elapsedRealtime())
 
     override fun start(sink: AudioDriver.Sink) {
         this.sink = sink
@@ -121,6 +124,8 @@ internal class GrokLiveDriver(
         if(stopped.get()) throw AudioFailure("INPUT_CLOSED", "The live session has closed")
         if(command is LiveAudioCommand.Mute) {
             if(muted.getAndSet(command.muted) == command.muted) return
+            // Stop wake capture synchronously. Mute keeps the transport and playback alive.
+            if(command.muted) opening.cancel()
             offer(Work.MuteChanged)
             return
         }
@@ -225,6 +230,7 @@ internal class GrokLiveDriver(
             credential?.close()
             socket?.cancel(); socket = null
             restored = io.release() && restored
+            opening.discard()
             work.clear(); io.clear(); calls.clear(); history.clear(); parkedInputs.clear(); waitingTools.clear(); pendingContext.clear()
             if(ownsClient) {
                 client.dispatcher.executorService.shutdown()
@@ -480,6 +486,7 @@ internal class GrokLiveDriver(
         if(LiveLink.expired(connectDeadline, now)) throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
         cue(cuePolicy.beforeCapture(now))
         if(!playbackAllowed()) return
+        opening.endCapture()
         if(!io.active) io.start()
         if(!playbackAllowed()) return
         val readyAt = SystemClock.elapsedRealtime()
@@ -496,13 +503,18 @@ internal class GrokLiveDriver(
         // Send a system item ahead of response.create so providers that ignore response.instructions still greet cleanly.
         if(!greeted) {
             greeted = true
-            runCatching {
-                val greeting = MossWireProtocol.openingGreetingInstruction()
-                if(sendText(greeting, "system") &&
-                    send(JSONObject().put("type", "response.create")
-                        .put("response", JSONObject().put("instructions", greeting)))) {
-                    nextResponseInput = null
-                    responseRequested = true
+            val first = opening.take()
+            if(first is LiveOpening.Action.Preroll) {
+                if(captureAllowed()) io.preroll(first.pcm)
+            } else {
+                runCatching {
+                    val greeting = MossWireProtocol.openingGreetingInstruction()
+                    if(sendText(greeting, "system") &&
+                        send(JSONObject().put("type", "response.create")
+                            .put("response", JSONObject().put("instructions", greeting)))) {
+                        nextResponseInput = null
+                        responseRequested = true
+                    }
                 }
             }
         }

@@ -31,9 +31,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.facebook.react.modules.core.DefaultHardwareBackBtnHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.apps.HomePanelAnchor
 import org.agentos.agent.home.panels.PanelDirectory
@@ -344,7 +346,29 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     PanelDirectory.get(this).refresh()
     // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
+    ensureWakeListening()
     if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }
+  }
+
+  /**
+   * Hey Taku resumes from here after boot: Android 15 lets no boot receiver start a microphone
+   * foreground service, and Home is in front after the first unlock. Taku Audio's settings read (off
+   * the main thread) says whether listening is on but not running yet ([LiveWake.ensureNeeded]); only
+   * then, and while Home is still in front, is the engine started as a foreground service. With
+   * Hey Taku off (the default) nothing is started.
+   */
+  private fun ensureWakeListening() {
+    val wake = org.agentos.agent.home.assistant.LiveWake
+    lifecycleScope.launch {
+      val settings = withContext(Dispatchers.IO) { org.agentos.agent.home.assistant.LiveTalkSetup.readAudioSettings(applicationContext) }
+      if (!wake.ensureNeeded(settings) || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+      try {
+        val intent = Intent(wake.ACTION_ENSURE_WAKE).setClassName(wake.ENGINE_PACKAGE, wake.ENGINE_SERVICE)
+        if (startForegroundService(intent) == null) Log.i("TakuWake", "Taku Audio is not installed")
+      } catch (e: Exception) {
+        Log.w("TakuWake", "Hey Taku listener not resumed (${e.javaClass.simpleName})")
+      }
+    }
   }
 
   override fun onPause() {

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_home_wake_section">Hey Taku</string>
+    <string name="audio_home_wake_enabled">Listen for “Hey Taku”</string>
+    <string name="audio_home_wake_enabled_summary">Say “Hey Taku” or “嘿 Taku” to start a Live call with your Live provider. The phone listens for the phrase on the device and sends nothing until it hears it. A notification shows while it listens.</string>
+    <string name="audio_home_wake_locked">Also when locked</string>
+    <string name="audio_home_wake_locked_summary">Keep listening while the phone is locked. Anyone nearby can start a call; what Live Talk reads aloud while locked follows “Read results while locked”.</string>
+    <string name="audio_home_wake_permissions">Allow the microphone and notifications to listen for “Hey Taku”.</string>
+    <string name="audio_home_wake_pending">Starts when you open Taku Agent’s home screen.</string>
+    <string name="audio_wake_title">Hey Taku</string>
+    <string name="audio_wake_channel">Hey Taku listening</string>
+    <string name="audio_wake_pause">Pause</string>
+    <string name="audio_wake_resume">Resume</string>
+    <string name="audio_wake_stop">Stop</string>
+    <string name="audio_wake_state_off">Not listening</string>
+    <string name="audio_wake_state_listening">Listening for “Hey Taku” on this phone</string>
+    <string name="audio_wake_state_paused">Paused</string>
+    <string name="audio_wake_state_stopped">Stopped until you turn it on again or restart the phone</string>
+    <string name="audio_wake_blocked_permission">Needs microphone and notification permission</string>
+    <string name="audio_wake_blocked_models_unavailable">The on-device wake models are missing</string>
+    <string name="audio_wake_blocked_call">Paused during a call</string>
+    <string name="audio_wake_blocked_recording">Paused while another app records</string>
+    <string name="audio_wake_blocked_live">Paused while Taku is using audio</string>
+    <string name="audio_wake_blocked_locked">Paused while the phone is locked</string>
+    <string name="audio_wake_blocked_unsupported">Paused while voice features are off</string>
+</resources>

@@ -12,6 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -19,11 +22,13 @@ import org.json.JSONObject
 object SystemIslandBridge {
   val URI: Uri = Uri.parse("content://com.android.systemui.island")
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-  @Volatile private var current: String? = null
+  /** SystemUI's last `state` snapshot (JSON), refreshed whenever SystemUI reports a change. */
+  private val current = MutableStateFlow<String?>(null)
+  val snapshots: StateFlow<String?> = current.asStateFlow()
   private var observing = false
   private val requestSequence = java.util.concurrent.atomic.AtomicLong()
   private val refreshRequests = Channel<Context>(Channel.CONFLATED)
-  init { scope.launch { for (context in refreshRequests) current = read(context)?.toString() } }
+  init { scope.launch { for (context in refreshRequests) current.value = read(context)?.toString() } }
 
   @Synchronized fun observe(context: Context) {
     if (observing) return
@@ -41,7 +46,34 @@ object SystemIslandBridge {
       ?.takeIf { it.optBoolean("ok") }
   }.getOrNull()
 
-  fun state(): JSONObject? = current?.let { runCatching { JSONObject(it) }.getOrNull() }
+  fun state(): JSONObject? = current.value?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+  /**
+   * The key of this app's Live Talk card ([LiveIslandCard.TAG]): SystemUI keys an activity by its
+   * notification (`user|package|id|tag|uid`).
+   */
+  fun liveKey(context: Context, snapshot: JSONObject): String? {
+    val list = snapshot.optJSONArray("activities") ?: return null
+    for (index in 0 until list.length()) {
+      val item = list.optJSONObject(index) ?: continue
+      val key = item.optString("key")
+      val parts = key.split('|')
+      if (item.optString("package") == context.packageName && parts.size >= 5 &&
+        parts[2] == IslandPublisherService.ID.toString() && parts[3] == LiveIslandCard.TAG) return key
+    }
+    return null
+  }
+
+  /** Whether SystemUI's [snapshot] shows this app's Live Talk card expanded. */
+  fun liveCardExpanded(context: Context, snapshot: String?): Boolean {
+    val state = snapshot?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return false
+    val key = liveKey(context, state) ?: return false
+    return state.optJSONObject("presentation")?.optJSONObject("card")?.optString("key") == key
+  }
+
+  /** Expands this app's Live Talk card, retrying briefly while its notification lands; see [request]. */
+  fun expandLive(context: Context, onResult: (Boolean) -> Unit) =
+    requestKey(context, "expand", { app, snapshot -> liveKey(app, snapshot) }, onResult)
 
   fun isCharacterCardAvailable(context: Context): Boolean {
     if (context.packageManager.resolveContentProvider(URI.authority!!, 0)?.packageName != "com.android.systemui" ||
@@ -85,7 +117,10 @@ object SystemIslandBridge {
    * lands. [onResult] reports whether SystemUI accepted it; a newer request supersedes this one
    * without a result.
    */
-  fun request(context: Context, method: String, expectedToken: String? = null, onResult: ((Boolean) -> Unit)? = null) {
+  fun request(context: Context, method: String, expectedToken: String? = null, onResult: ((Boolean) -> Unit)? = null) =
+    requestKey(context, method, { app, snapshot -> if (expectedToken == null) ownKey(app, snapshot) else ownKey(app, snapshot, expectedToken) }, onResult)
+
+  private fun requestKey(context: Context, method: String, target: (Context, JSONObject) -> String?, onResult: ((Boolean) -> Unit)?) {
     val sequence = requestSequence.incrementAndGet()
     val app = context.applicationContext
     scope.launch {
@@ -93,7 +128,7 @@ object SystemIslandBridge {
       try { repeat(if (method == "expand") 10 else 1) {
         if (sequence != requestSequence.get()) return@launch
         val snapshot = read(app)
-        val key = snapshot?.let { if (expectedToken == null) ownKey(app, it) else ownKey(app, it, expectedToken) }
+        val key = snapshot?.let { target(app, it) }
         if (snapshot != null && key != null) {
           if (method == "collapse" && snapshot.optJSONObject("presentation")?.optJSONObject("card")?.optString("key") != key) return@launch
           val success = runCatching {
