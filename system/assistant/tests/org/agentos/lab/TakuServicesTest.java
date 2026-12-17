@@ -2452,16 +2452,16 @@ public final class TakuServicesTest {
             check(tagEscaped.equals("\"hi\\udb40\\udc61!\""),
                     "supplementary-plane FORMAT code point U+E0061 is escaped cleanly: " + tagEscaped);
 
-            // Escaped expansion counts toward card limit (600 spaces -> 3,602 escaped chars > 3,000 budget)
+            // Escaped expansion counts toward card limit (2,000 spaces -> 12,002 escaped chars > 22 rows of 500)
             TakuServices.PreparedCall escapedOverflow = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
-                    .put("fields", new JSONObject().put("prompt", " ".repeat(600))));
+                    .put("fields", new JSONObject().put("prompt", " ".repeat(2000))));
             expectFailure(() -> TakuServiceTools.card(escapedOverflow), "TOO_LARGE_TO_CONFIRM",
                     "card enforces display limit after escaping");
 
             // Oversized prompt triggers TOO_LARGE_TO_CONFIRM (#7)
             StringBuilder hugePrompt = new StringBuilder();
-            for (int i = 0; i < 3200; i++) hugePrompt.append('a');
+            for (int i = 0; i < 12_000; i++) hugePrompt.append('a');
             TakuServices.PreparedCall hugePrep = services.prepareCall(new JSONObject()
                     .put("service", "hyper3d").put("method", "POST").put("path", "/rodin")
                     .put("fields", new JSONObject().put("tier", "Gen-2.5-High").put("prompt", hugePrompt.toString())));

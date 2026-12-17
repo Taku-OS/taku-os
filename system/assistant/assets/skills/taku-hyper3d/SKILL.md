@@ -80,7 +80,7 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 - `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Taku AI settings.
 - `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits (108 credits required for `Gen-2.5-High`). Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
-- `TOO_LARGE_TO_CONFIRM`: Request parameters exceed the native confirmation card's full-display limit (6 detail fields × 500 chars); shorten the prompt/parameters and retry.
+- `TOO_LARGE_TO_CONFIRM`: Request parameters exceed the native confirmation card's full-display limit (22 detail fields × 500 chars); shorten the prompt/parameters and retry.
 - `UI_CONFIRMATION_REQUIRED`: Paid service confirmation requires an explicit tap on a trusted user UI surface.
 - `PATH_NOT_ALLOWED` / `FILE_NOT_FOUND`: Stage files directly under `/data/local/agentos/work` or `/data/local/agentos/tmp` without symlinks before calling `taku_service.call`.
 - `TIMEOUT` / `RATE_LIMITED` / `OFFLINE`: Retry free `/status` or `/download` calls after a short pause; never auto-retry a paid `/rodin` without a clear pre-charge error.
