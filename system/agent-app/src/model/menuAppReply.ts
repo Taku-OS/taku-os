@@ -25,9 +25,6 @@ function receiptStart(text: string): number {
   return isReceipt(trimmed.slice(start)) && !lastLineIsVerbatim(trimmed) ? start : -1;
 }
 
-/** Whether a reply ends with a complete menu app receipt, finished or not; such a reply is a menu app reply. */
-export const endsWithMenuReceipt = (text: string) => receiptStart(text) >= 0;
-
 /**
  * A reply without its trailing menu app receipt, and the package the receipt names once the reply
  * is complete. The receipt is the reply's last line on its own, whatever block the Markdown above
