@@ -23,10 +23,13 @@ arguments. Execution requires Android API 36+.
   textures, at least one mesh and no required extensions. The local app installer accepts APKs
   up to 64 MiB, and the viewer and reference use the rest.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
-  megapixels. The builder re-encodes it for the viewer's compare card and draws it as the
-  adaptive icon's foreground over a solid backdrop. Without it the app uses the template's
-  fixed foreground. Both the backdrop and the fixed foreground are placeholders until the icon
-  design is final.
+  megapixels. The builder re-encodes it for the compare card in the viewer.
+
+The validator renders the launcher subject offline from the packaged GLB at its initial orientation.
+It omits the print base and places the figure over the template saucer. Themed icons use the shared
+monochrome layer. If a validated model cannot be drawn as opaque static triangles, rendering fails
+or takes over three seconds, the builder logs `Figurine icon fallback` and keeps the blank figure.
+Invalid GLB containers and external resources still fail input validation.
 
 ## Output
 
@@ -62,7 +65,7 @@ Three.js r180 modules are vendored under `template/vendor/three` and ship with
 ## Host tests
 
 From the repository root, `node --test tests/figurine-app-build.test.mjs` checks the builder's
-arguments, package naming, icon choice, owner record and reminder. With Gradle 9.4.1, JDK 17+ and Android SDK 36,
+arguments, package naming, icon choice, owner record and reminder. With Gradle 9.4.1, JDK 21 and Android SDK 36,
 the input validator and AAPT2 link run with:
 
 ```sh

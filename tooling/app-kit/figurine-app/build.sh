@@ -29,9 +29,13 @@ case "${1:-}" in
     [ -n "$TITLE" ] && [ -n "$MODEL" ] || usage;;
 esac
 
-for prerequisite in "$KIT/AndroidManifest.xml" "$KIT/src/FigurineInput.java" "$KIT/src/MainActivity.java" \
+set -- "$KIT/src/FigurineInput.java" "$KIT/src/GlbScene.java" "$KIT/src/FigurineIcon.java" "$KIT/src/IconShader.java"
+for prerequisite in "$@" "$KIT/AndroidManifest.xml" "$KIT/src/MainActivity.java" \
   "$KIT/src/ViewerAssets.java" "$KIT/src/StlSaver.java" "$KIT/res/mipmap-anydpi-v26/ic_launcher.xml" \
-  "$KIT/res/values/figurine_theme.xml" "$KIT/icon/fallback_foreground.xml" "$KIT/template/index.html" \
+  "$KIT/res/values/figurine_theme.xml" "$KIT/res/drawable/figurine_icon_foreground.xml" \
+  "$KIT/res/drawable-nodpi/figurine_icon_background.png" "$KIT/res/drawable-nodpi/figurine_icon_plinth.png" \
+  "$KIT/res/drawable-nodpi/figurine_icon_subject.png" "$KIT/res/drawable-nodpi/figurine_icon_monochrome.png" \
+  "$KIT/template/index.html" \
   "$KIT/template/main.js" "$KIT/template/stage.js" "$KIT/template/strings.js" "$KIT/template/viewer.css" \
   "$KIT/template/vendor/three/build/three.module.min.js" "$KIT/template/vendor/three/build/three.core.min.js" \
   "$KIT/template/vendor/three/addons/loaders/GLTFLoader.js" "$KIT/template/vendor/three/addons/utils/BufferGeometryUtils.js" \
@@ -97,17 +101,13 @@ cp "$THREE_LICENSE" "$PROJECT/assets/viewer/vendor/three/LICENSE"
 cp -R "$KIT/res/." "$PROJECT/res/"
 dalvikvm -Xmx512m -Djava.io.tmpdir="$PROJECT/validation" \
   -cp "$toolchain_dir/ecj.jar" org.eclipse.jdt.internal.compiler.batch.Main -proc:none -16 \
-  -cp "$toolchain_dir/android.classes.jar" -d "$PROJECT/validation/classes" "$KIT/src/FigurineInput.java" >&2
+  -cp "$toolchain_dir/android.classes.jar" -d "$PROJECT/validation/classes" "$@" >&2
 dalvikvm -Xmx512m -cp "$toolchain_dir/d8.dex" com.android.tools.r8.D8 --lib "$toolchain_dir/android.jar" \
   --min-api 36 --output "$PROJECT/validation/dex" \
   $(find "$PROJECT/validation/classes" -name '*.class') >&2
 chmod a-w "$PROJECT/validation/dex/classes.dex"
 CLASSPATH="$PROJECT/validation/dex/classes.dex" app_process /system/bin \
   org.agentos.generated.figurine.FigurineInput "$TITLE" "$MODEL" "$REFERENCE" "$PROJECT" >&2
-if [ -z "$REFERENCE" ]; then
-  mkdir -p "$PROJECT/res/drawable"
-  cp "$KIT/icon/fallback_foreground.xml" "$PROJECT/res/drawable/figurine_icon_foreground.xml"
-fi
 
 sed -e "s/package=\"org\.agentos\.generated\.figurine\"/package=\"$PACKAGE\"/" \
   -e "s/android:targetSdkVersion=\"[0-9][0-9]*\"/android:targetSdkVersion=\"$TARGET_SDK\"/" \

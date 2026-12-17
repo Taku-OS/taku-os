@@ -1,7 +1,5 @@
 <resources>
     <color name="figurine_background">#FFF6E9</color>
-    <!-- Placeholder backdrop until the icon design is final. -->
-    <color name="figurine_icon_background">#FFE9C9</color>
     <style name="FigurineTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/figurine_background</item>
         <item name="android:windowNoTitle">true</item>
